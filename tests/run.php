@@ -74,9 +74,9 @@ function paymentStops($callback) {
     throw new RuntimeException('Expected a payment status message');
 }
 function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
-function eventRequest($intent, $time = null, $type = 'payment_intent.succeeded') {
+function eventRequest($intent, $time = null, $type = 'payment_intent.succeeded', $apiVersion = '2025-07-30.basil') {
     if (str_starts_with($type, 'charge.')) $intent = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $intent);
-    $body = json_encode(['type' => $type, 'data' => ['object' => $intent]]);
+    $body = json_encode(['api_version' => $apiVersion, 'type' => $type, 'data' => ['object' => $intent]]);
     $time ??= time();
     return new Request(body: $body, signature: 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, 'whsec_test'));
 }
@@ -305,6 +305,11 @@ $invalid->body = '{}';
 $invalidTime = time();
 $invalid->signature = 't=' . $invalidTime . ',v1=' . hash_hmac('sha256', $invalidTime . '.{}', 'whsec_test');
 check($gateway->webhook($invalid)['status'] === 400, 'Signed invalid event shape rejected');
+$warningCount = count(Log::$warnings);
+$mismatchedVersion = eventRequest((object) [], type: 'customer.updated', apiVersion: '2019-10-08');
+check($gateway->webhook($mismatchedVersion)['status'] === 503 && count(Log::$warnings) === $warningCount + 1,
+    'A signed event with an unsupported API version is refused with a warning so Stripe retries');
+array_pop(Log::$warnings);
 Gateway::$enabled = false;
 $before = count(Http::$calls);
 $invalid->signature = 't=' . $invalidTime . ',v1=forged';

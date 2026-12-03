@@ -1041,7 +1041,7 @@ $runWebhookVictim = function ($gateway) use ($tentative, $victimStart) {
         $tentative($rounds, $commits);
         DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
     });
-    $body = json_encode(['type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
+    $body = json_encode(['api_version' => '2025-07-30.basil', 'type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
         'data' => ['object' => intentOf(945, 'succeeded', 2000)]], JSON_THROW_ON_ERROR);
     $time = time();
     $request = Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' =>
@@ -1087,7 +1087,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
                 if ($rounds > 1) pausePoint('victim-owned-row-lock');
                 DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
             });
-        $body = json_encode(['type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
+        $body = json_encode(['api_version' => '2025-07-30.basil', 'type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
             'data' => ['object' => intentOf(945, 'succeeded', 2000)]], JSON_THROW_ON_ERROR);
         $time = time();
         $request = Illuminate\Http\Request::create('/extensions/ae-stripe/webhook', 'POST', [], [], [], [

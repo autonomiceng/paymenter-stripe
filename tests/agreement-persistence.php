@@ -13,7 +13,7 @@ if (!function_exists('check')) {
     function check($value, $label) { global $count; if (!$value) throw new RuntimeException($label); ++$count; }
     function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
     function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
-        $body = json_encode(['type' => $type, 'data' => ['object' => $object]]);
+        $body = json_encode(['api_version' => '2025-07-30.basil', 'type' => $type, 'data' => ['object' => $object]]);
         $time ??= time();
         return new Request(body: $body, signature: 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, 'whsec_test'));
     }
