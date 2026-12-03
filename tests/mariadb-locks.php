@@ -933,13 +933,40 @@ $cases['receipt-current-enclosing'] = [
     }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_returns`/',
     'a' => fn ($gateway) => $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'second', 5000)['state'],
     'b' => fn ($gateway) => $gateway->withReceiptScope(7, function () use ($gateway) {
-        try { $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'third', 5000); }
+        User::whereKey(7)->lockForUpdate()->firstOrFail();
+        $invoice = Invoice::whereKey(943)->lockForUpdate()->firstOrFail();
+        $invoice->items()->orderBy('id')->lockForUpdate()->get();
+        try { $gateway->allocateReceiptReturn($invoice, 'pi_943', 'third', 5000); }
         catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { return $e->getStatusCode(); }
         return 'overallocated';
     }),
     'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 409
         && (int) DB::table('ae_stripe_receipt_returns')->sum('amount_minor') === 6000,
 ];
+
+$cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocation-http'], [
+    'a' => function ($gateway) {
+        $invoice = Invoice::findOrFail(954);
+        $proof = $gateway->prepareReceiptReturn($invoice, 'pi_954');
+        try {
+            return $gateway->withReceiptScope(7, function () use ($gateway, $invoice, $proof) {
+                User::whereKey(7)->lockForUpdate()->firstOrFail();
+                $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+                $current->items()->orderBy('id')->lockForUpdate()->get();
+                return $gateway->allocateReceiptReturn($current, 'pi_954', 'domains:failed:1', 1000, $proof)['state'];
+            });
+        } catch (Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            return [$e->getStatusCode(), count($GLOBALS['stripeCalls'])];
+        }
+    },
+    'b' => function () {
+        App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 19, null, 'pi_954');
+        return 'updated';
+    },
+    'check' => fn ($r) => $r['a']['ok'] === [409, 1] && $r['b']['ok'] === 'updated'
+        && $rows(954) === [[19.0, 'succeeded', false]]
+        && DB::table('ae_stripe_receipt_returns')->count() === 0 && DB::table('credits')->count() === 0,
+]);
 
 // A competing transaction holds an independent row and waits on the invoice. The victim tries
 // that row while holding the invoice. Ballast makes the other transaction heavier.
@@ -1248,11 +1275,12 @@ $cases['ledger-schema-healing'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger-s
             $name = pathinfo($migration, PATHINFO_FILENAME);
             if ($recorded || !str_ends_with($name, 'add_receipt_invoice_index')) $repository->log($name, 1);
         }
-        invoke($gateway, 'ensureReceiptReturnSchema');
+        $readyBeforeScope = $gateway->withReceiptScope((int) $invoice->user_id,
+            fn () => $gateway->receiptLedger($invoice)) === [];
         check($schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id']), 'Schema check repairs the invoice index before becoming ready');
         $migration = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_11_15_000001_add_receipt_invoice_index.php';
         $migration->up(); // Repeated upgrades keep one usable index.
-        return $noTransaction && $absent && $missingIndex && $noDdlInTransaction && $schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id'])
+        return $noTransaction && $absent && $missingIndex && $noDdlInTransaction && $readyBeforeScope && $schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id'])
             && DB::transaction(fn () => $gateway->receiptLedger($invoice)) === [] && !$GLOBALS['stripeCalls'];
     }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
 $schemaHealing = $cases['ledger-schema-healing']['a'];

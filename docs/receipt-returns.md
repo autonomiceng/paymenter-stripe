@@ -1,10 +1,17 @@
 # Shared receipt returns
 
 ```php
-$gateway->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor);
+$proof = $gateway->prepareReceiptReturn($invoice, $paymentIntentId); // before the transaction; null when already recorded
+$gateway->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof);
 $gateway->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey); // array or null
 $gateway->receiptReversals($invoice, $paymentIntentId); // observation arrays, including cleared items
 ```
+
+Inside a caller transaction, `allocateReceiptReturn` only reserves locally under the
+caller's locks and makes no Stripe request. Call `prepareReceiptReturn` first, outside
+the transaction, and pass its result; missing proof or capacity refuses the
+reservation. The refund request starts after commit. Outside a transaction it
+prepares, reserves and sends by itself.
 
 Use the configured AE Stripe gateway instance. These are internal service methods,
 not customer HTTP endpoints. Amounts are positive integer Stripe minor units in the

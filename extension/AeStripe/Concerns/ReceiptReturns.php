@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
+use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
@@ -37,10 +37,11 @@ trait ReceiptReturns
         return DB::table('ae_stripe_receipt_returns');
     }
 
-    /** Start a local receipt transaction before the caller takes any native money locks. */
+    /** Ready the schema and take the gateway scope before the caller takes any native money locks. */
     public function withReceiptScope(int $ownerId, callable $callback): mixed
     {
         abort_unless(DB::transactionLevel() === 0, 409);
+        $this->ensureReceiptReturnSchema();
         return ExtensionLocks::transaction('user:' . $ownerId, $callback);
     }
 
@@ -92,30 +93,63 @@ trait ReceiptReturns
         });
     }
 
-    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
+    /**
+     * Prepare a historical receipt before entering withReceiptScope. Pass the result to allocateReceiptReturn.
+     * A null result means the receipt was already in the ledger.
+     */
+    public function prepareReceiptReturn(Invoice $invoice, string $paymentIntentId): ?array
     {
-        abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+        abort_unless(DB::transactionLevel() === 0 && preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId), 409);
         $this->ensureReceiptReturnSchema();
+        if ($this->receiptRows()->where('payment_intent_id', $paymentIntentId)->exists()) return null;
+
+        $intent = $this->request('get', '/payment_intents/' . $paymentIntentId);
+        abort_unless(($intent->id ?? null) === $paymentIntentId && ($intent->status ?? null) === 'succeeded'
+            && is_string($intent->customer ?? null) && $intent->customer !== ''
+            && is_string($intent->currency ?? null) && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
+        return ['invoice_id' => (int) $invoice->id, 'user_id' => (int) $invoice->user_id, 'payment_intent_id' => $paymentIntentId,
+            'customer' => $intent->customer, 'currency' => strtolower($intent->currency), 'received_minor' => $intent->amount_received];
+    }
+
+    /** Under caller locks, reserve from the current ledger or evidence returned by prepareReceiptReturn. */
+    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
+    {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !$this->isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
-        $intent = $this->receiptRows()->where('payment_intent_id', $paymentIntentId)->first()
-            ? null : $this->request('get', '/payment_intents/' . $paymentIntentId);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey, $amountMinor, $intent) {
-            $receipt = $this->readReceipt($user, $paymentIntentId);
-            if (!$receipt) {
-                $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentIntentId), 'succeeded')[0] ?? null;
-                abort_unless($payment && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
-                abort_unless(($intent->id ?? null) === $paymentIntentId && ($intent->status ?? null) === 'succeeded' && !empty($intent->customer)
-                    && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value
-                    && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
-                    && $this->toMinorUnits($payment->amount, $current->currency_code) === ($intent->amount_received ?? null), 409);
-                $receipt = $this->recordReceipt($current, $intent, 0);
-            }
-            abort_unless($receipt['invoice_id'] === $current->id, 409);
-            $this->reserveReceiptReturn($receipt, $allocationKey, $amountMinor);
-            $this->writeReceipt($user, $paymentIntentId, $receipt, $allocationKey);
-            DB::afterCommit(fn () => $this->processReceiptReturns($current, $paymentIntentId, $allocationKey));
-        });
+        if (DB::transactionLevel() === 0) {
+            $preparedReceipt ??= $this->prepareReceiptReturn($invoice, $paymentIntentId);
+            $this->ensureReceiptReturnSchema();
+            $this->withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
+                $user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt));
+        } else {
+            abort_unless(self::$receiptReturnSchemaReady && ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+            // The caller already holds the native prefix. Refresh the invoice by its exact key.
+            $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            abort_unless($current->user_id === $invoice->user_id, 403);
+            $this->reserveLocalReceiptReturn($current->user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt);
+        }
         return $this->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
+    }
+
+    private function reserveLocalReceiptReturn(User $user, Invoice $invoice, string $id, string $key, int $amount, ?array $prepared): void
+    {
+        $receipt = $this->readReceipt($user, $id);
+        if (!$receipt) {
+            abort_unless(($prepared['invoice_id'] ?? null) === (int) $invoice->id
+                && ($prepared['user_id'] ?? null) === (int) $user->id && ($prepared['payment_intent_id'] ?? null) === $id
+                && ($prepared['currency'] ?? null) === strtolower($invoice->currency_code), 409);
+            $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+            $payment = $payments[0] ?? null;
+            $customer = ExtensionLocks::currentRead($user->properties()->where('key', 'stripe_id'))->first()?->value;
+            abort_unless(count($payments) === 1 && $payment->transaction_id === $id
+                && (int) $payment->invoice_id === (int) $invoice->id && !$payment->is_credit_transaction
+                && ($payment->gateway->extension ?? null) === 'AeStripe' && $customer && $customer === ($prepared['customer'] ?? null)
+                && $this->toMinorUnits($payment->amount, $invoice->currency_code) === ($prepared['received_minor'] ?? null), 409);
+            $receipt = ['closed_invoice' => false, 'subscription_invoice_id' => null, 'allocations' => []] + $prepared;
+        }
+        abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $this->reserveReceiptReturn($receipt, $key, $amount);
+        $this->writeReceipt($user, $id, $receipt, $key);
+        DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
     }
 
     private function readReceipt($user, string $id): ?array
@@ -128,7 +162,7 @@ trait ReceiptReturns
     {
         $receipt = null;
         foreach ($rows as $row) {
-            abort_unless((int) $row->user_id === $ownerId, 409);
+            abort_unless((int) $row->user_id === $ownerId && $row->payment_intent_id === $id, 409);
             $binding = ['invoice_id' => (int) $row->invoice_id, 'payment_intent_id' => $id,
                 'customer' => $row->customer, 'currency' => $row->currency, 'received_minor' => (int) $row->received_minor,
                 'closed_invoice' => (bool) $row->closed_invoice, 'subscription_invoice_id' => $row->subscription_invoice_id];

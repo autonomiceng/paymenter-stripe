@@ -334,14 +334,30 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 DB::table('ae_stripe_receipt_returns')->delete(); // A pre-upgrade native receipt.
-$gateway->withReceiptScope((int) $i->user_id, function () use ($gateway, $i, $s) {
-    $a = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:old:1', 500);
+$handler = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = function (...$args) use ($handler) {
+    check(DB::transactionLevel() === 0, 'Every return request runs outside the caller transaction');
+    return $handler(...$args);
+};
+$underCallerLocks = fn (callable $work) => $gateway->withReceiptScope((int) $i->user_id, function () use ($i, $work) {
+    $i->user()->lockForUpdate()->firstOrFail();
+    $current = Invoice::whereKey($i->id)->lockForUpdate()->firstOrFail();
+    $current->items()->orderBy('id')->lockForUpdate()->get();
+    return $work($current);
+});
+rejects(fn () => $underCallerLocks(fn ($current) => $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500)), 'HTTP 409');
+check(!$returns(), 'An unproved historical receipt leaves no allocation');
+$prepared = $gateway->prepareReceiptReturn($i, 'pi_return');
+rejects(fn () => $underCallerLocks(fn ($current) => $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 2001, $prepared)), 'HTTP 409');
+check(!$returns(), 'Excess demand leaves no historical receipt allocation');
+$underCallerLocks(function ($current) use ($gateway, $s, $prepared) {
+    $a = $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500, $prepared);
     check($a['state'] === 'reserved' && !$s->posts, 'Nested Domains transaction reserves before external I/O');
 });
 check($status($i, 'domains:old:1')['state'] === 'refunded' && count($s->posts) === 1, 'A verified pre-upgrade receipt is adopted and refunded after the caller commits');
 try {
-    $gateway->withReceiptScope((int) $i->user_id, function () use ($gateway, $i) {
-        $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:rollback', 500);
+    $underCallerLocks(function ($current) use ($gateway) {
+        $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:rollback', 500);
         throw new RuntimeException('Caller rolled back');
     });
 } catch (RuntimeException $e) { check($e->getMessage() === 'Caller rolled back', 'Domains caller controls its transaction'); }
