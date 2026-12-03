@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Exceptions\DisplayException;
 use App\Models\Service;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 trait Webhooks
 {
@@ -44,6 +45,17 @@ trait Webhooks
             return response()->json(['ignored' => true]);
         }
 
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit(fn () => $this->handleWebhookEvent($event));
+            return response()->json(['received' => true]);
+        }
+
+        return $this->handleWebhookEvent($event);
+    }
+
+    private function handleWebhookEvent(object $event)
+    {
+        $object = $event->data->object;
         if (str_starts_with($event->type, 'payment_intent.') && isset($object->metadata->invoice_id, $event->request->idempotency_key)) {
             $invoice = \App\Models\Invoice::findOrFail($object->metadata->invoice_id);
             $this->withPaymentLock($invoice, fn ($user, $current) => $this->bindWebhookAttempt($user, $current, $object, $event->request->idempotency_key));

@@ -31,10 +31,7 @@ trait SavedMethodNotices
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
             if ($invoice->user_id != Auth::id() || ($intent->customer ?? null) !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
-            $token = ExtensionLocks::transaction('user:' . $invoice->user_id, function () use ($invoice, $intent, $token) {
-                $user = User::where('id', $invoice->user_id)->firstOrFail();
-                $current = Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
-                if ($current->user_id != $user->id) return null;
+            $token = $this->withPaymentLock($invoice, function ($user, $invoice) use ($intent, $token) {
                 foreach ($this->lockedUserProperties($user, 'ae_stripe_notice_') as $property) {
                     $existing = json_decode($property->value, true);
                     if (($existing['intent_id'] ?? null) === $intent->id && ($existing['invoice_id'] ?? null) == $invoice->id

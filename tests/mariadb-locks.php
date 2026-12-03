@@ -336,20 +336,20 @@ $cases = [
         'b' => fn ($gateway) => DB::transaction(fn () => invoke($gateway, 'withPaymentLock', Invoice::find(902), fn () => 'checked')),
         'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === 'checked'
             && DB::table('ae_stripe_locks')->where('scope', 'user:7')->count() === 1],
-    'outbox-core-owner-writer' => ['seed' => fn () => customerInvoice(7, 903),
+    'outbox-core-owner-writer' => ['seed' => fn () => customerInvoice(7, 903), 'waits' => true,
         'pause' => '/^select .* from `invoices`.*for update$/',
         'a' => fn ($gateway) => DB::transaction(fn () => invoke($gateway, 'withPaymentLock', Invoice::find(903), fn () => 'checked')),
         'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
         'check' => fn ($results) => $results['a']['ok'] === 'checked' && User::find(7)->first_name === 'Updated'],
-    // A customer transaction already holding a core invoice can enter Stripe while another request owns its scope.
-    // The extension must support that caller without an invoice -> scope -> invoice cycle.
-    'outbox-core-invoice-order' => ['seed' => fn () => customerInvoice(7, 901), 'waits' => true,
+    // An invoice-only caller can ask Stripe to retire payments while another request holds the gateway scope.
+    // The caller waits for the after-commit retirement before applying credit.
+    'outbox-core-invoice-order' => ['seed' => fn () => customerInvoice(7, 901),
         'pause' => '/^select .* from `invoices`.*for update$/',
         'a' => fn ($gateway) => invoke($gateway, 'withPaymentLock', Invoice::find(901), fn () => 'checked'),
         'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
             auth()->login(User::find(7));
-            return $gateway->cancelInvoicePayments(Invoice::find(901), true);
-        }), 'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === true && Invoice::find(901)->status === 'pending'],
+            return $gateway->cancelInvoicePayments(Invoice::whereKey(901)->lockForUpdate()->firstOrFail(), true);
+        }), 'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === false && Invoice::find(901)->status === 'pending'],
     'notice-retry-paused' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
         pendingNotice('ae_stripe_attempt_review');
@@ -528,7 +528,7 @@ $cases = [
             User::find(7)->update(['role_id' => $role->id]);
             User::find(7)->properties()->create(['key' => 'ae_stripe_checkout_801', 'value' => json_encode([
                 'version' => 2, 'key' => 'checkout_801', 'created' => time(), 'retry' => true])]);
-        }, 'waits' => false, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
+        }, 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
             $intent = intentOf(801, 'succeeded', 2000);
             $intent->metadata->ae_stripe_attempt = 'checkout_801';
             invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
@@ -932,8 +932,7 @@ $cases['receipt-current-enclosing'] = [
         finally { $GLOBALS['stripeHandler'] = $handler; }
     }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_returns`/',
     'a' => fn ($gateway) => $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'second', 5000)['state'],
-    'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
-        DB::table('ae_stripe_receipt_returns')->count();
+    'b' => fn ($gateway) => $gateway->withReceiptScope(7, function () use ($gateway) {
         try { $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'third', 5000); }
         catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { return $e->getStatusCode(); }
         return 'overallocated';
@@ -942,8 +941,8 @@ $cases['receipt-current-enclosing'] = [
         && (int) DB::table('ae_stripe_receipt_returns')->sum('amount_minor') === 6000,
 ];
 
-// A competing extension takes the customer before the invoice. AeStripe keeps invoice before customer.
-// Ballast makes the other session the heavier transaction, so InnoDB must choose AeStripe as victim.
+// A competing transaction holds an independent row and waits on the invoice. The victim tries
+// that row while holding the invoice. Ballast makes the other transaction heavier.
 $victimSeed = function (bool $webhook) {
     $invoice = customerInvoice(7, 945);
     $invoice->user->properties()->create(['key' => 'ae_stripe_checkout_945',
@@ -952,11 +951,12 @@ $victimSeed = function (bool $webhook) {
     if ($webhook) App\Helpers\ExtensionHelper::addPayment($invoice, 'Other', 5, null, 'native_prior');
     DB::statement('create table if not exists lock_ballast (id int primary key)');
     DB::table('lock_ballast')->truncate();
+    DB::table('lock_ballast')->insert(['id' => 2]);
 };
-$customerFirstWinner = function () {
+$retryWinner = function () {
     check((int) DB::selectOne('select @@session.innodb_lock_wait_timeout as seconds')->seconds === 1, 'Winner uses a one-second lock timeout');
     return DB::transaction(function () {
-        User::whereKey(7)->lockForUpdate()->firstOrFail()->update(['first_name' => 'Winner']);
+        DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
         DB::table('lock_ballast')->insert(array_map(fn ($id) => ['id' => $id], range(10, 209)));
         $invoice = Invoice::whereKey(945)->lockForUpdate()->firstOrFail();
         // The victim has lost its invoice lock. Its tentative row and every AeStripe money effect must be gone.
@@ -974,18 +974,19 @@ $tentative = function (int &$rounds, int &$commits) {
     check(!DB::table('lock_ballast')->where('id', 1)->exists(), 'Each victim attempt starts without the rolled-back tentative write');
     DB::table('lock_ballast')->insert(['id' => 1]);
     DB::afterCommit(function () use (&$commits) { ++$commits; });
-    if (++$rounds === 1) pausePoint('victim-customer-lock');
+    if (++$rounds === 1) pausePoint('victim-owned-row-lock');
 };
 $victimStart = fn () => check(DB::transactionLevel() === 0 && (int) DB::selectOne('select @@session.innodb_lock_wait_timeout as seconds')->seconds === 1,
     'AeStripe owns the transaction and uses a one-second lock timeout');
-// withPaymentLock takes the invoice, then the customer. The winner holds the customer, so that lock closes the cycle.
+// Pause after the invoice lock, before the invoice item read, then close the cycle on the independent row.
 $runPaymentVictim = function ($gateway) use ($tentative, $victimStart) {
     $victimStart();
     $rounds = $commits = $completions = 0;
     DB::connection()->beforeExecuting(function ($sql) use (&$rounds, &$commits, $tentative) {
-        if ($rounds >= 2 || !preg_match('/^select .* from `users`.*for update$/', $sql)) return;
-        check(DB::transactionLevel() === 1, 'The customer lock runs inside the payment lock transaction');
+        if ($rounds >= 2 || !preg_match('/^select .* from `invoice_items`.*for update$/', $sql)) return;
+        check(DB::transactionLevel() === 1, 'The invoice item lock runs inside the payment lock transaction');
         $tentative($rounds, $commits);
+        DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
     });
     $due = invoke($gateway, 'withPaymentLock', Invoice::findOrFail(945), function ($user, $invoice) use ($gateway, &$completions) {
         ++$completions;
@@ -999,8 +1000,7 @@ $runPaymentVictim = function ($gateway) use ($tentative, $victimStart) {
     return ['attempts' => $rounds, 'commits' => $commits];
 };
 // Settlement claims the payment, reserves the excess and inserts the payment row, then core announces the payment
-// inside the same transaction. Another extension's listener then locks the customer, after AeStripe's invoice lock,
-// so the settlement transaction itself is the victim after writing its money rows.
+// inside the same transaction. A listener waits for the independent row after the tentative money writes.
 $runWebhookVictim = function ($gateway) use ($tentative, $victimStart) {
     $victimStart();
     $rounds = $commits = 0;
@@ -1012,7 +1012,7 @@ $runWebhookVictim = function ($gateway) use ($tentative, $victimStart) {
                 ->value('amount_minor') === ($rounds === 0 ? 500 : 1300),
             'Each settlement attempt has written its claim, receipt return and payment from a fresh balance');
         $tentative($rounds, $commits);
-        User::whereKey($event->invoiceTransaction->invoice->user_id)->lockForUpdate()->firstOrFail();
+        DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
     });
     $body = json_encode(['type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
         'data' => ['object' => intentOf(945, 'succeeded', 2000)]], JSON_THROW_ON_ERROR);
@@ -1028,14 +1028,14 @@ $runWebhookVictim = function ($gateway) use ($tentative, $victimStart) {
         fn ($call) => $call === ['post', '/refunds']))];
 };
 $victimCase = fn (bool $webhook, callable $check) => ['seed' => fn () => $victimSeed($webhook), 'timeout' => 1, 'waits' => true,
-    'deadlocks' => 1, 'blocked_sql' => '/^select .* from `invoices`.*for update$/', 'pause' => '/^victim-customer-lock$/',
-    'a' => $webhook ? $runWebhookVictim : $runPaymentVictim, 'b' => $customerFirstWinner,
-    'check' => fn ($r) => $r['b']['ok'] === 'committed' && User::findOrFail(7)->first_name === 'Winner'
-        && DB::table('lock_ballast')->count() === 201 && Invoice::findOrFail(945)->status === 'paid' && $check($r)];
-$cases['payment-customer-first-victim'] = $victimCase(false, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1]
+    'deadlocks' => 1, 'blocked_sql' => '/^select .* from `invoices`.*for update$/', 'pause' => '/^victim-owned-row-lock$/',
+    'a' => $webhook ? $runWebhookVictim : $runPaymentVictim, 'b' => $retryWinner,
+    'check' => fn ($r) => $r['b']['ok'] === 'committed'
+        && DB::table('lock_ballast')->count() === 202 && Invoice::findOrFail(945)->status === 'paid' && $check($r)];
+$cases['payment-owned-row-victim'] = $victimCase(false, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1]
     && $rows(945) === [[8.0, 'succeeded', false], [12.0, 'succeeded', false]] && DB::table('credits')->count() === 0
     && DB::table('ae_stripe_settlements')->count() === 0 && DB::table('ae_stripe_receipt_returns')->count() === 0);
-$cases['webhook-customer-first-victim'] = $victimCase(true, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1, 'refunds' => 1]
+$cases['webhook-owned-row-victim'] = $victimCase(true, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1, 'refunds' => 1]
     && $rows(945) === [[5.0, 'succeeded', false], [8.0, 'succeeded', false], [20.0, 'succeeded', false], [-13.0, 'succeeded', true]]
     && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 13.0
     && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
@@ -1044,7 +1044,7 @@ $cases['webhook-customer-first-victim'] = $victimCase(true, fn ($r) => $r['a']['
 
 $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'timeout' => 1, 'waits' => true,
     'deadlocks' => 3, 'rounds' => 3, 'blocked_sql' => '/^select .* from `invoices`.*for update$/',
-    'pause' => '/^victim-customer-lock$/', 'a' => function ($gateway) use ($victimStart, $tentative, $rows) {
+    'pause' => '/^victim-owned-row-lock$/', 'a' => function ($gateway) use ($victimStart, $tentative, $rows) {
         $victimStart();
         $rounds = $commits = 0;
         $armed = true;
@@ -1055,10 +1055,10 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
                     && DB::table('invoice_transactions')->where('transaction_id', 'pi_945')->count() === 1
                     && (int) DB::table('ae_stripe_receipt_returns')->value('amount_minor') === 500,
                     'Each failing settlement has tentatively written the payment, claim and excess receipt');
-                if ($rounds > 0) pauseBefore('/^victim-customer-lock$/');
+                if ($rounds > 0) pauseBefore('/^victim-owned-row-lock$/');
                 $tentative($rounds, $commits);
-                if ($rounds > 1) pausePoint('victim-customer-lock');
-                User::whereKey($event->invoiceTransaction->invoice->user_id)->lockForUpdate()->firstOrFail();
+                if ($rounds > 1) pausePoint('victim-owned-row-lock');
+                DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
             });
         $body = json_encode(['type' => 'payment_intent.succeeded', 'request' => ['idempotency_key' => 'checkout_fixture'],
             'data' => ['object' => intentOf(945, 'succeeded', 2000)]], JSON_THROW_ON_ERROR);
@@ -1086,7 +1086,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         for ($round = 0; $round < 3; ++$round) {
             if ($round > 0) { pauseBefore('/^exhaustion-next$/'); pausePoint('exhaustion-next'); }
             DB::transaction(function () use ($round) {
-                User::whereKey(7)->lockForUpdate()->firstOrFail()->update(['first_name' => 'Winner']);
+                DB::table('lock_ballast')->where('id', 2)->lockForUpdate()->first();
                 DB::table('lock_ballast')->insert(array_map(fn ($id) => ['id' => $id], range(10 + 200 * $round, 209 + 200 * $round)));
                 $invoice = Invoice::whereKey(945)->lockForUpdate()->firstOrFail();
                 check($invoice->status === 'pending' && !DB::table('lock_ballast')->where('id', 1)->exists()
@@ -1098,15 +1098,15 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         return 'committed';
     }, 'check' => fn ($r) => $r['b']['ok'] === 'committed'
         && $r['a']['ok'] === ['attempts' => 3, 'commits' => 0, 'refunds' => 1]
-        && DB::table('lock_ballast')->count() === 600 && Invoice::findOrFail(945)->status === 'paid'
+        && DB::table('lock_ballast')->count() === 601 && Invoice::findOrFail(945)->status === 'paid'
         && $rows(945) === [[5.0, 'succeeded', false], [20.0, 'succeeded', false], [-5.0, 'succeeded', true]]
         && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
         && DB::table('ae_stripe_receipt_returns')->where('state', 'credited')->where('amount_minor', 500)->count() === 1
         && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 5.0
         && !User::findOrFail(7)->properties()->where('key', 'ae_stripe_checkout_945')->exists()];
 
-// Core upgrade holds Service before User. With the retained subscription order, settlement waits on Service
-// without holding User, so the zero-cost product change and its payment both commit without a deadlock.
+// Core upgrade holds Service before User. Settlement releases its prefix before waiting on Service,
+// so the zero-cost product change and its payment both commit without a deadlock.
 $cases['subscription-core-upgrade'] = [
     'seed' => function () {
         subscriptionInvoice(7, 946);
@@ -1151,6 +1151,28 @@ $domainsLocks = function () {
     App\Models\Credit::where('user_id', 7)->lockForUpdate()->get();
     return Invoice::whereKey(943)->lockForUpdate()->firstOrFail();
 };
+// Close holds the native owner/invoice prefix while a concurrent Stripe settlement reaches the same invoice.
+$cases['settlement-close'] = [
+    'seed' => function () use ($ledgerRow) {
+        customerInvoice(7, 943);
+        User::findOrFail(7)->credits()->create(['currency_code' => 'USD', 'amount' => 3]);
+        $ledgerRow(943, 'pi_prior', 'allocation', 'reserved', time());
+    }, 'timeout' => 1, 'waits' => true, 'pause' => '/^close-holds-invoice$/',
+    'blocked_sql' => '/^select .* from `(users|invoices)`.*for update$/',
+    'a' => fn ($gateway) => DB::transaction(function () use ($gateway, $domainsLocks) {
+        $invoice = $domainsLocks();
+        $invoice->items()->orderBy('id')->lockForUpdate()->get();
+        pausePoint('close-holds-invoice');
+        $allocation = $gateway->receiptReturnStatus($invoice, 'pi_prior', 'allocation');
+        $invoice->update(['status' => 'cancelled']);
+        return $allocation['state'];
+    }),
+    'b' => fn ($gateway) => settle($gateway, 943),
+    'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 'settled'
+        && Invoice::findOrFail(943)->status === 'cancelled'
+        && $rows(943) === [[20.0, 'succeeded', false], [-20.0, 'succeeded', true]]
+        && (float) User::findOrFail(7)->credits()->sole()->amount === 23.0,
+];
 $cases['ledger-current-snapshot'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger-snapshot$/',
     'a' => fn ($gateway) => DB::transaction(function () use ($gateway, $domainsLocks) {
         check(DB::selectOne('select @@tx_isolation as isolation_level')->isolation_level === 'REPEATABLE-READ', 'Ledger snapshot uses repeatable read');

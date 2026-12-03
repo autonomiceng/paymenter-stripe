@@ -76,7 +76,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   browser:
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 has no Chromium build for ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0

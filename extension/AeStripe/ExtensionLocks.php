@@ -15,6 +15,11 @@ final class ExtensionLocks
         return self::$currentReads ? $query->lockForUpdate() : $query;
     }
 
+    public static function holds(string $scope): bool
+    {
+        return DB::transactionLevel() > 0 && self::$scope === $scope;
+    }
+
     /** Serialize remote writes through finalization without holding database row locks over HTTP. */
     public static function provider(string $scope, callable $callback, bool $cancellation = false): mixed
     {

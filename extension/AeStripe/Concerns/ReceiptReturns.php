@@ -37,6 +37,13 @@ trait ReceiptReturns
         return DB::table('ae_stripe_receipt_returns');
     }
 
+    /** Start a local receipt transaction before the caller takes any native money locks. */
+    public function withReceiptScope(int $ownerId, callable $callback): mixed
+    {
+        abort_unless(DB::transactionLevel() === 0, 409);
+        return ExtensionLocks::transaction('user:' . $ownerId, $callback);
+    }
+
     /** Current ledger rows inside the caller's invoice transaction, without gateway scope locks or DDL. */
     public function receiptLedger(Invoice $invoice): array
     {
@@ -46,7 +53,7 @@ trait ReceiptReturns
             abort_unless(Schema::hasIndex('ae_stripe_receipt_returns', ['invoice_id']), 409);
             self::$receiptLedgerIndexReady = true;
         }
-        return $this->receiptRows()->where('invoice_id', $invoice->id)->lockForUpdate()
+        return $this->receiptRows()->where('invoice_id', $invoice->id)->orderBy('payment_intent_id')->orderBy('allocation_key')->lockForUpdate()
             ->get()->map(fn ($row) => (array) $row)->all();
     }
 
@@ -69,6 +76,15 @@ trait ReceiptReturns
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
     {
         $this->ensureReceiptReturnSchema();
+        if (DB::transactionLevel() > 0) {
+            // Close already owns native locks. Read its current ledger without entering the gateway scope.
+            $current = Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
+            abort_unless($current->user_id === $invoice->user_id, 403);
+            $rows = $this->receiptRows()->where('invoice_id', $current->id)->where('payment_intent_id', $paymentIntentId)
+                ->orderBy('allocation_key')->lockForUpdate()->get();
+            $receipt = $this->receiptFromRows((int) $current->user_id, $paymentIntentId, $rows);
+            return $receipt['allocations'][$allocationKey] ?? null;
+        }
         return $this->withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey) {
             $receipt = $this->readReceipt($user, $paymentIntentId);
             abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
@@ -78,6 +94,7 @@ trait ReceiptReturns
 
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
+        abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holds('user:' . $invoice->user_id), 409);
         $this->ensureReceiptReturnSchema();
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !$this->isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
         $intent = $this->receiptRows()->where('payment_intent_id', $paymentIntentId)->first()
@@ -103,10 +120,15 @@ trait ReceiptReturns
 
     private function readReceipt($user, string $id): ?array
     {
+        $rows = ExtensionLocks::currentRead($this->receiptRows()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
+        return $this->receiptFromRows((int) $user->id, $id, $rows);
+    }
+
+    private function receiptFromRows(int $ownerId, string $id, iterable $rows): ?array
+    {
         $receipt = null;
-        foreach (ExtensionLocks::currentRead($this->receiptRows()->where('payment_intent_id', $id))->get() as $row) {
-            if (!$row = $this->lockedReceiptRow($id, $row->allocation_key)) continue;
-            abort_unless((int) $row->user_id === (int) $user->id, 409);
+        foreach ($rows as $row) {
+            abort_unless((int) $row->user_id === $ownerId, 409);
             $binding = ['invoice_id' => (int) $row->invoice_id, 'payment_intent_id' => $id,
                 'customer' => $row->customer, 'currency' => $row->currency, 'received_minor' => (int) $row->received_minor,
                 'closed_invoice' => (bool) $row->closed_invoice, 'subscription_invoice_id' => $row->subscription_invoice_id];
@@ -255,7 +277,7 @@ trait ReceiptReturns
                     $intent = $this->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
                     $invoiceMatches = $this->receiptInvoiceMatches($snapshot, $intent);
                     $refund = $this->findReceiptRefund($snapshot, $allocation);
-                    $process = function ($user, $current) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund) {
+                    $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund) {
                         $receipt = $this->readReceipt($user, $id);
                         $a = &$receipt['allocations'][$key];
                         // An event committed after the read owns the next observation, even if recheck was already true.
@@ -300,7 +322,6 @@ trait ReceiptReturns
                                 };
                                 if (($refund->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
                                 if ($a['state'] === 'credited') {
-                                    $credit = $this->lockedCredit($user, $current->currency_code);
                                     if (!$credit) $credit = Credit::create(['user_id' => $user->id, 'currency_code' => $current->currency_code, 'amount' => 0]);
                                     $a['credit_id'] = $credit->id;
                                     $credit->update(['amount' => $this->fromMinorUnits($this->toMinorUnits($credit->amount, $receipt['currency']) + $a['amount_minor'], $receipt['currency'])]);
@@ -317,10 +338,10 @@ trait ReceiptReturns
                         $this->writeReceipt($user, $id, $receipt, $key);
                         return false;
                     };
-                    if ($this->withPaymentLock($invoice, $process)) {
+                    if ($this->withPaymentLock($invoice, $process, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true))) {
                         $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $allocation['amount_minor'],
                             'metadata' => ['ae_stripe_return' => $allocation['key']]], $allocation['key']);
-                        $this->withPaymentLock($invoice, $process);
+                        $this->withPaymentLock($invoice, $process, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true));
                     }
                 } catch (\Throwable $e) {
                     report($e);

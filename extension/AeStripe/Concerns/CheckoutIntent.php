@@ -5,13 +5,16 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Credit, Invoice, InvoiceTransaction, User};
+use App\Models\{BillingAgreement, Credit, Invoice, InvoiceTransaction, Order, Service, User};
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException};
 
 trait CheckoutIntent
 {
+    private const LOCK_WITHOUT_WAIT = ' nowait';
+
     private bool $paymentStripeUnavailable = false;
     private bool $paymentRetryReserved = false;
     private function checkoutIntent($invoice, array $data, bool $elements = false)
@@ -177,6 +180,11 @@ trait CheckoutIntent
         $domains = !empty($data['renewal_start']) && $this->retainedRenewalInvoice($invoice)
             ? $this->domainsRenewalContext($invoice) : null;
         $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $domains) {
+            // Lock the native renewal's orders and services before reading any payment rows.
+            $renewalServices = null;
+            if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
+                $renewalServices = $this->lockPaymentServices($ids);
+            }
             $amount = $this->paymentBalance($current);
             if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $attempt = $this->readPaymentAttempt($user, $current);
@@ -237,16 +245,16 @@ trait CheckoutIntent
                 ]), $amount, $elements);
                 $attempt = array_replace($attempt, $context);
                 if (!empty($data['renewal_start']) && empty($attempt['customer_payment'])
-                    && !isset($attempt['automatic_renewal']) && ($this->nativeRenewalServices($current) || $this->retainedRenewalInvoice($current))) {
+                    && !isset($attempt['automatic_renewal']) && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
                     $attempt['automatic_renewal'] = true;
-                    $renewal = $this->renewalEnrollment($current, (int) $data['agreement_id'], $domains);
+                    $renewal = $this->renewalEnrollment($current, (int) $data['agreement_id'], $domains, $renewalServices);
                     if ($renewal) $attempt['renewal'] = $renewal;
                 }
             }
             if ($customerPay) {
                 unset($attempt['renewal'], $attempt['automatic_renewal'], $attempt['failure_reason'], $attempt['failure_notified']);
                 $attempt['customer_payment'] = true; // Only an explicit customer takeover removes automatic authority.
-            } elseif (!empty($data['renewal_start']) && empty($attempt['customer_payment']) && ($this->nativeRenewalServices($current) || $this->retainedRenewalInvoice($current))) {
+            } elseif (!empty($data['renewal_start']) && empty($attempt['customer_payment']) && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
                 $attempt['automatic_renewal'] = true;
             }
             if (isset($data['agreement_id']) && (empty($attempt['automatic_renewal'])
@@ -377,24 +385,65 @@ trait CheckoutIntent
      * Runs $callback under the customer's extension scope and the invoice's exact primary key, and runs it again when MariaDB
      * rolls it back as a deadlock victim. With $rerun, a rolled back transaction runs again only while $rerun() is
      * true: a callback that sends a Stripe write makes it false first, so that write is never sent twice.
-     * Lock the invoice before the core user row, then do plain reads. Native payments and credit deposits
-     * committed while waiting are visible without reversing the invoice and user lock order.
+     * Shared money order: gateway scope, owner and any credit used, invoice and its items, then dependent rows.
+     * An invoice-only native transaction must defer any work that needs the gateway scope or owner.
      */
-    private function withPaymentLock($invoice, callable $callback, ?callable $rerun = null)
+    private function withPaymentLock($invoice, callable $callback, ?callable $rerun = null, bool $withCredit = false, ?callable $missingInvoice = null)
     {
-        $locked = function () use ($invoice, $callback) {
-            $current = Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
+        $locked = function () use ($invoice, $callback, $withCredit, $missingInvoice) {
             $user = User::where('id', $invoice->user_id)->lockForUpdate()->firstOrFail();
+            $credit = $withCredit ? $this->lockedCredit($user, $invoice->currency_code) : null;
+            $query = Invoice::where('id', $invoice->id)->lockForUpdate();
+            $current = $missingInvoice ? $query->first() : $query->firstOrFail();
+            if (!$current) return $missingInvoice();
             abort_unless($current->user_id === $user->id, 403);
-            return $callback($user, $current);
+            abort_unless(!$withCredit || $current->currency_code === $invoice->currency_code, 409);
+            $current->setRelation('items', $current->items()->orderBy('id')->lockForUpdate()->get());
+            return $callback($user, $current, $credit);
         };
-        if (!$rerun) return ExtensionLocks::transaction('user:' . $invoice->user_id, $locked, self::SETTLEMENT_ATTEMPTS);
         for ($attempt = 1; ; ++$attempt) {
-            try { return ExtensionLocks::transaction('user:' . $invoice->user_id, $locked, 1); }
-            catch (\Throwable $e) {
-                if ($attempt >= self::SETTLEMENT_ATTEMPTS || DB::transactionLevel() > 0 || !$rerun() || !$this->lockConflict($e)) throw $e;
+            try {
+                return ExtensionLocks::transaction('user:' . $invoice->user_id, $locked, $rerun ? 1 : self::SETTLEMENT_ATTEMPTS);
+            } catch (\Throwable $e) {
+                if ($attempt >= self::SETTLEMENT_ATTEMPTS || DB::transactionLevel() > 0 || ($rerun && !$rerun())) throw $e;
+                $queryError = $e instanceof QueryException ? $e : $e->getPrevious();
+                if ($queryError instanceof QueryException && str_ends_with($queryError->getSql(), ' for update' . self::LOCK_WITHOUT_WAIT)
+                    && in_array((int) ($queryError->errorInfo[1] ?? 0), [1205, 3572], true)) {
+                    // Core service upgrades can already hold a service before taking its owner. Wait on that
+                    // row here, after rolling back the money prefix, then recheck the complete scope.
+                    $sql = substr($queryError->getSql(), 0, -strlen(self::LOCK_WITHOUT_WAIT));
+                    DB::transaction(fn () => DB::select($sql, $queryError->getBindings()));
+                } elseif (!$rerun || !$this->lockConflict($e)) {
+                    throw $e;
+                }
             }
         }
+    }
+
+    /** Lock referenced orders before services and recheck a service if its order changed during discovery. */
+    private function lockPaymentServices(array $ids): array
+    {
+        sort($ids, SORT_NUMERIC);
+        $orderIds = [];
+        foreach ($ids as $id) {
+            $orderId = Service::where('id', $id)->first()?->order_id ?? null;
+            if ($orderId !== null) $orderIds[$orderId] = $orderId;
+        }
+        sort($orderIds, SORT_NUMERIC);
+        $lock = in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'for update' . self::LOCK_WITHOUT_WAIT : true;
+        foreach ($orderIds as $id) {
+            Order::where('id', $id)->lock($lock)->firstOrFail();
+        }
+        $services = [];
+        foreach ($ids as $id) {
+            $query = Service::where('id', $id);
+            $service = ($lock === true ? $query->lockForUpdate() : $query->lock($lock))->first();
+            if (!$service) continue;
+            $orderId = $service->order_id ?? null;
+            abort_unless($orderId === null || in_array($orderId, $orderIds, true), 409);
+            $services[$id] = $service;
+        }
+        return $services;
     }
 
     /** A deadlock or lock wait timeout, after which MariaDB has rolled the work back and it can run again. */
@@ -406,7 +455,6 @@ trait CheckoutIntent
 
     private function paymentBalance($invoice): int
     {
-        if (DB::transactionLevel() > 1) $invoice->setRelation('items', $invoice->items()->lockForUpdate()->get());
         $paid = array_sum(array_map(fn ($row) => $row->amount, $this->lockedTransactions($invoice->transactions(), 'succeeded')));
         return $this->toMinorUnits($invoice->total - $paid, $invoice->currency_code);
     }
@@ -461,7 +509,8 @@ trait CheckoutIntent
      */
     private function lockedCredit($user, string $currency): ?Credit
     {
-        $id = Credit::where('user_id', $user->id)->where('currency_code', $currency)->orderBy('id')->value('id');
+        $credit = Credit::where('user_id', $user->id)->where('currency_code', $currency)->orderBy('id');
+        $id = ExtensionLocks::currentRead($credit)->value('id');
         return $id ? Credit::whereKey($id)->lockForUpdate()->first() : null;
     }
 

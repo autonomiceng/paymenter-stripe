@@ -272,17 +272,20 @@ check($firstView->getData()['intent']->id !== $secondView->getData()['intent']->
     && $firstView->getData()['intent']->customer === 'cus_owner' && $secondView->getData()['intent']->customer === 'cus_second',
     'Each customer gets a working Pay page with their own intent');
 
-// Payment and credit-return transactions take the invoice before a current user read.
+// Trace the money prefix through the invoice items.
+User::findOrFail(7)->credits()->create(['currency_code' => 'USD', 'amount' => 1]);
 $paymentLocks = []; $tracePaymentLocks = true;
 DB::connection()->beforeExecuting(function ($sql) use (&$paymentLocks, &$tracePaymentLocks) {
-    if ($tracePaymentLocks && preg_match('/^select .* from "(invoices|users)" /', $sql, $table)) {
+    if ($tracePaymentLocks && preg_match('/^select .* from "(ae_stripe_locks|invoices|invoice_items|users|credits)" /', $sql, $table)) {
         $paymentLocks[] = [$table[1], str_ends_with($sql, '/* for update */')];
     }
 });
-try { invoke($gateway, 'withPaymentLock', $first, fn ($user, $current) => $current->id); }
+try { invoke($gateway, 'withPaymentLock', $first, fn ($user, $current) => $current->id, null, true); }
 finally { $tracePaymentLocks = false; }
-check($paymentLocks === [['invoices', true], ['users', true]],
-    'Payment locks take the invoice before the current user row without an earlier plain user read');
+check(array_values(array_filter($paymentLocks, fn ($read) => $read[1])) === [
+    ['ae_stripe_locks', true], ['users', true], ['credits', true], ['invoices', true], ['invoice_items', true],
+], 'Credit-return locks follow the shared money order');
+User::findOrFail(7)->credits()->delete();
 
 // Two first-time customers open Pay at once: each saves its new Stripe customer ID as stripe_id.
 $customer(9, null);

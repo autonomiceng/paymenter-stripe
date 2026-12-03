@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
+use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 
 trait ReceiptReversals
 {
@@ -103,21 +103,20 @@ trait ReceiptReversals
     public function receiptReversals(Invoice $invoice, string $paymentIntentId): array
     {
         $this->ensureReceiptReturnSchema();
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId) {
+        return $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($paymentIntentId) {
             $receipt = $this->readReceipt($user, $paymentIntentId);
             abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
             $result = [];
             foreach ($this->receiptRows()->where('payment_intent_id', $paymentIntentId)->get() as $row) {
-                if ($this->isReceiptObservation($row->allocation_key)) $result[] = $this->receiptReversalDetails($user, $current, $receipt, $row) + ['next_step' => $row->reason];
+                if ($this->isReceiptObservation($row->allocation_key)) $result[] = $this->receiptReversalDetails($user, $current, $receipt, $row, $credit) + ['next_step' => $row->reason];
             }
             return $result;
-        });
+        }, withCredit: true);
     }
 
-    private function receiptReversalDetails($user, $invoice, array $receipt, $row): array
+    private function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit): array
     {
         [, $kind, $id] = explode(':', $row->allocation_key, 3);
-        $credit = $this->lockedCredit($user, $invoice->currency_code);
         return ['kind' => $kind, 'id' => $id, 'status' => $row->state,
             'invoice_id' => $invoice->id, 'user_id' => $user->id, 'customer' => $receipt['customer'],
             'payment_intent_id' => $receipt['payment_intent_id'], 'currency' => $receipt['currency'],
@@ -160,7 +159,7 @@ trait ReceiptReversals
             abort_unless(($charge->id ?? null) === $latest->charge, 409);
             $latestPayment = $charge->payment_intent ?? null;
         }
-        $this->withPaymentLock($invoice, function ($user, $current) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
+        $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
             $receipt = $this->readReceipt($user, $paymentId);
             $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             abort_unless($receipt || $payment, 409);
@@ -200,7 +199,7 @@ trait ReceiptReversals
                 'amount_minor' => $latest->amount, 'return_key' => 'ae-obsv-' . hash('sha256', $paymentId . ':' . $key),
                 'state' => $state, 'retry' => false, 'recheck' => false, 'updated_at' => time(), 'provider_created_at' => $created,
                 'refund_id' => $kind === 'refund' ? $id : null, 'credit_id' => null, 'sent_at' => null, 'reason' => null, 'notified' => $state];
-            $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['allocation_key' => $key, 'payment_intent_id' => $paymentId]));
+            $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['allocation_key' => $key, 'payment_intent_id' => $paymentId]), $credit);
             $money = fn ($amount) => $this->fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
             // A pooled balance cannot prove which credit was spent or what can be debited.
             $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
@@ -227,6 +226,6 @@ trait ReceiptReversals
             $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
                 'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
                 'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
-        });
+        }, withCredit: true);
     }
 }
