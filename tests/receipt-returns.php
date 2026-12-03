@@ -334,13 +334,13 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 DB::table('ae_stripe_receipt_returns')->delete(); // A pre-upgrade native receipt.
-DB::transaction(function () use ($gateway, $i, $s) {
+$gateway->withReceiptScope((int) $i->user_id, function () use ($gateway, $i, $s) {
     $a = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:old:1', 500);
     check($a['state'] === 'reserved' && !$s->posts, 'Nested Domains transaction reserves before external I/O');
 });
 check($status($i, 'domains:old:1')['state'] === 'refunded' && count($s->posts) === 1, 'A verified pre-upgrade receipt is adopted and refunded after the caller commits');
 try {
-    DB::transaction(function () use ($gateway, $i) {
+    $gateway->withReceiptScope((int) $i->user_id, function () use ($gateway, $i) {
         $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:rollback', 500);
         throw new RuntimeException('Caller rolled back');
     });

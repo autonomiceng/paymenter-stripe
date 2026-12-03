@@ -3,12 +3,22 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\InvoiceTransaction;
+use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 trait InvoicePayments
 {
     /** Retire the provider form before a caller applies credit. Unknown funds keep credit waiting. */
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null): bool
     {
+        if (DB::transactionLevel() > 0 && !ExtensionLocks::holds('user:' . $invoice->user_id)) {
+            if ($forCredit) abort_unless($invoice->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
+            // The native caller may hold the invoice. Defer all owner work, for the same attempt only.
+            $key = $expectedAttemptKey ?? $this->readPaymentAttempt($invoice->user, $invoice)['key'] ?? null;
+            if ($key !== null) DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $key));
+            return false;
+        }
+
         $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($forCredit, $expectedAttemptKey) {
             if ($forCredit) {
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
@@ -45,8 +55,8 @@ trait InvoicePayments
         });
         if (is_bool($attempt)) return $attempt;
         // A core transaction cannot be suspended for HTTP. Its committed retirement is completed after commit.
-        if (\Illuminate\Support\Facades\DB::transactionLevel() > 0) {
-            \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt['key']));
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt['key']));
             return false;
         }
         if (empty($attempt['intent'])) {

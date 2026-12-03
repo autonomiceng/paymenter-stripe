@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Gateway, Invoice};
+use App\Models\{Audit, Gateway, Invoice, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http, Log};
@@ -106,7 +106,7 @@ use Illuminate\Support\Facades\{DB, Http, Log};
         check(ExtensionHelper::$applications === $before && $invoice->status === 'pending',
             'Refused successful payment cannot settle the invoice: ' . $reason);
         check(count(Audit::$rows) === $records + 1, 'One durable staff record per refused success: ' . $reason);
-        check(array_slice(DB::$modelLocks, $locks, 2) === ['ae_stripe_locks:user:7', Invoice::class]
+        check(array_slice(DB::$modelLocks, $locks, 3) === ['ae_stripe_locks:user:7', User::class, Invoice::class]
             && !in_array(Audit::class, array_slice(DB::$modelLocks, $locks), true),
             'Refused success uses the settlement lock order and reads its staff review under the owner lock, without audit range locks');
         $record = end(Audit::$rows);

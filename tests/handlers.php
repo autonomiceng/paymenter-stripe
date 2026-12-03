@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{Gateway, Invoice, Service};
+use App\Models\{Gateway, Invoice, Service, User};
 use Illuminate\Support\Facades\{DB, Event, Http, Log};
 
 Gateway::$enabled = true;
@@ -116,8 +116,8 @@ check(ExtensionHelper::$applications === $before && end(Log::$warnings)[1] === [
 $stripeInvoice->currency = 'usd';
 \Illuminate\Support\Facades\DB::$modelLocks = [];
 $deliver($stripeInvoice);
-check(array_slice(\Illuminate\Support\Facades\DB::$modelLocks, 0, 3) === ['ae_stripe_locks:user:7', Service::class, Invoice::class],
-    'Subscription settlement locks customer before service and invoice');
+check(array_slice(\Illuminate\Support\Facades\DB::$modelLocks, 0, 4) === ['ae_stripe_locks:user:7', User::class, Invoice::class, Service::class],
+    'Subscription settlement locks the gateway scope, owner and invoice before the service');
 check(ExtensionHelper::$payments['12:pi_subscription']['amount'] === 19.99, 'Subscription invoice records major units');
 $before = ExtensionHelper::$applications;
 $deliver($stripeInvoice);

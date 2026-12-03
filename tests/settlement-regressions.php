@@ -108,6 +108,8 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     nativeInvoice(12, 20, 'USD', 'INV-12');
     $invoice = nativeInvoice(112, 20, 'USD');
     $service = nativeService('sub_settlement', [$invoice]);
+    $service->order()->associate(App\Models\Order::create(['user_id' => $invoice->user_id, 'currency_code' => 'USD']));
+    $service->save();
     $setStatus = fn ($value) => $invoice->forceFill(['status' => $value])->save();
     $intent = (object) ['id' => 'pi_received', 'status' => 'succeeded', 'amount' => 2000,
         'amount_received' => 1250, 'currency' => 'usd', 'customer' => 'cus_owner',
@@ -174,8 +176,8 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(count($logged) === $warnings + 1 && end($logged) === [
         'AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]],
         'Late subscription payment logs only the invoice ID');
-    check(array_slice(lockLog(), $locks, 3) === ['ae_stripe_locks', 'services', 'invoices'],
-        'Subscription success keeps user-first settlement lock order');
+    check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services'],
+        'Subscription settlement locks the invoice and items before the service');
     check(count(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] !== 'get')) === 0,
         'Late subscription success makes no remote changes');
     check(!invoke($gateway, 'bindSubscriptionInvoice', $stripeInvoice, $service),
@@ -203,7 +205,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
             && $record->new_values['currency'] === $intent->currency
             && $record->new_values['reason'] === (str_contains($reason, 'currency') ? 'currency mismatch' : 'customer mismatch'),
             'Subscription staff record preserves binding, received units and refusal reason: ' . $reason);
-        check(array_slice(lockLog(), $locks, 3) === ['ae_stripe_locks', 'services', 'invoices']
+        check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services']
             && count(array_filter(array_slice(lockLog(), $locks), fn ($table) => $table === 'ae_stripe_outbox')) === 1,
             'Subscription refusal locks the owner and invoice before its separate notice delivery: ' . $reason . ': ' . json_encode(array_slice(lockLog(), $locks)));
         check(!str_contains(json_encode($record->toArray()), 'cus_foreign') && !str_contains(json_encode($record->toArray()), $invoice->user->email),

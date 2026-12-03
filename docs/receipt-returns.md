@@ -35,15 +35,23 @@ until known). `credit_id` identifies the fallback credit when completed. States:
 | `credited` | Refund definitively failed or was canceled; credit and native adjustment committed together. |
 | `review` | Read `reason` and follow the invoice Audit Log/Stripe resolution path. No proof of no refund. |
 
-Reservation is safe inside an existing transaction. After its commit, recovery may
-complete before the method returns; inspect the returned state. Rollback discards
-the reservation without refund I/O. Backend callers treat a 409 as a refused
-allocation, never as permission for independent credit.
+To reserve inside a native money operation, start the transaction with
+`withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any
+credit used, then the invoices and items, followed by orders, services and their
+dependent rows. Take multiple rows in key order within each group.
+`receiptLedger` and `receiptReturnStatus` can read under an existing invoice lock.
+An invoice-only writer defers any work that needs the gateway scope or owner until
+after commit.
+
+After commit, recovery may complete before the method returns. Inspect the
+returned state. Rollback discards the reservation without refund I/O. Backend
+callers treat a 409 as a refused allocation, never as permission for independent
+credit.
 
 The extension's install/upgrade hook creates `ae_stripe_receipt_returns`: one row
 per allocation, unique on receipt/allocation, with a state/retry/time index for due
 work. Immutable invoice, owner, customer, currency and receipt amounts accompany
-each row. User then invoice locks serialize reservations and completion. Keep
+each row. The shared lock order serializes reservations and completion. Keep
 completed rows permanently. Nothing is stored in the native profile properties.
 Ordinary receipts retain their positive transaction; each completed allocation
 adds one deterministic negative transaction. Credit and its adjustment commit

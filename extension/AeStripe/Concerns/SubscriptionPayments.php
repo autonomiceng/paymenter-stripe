@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
-use App\Models\{Invoice, InvoiceTransaction, Service, User};
+use App\Models\{InvoiceTransaction, Service, User};
 use Illuminate\Support\Facades\{DB, Log};
 
 trait SubscriptionPayments
@@ -120,42 +120,38 @@ trait SubscriptionPayments
         $intent = $this->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge']]);
         abort_unless($intent->id === $paymentId && $intent->status === 'succeeded', 409);
         $this->ensureReceiptReturnSchema();
-        // Read the owner before the transaction. MariaDB takes a transaction's read view at its first plain read, so
-        // the user lock must come first: plain reads after it then see attempts committed while settlement waited.
-        $ownerId = Service::where('subscription_id', $subscriptionId)->first()?->user_id;
-        if (!$ownerId) { $this->recordSubscriptionReview($stripeInvoice, 'Service missing'); return; }
-        ExtensionLocks::transaction('user:' . $ownerId, function () use ($stripeInvoice, $subscriptionId, $paymentId, $intent, $ownerId) {
-            // Match PaymentIntent settlement: serialize on the customer before other rows.
-            User::where('id', $ownerId)->firstOrFail();
-            // services has no subscription_id index, so a locking read by it locks every row it scans, other customers'
-            // services too. Find the row with a plain read under the owner lock, then lock only it by primary key.
-            $id = Service::where('subscription_id', $subscriptionId)->first()?->id;
-            $service = $id ? Service::where('id', $id)->lockForUpdate()->first() : null;
-            if ($service?->subscription_id !== $subscriptionId) $service = null;
-            if ($service) abort_unless($service->user_id === $ownerId, 409);
-            if (!$service) { $this->recordSubscriptionReview($stripeInvoice, 'Service missing'); return; }
-            if ($settled = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null) {
-                $this->schedulePaymentReviewAlert($settled->invoice, $paymentId);
+        $seed = Service::where('subscription_id', $subscriptionId)->first();
+        if (!$seed) { $this->recordSubscriptionReview($stripeInvoice, 'Service missing'); return; }
+        $settled = InvoiceTransaction::where('transaction_id', $paymentId)->where('status', 'succeeded')->first();
+        $invoiceId = $stripeInvoice->metadata->ae_stripe_invoice_id ?? null;
+        $invoice = $settled?->invoice ?? ($invoiceId ? $seed->invoiceItems()->where('invoice_id', $invoiceId)->first()?->invoice : null);
+        if (!$invoice) { $this->recordSubscriptionReview($stripeInvoice, 'Invoice binding missing or unrelated'); return; }
+        abort_unless($invoice->user_id === $seed->user_id, 409);
+
+        $this->withPaymentLock($invoice, function ($user, $invoice) use ($stripeInvoice, $subscriptionId, $paymentId, $intent, $seed) {
+            $service = $this->lockPaymentServices([$seed->id])[$seed->id] ?? null;
+            if ($service?->subscription_id !== $subscriptionId) {
+                $this->recordSubscriptionReview($stripeInvoice, 'Service missing');
                 return;
             }
-            $invoiceId = $stripeInvoice->metadata->ae_stripe_invoice_id ?? null;
-            $invoice = $invoiceId ? $service->invoiceItems()->where('invoice_id', $invoiceId)->first()?->invoice : null;
-            if (!$invoice) {
+            abort_unless($service->user_id === $user->id, 409);
+            if ($this->lockedTransactions($invoice->transactions()->where('transaction_id', $paymentId), 'succeeded')) {
+                $this->schedulePaymentReviewAlert($invoice, $paymentId);
+                return;
+            }
+            if (!$service->invoiceItems()->where('invoice_id', $invoice->id)->first()) {
                 $this->recordSubscriptionReview($stripeInvoice, 'Invoice binding missing or unrelated');
                 return;
             }
-            $invoice = Invoice::where('id', $invoice->id)->lockForUpdate()->first();
-            if (!$invoice) { $this->recordSubscriptionReview($stripeInvoice, 'Invoice missing'); return; }
-            abort_unless($invoice->user_id === $ownerId, 409);
-            // Subscription metadata owns the local binding, not PaymentIntent metadata.
+            // Subscription metadata owns the local binding.
             $intent->metadata = (object) ['invoice_id' => $invoice->id];
             if (strtolower($invoice->currency_code) !== strtolower($stripeInvoice->currency ?? '')) {
                 Log::warning('AeStripe subscription payment currency mismatch', ['service_id' => $service->id]);
                 $this->recordPaymentReview($invoice, $intent, 'currency mismatch');
                 return;
             }
-            // Use the same locked transaction path as PaymentIntent events, so either delivery order is safe.
-            $this->recordIntentPayment($intent, 'succeeded', false, $stripeInvoice->id);
-        }, self::SETTLEMENT_ATTEMPTS);
+            $this->settleLockedIntent($user, $invoice, $intent, 'succeeded', $stripeInvoice->id);
+            DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
+        }, missingInvoice: fn () => $this->recordSubscriptionReview($stripeInvoice, 'Invoice missing'));
     }
 }

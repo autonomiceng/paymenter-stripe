@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Invoice, InvoiceTransaction, User};
+use App\Models\{Audit, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 
 trait PaymentFees
@@ -138,9 +138,7 @@ trait PaymentFees
                 $error = 'Balance transaction lookup failed';
             }
         }
-        ExtensionLocks::transaction('user:' . $transaction->invoice->user_id, function () use ($charge, $paymentId, $transaction, $snapshot, $balanceId, $chargeId, $balance, $error) {
-            User::where('id', $transaction->invoice->user_id)->firstOrFail();
-            $invoice = Invoice::where('id', $transaction->invoice->id)->lockForUpdate()->firstOrFail();
+        $this->withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $snapshot, $balanceId, $chargeId, $balance, $error) {
             $current = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
             abort_unless(($current->gateway->extension ?? null) === 'AeStripe'
                 && $current->invoice->id === $invoice->id, 409);

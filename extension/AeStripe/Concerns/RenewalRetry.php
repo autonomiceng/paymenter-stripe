@@ -76,7 +76,8 @@ trait RenewalRetry
         if (isset($renewal['domains'])) {
             try {
                 if (!is_int($renewal['domains']['cutoff'] ?? null) || $renewal['domains']['cutoff'] <= time()) return false;
-                $service = Service::where('id', $renewal['domains']['service_id'])->lockForUpdate()->first();
+                $id = $renewal['domains']['service_id'];
+                $service = $this->lockPaymentServices([$id])[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal['agreement_id']) return false;
                 $agreement = BillingAgreement::where('id', $renewal['agreement_id'])->lockForUpdate()->first();
@@ -90,8 +91,9 @@ trait RenewalRetry
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal['services']) return false;
+        $services = $this->lockPaymentServices($renewal['services']);
         foreach ($renewal['services'] as $id) {
-            $service = Service::where('id', $id)->lockForUpdate()->first();
+            $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'
                 || ($service->plan?->type ?? null) !== 'recurring' || $service->subscription_id
                 || $service->cancellation || $service->billing_agreement_id != $renewal['agreement_id']
