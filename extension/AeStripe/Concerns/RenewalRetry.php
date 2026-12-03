@@ -35,9 +35,9 @@ trait RenewalRetry
         catch (\Throwable $e) { report($e); return null; }
     }
 
-    private function renewalEnrollment($invoice, int $agreementId, ?array $domains): ?array
+    private function renewalEnrollment($invoice, int $agreementId, ?array $domains, ?array $services): ?array
     {
-        if (!$this->retainedRenewalInvoice($invoice)) return $this->nativeRenewal($invoice, $agreementId);
+        if ($services !== null) return $this->nativeRenewal($invoice, $agreementId, $services);
         if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
         return ['domains' => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
@@ -45,7 +45,7 @@ trait RenewalRetry
     }
 
     /** Only native scheduled renewals. Account defaults never authorize an existing invoice. */
-    private function nativeRenewal($invoice, int $agreementId): ?array
+    private function nativeRenewal($invoice, int $agreementId, array $services): ?array
     {
         $cutoff = $invoice->due_at?->format('Y-m-d');
         if (!$cutoff) return null;
@@ -55,13 +55,13 @@ trait RenewalRetry
         $renewal = ['services' => $ids, 'agreement_id' => $agreementId,
             'cutoff' => $cutoff, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'state' => 'active'];
         if ($overdue) $renewal['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
-        return $this->renewalStillAuthorized($invoice, $renewal) ? $renewal : null;
+        return $this->renewalStillAuthorized($invoice, $renewal, $services) ? $renewal : null;
     }
 
     private function nativeRenewalServices($invoice): ?array
     {
         $ids = [];
-        foreach ($invoice->items()->get() as $item) {
+        foreach ($invoice->items as $item) {
             if ($item->reference_type !== (new Service)->getMorphClass()) return null;
             $ids[] = (int) $item->reference_id;
         }
@@ -69,10 +69,10 @@ trait RenewalRetry
         return $ids ? array_values(array_unique($ids)) : null;
     }
 
-    /** Current per-service consent, calendar and balance, under the payment locks, including at confirm. */
-    private function renewalStillAuthorized($invoice, array $renewal): bool
+    /** Check consent, calendar and balance. Initial native reservations already hold the order and service locks. */
+    private function renewalStillAuthorized($invoice, array $renewal, ?array $services = null): bool
     {
-        if ($invoice->status !== 'pending' || $this->paymentBalance($invoice) <= 0) return false;
+        if ($invoice->status !== 'pending') return false;
         if (isset($renewal['domains'])) {
             try {
                 if (!is_int($renewal['domains']['cutoff'] ?? null) || $renewal['domains']['cutoff'] <= time()) return false;
@@ -80,6 +80,7 @@ trait RenewalRetry
                 $service = $this->lockPaymentServices([$id])[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal['agreement_id']) return false;
+                if ($this->paymentBalance($invoice) <= 0) return false;
                 $agreement = BillingAgreement::where('id', $renewal['agreement_id'])->lockForUpdate()->first();
                 if (!$agreement || $agreement->user_id != $invoice->user_id
                     || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
@@ -91,7 +92,8 @@ trait RenewalRetry
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal['services']) return false;
-        $services = $this->lockPaymentServices($renewal['services']);
+        $services ??= $this->lockPaymentServices($renewal['services']);
+        if ($this->paymentBalance($invoice) <= 0) return false;
         foreach ($renewal['services'] as $id) {
             $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'

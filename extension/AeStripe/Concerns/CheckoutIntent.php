@@ -180,6 +180,11 @@ trait CheckoutIntent
         $domains = !empty($data['renewal_start']) && $this->retainedRenewalInvoice($invoice)
             ? $this->domainsRenewalContext($invoice) : null;
         $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $domains) {
+            // Lock the native renewal's orders and services before reading any payment rows.
+            $renewalServices = null;
+            if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
+                $renewalServices = $this->lockPaymentServices($ids);
+            }
             $amount = $this->paymentBalance($current);
             if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $attempt = $this->readPaymentAttempt($user, $current);
@@ -240,16 +245,16 @@ trait CheckoutIntent
                 ]), $amount, $elements);
                 $attempt = array_replace($attempt, $context);
                 if (!empty($data['renewal_start']) && empty($attempt['customer_payment'])
-                    && !isset($attempt['automatic_renewal']) && ($this->nativeRenewalServices($current) || $this->retainedRenewalInvoice($current))) {
+                    && !isset($attempt['automatic_renewal']) && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
                     $attempt['automatic_renewal'] = true;
-                    $renewal = $this->renewalEnrollment($current, (int) $data['agreement_id'], $domains);
+                    $renewal = $this->renewalEnrollment($current, (int) $data['agreement_id'], $domains, $renewalServices);
                     if ($renewal) $attempt['renewal'] = $renewal;
                 }
             }
             if ($customerPay) {
                 unset($attempt['renewal'], $attempt['automatic_renewal'], $attempt['failure_reason'], $attempt['failure_notified']);
                 $attempt['customer_payment'] = true; // Only an explicit customer takeover removes automatic authority.
-            } elseif (!empty($data['renewal_start']) && empty($attempt['customer_payment']) && ($this->nativeRenewalServices($current) || $this->retainedRenewalInvoice($current))) {
+            } elseif (!empty($data['renewal_start']) && empty($attempt['customer_payment']) && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
                 $attempt['automatic_renewal'] = true;
             }
             if (isset($data['agreement_id']) && (empty($attempt['automatic_renewal'])
