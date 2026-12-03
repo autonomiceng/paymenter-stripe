@@ -27,7 +27,7 @@ If any agreements are skipped, the command reports the count and exits nonzero.
 Cards being removed or reserved for another cleanup cannot be survivors. Unresolved bound reservations also exit nonzero.
 If the survivor was removed but its original card is still attached to the same customer, apply cancels that unused reservation
 without detaching the original. Already-detached cards without a verified survivor remain reported for reconciliation.
-Stripe supports changing the retained card’s [expiry fields](https://docs.stripe.com/api/payment_methods/update?api-version=2025-07-30.basil&query=card).
+Stripe supports changing the retained card’s [expiry fields](https://docs.stripe.com/api/payment_methods/update?api-version=2026-11-18.endive&query=card).
 Use a sandbox first. No cleanup has been run against a live installation.
 
 Invoice payment labels such as `Visa **** 4242` are stored in the extension-owned

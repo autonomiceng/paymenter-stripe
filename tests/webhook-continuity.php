@@ -19,7 +19,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         'setup_intent.succeeded', 'subscription_schedule.canceled', 'invoice.created', 'invoice.payment_succeeded', 'charge.updated', 'charge.succeeded', 'customer.created'];
     $reversalEvents = ['refund.created', 'refund.updated', 'refund.failed', 'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'];
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
-        'enabled_events' => $events, 'api_version' => '2025-07-30.basil'];
+        'enabled_events' => $events, 'api_version' => '2026-11-18.endive'];
     $forceIncomplete = false;
     $endpoints = [$endpoint]; $failure = null; $oldKeyFailure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
     Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$oldKeyFailure, &$secondPage, &$creationCache, &$loseCreation, &$forceIncomplete) {
@@ -116,7 +116,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             'An upgraded install adds missing subscriptions automatically on the five-minute sweep, with only enabled_events');
         check(array_intersect_key($extension->settingValues->values, $beforeSettings) === $beforeSettings
             && !isset($extension->settingValues->values['ae_stripe_webhook_continuity'])
-            && $endpoint->url === route('extensions.gateways.ae-stripe.webhook') && $endpoint->api_version === '2025-07-30.basil',
+            && $endpoint->url === route('extensions.gateways.ae-stripe.webhook') && $endpoint->api_version === '2026-11-18.endive',
             'Automatic subscription repair preserves credentials, URL, version and uninitialized continuity state');
         $calls = count(Http::$calls); $gateway->retryReceiptReturns();
         check(count(Http::$calls) === $calls, 'Successful subscription repair stops automatic provider checks');

@@ -74,7 +74,7 @@ The consent endpoint sets method-specific values to `none` when unchecked; confi
 future usage left by earlier versions. Saving requires
 consent metadata and `off_session` for the actual method type. Bank debits are not saved by this checkout opt-in.
 Offline regressions cover $10.99 with saving on/off and a bank decline with a visible, clickable
-Refresh payment form action. Both method-specific options still need a live pinned-Basil check.
+Refresh payment form action. Both method-specific options still need a live check on the pinned Stripe API version.
 
 Pending Auto Pay setup for new services is in
 [Auto Pay](auto-pay.md#pending-setup-for-new-services).
@@ -116,7 +116,7 @@ automatic confirmation; native saved-method and bank-debit attempts use manual c
 The rendered checkout never includes the PaymentIntent client secret. Only a locked confirm
 result requiring authentication returns it. Opening checkout only prepares the form. Elements uses deferred `mode: payment` with the intent's integer amount and lowercase currency,
 plus manual payment-method creation. It offers only card and Link (`paymentMethodTypes`),
-and new Elements intents explicitly use the same `payment_method_types`.
+and new Elements intents request the same types with `allowed_payment_method_types`.
 Opening checkout retires an older mismatched form only after confirmed cancellation without funds;
 an already open mismatched form cannot confirm a token. Processing and partial payments stay protected.
 
@@ -355,7 +355,7 @@ a missing endpoint. Account, mode, key-pairing and secret-rotation checks still 
 Existing endpoints are reused, including the legacy StripeSaved route. A credential
 save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
-supports URL and event edits; API version is only set when creating a new endpoint.
+supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
 An existing endpoint with a missing local secret is preserved and asks for its secret
 from Stripe, since Stripe's list API cannot recover it. No endpoint is deleted.
 Cutover still follows the paused-writer and missed-event reconciliation steps in
@@ -427,14 +427,14 @@ Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-
 
 - Install beside bundled Stripe; ensure unique routes/views/config and no
   duplicate subscription listeners even when bundled Stripe is disabled.
-- Check CustomerSession feature names on pinned Basil, restricted-key access,
+- Check CustomerSession feature names on the pinned Stripe API version, restricted-key access,
   `customerSessionClientSecret`, saved-card selection and Link email display.
 - Verify setup cannot save without recorded consent, the consent POST completes before `confirmSetup`, and its `off_session_v2` terms, authenticated user ID and acceptance time survive
   redirect and webhook retries. Refused consent must prevent both Link and card confirmation at phone and desktop widths and permit retry.
 - Verify own-customer isolation, legacy unspecified-redisplay exclusions and
   account setup redisplay. Test card, wallet and Link with saving checked/clear.
 - First verify ConfirmationTokens with deferred Elements (`mode`, amount, currency), Customer Sessions and automatic confirmation
-  on pinned Basil, including card, Link, SEPA/ACH mandates, declines, 3DS and bank redirects.
+  on the pinned Stripe API version, including card, Link, SEPA/ACH mandates, declines, 3DS and bank redirects.
   Check that the pay form and account setup offer only card and Link before release.
   Check the bank/3DS error page and its invoice link. Check method-specific `setup_future_usage=none` when unchecked and preservation of consent after authentication.
 - Run concurrent success deliveries/setup redirects against the real database;

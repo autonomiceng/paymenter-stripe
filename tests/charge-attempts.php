@@ -54,7 +54,7 @@ use Illuminate\Support\Facades\{DB, Http};
                     $intent = (object) ['id' => $id, 'status' => 'requires_payment_method', 'amount_received' => 0,
                         'client_secret' => $id . '_secret', 'confirmation_method' => $data['confirmation_method'] ?? 'automatic',
                         'amount' => $data['amount'], 'currency' => $data['currency'], 'customer' => $data['customer'],
-                        'payment_method_types' => $data['payment_method_types'] ?? ['card', 'klarna', 'link', 'cashapp'],
+                        'payment_method_types' => $data['allowed_payment_method_types'] ?? ['card', 'klarna', 'link', 'cashapp'],
                         'metadata' => (object) $data['metadata']];
                     $this->intents[$id] = $intent;
                     if (!empty($data['confirm'])) $this->settle($intent, $data);

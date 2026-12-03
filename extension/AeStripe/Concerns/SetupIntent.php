@@ -41,8 +41,8 @@ trait SetupIntent
                 && ($intent->metadata->is_billing_agreement ?? null) === '1'
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
             abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
-            if (isset($data['payment_method_types'], $intent->payment_method_types)
-                && !self::sameMethodTypes($intent->payment_method_types, $data['payment_method_types'])) {
+            if (isset($data['allowed_payment_method_types'], $intent->payment_method_types)
+                && !self::sameMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
                 // An unfinished intent from an earlier release offers other methods. Replace it with the current set.
                 try {
                     $canceled = $this->request('post', '/setup_intents/' . $intent->id . '/cancel');

@@ -358,7 +358,7 @@ trait CheckoutIntent
         // Stripe rejects automatic_payment_methods together with confirmation_method.
         // Keep checkoutPaymentData unchanged for legacy digest reconstruction.
         unset($params['automatic_payment_methods']);
-        if ($elements) $params['payment_method_types'] = ['card', 'link'];
+        if ($elements) $params['allowed_payment_method_types'] = ['card', 'link'];
         else $params['confirmation_method'] = 'manual';
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params['metadata']['ae_stripe_attempt'] = $key;

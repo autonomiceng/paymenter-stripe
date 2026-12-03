@@ -3,10 +3,11 @@
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use App\Models\{Gateway, User};
-use Illuminate\Support\Facades\{DB, Http};
+use Illuminate\Support\Facades\DB;
 
 require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/ExtensionLocks.php';
+require_once __DIR__ . '/StripeRequest.php';
 
 final class AdoptionStore
 {
@@ -128,10 +129,7 @@ final class AdoptionStore
 
     public function stripe(string $key, string $verb, string $path, array $data, ?string $idempotencyKey = null): array
     {
-        $headers = ['Authorization' => 'Bearer ' . $key, 'Stripe-Version' => '2025-07-30.basil'];
-        if ($idempotencyKey !== null) $headers['Idempotency-Key'] = $idempotencyKey;
-        return Http::withHeaders($headers)
-            ->asForm()->timeout(30)->$verb('https://api.stripe.com/v1' . $path, $data)->throw()->json();
+        return StripeRequest::send($key, $verb, $path, $data, $idempotencyKey, timeout: 30, connectTimeout: null)->json();
     }
 
     private function syncDirectory(string $path): void

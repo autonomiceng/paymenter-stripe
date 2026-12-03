@@ -13,8 +13,9 @@ Http::$handler = function ($verb, $path) {
     return match ([$verb, $path]) {
         ['delete', '/subscriptions/sub_test'] => ['id' => 'sub_test', 'status' => 'canceled'],
         ['get', '/subscriptions/sub_test'] => ['schedule' => null, 'items' => ['data' => [
-            ['id' => 'si_test', 'price' => ['product' => 'prod_test']]]]],
-        ['post', '/subscription_items/si_test'] => [],
+            ['id' => 'si_test', 'price' => ['product' => 'prod_test'],
+                'current_period_end' => strtotime('2026-12-15T12:00:00Z')]]]],
+        ['post', '/subscription_items/si_test'], ['post', '/subscriptions/sub_test'] => [],
         default => throw new RuntimeException('Unexpected subscription listener request'),
     };
 };
@@ -67,6 +68,16 @@ $service = $subscriptionService();
 $dispatchers['Updated']($service);
 check(end(Http::$calls)[0] === 'post' && end(Http::$calls)[1] === '/subscription_items/si_test',
     'Enabled fork still syncs subscription price');
+
+$service = $subscriptionService();
+$service->dirty = ['expires_at'];
+$service->expires_at = new \Carbon\Carbon('2026-12-14T00:00:00Z');
+$before = count(Http::$calls);
+$dispatchers['Updated']($service);
+check(array_map(fn ($call) => array_slice($call, 0, 2), array_slice(Http::$calls, $before))
+    === [['get', '/subscriptions/sub_test']],
+    'Expiry before the subscription item period end leaves billing unchanged');
+
 Http::$handler = $previousHandler;
 Gateway::$bundled = $previousBundled;
 Gateway::$enabled = false;
