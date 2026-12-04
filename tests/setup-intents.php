@@ -165,7 +165,7 @@ unset($setupUser->props->values[$property]);
 $createdTypes = [];
 $cancelledSetups = [];
 Http::$handler = function ($verb, $path, $data) use ($normalHandler, &$createdTypes, &$cancelledSetups, &$remoteSetups) {
-    if ($verb === 'post' && $path === '/setup_intents') $createdTypes[] = $data['payment_method_types'] ?? null;
+    if ($verb === 'post' && $path === '/setup_intents') $createdTypes[] = $data['allowed_payment_method_types'] ?? null;
     if ($verb === 'post' && preg_match('#^/setup_intents/(seti_[a-z_0-9]+)/cancel$#', $path, $match)) {
         $cancelledSetups[] = $match[1];
         $remoteSetups[$match[1]]->status = 'canceled';

@@ -236,7 +236,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$inte
         if ($hook = $onCreate) { $onCreate = null; $hook(); }
         return $intents[idempotencyKey($request)] ??= (object) ['id' => 'pi_lock_' . (count($intents) + 1), 'status' => 'requires_payment_method',
             'amount' => $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']), 'customer' => $data['customer'],
-            'confirmation_method' => 'automatic', 'payment_method_types' => $data['payment_method_types'], 'latest_charge' => null,
+            'confirmation_method' => 'automatic', 'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null,
             'client_secret' => 'pi_lock_secret', 'metadata' => (object) $data['metadata']];
     }
     throw new RuntimeException('Unexpected checkout lock request: ' . $verb . ' ' . $path);
@@ -513,7 +513,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$crea
         ++$created;
         return ['id' => 'pi_victim_371', 'status' => 'requires_payment_method', 'amount' => $data['amount'], 'amount_received' => 0,
             'currency' => strtolower($data['currency']), 'customer' => $data['customer'], 'confirmation_method' => 'automatic',
-            'payment_method_types' => $data['payment_method_types'], 'latest_charge' => null, 'client_secret' => 'pi_victim_secret',
+            'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null, 'client_secret' => 'pi_victim_secret',
             'metadata' => (object) $data['metadata']];
     }
     throw new RuntimeException('Unexpected Pay request: ' . $verb . ' ' . $path);

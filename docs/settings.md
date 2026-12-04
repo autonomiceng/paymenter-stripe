@@ -1,7 +1,7 @@
 # Settings and behavior
 
 - **Stripe restricted API key**: encrypted server key. Grant the resource permissions
-  below and confirm access in a test account. This fork pins `2025-07-30.basil`.
+  below and confirm access in a test account. This fork pins `2026-11-18.endive`.
 - **Stripe publishable key**: same account and test/live mode as the server key.
 - **Send address and phone to Stripe**: off by default. Includes optional address,
   phone and company details for Stripe Tax and addresses on Stripe receipts. Customer creation failures stop checkout rather than

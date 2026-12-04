@@ -3,11 +3,11 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 use App\Exceptions\DisplayException;
 use App\Models\Extension;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 
 trait WebhookContinuity
@@ -160,9 +160,7 @@ trait WebhookContinuity
 
     private function continuityRequest(string $key, string $method, string $path, array $data = [], ?string $idempotencyKey = null)
     {
-        $headers = ['Authorization' => 'Bearer ' . $key, 'Stripe-Version' => self::API_VERSION];
-        if ($idempotencyKey !== null) $headers['Idempotency-Key'] = $idempotencyKey;
-        return Http::withHeaders($headers)->asForm()->connectTimeout(2)->timeout(5)->$method('https://api.stripe.com/v1' . $path, $data)->throw()->object();
+        return StripeRequest::send($key, $method, $path, $data, $idempotencyKey)->object();
     }
 
     private function updateWebhookContinuity(Extension $gateway): void

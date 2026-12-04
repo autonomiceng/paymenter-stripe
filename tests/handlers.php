@@ -41,6 +41,7 @@ unset(Invoice::$rows[919]);
 
 $service = Service::$row = new Service;
 $service->subscription_id = null;
+$service->plan->billing_period = 3;
 $service->properties->values['has_stripe_subscription'] = '1';
 $before = count(Http::$calls);
 $gateway->cancelSubscription($service);
@@ -59,8 +60,11 @@ Http::$handler = function ($verb, $path, $data) {
 invoke($gateway, 'setupSubscription', $setup);
 $schedule = end(Http::$calls);
 check($schedule[3]['Idempotency-Key'] === 'sched_seti_subscription_41', 'Schedule key binds setup intent and service');
-check($schedule[2]['phases'][0]['items'][0]['price_data']['unit_amount'] === 2099, 'Setup fee uses minor units');
-check($schedule[2]['phases'][1]['items'][0]['price_data']['unit_amount'] === 5997, 'Setup amount retains quantity');
+check($schedule[2]['phases'][0]['items'][0]['price_data']['unit_amount'] === 2099
+    && $schedule[2]['phases'][0]['duration'] === ['interval' => 'month', 'interval_count' => 3]
+    && !isset($schedule[2]['phases'][0]['iterations']), 'Setup fee uses minor units and lasts one billing period');
+check($schedule[2]['phases'][1]['items'][0]['price_data']['unit_amount'] === 5997
+    && $schedule[2]['billing_mode'] === ['type' => 'classic'], 'Setup amount retains quantity and classic billing');
 $before = count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search'));
 unset($service->properties->values['has_stripe_subscription']); // Interrupted between the two local writes.
 invoke($gateway, 'setupSubscription', $setup);

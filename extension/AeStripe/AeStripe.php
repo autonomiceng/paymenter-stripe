@@ -26,7 +26,6 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Amounts;
@@ -45,6 +44,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\StripeMetadata;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 
 require_once __DIR__ . '/ExtensionLocks.php';
+require_once __DIR__ . '/StripeRequest.php';
 require_once __DIR__ . '/SettlementStore.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
@@ -88,8 +88,7 @@ class AeStripe extends Gateway
 {
     use Concerns\PaymentActions, Concerns\PaymentNotices, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, Concerns\WebhookContinuity, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Signature, Checkout, Amounts, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, StripeMetadata, TransactionMethod;
 
-    private const API_VERSION = '2025-07-30.basil';
-    private const HTTP_TIMEOUT_SECONDS = 5;
+    private const API_VERSION = StripeRequest::API_VERSION;
     private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
     private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;
 
@@ -406,12 +405,8 @@ class AeStripe extends Gateway
 
     private function request($method, $url, $data = [], ?string $idempotencyKey = null)
     {
-        $headers = [
-            'Authorization' => 'Bearer ' . $this->config('stripe_secret_key'),
-            'Stripe-Version' => self::API_VERSION,
-        ];
-        if ($idempotencyKey !== null) $headers['Idempotency-Key'] = $idempotencyKey;
-        return $this->readStripeObject(Http::withHeaders($headers)->asForm()->connectTimeout(2)->timeout(self::HTTP_TIMEOUT_SECONDS)->$method('https://api.stripe.com/v1' . $url, $data)->throw()->object());
+        $response = StripeRequest::send($this->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);
+        return $this->readStripeObject($response->object());
     }
 
     private function setupSubscription($setupIntent)
@@ -482,7 +477,10 @@ class AeStripe extends Gateway
                             'quantity' => 1,
                         ],
                     ],
-                    'iterations' => 1,
+                    'duration' => [
+                        'interval' => $service->plan->billing_unit,
+                        'interval_count' => $service->plan->billing_period,
+                    ],
                     'metadata' => [
                         'service_id' => $service->id, 'ae_stripe_gateway' => '1',
                     ],
@@ -513,6 +511,7 @@ class AeStripe extends Gateway
             $subscriptionId = $this->subscriptionAttempt($user, $setupIntent, $service, [
                 'customer' => $customer->id,
                 'start_date' => 'now',
+                'billing_mode' => ['type' => 'classic'],
                 'phases' => $phases,
                 'metadata' => ['service_id' => $service->id, 'ae_stripe_gateway' => '1'],
             ]);
@@ -596,7 +595,11 @@ class AeStripe extends Gateway
         }
 
         if ($service->isDirty('expires_at')) {
-            $subDate = Carbon::createFromTimestamp($scheduleId->current_period_end)->startOfDay();
+            $periodEnd = $scheduleId->items->data[0]->current_period_end ?? null;
+            if ($periodEnd === null) {
+                throw new \UnexpectedValueException('Stripe subscription item has no period end');
+            }
+            $subDate = Carbon::createFromTimestamp($periodEnd)->startOfDay();
             // Check if current date is before the end date of the subscription
             if ($subDate == $service->expires_at || $service->expires_at <= $subDate) {
                 return;
@@ -848,7 +851,7 @@ class AeStripe extends Gateway
             'usage' => 'off_session',
             'customer' => $customer->id,
             // Auto Pay charges a saved card or Link later, so the form offers only those.
-            'payment_method_types' => ['card', 'link'],
+            'allowed_payment_method_types' => ['card', 'link'],
         ]);
 
         // Return the client secret to the frontend to complete the setup

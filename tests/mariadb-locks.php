@@ -67,7 +67,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_' . $data['customer']];
     if ($verb === 'post' && $path === '/payment_intents') return ['id' => 'pi_' . $data['metadata']['invoice_id'], 'status' => 'requires_payment_method',
         'amount' => $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']), 'customer' => $data['customer'],
-        'confirmation_method' => 'automatic', 'payment_method_types' => $data['payment_method_types'], 'latest_charge' => null,
+        'confirmation_method' => 'automatic', 'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null,
         'client_secret' => 'pi_secret', 'metadata' => $data['metadata']];
     if (preg_match('#^/payment_intents/pi_(\d+)(/confirm)?$#', $path, $id)) {
         // Invoice 401 is paid with Pay now; every other intent has succeeded, overpaying 6xx invoices.

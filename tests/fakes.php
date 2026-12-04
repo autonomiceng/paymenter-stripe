@@ -694,6 +694,9 @@ namespace Illuminate\Support\Facades {
 namespace Carbon {
     class Carbon extends \DateTime {
         public static function createFromDate($y, $m, $d) { return new self(sprintf('%04d-%02d-%02d', $y, $m, $d)); }
+        public static function createFromTimestamp($timestamp): static { return new static('@' . (int) $timestamp); }
+        public function startOfDay() { return $this->setTime(0, 0); }
+        public function __get($name) { return match ($name) { 'timestamp' => $this->getTimestamp() }; }
         public function endOfMonth() { $this->modify('last day of this month'); return $this; }
     }
 }
