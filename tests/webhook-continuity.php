@@ -21,9 +21,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
     $reversalEvents = ['refund.created', 'refund.updated', 'refund.failed', 'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'];
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
         'enabled_events' => $events, 'api_version' => '2026-11-18.endive'];
-    $forceIncomplete = false;
     $endpoints = [$endpoint]; $failure = null; $oldKeyFailure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
-    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$oldKeyFailure, &$secondPage, &$creationCache, &$loseCreation, &$forceIncomplete) {
+    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$oldKeyFailure, &$secondPage, &$creationCache, &$loseCreation) {
         check(DB::transactionLevel() === 0, 'Webhook verification HTTP runs outside every transaction');
         if ($failure === $verb) throw new RuntimeException('Synthetic provider detail must not be shown');
         if ($path === '/account') {
@@ -36,7 +35,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         }
         if ($path === '/webhook_endpoints' && $verb === 'get') {
             if ($secondPage && !isset($data['starting_after'])) return (object) ['data' => [(object) ['id' => 'we_unrelated', 'url' => 'https://example.invalid/other']], 'has_more' => true];
-            return (object) ['data' => $endpoints, 'has_more' => $forceIncomplete];
+            return (object) ['data' => $endpoints, 'has_more' => false];
         }
         if ($path === '/webhook_endpoints' && $verb === 'post') {
             $key = end(Http::$calls)[3]['Idempotency-Key'];
@@ -98,72 +97,21 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                     && !$extension->settingValues->values['stripe_revoke_previous_secrets'],
                     'A concurrent explicit revocation is preserved and removes the outgoing secret');
                 else check($interleaved && $endpoint->url === route($routeName)
-                    && $saved['credentials']['stripe_webhook_secret'] === 'whsec_selected'
-                    && $extension->settingValues->values['ae_stripe_webhook_events'] === 'ready',
-                    'A delayed endpoint write cannot replace the selected URL after a newer save reports ready');
+                    && $saved['credentials']['stripe_webhook_secret'] === 'whsec_selected',
+                    'A delayed endpoint write cannot replace the URL selected by a newer save');
             }
             \Illuminate\Support\Facades\Route::$names[$routeName] = $oldRoute;
         }
         if (getenv('PAY_PR95_CASE')) return;
         $extension->settingValues->values = $config; $gateway = new AeStripe($config);
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook'); $endpoint->enabled_events = $events;
-        $endpoints = [$endpoint]; Http::$calls = [];
+        $endpoints = [$endpoint];
         $gateway->upgraded();
-        $beforeSettings = $extension->settingValues->values;
+        Http::$calls = [];
         $gateway->retryReceiptReturns();
-        $subscriptionPosts = array_values(array_filter(Http::$calls, fn ($c) => $c[0] === 'post' && $c[1] === '/webhook_endpoints/we_existing'));
-        check(count($subscriptionPosts) === 1 && array_keys($subscriptionPosts[0][2]) === ['enabled_events']
-            && !array_diff(array_merge($events, $reversalEvents), $endpoints[0]->enabled_events),
-            'An upgraded install adds missing subscriptions automatically on the five-minute sweep, with only enabled_events');
-        check(array_intersect_key($extension->settingValues->values, $beforeSettings) === $beforeSettings
-            && !isset($extension->settingValues->values['ae_stripe_webhook_continuity'])
-            && $endpoint->url === route('extensions.gateways.ae-stripe.webhook') && $endpoint->api_version === '2026-11-18.endive',
-            'Automatic subscription repair preserves credentials, URL, version and uninitialized continuity state');
-        $calls = count(Http::$calls); $gateway->retryReceiptReturns();
-        check(count(Http::$calls) === $calls, 'Successful subscription repair stops automatic provider checks');
-        $subscriptionMarker = 'ae_stripe_webhook_events';
-        foreach (['missing', 'ambiguous', 'get', 'post', 'incomplete', 'account', 'mode', 'wrong-url'] as $problem) {
-            unset($extension->settingValues->values[$subscriptionMarker]);
-            $endpoint->enabled_events = $events;
-            $endpoint->url = $problem === 'wrong-url' ? 'https://example.invalid/changed' : route('extensions.gateways.ae-stripe.webhook');
-            $endpoints = $problem === 'missing' ? [] : [$endpoint];
-            if ($problem === 'ambiguous') { $other = clone $endpoint; $other->id = 'we_duplicate'; $endpoints[] = $other; }
-            $extension->settingValues->values['ae_stripe_webhook_continuity'] = json_encode([
-                'endpoint' => 'we_existing', 'account' => $problem === 'account' ? 'acct_other' : 'acct_original',
-                'mode' => $problem === 'mode' ? 'live' : 'test', 'previous' => [['secret' => 'whsec_retained', 'until' => null]],
-                'credentials' => $config,
-            ]);
-            $savedState = $extension->settingValues->values['ae_stripe_webhook_continuity'];
-            $failure = in_array($problem, ['get', 'post'], true) ? $problem : null;
-            $forceIncomplete = $problem === 'incomplete'; $calls = count(Http::$calls);
-            $gateway->retryReceiptReturns();
-            $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
-            check($endpoint->enabled_events === $events
-                && $extension->settingValues->values['ae_stripe_webhook_continuity'] === $savedState
-                && str_contains($configFields['stripe_webhook_secret']['description'], 'save AE Stripe'),
-                'Unsafe subscription repair leaves the endpoint and P13 state untouched and shows a gateway action: ' . $problem);
-            check(!array_filter(array_slice(Http::$calls, $calls), fn ($c) => $c[0] !== 'get'
-                && !($problem === 'post' && $c[0] === 'post' && $c[1] === '/webhook_endpoints/we_existing' && array_keys($c[2]) === ['enabled_events'])),
-                'Automatic repair never creates, deletes or edits endpoint continuity: ' . $problem);
-        }
-        $failure = null; $forceIncomplete = false; $endpoint->url = route('extensions.gateways.ae-stripe.webhook'); $endpoints = [$endpoint];
-        $gateway->retryReceiptReturns();
-        check(!array_diff($reversalEvents, $endpoint->enabled_events)
-            && $extension->settingValues->values['ae_stripe_webhook_continuity'] === $savedState,
-            'An automatic retry succeeds without changing existing secret overlap');
-        $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
-        check(!str_contains($configFields['stripe_webhook_secret']['description'], 'save AE Stripe'), 'Successful repair clears the gateway action');
-        unset($extension->settingValues->values[$subscriptionMarker]);
-        $endpoint->enabled_events = ['*'];
-        $calls = count(Http::$calls); $gateway->retryReceiptReturns();
-        check($extension->settingValues->values[$subscriptionMarker] === 'ready'
-            && !array_filter(array_slice(Http::$calls, $calls), fn ($c) => $c[0] !== 'get') && $endpoint->enabled_events === ['*'],
-            'Wildcard subscriptions need no provider write');
-        $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
-        // Restore old subscriptions so the existing manual-save checks remain independent.
-        unset($extension->settingValues->values[$subscriptionMarker], $extension->settingValues->values['ae_stripe_webhook_continuity']);
-        $endpoint->enabled_events = $events;
-        Http::$calls = array_values(array_filter(Http::$calls, fn ($c) => $c[1] !== '/webhook_endpoints/we_existing'));
+        check(!array_filter(Http::$calls, fn ($call) => str_starts_with($call[1], '/webhook_endpoints')),
+            'The receipt-return sweep makes no webhook endpoint requests when an unbound endpoint matches the gateway URL');
+
         $gateway->updated($extension);
         $subscriptionUpdates = array_values(array_filter(Http::$calls, fn ($c) => $c[0] === 'post' && $c[1] === '/webhook_endpoints/we_existing'));
         check(count($subscriptionUpdates) === 1 && !array_diff($reversalEvents, $endpoints[0]->enabled_events)
@@ -207,12 +155,6 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         }
         $endpoint->api_version = StripeRequest::API_VERSION;
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
-        // The retry notice tells staff to save; that save must check Stripe even with unchanged keys.
-        $extension->settingValues->values['ae_stripe_webhook_events'] = 'retry'; $before = count(Http::$calls);
-        $gateway->updated($extension);
-        check(array_slice(array_column(array_slice(Http::$calls, $before), 1), 0, 2) === ['/account', '/webhook_endpoints']
-            && $extension->settingValues->values['ae_stripe_webhook_events'] === 'ready',
-            'A save while webhook events wait for retry runs the full check and clears the retry notice');
         $extension->settingValues->values = $beforeSettings;
         $gateway = new AeStripe($beforeSettings);
         $before = count(Http::$calls); $secondPage = true;

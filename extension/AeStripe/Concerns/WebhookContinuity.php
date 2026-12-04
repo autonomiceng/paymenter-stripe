@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\Route;
 trait WebhookContinuity
 {
     private const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
-    private const WEBHOOK_EVENTS = 'ae_stripe_webhook_events';
     private const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
     private const WEBHOOK_OVERLAP = 72 * 3600;
 
@@ -29,48 +28,6 @@ trait WebhookContinuity
             'payment_intent.succeeded', 'payment_intent.payment_failed', 'payment_intent.processing',
             'setup_intent.succeeded', 'subscription_schedule.canceled', 'invoice.created', 'invoice.payment_succeeded', 'charge.updated', 'charge.succeeded', 'refund.failed', 'refund.updated', 'refund.created',
             'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'])));
-    }
-
-    private function reconcileWebhookSubscriptions(): void
-    {
-        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
-        if (!$gateway || $gateway->settings()->where('key', self::WEBHOOK_EVENTS)->first()?->value === 'ready') return;
-        ExtensionLocks::provider('gateway:' . $gateway->id, fn () => $this->reconcileWebhookSubscriptionsLocked());
-    }
-
-    private function reconcileWebhookSubscriptionsLocked(): void
-    {
-        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
-        if (!$gateway || $gateway->settings()->where('key', self::WEBHOOK_EVENTS)->first()?->value === 'ready') return;
-        $claim = ExtensionLocks::transaction('gateway', function () use ($gateway) {
-            if ($gateway->settings()->where('key', self::WEBHOOK_EVENTS)->first()?->value === 'ready') return null;
-            $stored = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->first()?->value;
-            if ($stored) {
-                $claim = json_decode($stored, true, flags: JSON_THROW_ON_ERROR);
-                return ($claim['kind'] ?? null) === 'reconcile' ? $claim : null;
-            }
-            return $this->reserveContinuity($gateway, ['kind' => 'reconcile', 'state' => $this->savedContinuityState(), 'api_key' => $this->config('stripe_secret_key')]);
-        });
-        if (!$claim) return;
-        try {
-            $state = $claim['state']; $key = $claim['api_key']; $mode = $this->stripeKeyMode($key);
-            $account = $this->continuityRequest($key, 'get', '/account');
-            abort_unless(!empty($account->id) && ($state['account'] ?? $account->id) === $account->id && ($state['mode'] ?? $mode) === $mode, 409);
-            $url = route('extensions.gateways.ae-stripe.webhook');
-            $page = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100]);
-            abort_unless(is_array($page->data ?? null) && ($page->has_more ?? true) === false, 409);
-            $matches = array_values(array_filter($page->data, fn ($e) => $e->id === ($state['endpoint'] ?? null) || $e->url === $url));
-            abort_unless(count($matches) === 1 && $matches[0]->url === $url && ($state['endpoint'] ?? $matches[0]->id) === $matches[0]->id, 409);
-            $endpoint = $matches[0]; $events = $this->webhookEvents($endpoint->enabled_events);
-            if (array_diff($events, $endpoint->enabled_events)) $this->sendContinuityWrite($gateway, $claim, $key,
-                '/webhook_endpoints/' . $endpoint->id, ['enabled_events' => $events]);
-            $status = 'ready';
-        } catch (\Throwable $e) { $status = 'retry'; }
-        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $status) {
-            if (!$this->ownsContinuity($gateway, $claim)) return;
-            $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_EVENTS], ['value' => $status]);
-            $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
-        });
     }
 
     private function reserveContinuity($gateway, array $values): array
@@ -184,12 +141,10 @@ trait WebhookContinuity
             $credentials = [];
             foreach ($names as $name) $credentials[$name] = (string) ($gateway->settings()->where('key', $name)->first()?->value ?? '');
             $revokePrevious = (bool) $gateway->settings()->where('key', 'stripe_revoke_previous_secrets')->first()?->value;
-            // The retry notice asks staff to save, so that save must verify even with unchanged credentials.
-            $eventsRetry = $gateway->settings()->where('key', self::WEBHOOK_EVENTS)->first()?->value === 'retry';
             $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->first()?->value;
             $submitted = $credentials;
             // Compare persisted fields under the same scope, rather than the form snapshot.
-            if (!$pending && $state && !$revokePrevious && !$eventsRetry && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
+            if (!$pending && $state && !$revokePrevious && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
             $gateway->settings()->updateOrCreate(['key' => 'stripe_revoke_previous_secrets'], ['value' => false]);
             // Paymenter's edit hook runs after settings writes, with its previously loaded settings
             // still supplied to this instance. Keep that snapshot on the first upgraded save too.
@@ -311,7 +266,6 @@ trait WebhookContinuity
                 }
                 unset($entry);
                 $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_STATE], ['value' => json_encode($state, JSON_THROW_ON_ERROR), 'encrypted' => true]);
-                $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_EVENTS], ['value' => 'ready']);
                 $this->config = array_replace($this->config, $credentials, [self::WEBHOOK_STATE => json_encode($state, JSON_THROW_ON_ERROR), 'stripe_revoke_previous_secrets' => false]);
             }
             $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();

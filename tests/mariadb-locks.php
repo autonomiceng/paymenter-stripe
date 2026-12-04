@@ -9,7 +9,7 @@
  * gateway-access, pay-pay, pay-settlement, settlement-settlement, settlement-card-label,
  * subscription-subscription, fee-fee, receipt-returns, rollback-retry.
  * Continuity cases, with no separate red claim: access-notice-retry, subscription-audit,
- * subscription-review-duplicate, gateway-state-current, gateway-events, gateway-signature, saved-cards,
+ * subscription-review-duplicate, gateway-signature, saved-cards,
  * saved-cards-duplicate, same-payment-duplicate, same-payment-return, subscription-owner, reversal-duplicate.
  */
 use App\Models\{Invoice, User};
@@ -592,18 +592,6 @@ $cases = [
             invoke($gateway, 'recordSubscriptionReview', paidSubscription(802), 'Service missing');
             return 'recorded';
         }), 'check' => fn () => App\Models\Audit::where('event', 'ae_stripe_subscription_review')->count() === 1],
-    // Settings committed while the gateway lock was held must be current when the waiting job acquires that lock.
-    'gateway-state-current' => ['seed' => fn () => DB::table('settings')->where('key', 'ae_stripe_webhook_events')->update(['value' => 'retry']),
-        'waits' => true, 'pause' => '/^update `settings`/', 'a' => function () {
-            $owner = App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail();
-            return Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::transaction('gateway', function () use ($owner) {
-                $owner->settings()->where('key', 'ae_stripe_webhook_events')->update(['value' => 'ready']);
-                return 'updated';
-            });
-        }, 'b' => function ($gateway) {
-            invoke($gateway, 'reconcileWebhookSubscriptions');
-            return count($GLOBALS['stripeCalls']);
-        }, 'check' => fn ($results) => $results['b']['ok'] === 0 && DB::table('settings')->where('key', 'ae_stripe_webhook_events')->value('value') === 'ready'],
     // The gateway owner lock must not block a different gateway's payment FK check. Other precedes AeStripe in the extensions scan (mariadb-app.php), so the old unindexed locking read also locks that other gateway's row.
     'gateway-review' => ['seed' => fn () => customerInvoice(7, 811), 'pause' => '/^insert into `audits`/',
         'a' => fn ($gateway) => invoke($gateway, 'recordSubscriptionReview', paidSubscription(811), 'Service missing') ?? 'recorded',
@@ -611,10 +599,8 @@ $cases = [
         'check' => fn () => $rows(811) === [[20.0, 'succeeded', false]] && Invoice::find(811)->status === 'paid'], 'gateway-access' => ['seed' => fn () => customerInvoice(7, 812),
         'pause' => '/^insert into `audits`/', 'a' => fn ($gateway) => invoke($gateway, 'notifyPaymentAccessRefusal') ?? 'recorded',
         'b' => fn () => App\Helpers\ExtensionHelper::addPayment(812, 'Other', 20, null, 'other_812')->id,
-        'check' => fn () => $rows(812) === [[20.0, 'succeeded', false]] && Invoice::find(812)->status === 'paid'], 'gateway-events' => ['seed' => fn () => customerInvoice(7, 813),
-        'pause' => '/^select .* from `settings`/', 'a' => fn ($gateway) => invoke($gateway, 'reconcileWebhookSubscriptions') ?? 'ready',
-        'b' => fn () => App\Helpers\ExtensionHelper::addPayment(813, 'Other', 20, null, 'other_813')->id,
-        'check' => fn () => $rows(813) === [[20.0, 'succeeded', false]] && Invoice::find(813)->status === 'paid'], 'gateway-signature' => ['seed' => function () {
+        'check' => fn () => $rows(812) === [[20.0, 'succeeded', false]] && Invoice::find(812)->status === 'paid'],
+    'gateway-signature' => ['seed' => function () {
             customerInvoice(7, 814);
             App\Models\Gateway::where('extension', 'AeStripe')->first()->settings()->create(['key' => 'ae_stripe_webhook_continuity',
                 'value' => json_encode(['credentials' => ['stripe_webhook_secret' => 'whsec_test'], 'previous' => [['secret' => 'whsec_old', 'until' => null]]])]);
@@ -795,50 +781,44 @@ foreach (['role', 'permission', 'fallback'] as $change) {
         && DB::table('notifications')->where('title', 'Payment not completed')->pluck('user_id')->all() === [7]
         && DB::table('invoice_transactions')->count() === 0 && Invoice::find(965)->status === 'pending'];
 }
-foreach (['settings', 'reconcile'] as $operation) {
-    $cases['outbox-webhook-' . $operation . '-http'] = [
-        'seed' => function () {
-            customerInvoice(7, 953);
-            $gateway = App\Models\Gateway::where('extension', 'AeStripe')->first();
-            $credentials = ['stripe_secret_key' => 'rk_test_fixture', 'stripe_publishable_key' => 'pk_test_fixture', 'stripe_webhook_secret' => 'whsec_test'];
-            foreach ($credentials as $key => $value) $gateway->settings()->updateOrCreate(['key' => $key], ['value' => $value]);
-            $gateway->settings()->updateOrCreate(['key' => 'ae_stripe_webhook_events'], ['value' => 'retry']);
-            $gateway->settings()->updateOrCreate(['key' => 'ae_stripe_webhook_continuity'], ['value' => json_encode([
-                'account' => 'acct_fixture', 'mode' => 'test', 'endpoint' => 'we_fixture', 'delivery' => 'endpoint',
-                'credentials' => $credentials, 'previous' => [['secret' => 'whsec_older', 'until' => null]]])]);
-        }, 'pause' => '#^POST /webhook_endpoints/we_fixture$#',
-        'a' => function ($gateway) use ($operation) {
-            Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
-            $native = App\Models\Gateway::where('extension', 'AeStripe')->first();
-            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($native) {
-                if ($path === '/account') return ['id' => 'acct_fixture'];
-                if ($verb === 'get') return ['data' => [['id' => 'we_fixture', 'url' => route('extensions.gateways.ae-stripe.webhook'),
-                    'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
-                check(DB::transactionLevel() === 0, 'Webhook writes run outside every transaction');
-                $claim = json_decode($native->settings()->where('key', 'ae_stripe_webhook_claim')->first()?->value, true);
-                $key = $request->header('Idempotency-Key')[0];
-                check($claim['writes'][$key]['data'] == $data, 'Webhook payload and key are committed before send');
-                return ['id' => 'we_fixture'];
-            };
-            if ($operation === 'settings') {
-                $native->settings()->updateOrCreate(['key' => 'stripe_webhook_secret'], ['value' => 'whsec_replacement']);
-                invoke($gateway, 'updateWebhookContinuity', $native);
-            } else invoke($gateway, 'reconcileWebhookSubscriptions');
-            return 'verified';
-        }, 'b' => function ($gateway) {
-            $time = time();
-            return invoke($gateway, 'validWebhookSignature', '{}', 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.{}', 'whsec_test'));
-        }, 'check' => function ($results) use ($operation) {
-            $native = App\Models\Gateway::where('extension', 'AeStripe')->first();
-            $state = json_decode($native->settings()->where('key', 'ae_stripe_webhook_continuity')->first()?->value, true);
-            return $results['a']['ok'] === 'verified' && $results['b']['ok'] === true
-                && $state['previous'][0]['until'] > time()
-                && $state['credentials']['stripe_webhook_secret'] === ($operation === 'settings' ? 'whsec_replacement' : 'whsec_test')
-                && $native->settings()->where('key', 'ae_stripe_webhook_events')->value('value') === 'ready'
-                && !$native->settings()->where('key', 'ae_stripe_webhook_claim')->exists() && DB::table('invoice_transactions')->count() === 0;
-        },
-    ];
-}
+$cases['outbox-webhook-settings-http'] = [
+    'seed' => function () {
+        customerInvoice(7, 953);
+        $gateway = App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $credentials = ['stripe_secret_key' => 'rk_test_fixture', 'stripe_publishable_key' => 'pk_test_fixture', 'stripe_webhook_secret' => 'whsec_test'];
+        foreach ($credentials as $key => $value) $gateway->settings()->updateOrCreate(['key' => $key], ['value' => $value]);
+        $gateway->settings()->updateOrCreate(['key' => 'ae_stripe_webhook_continuity'], ['value' => json_encode([
+            'account' => 'acct_fixture', 'mode' => 'test', 'endpoint' => 'we_fixture', 'delivery' => 'endpoint',
+            'credentials' => $credentials, 'previous' => [['secret' => 'whsec_older', 'until' => null]]])]);
+    }, 'pause' => '#^POST /webhook_endpoints/we_fixture$#',
+    'a' => function ($gateway) {
+        Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
+        $native = App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($native) {
+            if ($path === '/account') return ['id' => 'acct_fixture'];
+            if ($verb === 'get') return ['data' => [['id' => 'we_fixture', 'url' => route('extensions.gateways.ae-stripe.webhook'),
+                'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
+            check(DB::transactionLevel() === 0, 'Webhook writes run outside every transaction');
+            $claim = json_decode($native->settings()->where('key', 'ae_stripe_webhook_claim')->first()?->value, true);
+            $key = $request->header('Idempotency-Key')[0];
+            check($claim['writes'][$key]['data'] == $data, 'Webhook payload and key are committed before send');
+            return ['id' => 'we_fixture'];
+        };
+        $native->settings()->updateOrCreate(['key' => 'stripe_webhook_secret'], ['value' => 'whsec_replacement']);
+        invoke($gateway, 'updateWebhookContinuity', $native);
+        return 'verified';
+    }, 'b' => function ($gateway) {
+        $time = time();
+        return invoke($gateway, 'validWebhookSignature', '{}', 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.{}', 'whsec_test'));
+    }, 'check' => function ($results) {
+        $native = App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $state = json_decode($native->settings()->where('key', 'ae_stripe_webhook_continuity')->first()?->value, true);
+        return $results['a']['ok'] === 'verified' && $results['b']['ok'] === true
+            && $state['previous'][0]['until'] > time()
+            && $state['credentials']['stripe_webhook_secret'] === 'whsec_replacement'
+            && !$native->settings()->where('key', 'ae_stripe_webhook_claim')->exists() && DB::table('invoice_transactions')->count() === 0;
+    },
+];
 foreach (['owner', 'gateway', 'deleted', 'same'] as $conflict) {
     $cases['outbox-agreement-conflict-' . $conflict] = [
         'seed' => function () { customerInvoice(7, 911); customerInvoice(8, 912); },
@@ -1356,7 +1336,6 @@ foreach ($cases as $name => $case) {
         'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'] as $table) { if (in_array($table, ['ae_stripe_locks', 'ae_stripe_settlements', 'ae_stripe_outbox'], true) && !Illuminate\Support\Facades\Schema::hasTable($table)) continue; DB::table($table)->truncate(); }
     DB::statement('set foreign_key_checks = 1');
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
-    DB::table('settings')->where('key', 'ae_stripe_webhook_events')->update(['value' => 'ready']);
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
     $case['seed']();
     $before = $deadlocks();

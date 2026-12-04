@@ -269,7 +269,6 @@ $staffRole = App\Models\Role::create(['name' => 'Staff', 'permissions' => ['admi
 $staff = App\Models\User::forceCreate(['id' => 99, 'first_name' => 'Staff', 'last_name' => 'Member', 'email' => 'staff@example.test', 'password' => 'synthetic', 'role_id' => $staffRole->id]);
 $nativeGateway = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
 // Webhook endpoint continuity is covered by its own suite; mark it current so sweeps make no account calls.
-$nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_events', 'value' => 'ready']);
 require_once __DIR__ . '/../extension/AeStripe/AeStripe.php';
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
 $gateway->boot();

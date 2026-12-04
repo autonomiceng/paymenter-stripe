@@ -275,9 +275,6 @@ class AeStripe extends Gateway
         $state = $this->savedContinuityState();
         $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
             ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
-        if (\App\Models\Gateway::where('extension', 'AeStripe')->first()?->settings()->where('key', self::WEBHOOK_EVENTS)->first()?->value === 'retry') {
-            $webhookDescription .= ' Webhook events could not be verified. Check the Stripe endpoint and API permissions, then save AE Stripe; automatic checks will retry.';
-        }
         $savedKey = $this->savedSecretSetting('stripe_secret_key');
         $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
         return [
