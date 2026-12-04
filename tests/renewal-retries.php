@@ -58,6 +58,55 @@ $initialRefusal = function ($invoice) use ($gateway) {
 };
 $savedService = Service::$row;
 try {
+    $run('renewal-scan-skips-blocked-send', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
+        $blocked = new \App\Models\Invoice(User::$row);
+        $blocked->id = 921;
+        \App\Models\Invoice::$rows[921] = $blocked;
+        $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm interrupted');
+        try { $gateway->charge($blocked, 20, new BillingAgreement); }
+        catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {}
+        $id = checkoutCommand($blocked)['intent'];
+
+        $renewalFixture($invoice, $stripe);
+        $initialRefusal($invoice);
+        $dueRetry();
+        $stripe->status = 'succeeded';
+        $stripe->beforeConfirm = null;
+        $reads = 0;
+        $stripe->failure = function ($verb, $path) use ($blocked, $id, &$reads) {
+            if ($verb !== 'get' || $path !== '/payment_intents/' . $id || ++$reads !== 2) return;
+            $attempt = checkoutCommand($blocked);
+            $attempt['retire'] = true;
+            seedCheckoutCommand($blocked, $attempt);
+        };
+        try {
+            $gateway->retryChargeAttempts();
+            check($reads === 2 && !empty(checkoutCommand($blocked)['retire']) && array_column($stripe->charges, 1) === [2000]
+                && isset(ExtensionHelper::$payments[$invoice->id . ':' . $stripe->charges[0][0]]),
+                'A blocked first send leaves the due renewal in the same scan free to charge');
+        } finally { unset(\App\Models\Invoice::$rows[921]); }
+    });
+    $run('renewal-failure-webhook-unknown-funds', function ($invoice, $stripe) use ($gateway, $renewalFixture) {
+        $renewalFixture($invoice, $stripe);
+        $stripe->loseConfirm = true;
+        $gateway->charge($invoice, 20, new BillingAgreement);
+        $sent = checkoutCommand($invoice);
+        $intent = $stripe->intents[$sent['intent']];
+        unset($intent->amount_received);
+        $gateway->webhook(eventRequest($intent, time: time(), type: 'payment_intent.payment_failed'));
+        $pending = checkoutCommand($invoice);
+        check(($sent['confirmation']['phase'] ?? null) === 'sending' && $pending === $sent
+            && !failedPaymentRow($invoice->id, $intent->id),
+            'A failure webhook missing received funds preserves the sending claim and renewal schedule');
+
+        $intent->amount_received = 0;
+        $gateway->retryChargeAttempts();
+        $after = checkoutCommand($invoice);
+        check(($after['renewal']['state'] ?? null) === 'waiting' && empty($after['confirmation'])
+            && ($after['renewal']['retries'] ?? null) === $sent['renewal']['retries']
+            && failedPaymentRow($invoice->id, $intent->id) && count($stripe->confirms) === 1 && !$stripe->charges,
+            'Recovery records the decline on an explicit zero and schedules the retry without another debit');
+    });
     $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe); $initialRefusal($invoice);
         $first = checkoutCommand($invoice);
@@ -649,6 +698,35 @@ try {
                 && $stripe->intents['pi_test1']->status === 'canceled' && !$stripe->confirms && count(Notification::$rows) === $notices + 1
                 && ($attempt === null || $attempt['renewal']['state'] === 'stopped') && !$gateway->invoicePaymentOpen($invoice),
                 'A revocation after an interrupted send cancels the unfunded payment, stops the renewal and tells the customer');
+        } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
+    });
+    $run('renewal-revoked-cancel-unknown-funds', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
+        $cutoverFixture($invoice, $stripe);
+        try {
+            $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm interrupted');
+            $gateway->chargeDomainsRenewal($invoice);
+            TestDomainsAutoPay::$ownerOn = false;
+            $gateway->retryChargeAttempts();
+            $handler = Http::$handler;
+            Http::$handler = function ($verb, $path, $data) use ($handler, $stripe) {
+                $answer = $handler($verb, $path, $data);
+                if (str_ends_with($path, '/cancel')) {
+                    unset($answer->amount_received, $stripe->intents[$answer->id]->amount_received);
+                }
+                return $answer;
+            };
+            $refusals = fn () => count(array_filter(Notification::$rows, fn ($row) => $row['user_id'] === $invoice->user_id));
+            $notices = $refusals();
+            $command = checkoutCommand($invoice)['confirmation']['key'];
+            $gateway->retryChargeAttempts();
+            $gateway->retryChargeAttempts();
+            check((checkoutCommand($invoice)['confirmation']['key'] ?? null) === $command
+                && $refusals() === $notices && !$stripe->charges,
+                'Cancellation with an unknown received amount keeps the revoked renewal open without a refusal');
+            $stripe->intents[array_key_first($stripe->intents)]->amount_received = 0;
+            $gateway->retryChargeAttempts();
+            check(!$gateway->invoicePaymentOpen($invoice) && $refusals() === $notices + 1,
+                'A verified fresh cancellation ends the revoked renewal and sends its refusal once');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
     });
     $run('renewal-domains-retired-customer-checkout', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {

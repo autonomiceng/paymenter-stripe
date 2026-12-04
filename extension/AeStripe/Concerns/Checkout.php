@@ -23,16 +23,7 @@ trait Checkout
 {
     use ReceiptReturns;
 
-    /**
-     * Settlement reads the paid balance under the user and invoice row locks and locks only the payment rows it found
-     * (lockedTransactions), so it holds no index gap that a neighbouring invoice's payment waits on. A transaction staff
-     * add in the admin panel takes no invoice lock, so a settlement at that moment may not count it. Core code can still
-     * make this transaction a deadlock victim; MariaDB rolls all of it back, so it runs again from the settled check.
-     * Pay and the other payment lock transactions (withPaymentLock) use the same count: a rerun locks the user and invoice
-     * again and rereads the attempt and balance. Laravel reruns only the outermost transaction. A Stripe cancel or amount
-     * update inside a payment lock is its last statement, so a rerun follows only a victim before it was sent. The
-     * confirmation never reruns once it sent its update; a later victim records Stripe's answer again (confirmAttempt).
-     */
+    // Retry local settlement after rollback. Confirmation retries recording without repeating Stripe writes.
     private const SETTLEMENT_ATTEMPTS = 3;
 
     public function pay($invoice, $total)
@@ -147,19 +138,20 @@ trait Checkout
             abort_unless(Auth::id() == $invoice->user_id && $customer && $intent->customer === $customer
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
             $acceptedCurrency = strtolower($intent->currency);
-            // The open Elements form can submit a new token after a definite decline. The
-            // retired intent identifies the invoice, while checkoutIntent serializes its replacement.
-            if ($request->input('confirmation_token') && in_array($intent->status, ['requires_payment_method', 'canceled'], true)
-                && ($intent->amount_received ?? 0) === 0
-                && $this->hasFailedPayment($invoice, $intent->id)) {
-                $intent = $this->checkoutIntent($invoice, $this->checkoutPaymentData($invoice, (int) $request->input('amount'), $customer), elements: true);
+            if (!isset($intent->amount_received) && in_array($intent->status, ['requires_payment_method', 'canceled'], true)) $this->paymentPending();
+            // A definite decline lets the open Elements form reload the invoice's checkout.
+            $failed = ($intent->amount_received ?? null) === 0 && in_array($intent->status, ['requires_payment_method', 'canceled'], true)
+                && $this->hasFailedPayment($invoice, $intent->id);
+            $retired = $failed && $this->verifiedPaymentCancellation($intent, $invoice->user, $invoice, ['intent' => $request->input('intent')]);
+            if ($request->input('confirmation_token') && $failed) {
+                if ($acceptedCurrency !== strtolower($invoice->currency_code)) throw new DisplayException('The amount due changed. Refresh the invoice before paying.');
+                if ($retired || $intent->status === 'requires_payment_method')
+                    $intent = $this->checkoutIntent($invoice, $this->checkoutPaymentData($invoice, (int) $request->input('amount'), $customer), elements: true);
             }
             // A bank check that failed or was cancelled in Stripe.js leaves a definite zero-money refusal: record it
             // now, so the dialog and the invoice say the same thing, and the next card starts a new attempt. The
             // failure webhook can record and retire it before the open dialog asks; the dialog still gets the decline.
-            $retired = $intent->status === 'canceled' && ($intent->amount_received ?? 0) === 0
-                && $this->hasFailedPayment($invoice, $intent->id);
-            $refusal = !$request->input('confirmation_token') && ($intent->amount_received ?? 0) === 0
+            $refusal = !$request->input('confirmation_token') && ($intent->amount_received ?? null) === 0
                 && ($retired || $intent->status === 'requires_payment_method' && !empty($intent->last_payment_error))
                 ? ($intent->last_payment_error ?? (object) []) : null;
             if ($refusal && !$retired) $this->recordIntentPayment($intent, 'failed');
@@ -298,6 +290,7 @@ trait Checkout
     {
         $this->bindWebhookAttempt($user, $invoice, $intent);
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
+            if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             $this->schedulePaymentReviewAlert($invoice, $intent->id);
             DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
             return;
@@ -314,17 +307,20 @@ trait Checkout
             return;
         }
         if ($status === 'succeeded' && !\Paymenter\Extensions\Gateways\AeStripe\SettlementStore::claim($intent->id, (int) $invoice->id)) {
+            if ($this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
             return;
         }
-        if ($this->readReceipt($user, $intent->id)['closed_invoice'] ?? false) {
+        if (($receipt = $this->readReceipt($user, $intent->id))['closed_invoice'] ?? false) {
             // A closed receipt remains wholly reserved even if the invoice is reopened.
+            if ($status === 'succeeded' && $receipt['invoice_id'] === (int) $invoice->id) $this->endSettledAttempt($user, $invoice, $intent->id);
             DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
             return;
         }
         if ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true)) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
             $this->recordReceipt($invoice, $intent, $intent->amount_received, closed: true, subscriptionInvoiceId: $subscriptionInvoiceId);
+            $this->endSettledAttempt($user, $invoice, $intent->id);
             return;
         }
         if ($status === 'succeeded' && ($invoice->status === 'paid' || $intent->amount_received > $this->paymentBalance($invoice))) {
@@ -338,8 +334,7 @@ trait Checkout
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         $this->settleAutoPayConsent($user, $invoice, $intent, $status);
         $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
-        $currentIntent = ($attempt['intent'] ?? null) === $intent->id;
-        $ownsCharge = $currentIntent && ($owned || $this->chargeOfCommand($attempt, $intent));
+        $ownsCharge = ($attempt['intent'] ?? null) === $intent->id && ($owned || $this->chargeOfCommand($attempt, $intent));
         $failedId = $status === 'failed' ? $this->failedPaymentId($intent, $ownsCharge ? $attempt : []) : null;
         if ($failedId && $ownsCharge) {
             foreach ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'processing') as $pending) {
@@ -348,17 +343,19 @@ trait Checkout
         }
         $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $failedId ?? $intent->id);
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
-        if ($status === 'succeeded' && $currentIntent) {
-            if (isset($attempt['renewal']) || $this->paymentBalance($invoice) <= 0) $this->endPaymentAttempt($user, $invoice, $attempt);
-            else $this->writePaymentAttempt($user, $invoice, ['version' => 2, 'key' => $attempt['key'],
-                'created' => $attempt['created'], 'intent' => $intent->id, 'retry' => false]);
-        }
-        if ($ownsCharge && in_array($status, ['processing', 'failed'], true)) {
+        if ($status === 'succeeded') $this->endSettledAttempt($user, $invoice, $intent->id);
+        elseif ($ownsCharge && in_array($status, ['processing', 'failed'], true)) {
             $attempt['latest_charge'] = $intent->latest_charge->id ?? $intent->latest_charge ?? null;
             if ($status === 'failed') $attempt = $this->renewalRefused($invoice, $attempt, $intent);
             $this->writePaymentAttempt($user, $invoice,
                 array_replace($attempt, ['agreement_id' => null, 'confirmation' => null, 'retry' => $status === 'processing', 'funds_pending' => $status === 'processing' || ($intent->amount_received ?? 0) > 0]));
         }
+    }
+
+    private function endSettledAttempt($user, $invoice, string $intentId): void
+    {
+        $attempt = $this->readPaymentAttempt($user, $invoice);
+        if (($attempt['intent'] ?? null) === $intentId) $this->endPaymentAttempt($user, $invoice, $attempt);
     }
 
     private function recordPaymentReview($invoice, $intent, string $reason): void

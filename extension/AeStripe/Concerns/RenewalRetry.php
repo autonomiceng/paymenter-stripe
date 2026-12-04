@@ -158,7 +158,7 @@ trait RenewalRetry
     private function renewalRefused($invoice, array $attempt, $intent): array
     {
         if (($attempt['renewal']['state'] ?? null) !== 'active' || $intent->status !== 'requires_payment_method'
-            || ($intent->amount_received ?? 0) !== 0) return $attempt;
+            || ($intent->amount_received ?? null) !== 0) return $attempt;
         $error = $intent->last_payment_error ?? null;
         $retryable = in_array($error->code ?? null, ['card_declined', 'processing_error'], true)
             && in_array($error->decline_code ?? null, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)

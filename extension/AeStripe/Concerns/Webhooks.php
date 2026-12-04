@@ -92,13 +92,10 @@ trait Webhooks
                 }
                 break;
             case 'payment_intent.payment_failed':
-                $paymentIntent = $event->data->object; // contains a StripePaymentIntent
-                if (!isset($paymentIntent->metadata->invoice_id)) {
-                    break;
-                }
-                $this->recordIntentPayment($paymentIntent, 'failed');
-                $invoice = \App\Models\Invoice::findOrFail($paymentIntent->metadata->invoice_id);
-                $this->retireFailedElementsPayment($invoice, $paymentIntent);
+                if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
+                $this->recordIntentPayment($object, 'failed');
+                $invoice = \App\Models\Invoice::findOrFail($object->metadata->invoice_id);
+                $this->retireFailedElementsPayment($invoice, $object);
                 break;
             case 'refund.created':
             case 'refund.failed':
