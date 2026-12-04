@@ -109,8 +109,8 @@ trait CheckoutIntent
                     }
                     return $intent;
                 }
-                // A completed charge is not a new payment of a later balance.
-                $this->replacePaymentAttempt($invoice, $attempt);
+                // Replay the settlement to clear an attempt left by an older version.
+                $this->recordIntentPayment($intent, 'succeeded');
                 continue;
             }
             if (in_array($intent->status, ['processing', 'requires_capture'], true)) {
@@ -295,7 +295,9 @@ trait CheckoutIntent
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $values) {
             $stored = $this->readPaymentAttempt($user, $current);
             if (($stored['key'] ?? null) !== $attempt['key']) return false;
-            if (!$this->samePaymentCommand($stored, $attempt)) $this->paymentPending();
+            if (!$this->samePaymentCommand($stored, $attempt)
+                || $intent->status === 'canceled' && !(($intent->amount_received ?? null) > 0)
+                    && !$this->verifiedPaymentCancellation($intent, $user, $current, $stored + ['intent' => $intent->id])) $this->paymentPending();
             $refused = $this->declinedCommand($stored, $intent);
             if ($refused) $this->keepPreviousFailedAttempt($stored, $intent);
             $this->writePaymentAttempt($user, $current, array_replace($stored, $values));
@@ -351,7 +353,7 @@ trait CheckoutIntent
 
     private function declinedCommand(array $attempt, $intent, bool $confirmRefused = false): bool
     {
-        if ($intent->status !== 'requires_payment_method' || ($intent->amount_received ?? 0) !== 0) return false;
+        if ($intent->status !== 'requires_payment_method' || ($intent->amount_received ?? null) !== 0) return false;
         $phase = $attempt['confirmation']['phase'] ?? null;
         if ($confirmRefused || $phase === 'observed') return true;
         return $phase === 'sending' && $this->chargeOfCommand($attempt, $intent);
@@ -671,6 +673,7 @@ trait CheckoutIntent
                 if ($previous) $this->keepFailedAttempt($previous);
                 if (is_array($outcome)) {
                     [$fresh, $e] = [$outcome['refused'], $outcome['error']];
+                    if ($fresh->status === 'canceled' && !$this->verifiedPaymentCancellation($fresh, $user, $current, $stored)) $this->paymentPending();
                     $declined = $this->declinedCommand($stored, $fresh, $outcome['confirm_refused']);
                     if (!$declined && ($stored['renewal']['state'] ?? null) === 'active') $stored['renewal'] = $this->stopRenewal($stored['renewal']);
                     $reason = $this->paymentRefusalReason($e, $invoice, $declined ? ($fresh->last_payment_error->code ?? null) : null,
@@ -693,8 +696,7 @@ trait CheckoutIntent
                 return $outcome;
             }, $oneShot ? fn () => false : null);
         };
-        $outcome = null;
-        $result = null;
+        $outcome = $result = null;
         try {
             $intent = $this->request('get', '/payment_intents/' . $intentId);
             $method = $agreement && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)
@@ -704,9 +706,11 @@ trait CheckoutIntent
             $send = $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $params, $agreement, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey) {
                 $stored = $this->readPaymentAttempt($user, $current);
                 $this->requireDomainsRenewalAttempt($stored, $expectedRenewalKey);
-                if (!$this->samePaymentCommand($stored, $attempt)) return null;
-                if (!empty($stored['action']) || !empty($stored['retire'])) return null;
+                if (!$this->samePaymentCommand($stored, $attempt) || !empty($stored['action']) || !empty($stored['retire'])
+                    || $intent->status === 'canceled' && !(($intent->amount_received ?? null) > 0)
+                        && !$this->verifiedPaymentCancellation($intent, $user, $current, $stored)) $this->paymentPending();
                 if (!in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) return $intent;
+                if (!isset($intent->amount_received)) $this->paymentPending();
                 if (!empty($stored['automatic_renewal'])) {
                     $authority = ($stored['renewal']['state'] ?? null) === 'active' ? $this->renewalAuthority($current, $stored['renewal']) : false;
                     if ($authority === null) $this->paymentPending();
@@ -774,7 +778,7 @@ trait CheckoutIntent
             if ($e instanceof RequestException && $writeStarted && $this->definitePaymentRefusal($e)) {
                 try {
                     $fresh = $this->request('get', '/payment_intents/' . $intentId);
-                    if (($fresh->amount_received ?? 0) === 0 && in_array($fresh->status, ['requires_payment_method', 'requires_confirmation', 'canceled'], true)) {
+                    if (($fresh->amount_received ?? null) === 0 && in_array($fresh->status, ['requires_payment_method', 'requires_confirmation', 'canceled'], true)) {
                         $outcome = ['refused' => $fresh, 'error' => $e, 'confirm_refused' => $confirmStarted && $e->response->status() === 402];
                     } else $result = $fresh;
                 } catch (RequestException | ConnectionException $readError) { $result = $readError; }
@@ -797,6 +801,8 @@ trait CheckoutIntent
             $this->paymentStripeUnavailable = true;
             $this->paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
         }
+        if (!($result instanceof DisplayException) && !isset($result->amount_received)
+            && !in_array($result->status, ['processing', 'requires_capture'], true)) $this->paymentPending();
         if ($recovery !== null && $outcome === null && $result instanceof DisplayException) {
             $this->notifyRecoveryRefusal($invoice, $result->getMessage(), $attempt);
         }

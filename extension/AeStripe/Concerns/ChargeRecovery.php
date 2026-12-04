@@ -139,7 +139,7 @@ trait ChargeRecovery
         if (!$this->samePaymentCommand($stored, $attempt) || ($stored['intent'] ?? null) !== $intent->id) return;
         $attempt = $stored;
         $expectedRenewalKey = $domains ? $attempt['key'] : null;
-        if ($this->isElementsAttempt($attempt, $intent) && $intent->status === 'requires_action' && ($intent->amount_received ?? 0) === 0) {
+        if ($this->isElementsAttempt($attempt, $intent) && $intent->status === 'requires_action' && ($intent->amount_received ?? null) === 0) {
             // Only the customer can authenticate; hourly reads recover a missed webhook.
             $this->storePaymentAttempt($invoice, $attempt, ['authentication_check' => [
                 'key' => $attempt['confirmation']['key'] ?? null, 'at' => time(),

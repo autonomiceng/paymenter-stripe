@@ -11,26 +11,22 @@ trait PaymentActions
     private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (($intent->amount_received ?? 0) !== 0
-            || !in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true)) {
-            $this->withPaymentLock($invoice, function ($user, $current) use ($intent) {
-                $attempt = $this->readPaymentAttempt($user, $current);
-                if (($attempt['action']['intent'] ?? null) !== $intent->id) return;
-                if ($this->notifyCanceledRenewal($current, $attempt, $intent)) return;
-                unset($attempt['action']);
-                $this->writePaymentAttempt($user, $current, $attempt);
-            });
-            return $intent;
-        }
+        if (!isset($intent->amount_received) && !in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true))
+            $this->paymentPending();
         if ($kind === 'amount' && $intent->status === 'requires_action') $kind = 'cancel';
         $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
+            if (!$this->canCancelPayment($intent)) {
+                if (($attempt['action']['intent'] ?? null) === $intent->id) $this->finishPaymentAction($user, $current, $attempt, $intent);
+                return null;
+            }
             if ($closing !== null && (!$this->samePaymentCommand($attempt, $closing)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt)
                 || $staffRelease && (($attempt['state'] ?? null) !== 'reconcile' || !empty($attempt['funds_pending'])))) {
                 $this->paymentPending('The held payment could not be verified. Check it again.');
             }
-            if ($revoked !== null && !$this->samePaymentCommand($attempt, $revoked)) $this->paymentPending();
+            if ($revoked !== null && (!$this->samePaymentCommand($attempt, $revoked)
+                || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt))) $this->paymentPending();
             if ($kind === 'cancel' && ($automated || $scan !== null)
                 && !$this->canCancelAttemptAutomatically($attempt, $scan)) $this->paymentPending();
             if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
@@ -58,13 +54,12 @@ trait PaymentActions
             $this->writePaymentAttempt($user, $current, array_replace($attempt, ['action' => $action, 'retry' => true]));
             return $action;
         });
+        if ($claim === null) return $intent;
         $finish = function ($answer = null) use ($invoice, $claim) {
             $this->withPaymentLock($invoice, function ($user, $current) use ($claim, $answer) {
                 $stored = $this->readPaymentAttempt($user, $current);
                 if (($stored['action']['key'] ?? null) !== $claim['key']) return;
-                if ($this->notifyCanceledRenewal($current, $stored, $answer)) return;
-                unset($stored['action']);
-                $this->writePaymentAttempt($user, $current, $stored);
+                $this->finishPaymentAction($user, $current, $stored, $answer);
             });
         };
         try {
@@ -105,11 +100,17 @@ trait PaymentActions
             && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt);
     }
 
-    private function notifyCanceledRenewal($invoice, array $attempt, $intent): bool
+    private function finishPaymentAction($user, $invoice, array $attempt, $intent): void
     {
-        $key = $attempt['action']['revoked'] ?? null;
-        if ($key === null || $key !== ($attempt['confirmation']['key'] ?? null) || ($intent->status ?? null) !== 'canceled' || ($intent->amount_received ?? 0) !== 0) return false;
-        $this->notifyRecoveryRefusal($invoice, 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.', $attempt, canceled: true, source: $key);
-        return true;
+        if (($intent->status ?? null) === 'canceled' && !(($intent->amount_received ?? null) > 0)) {
+            if (!$this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt)) $this->paymentPending();
+            $key = $attempt['action']['revoked'] ?? null;
+            if ($key !== null && $key === ($attempt['confirmation']['key'] ?? null)) {
+                $this->notifyRecoveryRefusal($invoice, 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.', $attempt, canceled: true, source: $key);
+                return;
+            }
+        }
+        unset($attempt['action']);
+        $this->writePaymentAttempt($user, $invoice, $attempt);
     }
 }

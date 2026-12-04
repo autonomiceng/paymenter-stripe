@@ -91,31 +91,26 @@ trait InvoicePayments
         if (!$cancelReply && $intent->status === 'succeeded') {
             if (($intent->metadata->invoice_id ?? null) != $invoice->id || $intent->id !== $attempt['intent']) return false;
             $this->recordIntentPayment($intent, 'succeeded');
+            return false;
         }
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $forCredit, $cancelReply) {
-            if ($forCredit) {
-                abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
-                if ($current->status !== 'pending') return false;
-            }
+            if ($forCredit) abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
+            if ($forCredit && $current->status !== 'pending') return false;
             $stored = $this->readPaymentAttempt($user, $current);
             if (($stored['key'] ?? null) !== $attempt['key']) return false;
-            $canceled = $this->verifiedPaymentCancellation($intent, $user, $current, $stored);
-            if ($canceled || !$cancelReply && $intent->status === 'succeeded'
-                && $this->invoicePaymentSucceeded($current, $intent->id)) {
-                $this->endPaymentAttempt($user, $current, $stored, retiredWithoutFunds: $canceled);
-                return $canceled && !$this->lockedPaymentOpen($user, $current);
+            if ($this->verifiedPaymentCancellation($intent, $user, $current, $stored)) {
+                $this->endPaymentAttempt($user, $current, $stored, retiredWithoutFunds: true);
+                return !$this->lockedPaymentOpen($user, $current);
             }
-            if (!$cancelReply && ($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)) {
-                return $this->deferInvoiceRetirement($current, $attempt, 'Stripe received part of this payment. Check the funds before applying credit.');
-            }
-            return false;
+            return !$cancelReply && ($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)
+                ? $this->deferInvoiceRetirement($current, $attempt, 'Stripe received part of this payment. Check the funds before applying credit.') : false;
         });
     }
 
     private function invoicePaymentSucceeded($invoice, string $intentId): bool
     {
-        return $invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded')->exists()
-            || $this->receiptRows()->where('payment_intent_id', $intentId)->where('invoice_id', $invoice->id)->first() !== null;
+        return ExtensionLocks::currentRead($invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded'))->exists()
+            || ExtensionLocks::currentRead($this->receiptRows()->where('payment_intent_id', $intentId)->where('invoice_id', $invoice->id))->first() !== null;
     }
 
     private function deferInvoiceRetirement($invoice, array $attempt, string $reason): bool
