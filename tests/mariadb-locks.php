@@ -29,6 +29,15 @@ function customerInvoice(int $userId, int $invoiceId, float $total = 20): Invoic
     $invoice->items()->create(['quantity' => 1, 'price' => $total, 'description' => 'Fixture']);
     return $invoice;
 }
+/** Invoice 401's saved-card command for customer 7: card pm_401, created as pi_401 and not yet confirmed. */
+function savedCardCommand(): void
+{
+    $invoice = customerInvoice(7, 401);
+    $card = App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
+        'external_reference' => 'pm_401', 'name' => 'Fixture', 'type' => 'card']);
+    seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401',
+        'agreement_id' => $card->id, 'params' => ['amount' => 2000, 'currency' => 'USD', 'payment_method' => 'pm_401']]);
+}
 /** The Stripe PaymentIntent pi_<invoice> of an invoice's customer, as Stripe reports it. */
 function intentOf(int $invoiceId, string $status, int $received = 0): object
 {
@@ -74,13 +83,13 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
         // Invoice 401 is paid with Pay now; every other intent has succeeded, overpaying 6xx invoices.
         if ($id[1] !== '401') return intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000);
         $intent = intentOf(401, 'requires_payment_method');
-        $intent->latest_charge = null;
+        [$intent->latest_charge, $intent->payment_method] = [null, 'pm_401']; // Stripe keeps the Create's saved card.
         if (($id[2] ?? '') === '/confirm') $declined = true;
         if ($declined) $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
         if (($id[2] ?? '') === '/confirm') throw new StripeFixtureError(402, ['error' => ['code' => 'card_declined', 'decline_code' => 'insufficient_funds']]);
         return $intent;
     }
-    if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . $id[2],
+    if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . ($id[2] === '401' ? 7 : $id[2]),
         'type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242', 'fingerprint' => 'card_' . $id[2], 'exp_year' => 2030, 'exp_month' => 5]];
     if ($verb === 'get' && preg_match('#^/balance_transactions/(txn_\d+)$#', $path, $id)) return ['id' => $id[1], 'fee' => 50, 'currency' => 'usd'];
     if ($verb === 'get' && $path === '/refunds') return ['has_more' => false, 'data' => []];
@@ -286,7 +295,7 @@ $cases = [
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1
             && $rows(561) === [[20.0, 'succeeded', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-confirm-http' => ['seed' => function () {
-        seedCheckoutCommand(customerInvoice(7, 401), ['version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401']);
+        savedCardCommand();
     }, 'pause' => '#^POST /payment_intents/pi_401/confirm$#',
         'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler']; $levels = [];
@@ -294,11 +303,11 @@ $cases = [
                 if ($verb === 'post' && str_starts_with($path, '/payment_intents/pi_401')) $levels[] = DB::transactionLevel();
                 return $handler($verb, $path, $data, $request);
             };
-            try { invoke($gateway, 'confirmAttempt', Invoice::find(401), 'pi_401', ['payment_method' => 'pm_401'], null, 2000, 'usd'); }
+            try { invoke($gateway, 'confirmAttempt', Invoice::find(401), 'pi_401', ['off_session' => 'true'], 'checkout_401', 2000, 'usd'); }
             catch (Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException $e) { return ['declined' => $e->getMessage(), 'levels' => $levels]; }
             return 'not declined';
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
-        'check' => fn ($results) => $results['a']['ok']['levels'] === [0, 0]
+        'check' => fn ($results) => $results['a']['ok']['levels'] === [0]
             && $results['a']['ok']['declined'] === 'Insufficient funds. Try a different card, or contact your bank.'
             && $rows(401) === [[20.0, 'failed', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-action-http' => ['seed' => function () {
@@ -627,10 +636,10 @@ $cases = [
         'check' => fn () => $attempt(7, 301)['intent'] === 'pi_301' && $attempt(8, 302)['intent'] === 'pi_302'],
     // Pay now on a card the bank declines, recording the failed payment, while a neighbouring invoice settles.
     'pay-settlement' => ['seed' => function () {
-            seedCheckoutCommand(customerInvoice(7, 401), ['version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401']);
+            savedCardCommand();
             customerInvoice(8, 402);
         }, 'pause' => '#^POST /payment_intents/pi_401/confirm$#', 'a' => function ($gateway) {
-            try { invoke($gateway, 'confirmAttempt', Invoice::find(401), 'pi_401', ['payment_method' => 'pm_401'], null, 2000, 'usd'); }
+            try { invoke($gateway, 'confirmAttempt', Invoice::find(401), 'pi_401', ['off_session' => 'true'], 'checkout_401', 2000, 'usd'); }
             catch (Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException $e) { return $e->getMessage(); }
             return 'not declined';
         }, 'b' => fn ($gateway) => settle($gateway, 402), 'check' => fn ($results) => $results['a']['ok'] === 'Insufficient funds. Try a different card, or contact your bank.'
@@ -721,7 +730,7 @@ foreach (['card' => 'pm_401', 'duplicate-card' => 'pm_401_copy', 'unrelated-card
     $seed = $cases['outbox-confirm-http']['seed'];
     $cases[$name]['seed'] = function () use ($seed, $reference) {
         $seed();
-        foreach (array_unique(['pm_401', $reference]) as $method) App\Models\BillingAgreement::create([
+        foreach (array_diff([$reference], ['pm_401']) as $method) App\Models\BillingAgreement::create([
             'user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
             'external_reference' => $method, 'name' => 'Fixture', 'type' => 'card']);
     };
@@ -742,7 +751,7 @@ foreach (['card' => 'pm_401', 'duplicate-card' => 'pm_401_copy', 'unrelated-card
         $removed = invoke($gateway, 'removeSavedMethodCopies', App\Models\BillingAgreement::where('external_reference', $reference)->first());
         return ['removed' => $removed, 'detached' => $detached];
     };
-    $cases[$name]['check'] = fn ($results) => $results['a']['ok']['levels'] === [0, 0]
+    $cases[$name]['check'] = fn ($results) => $results['a']['ok']['levels'] === [0]
         && $results['a']['ok']['declined'] === 'Insufficient funds. Try a different card, or contact your bank.'
         && $results['b']['ok'] === ['removed' => $unrelated, 'detached' => $unrelated ? [$reference] : []]
         && App\Models\BillingAgreement::where('external_reference', 'pm_401')->where('user_id', 7)->count() === 1

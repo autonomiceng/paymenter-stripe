@@ -34,18 +34,16 @@ trait RenewalRetry
                 $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
                 $amount = $this->paymentBalance($current);
-                $attempt = $this->newPaymentAttempt($current, ['customer' => $customer], $amount) + [
-                    'renewal' => $renewal, 'automatic_renewal' => true, 'agreement_id' => $agreementId,
-                    'agreement_pending' => true, 'retry' => true,
-                ];
+                $attempt = $this->newPaymentAttempt($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount)
+                    + ['renewal' => $renewal, 'automatic_renewal' => true];
                 $this->writePaymentAttempt($user, $current, $attempt);
                 $user->properties()->updateOrCreate(['key' => 'ae_stripe_renewal_' . $current->id], ['value' => 'started']);
                 return $attempt;
             });
             if ($attempt) {
+                // The durable attempt owns recovery, and each refusal sends its own notice.
                 try { $this->recoverChargeAttempt($invoice, $attempt); }
-                catch (PaymentPendingException) { /* The durable attempt owns recovery. */ }
-                catch (DisplayException $e) { $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt); }
+                catch (PaymentPendingException | DisplayException) {}
             }
         }
         return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current, includeScheduledRenewal: true));
@@ -219,7 +217,7 @@ trait RenewalRetry
             $data = $this->checkoutPaymentData($current, $this->paymentBalance($current),
                 $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
                 + ['agreement_id' => $renewal['agreement_id']];
-            $next = $this->reservePaymentAttempt($current, $data);
+            [$next] = $this->reservePaymentAttempt($current, $data);
             $next['automatic_renewal'] = true;
             $next['renewal'] = array_replace($renewal, ['state' => 'active', 'retry_due' => true]);
             $this->writePaymentAttempt($user, $current, $next);

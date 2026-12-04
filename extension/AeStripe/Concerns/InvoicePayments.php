@@ -17,7 +17,7 @@ trait InvoicePayments
     private function lockedPaymentOpen($user, $invoice, bool $includeScheduledRenewal = false): bool
     {
         $attempt = $this->readPaymentAttempt($user, $invoice);
-        if ($attempt && empty($attempt['renewal_only']) && empty($attempt['notice_only'])) return true;
+        if ($attempt && empty($attempt['renewal_only'])) return true;
         if ($includeScheduledRenewal && isset($attempt['renewal']['domains']) && ($attempt['renewal']['state'] ?? null) === 'waiting'
             && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
         foreach ($this->lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
@@ -46,18 +46,13 @@ trait InvoicePayments
             if ($expectedAttemptKey !== null && ($attempt['key'] ?? null) !== $expectedAttemptKey) return false;
             if (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)
                 || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt)) return false;
-            if (!empty($attempt['renewal_only'])) $this->endPaymentAttempt($user, $current, $attempt);
-            if (!$attempt || !empty($attempt['renewal_only']) || !empty($attempt['notice_only'])) {
-                return !$this->lockedPaymentOpen($user, $current);
-            }
-            abort_unless(!empty($attempt['intent']) || ($attempt['version'] ?? null) === 2 && isset($attempt['params']), 409);
+            // A schedule row ends here, and so does a command with no recorded intent, a paused Pay too: creation never
+            // confirms, so it cannot have charged.
+            if ($attempt && (!empty($attempt['renewal_only']) || empty($attempt['intent']))) $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
+            if (!$attempt || !empty($attempt['renewal_only']) || empty($attempt['intent'])) return !$this->lockedPaymentOpen($user, $current);
             $attempt['retire'] = true;
             $attempt['retry'] = true;
             $this->writePaymentAttempt($user, $current, $attempt);
-            if (empty($attempt['intent']) && time() - $attempt['created'] >= 23 * 3600) {
-                $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
-                return !$this->lockedPaymentOpen($user, $current);
-            }
             return $attempt;
         });
         if (is_bool($attempt)) return $attempt;
@@ -65,11 +60,6 @@ trait InvoicePayments
         if (DB::transactionLevel() > 0) {
             DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt['key'], scan: $scan, automated: $automated));
             return false;
-        }
-        if (empty($attempt['intent'])) {
-            $created = $this->request('post', '/payment_intents', $attempt['params'], $attempt['key']);
-            if (!$this->rememberPaymentIntent($invoice, $attempt, $created)) return false;
-            $attempt['intent'] = $created->id;
         }
         try { $intent = $this->request('get', '/payment_intents/' . $attempt['intent']); }
         catch (\Illuminate\Http\Client\RequestException $e) {
