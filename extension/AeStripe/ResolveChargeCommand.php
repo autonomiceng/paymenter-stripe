@@ -8,7 +8,7 @@ use Illuminate\Console\Command;
 
 final class ResolveChargeCommand extends Command
 {
-    protected $signature = 'ae-stripe:resolve-charge {invoice} {--intent= : Verified Stripe payment ID} {--no-charge-proof= : Evidence from Stripe request logs or support; an empty search is not proof} {--checked-confirm-key= : Confirm key proven not sent by original-account logs covering the attempt dates, or Stripe support} {--accounted-proof= : Proof that final payment funds were refunded or credited}';
+    protected $signature = 'ae-stripe:resolve-charge {invoice} {--intent= : Verified Stripe payment ID} {--no-charge-proof= : Evidence from Stripe request logs or support} {--checked-confirm-key= : Optional confirm key for the audit} {--accounted-proof= : Proof that final payment funds were refunded or credited}';
     protected $description = 'Resolve a payment Stripe could not recover automatically';
 
     public function handle(): int

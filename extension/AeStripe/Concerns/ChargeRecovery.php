@@ -4,17 +4,16 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
-use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Property, User};
+use App\Exceptions\DisplayException;
+use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, Property, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
 trait ChargeRecovery
 {
-    private function missingPaymentReason(array $attempt): string
+    private function missingPaymentReason(): string
     {
-        return !empty($attempt['confirmation'])
-            ? 'Stripe cannot find payment ' . ($attempt['intent'] ?? '(missing ID)') . '. A debit was sent. Restore access to its original Stripe account or verify its confirm key before releasing it.'
-            : 'Stripe cannot find this payment. Restore access to its Stripe account or verify that no charge was made before releasing it.';
+        return 'Stripe cannot find this payment. Restore access to its original Stripe account before releasing it.';
     }
 
     private function holdPaymentAttempt($invoice, array $attempt, string $reason): never
@@ -205,56 +204,66 @@ trait ChargeRecovery
 
     public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
     {
-        $held = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
-        if ($accountedEvidence !== '') {
-            $intentId = $held['intent'] ?? null;
-            if (!$intentId) throw new \App\Exceptions\DisplayException('Link the verified payment before accounting for its funds.');
-        }
-        $intent = $intentId ? $this->request('get', '/payment_intents/' . $intentId) : null;
-        $missingId = null;
-        if (!$intentId && !empty($held['intent']) && $evidence !== '') {
-            try { $this->request('get', '/payment_intents/' . $held['intent']); }
-            catch (\Illuminate\Http\Client\RequestException $e) {
-                if ($e->response->status() !== 404) throw $e;
-                $missingId = $held['intent'];
-            }
-        }
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $missingId) {
+        $release = !$intentId && $accountedEvidence === '';
+        $held = $this->withPaymentLock($invoice, function ($user, $current) use ($release, $evidence) {
             $attempt = $this->readPaymentAttempt($user, $current);
-            if (($attempt || $held) && (!$this->samePaymentCommand($attempt, $held ?? []) || ($attempt['intent'] ?? null) !== ($held['intent'] ?? null))) throw new \App\Exceptions\DisplayException('The held payment changed. Check it again.');
-            if (($attempt['state'] ?? null) !== 'reconcile') throw new \App\Exceptions\DisplayException('This payment does not need staff review.');
+            if (($attempt['state'] ?? null) !== 'reconcile') throw new DisplayException('This payment does not need staff review.');
+            if ($release) {
+                if (strlen(trim($evidence)) < 12) throw new DisplayException('Provide proof from the original Stripe account.');
+                $this->requireNoFundsToRelease($current, $attempt);
+            }
+            return $attempt;
+        });
+        $heldIntent = $held['intent'] ?? null;
+        if ($accountedEvidence !== '' && !$heldIntent) throw new DisplayException('Link the verified payment before accounting for its funds.');
+        $readId = $release || $accountedEvidence !== '' ? $heldIntent : $intentId;
+        try { $intent = $readId ? $this->request('get', '/payment_intents/' . $readId) : null; }
+        catch (\Illuminate\Http\Client\RequestException $e) {
+            if (!$release || $e->response->status() !== 404) throw $e;
+            throw new DisplayException($this->missingPaymentReason());
+        }
+        if ($release && $heldIntent && $this->canCancelPayment($intent)) {
+            $intent = $this->sendPaymentAction($invoice, $intent, 'cancel', closing: $held, staffRelease: true);
+        }
+        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
+            $attempt = $this->readPaymentAttempt($user, $current);
+            if (!$this->samePaymentCommand($attempt, $held) || ($attempt['intent'] ?? null) !== $heldIntent
+                || ($attempt['state'] ?? null) !== 'reconcile') throw new DisplayException('The held payment changed. Check it again.');
             if ($accountedEvidence !== '') {
                 if (($attempt['intent'] ?? null) !== $intent->id || !in_array($intent->status, ['succeeded', 'canceled'], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
                 $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
-            } elseif ($intent) {
+            } elseif (!$release) {
                 if (!empty($attempt['intent']) && $attempt['intent'] !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
                     && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value, 409);
                 $attempt = array_replace($attempt, ['intent' => $intent->id, 'state' => null, 'retry' => true]);
                 $this->writePaymentAttempt($user, $current, $attempt);
             } else {
-                if (!empty($attempt['confirmation']) && (empty($attempt['confirmation']['key'])
-                    || !hash_equals($attempt['confirmation']['key'], $checkedConfirmKey))) {
-                    throw new \App\Exceptions\DisplayException('A debit was sent for ' . ($attempt['intent'] ?? '(missing ID)') . '. In the original Stripe account, open it in Workbench Inspector > Logs and read request details for confirm key ' . ($attempt['confirmation']['key'] ?? '(missing)') . '. Logs must cover ' . gmdate('Y-m-d H:i', $attempt['created']) . ' UTC onward. If you cannot verify the key there, get Stripe support proof for that account, payment, key and dates. Use --checked-confirm-key only with proof it never reached Stripe.');
-                }
-                if (!empty($attempt['funds_pending'])
-                    || $this->invoiceAuditExists($current, 'ae_stripe_payment_review', ['payment_intent_id' => $attempt['intent'] ?? ''])
-                    || \App\Models\InvoiceTransaction::where('transaction_id', $attempt['intent'] ?? '')->where('status', 'processing')->exists()
-                    || \App\Models\InvoiceTransaction::where('transaction_id', $attempt['intent'] ?? '')->where('status', 'succeeded')->exists()) {
-                    throw new \App\Exceptions\DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
-                }
-                if (isset($attempt['intent']) && $missingId !== $attempt['intent'] || strlen(trim($evidence)) < 12) throw new \App\Exceptions\DisplayException('Link the payment, or provide proof from the original Stripe account that no charge was made.');
+                if ($heldIntent && !$this->verifiedPaymentCancellation($intent, $user, $current, $attempt))
+                    throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
+                $this->requireNoFundsToRelease($current, $attempt);
                 $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
             }
             $resolution = Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
-                    'attempt_key' => $attempt['key'], 'payment_intent_id' => $intent?->id ?? $missingId, 'evidence' => $accountedEvidence ?: $evidence,
+                    'attempt_key' => $attempt['key'], 'payment_intent_id' => $intent?->id, 'evidence' => $accountedEvidence ?: $evidence,
                     'funds_accounted' => $accountedEvidence !== '', 'checked_confirm_key' => $checkedConfirmKey ?: null,
                 ]]);
-            if (!$intent || $accountedEvidence !== '') DB::afterCommit(fn () => $this->notifyUnpaidInvoice($current,
+            if ($release || $accountedEvidence !== '') DB::afterCommit(fn () => $this->notifyUnpaidInvoice($current,
                 'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $resolution->id));
         });
+    }
+
+    private function requireNoFundsToRelease($invoice, array $attempt): void
+    {
+        $id = $attempt['intent'] ?? '';
+        if (!empty($attempt['funds_pending']) || !$id && !empty($attempt['confirmation'])
+            || $this->invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $id])
+            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'processing')->exists()
+            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'succeeded')->exists()) {
+            throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
+        }
     }
 
     private function paymentManuallyAccounted($invoice, string $intentId): bool

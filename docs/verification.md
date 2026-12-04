@@ -257,17 +257,19 @@ safely replace it because the earlier funds have not been accounted for. Staff c
 ```sh
 php artisan ae-stripe:resolve-charge INVOICE_ID --intent=pi_VERIFIED
 php artisan ae-stripe:resolve-charge INVOICE_ID --no-charge-proof="Stripe request log or support evidence"
-php artisan ae-stripe:resolve-charge INVOICE_ID --no-charge-proof="Original account request log confirms this key never reached Stripe" --checked-confirm-key=confirm_VERIFIED
 php artisan ae-stripe:resolve-charge INVOICE_ID --accounted-proof="Verified refund or credit reference"
 ```
 
 The first action validates invoice and customer ownership and resumes automatic checks.
 It cannot swap out a different held intent; account for that payment first.
-The second requires proof from the original Stripe account. With a known ID it also
-requires a fresh 404 and refuses observed funds, processing debits or recorded payments.
-A sent or unknown confirmation also refuses free-text proof alone. Staff must open the named payment in the original account's Workbench Inspector > Logs and compare the confirm key in request details. Logs must cover the attempt date onward; missing or aged-out logs prove nothing. If they cannot establish that the request never reached Stripe, obtain Stripe support proof covering that account, payment, key and dates. Only then name the key with `--checked-confirm-key`. The review Audit Log and refusal show the key; resolution audits that key, the original ID and the evidence. Known funds remain blocked even with that key.
-No-charge release ends the saved instruction and sends the customer an invoice pay link; it never automatically re-debits on a person's evidence. Requires-action resume records keep the sent confirm key.
-A 404 or an empty search cannot establish that a confirm never arrived. The extension cannot read an inaccessible original account's request log, so staff must verify that evidence. `--accounted-proof`
+The second requires proof from the original Stripe account. For a known intent,
+the command can request cancellation after retrieving it. Release requires Stripe
+to report `canceled` and an explicit zero `amount_received` for the bound intent,
+invoice, customer and currency. A 404 keeps the payment held. Local evidence of
+funds also keeps it held. The resolution audit records the intent ID and staff
+evidence, and accepts an optional `--checked-confirm-key` for the audit.
+No-charge release ends the saved instruction and sends the customer an invoice pay link.
+`--accounted-proof`
 requires a known succeeded or canceled intent and records staff evidence that its funds
 were refunded or credited; late deliveries then cannot apply those funds again. Processing
 intents cannot be released this way. Stripe cannot choose how to account for these funds,
@@ -280,7 +282,8 @@ schedule attempt; subscription behavior is unchanged by charge-attempt recovery.
 ## Retire open payment forms before credit
 
 `AeStripe::cancelInvoicePayments($invoice): bool` cancels the invoice's still-payable
-PaymentIntent. It returns `false` when money is processing, needs capture, or just
+PaymentIntent. It uses the same cancellation check as staff release. It returns
+`false` when cancellation is unverified or money is processing, needs capture, or just
 settled; leave credit unapplied and refresh the invoice after settlement. Exceptions
 also mean do not apply credit. No processing payment is cancelled. Successes use the
 existing settlement/late-money handler.
