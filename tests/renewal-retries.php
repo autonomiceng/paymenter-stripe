@@ -367,7 +367,8 @@ try {
         $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'stolen_card'];
         $initialRefusal($invoice); $dueRetry();
         $gateway->retryChargeAttempts();
-        check(count($stripe->confirms) === 1 && count(Notification::$rows) === 1,
+        check(count($stripe->confirms) === 1 && count(Notification::$rows) === 1
+            && $gateway->cancelInvoicePayments($invoice) && !$gateway->invoicePaymentOpen($invoice),
             'A hard card refusal stops automatic collection and gives the customer a payment link');
     });
     $run('renewal-customer-pay', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal) {
@@ -491,6 +492,67 @@ try {
         $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
         check(count($stripe->confirms) === 1 && $attempt['renewal']['state'] === 'active' && $attempt['funds_pending'],
             'Processing money and unreadable results stay in existing recovery, without arming a new debit');
+    });
+    $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
+        require_once __DIR__ . '/fixtures/domains-autopay.php';
+        $service = $renewalFixture($invoice, $stripe);
+        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
+        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
+            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2, 'cutoff' => time() + 7 * 86400];
+    };
+    $run('renewal-domains-before-cutover', function ($invoice, $stripe) use ($gateway, $domainsFixture) {
+        $domainsFixture($invoice, $stripe);
+        try {
+            check(!$gateway->chargeDomainsRenewal($invoice) && !$stripe->intents,
+                'The new entry point is inert when only the old Domains authorization service is installed');
+        } finally { TestDomainsAutoPay::$context = null; }
+    });
+    $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
+        $domainsFixture($invoice, $stripe);
+        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+        if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
+    };
+    $run('renewal-domains-after-cutover', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
+        try {
+            $blocked = false;
+            try { $gateway->charge($invoice, 20, new BillingAgreement); }
+            catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException) { $blocked = true; }
+            check($blocked && !$stripe->intents,
+                'The previous scheduler entry point cannot initiate a retained renewal after the cutover');
+            $stripe->beforeCreate = function () use ($gateway, $invoice, $stripe) {
+                $stripe->beforeCreate = null;
+                check(!$invoice->transactions()->get()->rows && $gateway->chargeDomainsRenewal($invoice),
+                    'A committed reservation blocks competing dispatch and is visible before any native transaction');
+            };
+            check($gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
+                'A temporary refusal leaves one shared attempt waiting for its scheduled retry');
+            $dueRetry();
+            $stripe->status = 'processing';
+            $stripe->beforeConfirm = null;
+            $gateway->retryChargeAttempts();
+            check($gateway->invoicePaymentOpen($invoice) && count($stripe->confirms) === 2,
+                'The due retry uses the same scheduler and reports its processing debit as pending');
+            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
+            $intent = $stripe->intents[$attempt['intent']];
+            $intent->status = 'succeeded';
+            $intent->amount_received = $intent->amount;
+            $gateway->webhook(eventRequest($intent, time()));
+            check(!$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 2,
+                'Settlement ends the open debit and prevents a fresh first debit');
+        } finally { TestDomainsAutoPay::$context = null; }
+    });
+    $run('renewal-domains-retired-customer-checkout', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
+        $cutoverFixture($invoice, $stripe);
+        try {
+            check($gateway->chargeDomainsRenewal($invoice), 'A temporary refusal leaves the first payment open for retirement');
+            $gateway->pay($invoice, 20);
+            check($gateway->invoicePaymentOpen($invoice), 'The one-time checkout can still collect');
+            check($gateway->cancelInvoicePayments($invoice), 'The one-time checkout can be retired without collecting');
+            $gateway->retryChargeAttempts();
+            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
+                'Retiring the one-time checkout ends the renewal without restarting Auto Pay');
+        } finally { TestDomainsAutoPay::$context = null; }
     });
 } finally {
     $run = $runUnfrozen;

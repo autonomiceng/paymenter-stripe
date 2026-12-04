@@ -168,18 +168,30 @@ Keep Paymenter's scheduler running: native `app:cron-job` creates/charges renewa
 outstanding payments and starts eligible bounded retries. It is not a standalone
 Artisan command. Neither path is proved live by offline tests.
 
-Domains' retained renewal invoices have null native service references.
-`DomainBilling`/`RenewalAutoPay` owns the operation, current renewal switches and
-confirmed expiry, so these invoices are deliberately excluded. The smallest needed
-interface is a Domains-owned, current-read authorization for a retained invoice:
-`renewalAutoPayContext(invoiceId)` returning service ID, selected agreement ID,
-operation/generation identity and a strict collection cutoff, or no authorization.
-Domains must revalidate it immediately before a new confirmation, using its own
-lock order, and preserve invoice-retirement coordination while a debit is pending.
-The cutoff must come from the retained operation's safe renewal calendar, never
-from the invoice issue date (Domains issues renewals ahead of expiry). A future
-adapter can attach that context to the same shared attempt and retry policy; Stripe
-must not inspect or update Domains tables. No Domains files change here.
+## Retained Domains renewals
+
+Call `cancelInvoicePayments($invoice)` before opening the close or replacement transaction.
+Take `withReceiptScope($invoice->user_id, ...)` before native money locks and call
+`invoicePaymentOpen($invoice)` inside that scope. It returns true while retirement cannot
+prove that the invoice is clear of an AE Stripe debit. A scheduled retry, webhook or staff
+`resolve-charge` can finish open work. Read payment outcomes from native transactions and
+`receiptLedger`.
+
+The Domains switch installs `Paymenter\Extensions\Servers\Domains\Renewal\AutoPayAuthorization`
+and moves first dispatch to `chargeDomainsRenewal($invoice)` after invoice issuance commits.
+Remove the old Domains scheduler's saved-method dispatch in the same switch. The new entry
+point has no effect on collection before the published class exists. After the switch,
+existing Stripe attempts still use shared recovery, and native renewal billing continues.
+
+The published `renewalAutoPayContext(int $invoiceId): ?array` returns `service_id`,
+`agreement_id`, `operation_id`, `operation_key`, `generation` and a Unix timestamp `cutoff`,
+using integer IDs and generation, or null when collection is unavailable. Preserve the
+same identity and cutoff for existing attempts when switching. AE Stripe reads context
+outside the payment transaction. It calls `renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool`
+under the payment locks before reserving the first debit and before each confirmation.
+Domains supplies the cutoff from its renewal calendar and revalidates authority using current
+reads without taking a conflicting lock. First dispatch returns the result of `invoicePaymentOpen`.
+The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services
 
