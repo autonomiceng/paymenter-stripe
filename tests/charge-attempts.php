@@ -754,6 +754,42 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $gateway->retryChargeAttempts();
             check($stripe->intents[$view['data']['intent']->id]->status === 'canceled', 'Recovery also retires an unchanged pending invoice after partial credit');
         });
+        $run('retire-scan-generation', function ($invoice, $stripe) use ($gateway) {
+            $intent = $gateway->pay($invoice, 20)['data']['intent'];
+            $gateway->retryChargeAttempts(); // This scan saw an idle form.
+            $stripe->failure = function ($verb, $path) {
+                if ($verb === 'post' && str_ends_with($path, '/confirm')) throw new ConnectionException('Confirm interrupted');
+            };
+            $gateway->confirmPayment(new Request(['intent' => $intent->id, 'amount' => 2000,
+                'save' => false, 'confirmation_token' => 'ctoken_scan']));
+            $initial = checkoutCommand($invoice);
+            check($initial['confirmation']['phase'] === 'sending', 'The interrupted confirmation leaves a sending claim');
+            $invoice->status = 'cancelled';
+            $stripe->failure = null;
+            $gateway->retryChargeAttempts();
+            check($stripe->intents[$intent->id]->status !== 'canceled',
+                'A scanner cannot cancel a send newer than its previous scan');
+
+            $previous = checkoutCommand($invoice)['scanned_at'];
+            $claimBetweenLocks = function () use (&$claimBetweenLocks, $invoice, $previous) {
+                $attempt = checkoutCommand($invoice);
+                if (DB::$locked || $attempt['scanned_at'] === $previous) {
+                    DB::$afterTransaction = $claimBetweenLocks;
+                    return;
+                }
+                $attempt['confirmation']['key'] .= '#2';
+                $attempt['confirmation']['sent_at'] = microtime(true);
+                seedCheckoutCommand($invoice, $attempt);
+            };
+            DB::$afterTransaction = $claimBetweenLocks;
+            $gateway->retryChargeAttempts();
+            check($stripe->intents[$intent->id]->status !== 'canceled',
+                'A scanner rechecks the sending claim under lock before cancelling');
+            $gateway->retryChargeAttempts();
+            check($stripe->intents[$intent->id]->status !== 'canceled', 'The replacement claim needs its own earlier scan');
+            $gateway->retryChargeAttempts();
+            check($stripe->intents[$intent->id]->status === 'canceled', 'An older unfunded send remains eligible for retirement');
+        });
         $run('retire-foreign-settlement', function ($invoice, $stripe) use ($gateway) {
             $gateway->pay($invoice, 20);
             $invoice->status = 'cancelled';

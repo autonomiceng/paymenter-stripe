@@ -608,13 +608,27 @@ foreach ([true, false] as $automatic) {
         && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_renewal381',
         'A decline whose every recording is a deadlock victim keeps its claimed confirmation and records nothing alone: '
             . json_encode(['result' => $declined, 'attempt' => $stored]));
-    try { $next = $automatic ? $gateway->charge($invoice->fresh(), 20, $agreement) : $gateway->retryChargeAttempts(); } catch (Throwable $e) { $next = get_class($e) . ': ' . $e->getMessage(); }
+    if ($automatic) {
+        $writes = 0;
+        $countWrite = function () use (&$writes) { ++$writes; };
+        beforeWrite('properties', $countWrite);
+        beforeWrite('invoice_transactions', $countWrite);
+        try { $pending = $gateway->charge($invoice->fresh(), 20, $agreement); }
+        finally {
+            beforeWrite('properties', null);
+            beforeWrite('invoice_transactions', null);
+        }
+        check($pending === true && count($posts) === 2 && $writes === 0 && checkoutCommand($invoice) === $stored
+            && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
+            'Competing console dispatch returns pending without writing Stripe or recording a local payment');
+    }
+    try { $next = $gateway->retryChargeAttempts(); } catch (Throwable $e) { $next = get_class($e) . ': ' . $e->getMessage(); }
     $stored = checkoutCommand($invoice);
     check(count($posts) === 2 && $stored['confirmation'] === null && (!$automatic || $stored['renewal']['state'] === 'waiting')
         && App\Models\InvoiceTransaction::where('invoice_id', 381)->where('status', 'failed')->count() === 2
         && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_renewal381:ch_previous381'
         && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
-        ($automatic ? 'The next automatic charge' : 'Ordinary saved-card recovery') . ' records that decline once and never confirms it again: ' . json_encode(['posts' => $posts, 'result' => $next]));
+        ($automatic ? 'The renewal worker' : 'Ordinary saved-card recovery') . ' records that decline once and never confirms it again: ' . json_encode(['posts' => $posts, 'result' => $next]));
 }
 // A Pay that is a deadlock victim on every attempt is rolled back and asks the customer to try again.
 $created = 0;
