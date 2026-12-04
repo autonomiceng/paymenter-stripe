@@ -67,7 +67,7 @@ trait Checkout
         if (in_array($intent->status, ['processing', 'requires_capture'], true)) {
             return view('gateways.ae-stripe::payment-status', ['message' => 'Payment pending. Refresh the invoice to check its status.']);
         }
-        // API assumptions must be verified against the pinned Basil version in a sandbox.
+        // API assumptions must be verified against the pinned API version in a sandbox.
         // https://docs.stripe.com/api/customer_sessions/create
         // Removal is disabled: native agreements may still reference a removed method.
         // Redisplay is disabled: the theme lists saved methods beside this form, so Stripe shows only a new one.
