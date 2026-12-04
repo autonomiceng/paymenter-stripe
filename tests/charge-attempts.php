@@ -1160,15 +1160,6 @@ use Illuminate\Support\Facades\{DB, Http};
                 $invoice->id++; Invoice::$rows[$invoice->id] = $invoice;
             }
         });
-        $run('r3-invalid-create', function ($invoice, $stripe) use ($gateway) {
-            $gateway->pay($invoice, 20);
-            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
-            unset($attempt['intent']); $attempt['params']['confirmation_method'] = 'manual'; $attempt['params']['automatic_payment_methods'] = ['enabled' => 'true'];
-            $attempt['agreement_id'] = 4; $attempt['retry'] = true;
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode($attempt);
-            $gateway->retryChargeAttempts();
-            check(count($stripe->charges) === 1 && !Notification::$rows, 'An unconfirmed R3 create with the invalid pair is replaced automatically while retaining the saved instruction');
-        });
         $run('no-redebit', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'processing';
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
@@ -1181,16 +1172,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
             check(empty($attempt['agreement_id']) && empty($attempt['confirmation']), 'A definite debit result removes automatic charge instructions');
             check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A customer can explicitly pay after a failed debit');
-        });
-        $run('old-redebit', function ($invoice, $stripe) use ($gateway) {
-            $gateway->pay($invoice, 20);
-            $intent = $stripe->intents['pi_test1']; $intent->status = 'requires_payment_method';
-            $intent->last_payment_error = (object) ['code' => 'card_declined'];
-            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
-            $attempt['agreement_id'] = 4; $attempt['retry'] = true;
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode($attempt);
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            check(!$stripe->confirms, 'An older failed saved-card record cannot trigger recovery confirmation');
         });
         $run('missing-release', function ($invoice, $stripe) use ($gateway) {
             $gateway->pay($invoice, 20);

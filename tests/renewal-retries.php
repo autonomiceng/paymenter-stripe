@@ -571,6 +571,18 @@ try {
     $run('renewal-domains-retired-customer-checkout', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
         $cutoverFixture($invoice, $stripe);
         try {
+            check($gateway->chargeDomainsRenewal($invoice), 'A temporary refusal leaves the first payment open for retirement');
+            $gateway->pay($invoice, 20);
+            check($gateway->invoicePaymentOpen($invoice), 'The one-time checkout can still collect');
+            check($gateway->cancelInvoicePayments($invoice), 'The one-time checkout can be retired without collecting');
+            $gateway->retryChargeAttempts();
+            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
+                'Retiring the one-time checkout ends the renewal without restarting Auto Pay');
+        } finally { TestDomainsAutoPay::$context = null; }
+    });
+    $run('renewal-domains-rotated-refusal', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
+        $cutoverFixture($invoice, $stripe);
+        try {
             $stripe->dropCreate = true;
             check($gateway->chargeDomainsRenewal($invoice), 'An interrupted first creation leaves the payment open for recovery');
             $property = 'ae_stripe_checkout_920';
@@ -587,13 +599,6 @@ try {
             check($after['key'] !== $before['key'] && $sent && $after['failure_notified']
                 && array_column(DB::$tables['ae_stripe_outbox'], 'source') === [$sent],
                 'A definite refusal after rotation sends one notice for the confirmation that reached Stripe');
-            $stripe->failure = null;
-            $gateway->pay($invoice, 20);
-            check($gateway->invoicePaymentOpen($invoice), 'The one-time checkout can still collect');
-            check($gateway->cancelInvoicePayments($invoice), 'The one-time checkout can be retired without collecting');
-            $gateway->retryChargeAttempts();
-            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && !$stripe->confirms,
-                'Retiring the one-time checkout ends the renewal without restarting Auto Pay');
         } finally { TestDomainsAutoPay::$context = null; }
     });
 } finally {

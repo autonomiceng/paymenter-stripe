@@ -342,9 +342,8 @@ check(json_decode($user->props->values[$consentKey(40)] ?? 'null', true)['state'
 $pendingConsent = $payer->consent;
 $processing = new Invoice($user); $processing->id = 40;
 $payer->settle($processing, 'succeeded', 'pm_other', null);
-check($payer->autoPayDefault($user) === null
-    && (json_decode($user->props->values[$consentKey(40)] ?? 'null', true)['id'] ?? null) === $pendingConsent,
-    'Another payment settling the invoice leaves its charging consent in place');
+check($payer->autoPayDefault($user) === null && !isset($user->props->values[$consentKey(40)]),
+    'Another payment settling the invoice ends the consent and turns nothing on');
 $payer->pending = true; $result = $turnOn(47); $payer->pending = false;
 $processing = new Invoice($user); $processing->id = 47;
 $payer->settle($processing, 'succeeded', 'pm_turn_on', $payer->consent);

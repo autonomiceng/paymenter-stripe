@@ -95,8 +95,7 @@ trait InvoicePayments
             if (($this->readPaymentAttempt($user, $current)['key'] ?? null) !== $attempt['key']) return false;
             if ($intent->status === 'canceled' && ($intent->amount_received ?? 0) === 0
                 || $intent->status === 'succeeded'
-                    && ($current->transactions()->where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()
-                        || ($this->readReceipt($user, $intent->id)['invoice_id'] ?? null) === (int) $current->id)) {
+                    && $this->invoicePaymentSucceeded($current, $intent->id)) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
                 return $intent->status === 'canceled' && !$this->lockedPaymentOpen($user, $current);
             }
@@ -105,6 +104,12 @@ trait InvoicePayments
             }
             return false;
         });
+    }
+
+    private function invoicePaymentSucceeded($invoice, string $intentId): bool
+    {
+        return $invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded')->exists()
+            || $this->receiptRows()->where('payment_intent_id', $intentId)->where('invoice_id', $invoice->id)->first() !== null;
     }
 
     private function deferInvoiceRetirement($invoice, array $attempt, string $reason): bool

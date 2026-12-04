@@ -109,16 +109,8 @@ trait ChargeRecovery
 
     private function recoverChargeAttempt($invoice, array $attempt): void
     {
-        // Recovery keeps customer-accepted constraints; ordinary renewals use today's balance.
-        // No frozen confirmation is replayed, and every saved agreement must still be active.
-        $data = $attempt['params'] ?? $this->checkoutPaymentData($invoice, 0,
-            $invoice->user->properties()->where('key', 'stripe_id')->firstOrFail()->value);
-        foreach (['accepted_amount', 'accepted_currency', 'auto_pay_agreement', 'auto_pay_consent'] as $key) {
-            if (array_key_exists($key, $attempt)) $data[$key] = $attempt[$key];
-        }
-        if (!isset($attempt['intent']) && !empty($attempt['agreement_id'])) $data['agreement_id'] = $attempt['agreement_id'];
         $domains = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? ($attempt['renewal']['domains'] ?? null) : null;
-        $intent = $this->checkoutIntent($invoice, $data, expectedRenewalKey: $domains ? $attempt['key'] : null, recovery: $attempt);
+        $intent = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, recovery: $attempt);
         if ($intent->status === 'succeeded') { $this->recordIntentPayment($intent, 'succeeded'); return; }
         if ($this->declinedCommand($attempt, $intent)) return; // Checkout has committed the refusal.
         $stored = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
