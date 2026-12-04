@@ -21,16 +21,12 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
     $reversalEvents = ['refund.created', 'refund.updated', 'refund.failed', 'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'];
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
         'enabled_events' => $events, 'api_version' => '2026-11-18.endive'];
-    $endpoints = [$endpoint]; $failure = null; $oldKeyFailure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
-    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$oldKeyFailure, &$secondPage, &$creationCache, &$loseCreation) {
+    $endpoints = [$endpoint]; $failure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
+    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$secondPage, &$creationCache, &$loseCreation) {
         check(DB::transactionLevel() === 0, 'Webhook verification HTTP runs outside every transaction');
         if ($failure === $verb) throw new RuntimeException('Synthetic provider detail must not be shown');
         if ($path === '/account') {
             $key = end(Http::$calls)[3]['Authorization'];
-            if ($key === 'Bearer rk_test_revoked') {
-                if ($oldKeyFailure === 'timeout') throw new \Illuminate\Http\Client\ConnectionException('Old account lookup timed out');
-                throw new \Illuminate\Http\Client\RequestException($oldKeyFailure);
-            }
             return (object) ['id' => str_contains($key, 'otheraccount') ? 'acct_other' : 'acct_original'];
         }
         if ($path === '/webhook_endpoints' && $verb === 'get') {
@@ -40,7 +36,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         if ($path === '/webhook_endpoints' && $verb === 'post') {
             $key = end(Http::$calls)[3]['Idempotency-Key'];
             if (isset($creationCache[$key])) return $creationCache[$key];
-            $created = json_decode(json_encode(['id' => 'we_new', 'secret' => 'whsec_created', 'created' => time()] + $data));
+            $number = count($creationCache);
+            $created = json_decode(json_encode(['id' => 'we_new_' . $number, 'secret' => 'whsec_created_' . $number, 'created' => time()] + $data));
             $endpoints[] = $created; $creationCache[$key] = $created;
             if ($loseCreation) { $loseCreation = false; throw new \Illuminate\Http\Client\ConnectionException('Lost creation response'); }
             return $created;
@@ -52,9 +49,10 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         throw new RuntimeException('Unexpected continuity request');
     };
     try {
+        $endpointCase = getenv('PAY_WEBHOOK_ENDPOINT_CASE');
         // Keep each overlap independently selectable for red/green evidence.
         $baseHandler = Http::$handler;
-        foreach (['revoke', 'url', 'verification'] as $race) {
+        foreach ($endpointCase ? [] : ['revoke', 'url', 'verification'] as $race) {
             if (getenv('PAY_PR95_CASE') && getenv('PAY_PR95_CASE') !== 'webhook-' . $race) continue;
             $extension->settingValues->values = $config;
             $state = ['account' => 'acct_original', 'mode' => 'test', 'endpoint' => 'we_existing',
@@ -103,6 +101,52 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             \Illuminate\Support\Facades\Route::$names[$routeName] = $oldRoute;
         }
         if (getenv('PAY_PR95_CASE')) return;
+        $stateKey = 'ae_stripe_webhook_continuity';
+        foreach (['create-after-delete', 'create-after-abandoned-claim'] as $case) {
+            if ($endpointCase && $endpointCase !== $case) continue;
+            $endpoints = [];
+            $extension->settingValues->values = $freshConfig = array_replace($config, ['stripe_webhook_secret' => '']);
+            $gateway = new AeStripe($freshConfig);
+            $loseCreation = true;
+            $claimKey = 'ae_stripe_webhook_claim';
+            $abandonedClaim = null;
+            if ($case === 'create-after-abandoned-claim') {
+                Http::$handler = function ($verb, $path, $data) use ($baseHandler, $extension, $claimKey, &$abandonedClaim) {
+                    if ($verb === 'post' && $path === '/webhook_endpoints') $abandonedClaim = $extension->settingValues->values[$claimKey] ?? null;
+                    return $baseHandler($verb, $path, $data);
+                };
+            }
+            try { $gateway->updated($extension); } catch (\App\Exceptions\DisplayException $e) {}
+            Http::$handler = $baseHandler;
+            check(count($endpoints) === 1 && !isset($extension->settingValues->values[$stateKey]),
+                'A lost create response leaves one Stripe endpoint without a local binding');
+            if ($case === 'create-after-abandoned-claim') {
+                check($abandonedClaim !== null, 'The interrupted save has an outstanding claim');
+                $extension->settingValues->values[$claimKey] = $abandonedClaim;
+            }
+            $deleted = $endpoints[0]->id;
+            $endpoints = [];
+            $gateway->updated($extension);
+            $saved = json_decode($extension->settingValues->values[$stateKey], true);
+            check(count($endpoints) === 1 && $endpoints[0]->id !== $deleted && $saved['endpoint'] === $endpoints[0]->id
+                && $saved['credentials']['stripe_webhook_secret'] === $endpoints[0]->secret,
+                "$case creates and binds a new endpoint after deleting the first one");
+            $creationCache = [];
+        }
+        if (!$endpointCase || $endpointCase === 'replacement-overlap') {
+            $endpoint->enabled_events = array_merge($events, $reversalEvents);
+            $endpoints = [$endpoint];
+            $extension->settingValues->values = array_replace($config, ['stripe_webhook_secret' => 'whsec_replacement',
+                $stateKey => json_encode(['account' => 'acct_original', 'mode' => 'test', 'endpoint' => 'we_deleted',
+                    'delivery' => 'endpoint', 'credentials' => $config, 'previous' => [['secret' => 'whsec_older', 'until' => null]]])]);
+            $gateway = new AeStripe($extension->settingValues->values);
+            $gateway->updated($extension);
+            $state = json_decode($extension->settingValues->values[$stateKey], true);
+            check($state['endpoint'] === $endpoint->id && $state['credentials']['stripe_webhook_secret'] === 'whsec_replacement'
+                && $state['previous'] === [], 'A replacement endpoint starts with no overlap from the previous endpoint');
+        }
+        if ($endpointCase && $endpointCase !== 'pasted-secret') return;
+
         $extension->settingValues->values = $config; $gateway = new AeStripe($config);
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook'); $endpoint->enabled_events = $events;
         $endpoints = [$endpoint];
@@ -112,14 +156,15 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(!array_filter(Http::$calls, fn ($call) => str_starts_with($call[1], '/webhook_endpoints')),
             'The receipt-return sweep makes no webhook endpoint requests when an unbound endpoint matches the gateway URL');
 
+        $gateway = new AeStripe($extension->settingValues->values);
         $gateway->updated($extension);
         $subscriptionUpdates = array_values(array_filter(Http::$calls, fn ($c) => $c[0] === 'post' && $c[1] === '/webhook_endpoints/we_existing'));
         check(count($subscriptionUpdates) === 1 && !array_diff($reversalEvents, $endpoints[0]->enabled_events)
             && $endpoints[0]->id === 'we_existing' && $gateway->config('stripe_webhook_secret') === 'whsec_test',
             'Upgrading adds refund and dispute subscriptions in place with the original endpoint and signing secret');
-        $stateKey = 'ae_stripe_webhook_continuity';
         $state = json_decode($extension->settingValues->values[$stateKey], true);
         check($state['account'] === 'acct_original' && $state['endpoint'] === 'we_existing', 'Saving pins the Stripe account and endpoint without proving the signing secret');
+        if ($endpointCase === 'pasted-secret') return;
         $extension->settingValues->values['stripe_link_display'] = 'inside_card';
         $beforeSettings = $extension->settingValues->values; $before = count(Http::$calls);
         $failure = 'get'; // An unrelated edit must also succeed while Stripe is unreachable.
@@ -281,12 +326,14 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $before = count(Http::$calls); $loseCreation = true; Gateway::$bundledEnabled = true;
         rejects(fn () => $gateway->enabled($extension), 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.');
         check(Gateway::$bundledEnabled, 'A lost webhook creation reply leaves bundled Stripe enabled');
+        $extension->settingValues->values['stripe_webhook_secret'] = $endpoints[0]->secret;
+        $gateway = new AeStripe($extension->settingValues->values);
         $gateway->updated($extension);
         check(count($endpoints) === 1 && !array_diff($reversalEvents, $endpoints[0]->enabled_events),
-            'A fresh endpoint subscribes to refunds and disputes and recovers a lost creation reply without duplication');
-        check($extension->settingValues->values['stripe_webhook_secret'] === 'whsec_created', 'A fresh gateway creates one webhook and saves its signing secret');
+            'A fresh endpoint subscribes to refunds and disputes and is preserved when its secret is pasted');
+        check($extension->settingValues->values['stripe_webhook_secret'] === $endpoints[0]->secret, 'The fresh gateway saves the pasted endpoint signing secret');
         $creates = array_values(array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] === 'post'));
-        check(count($creates) === 2 && !empty($creates[0][3]['Idempotency-Key']) && $creates[0][3]['Idempotency-Key'] === $creates[1][3]['Idempotency-Key'], 'Webhook creation uses a stable retry identity');
+        check(count($creates) === 1 && !empty($creates[0][3]['Idempotency-Key']), 'Pasting the secret after a lost reply requires no further Stripe write');
         check(!array_filter(Http::$calls, fn ($call) => $call[0] === 'delete'), 'No credential edit deletes a Stripe endpoint');
 
         $endpoints = [];
@@ -354,21 +401,6 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(!str_contains($configFields['stripe_webhook_secret']['description'], 'Stripe CLI forwarding'),
             'The live gateway never shows test-mode CLI forwarding');
 
-        $endpoints = [$endpoint];
-        foreach ([401, 403, 'timeout'] as $oldKeyFailure) {
-            $extension->settingValues->values = array_replace($config, ['stripe_secret_key' => 'rk_test_otheraccount']);
-            $gateway = new AeStripe(array_replace($config, ['stripe_secret_key' => 'rk_test_revoked']));
-            if ($oldKeyFailure === 401) {
-                $gateway->updated($extension);
-                $state = json_decode($extension->settingValues->values[$stateKey], true);
-                check($state['account'] === 'acct_other' && $gateway->config('stripe_secret_key') === 'rk_test_otheraccount',
-                    'Without a pin, a proved old-key 401 permits recovery by pinning the checked replacement account');
-            } else {
-                rejects(fn () => $gateway->updated($extension), 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.');
-                check($extension->settingValues->values['stripe_secret_key'] === 'rk_test_revoked' && !isset($extension->settingValues->values[$stateKey]),
-                    'An old-key failure other than 401 refuses replacement without establishing a new account pin');
-            }
-        }
     } finally {
         \Livewire\Livewire::$component = $component;
         Http::$handler = $handler; Gateway::$rows = $rows; DB::$tables = $tables; Gateway::$bundledEnabled = $bundled;

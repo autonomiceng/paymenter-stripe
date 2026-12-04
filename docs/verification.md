@@ -320,22 +320,22 @@ explicit customer Pay takes over immediately.
 
 ## Webhook continuity
 
-Before the first credential rotation after upgrade, save the existing working keys
-and signing secret once. That first save, credential changes and explicit secret
+The first credential save after upgrade, credential changes and explicit secret
 revocation verify `GET /v1/account` and the paginated webhook list. Other setting
-changes make no Stripe requests or credential changes. Keep the same Stripe account
-and test/live mode. API-key replacement is allowed on that account. The restricted key needs account-read and endpoint-read
+changes make no Stripe requests or credential changes. After the first successful
+save, keep the same Stripe account and test/live mode. API-key replacement is allowed
+on that account. The restricted key needs account-read and endpoint-read
 permissions plus endpoint-write when creating or updating setup. Use the account's
 matching publishable key; Stripe's account read does not prove a publishable key's
 account identity.
 
 The gateway stores its checked account, endpoint, API credentials and saved signing
 secrets in one native encrypted setting, omitted from the configuration form. A
-failed account/endpoint check restores the previous accepted credentials. Runtime requests refresh
-that setting so an in-flight handler can use a replacement API key. Keep API keys
-valid until their in-flight HTTP requests finish.
+failed account/endpoint check restores credentials from that record when it exists.
+Runtime requests refresh that setting so an in-flight handler can use a replacement
+API key. Keep API keys valid until their in-flight HTTP requests finish.
 
-Roll a signing secret in Stripe, then save the replacement on the gateway. The old
+To rotate a bound endpoint's signing secret, roll it in Stripe and save it on the gateway. The old
 secret stays accepted **without expiry until a delivery validates with the saved
 replacement**. That delivery starts its **72-hour overlap**; later saves and deliveries
 do not extend the deadline. A typo or stale admin form therefore cannot time out the
@@ -349,12 +349,14 @@ a missing endpoint. Account, mode, key-pairing and secret-rotation checks still 
 
 Existing AE Stripe endpoints are reused. Webhook deliveries
 must use `2026-11-18.endive`, and a credential save refuses to reuse an endpoint explicitly
-configured for another API version. A credential
-save after a URL change updates the same endpoint; pending deliveries, API version,
+configured for another API version. In Stripe, create the replacement at the gateway
+URL using `2026-11-18.endive`, delete the old endpoint, then save with the new endpoint's
+signing secret. Changing endpoints clears the outgoing signing secrets.
+A credential save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
-An existing endpoint with a missing local secret is preserved and asks for its secret
-from Stripe, since Stripe's list API cannot recover it. No endpoint is deleted.
+To bind an existing endpoint when its local secret is missing, paste its signing secret
+from Stripe. The gateway preserves the endpoint and its existing deliveries.
 Cutover still follows the paused-writer and missed-event reconciliation steps in
 [migration](migrating-from-bundled.md); this does not redirect the bundled core route
 or enable a disabled endpoint.

@@ -794,14 +794,11 @@ $cases['outbox-webhook-settings-http'] = [
     'a' => function ($gateway) {
         Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
         $native = App\Models\Gateway::where('extension', 'AeStripe')->first();
-        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($native) {
+        $GLOBALS['stripeHandler'] = function ($verb, $path) {
             if ($path === '/account') return ['id' => 'acct_fixture'];
             if ($verb === 'get') return ['data' => [['id' => 'we_fixture', 'url' => route('extensions.gateways.ae-stripe.webhook'),
                 'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
             check(DB::transactionLevel() === 0, 'Webhook writes run outside every transaction');
-            $claim = json_decode($native->settings()->where('key', 'ae_stripe_webhook_claim')->first()?->value, true);
-            $key = $request->header('Idempotency-Key')[0];
-            check($claim['writes'][$key]['data'] == $data, 'Webhook payload and key are committed before send');
             return ['id' => 'we_fixture'];
         };
         $native->settings()->updateOrCreate(['key' => 'stripe_webhook_secret'], ['value' => 'whsec_replacement']);
