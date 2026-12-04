@@ -101,7 +101,7 @@ trait ChargeRecovery
                 if ($this->paymentStripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
-                if ($attempt) $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt);
+                if ($attempt) $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt, keepSending: !empty($attempt['renewal']['domains']));
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) { report($e); break; }
             catch (\Throwable $e) { report($e); }
         }
@@ -142,12 +142,13 @@ trait ChargeRecovery
         if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
     }
 
-    private function notifyRecoveryRefusal($invoice, string $reason, array $expected, bool $storedRefusal = false, bool $canceled = false, ?string $source = null): void
+    private function notifyRecoveryRefusal($invoice, string $reason, array $expected, bool $storedRefusal = false, bool $canceled = false, ?string $source = null, bool $keepSending = false): void
     {
         $eventKey = 'refusal_' . bin2hex(random_bytes(16));
-        $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $expected, $storedRefusal, $eventKey, $canceled, $source) {
+        $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $expected, $storedRefusal, $eventKey, $canceled, $source, $keepSending) {
             $attempt = $this->readPaymentAttempt($user, $current);
             if (!$this->samePaymentCommand($attempt, $expected)) return;
+            if ($keepSending && ($attempt['confirmation']['phase'] ?? null) === 'sending') return;
             if ($storedRefusal && ($attempt['failure_reason'] ?? null) !== $reason) return;
             if (!empty($attempt['failure_notified'])) return;
             $charge = $attempt['latest_charge'] ?? null;

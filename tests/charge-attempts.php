@@ -475,6 +475,32 @@ use Illuminate\Support\Facades\{DB, Http};
             rejects(fn () => DB::transaction($audit), 'Review guard needs the owner lock');
         });
         require __DIR__ . '/renewal-retries.php';
+        $run('renewal-domains-sending-balance-covered', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
+            $service = App\Models\Service::$row;
+            $GLOBALS['fakeStripeTime'] = strtotime('2026-10-31');
+            try {
+                $cutoverFixture($invoice, $stripe);
+                $stripe->failure = function ($verb, $path) {
+                    if ($verb === 'post' && str_ends_with($path, '/confirm')) throw new ConnectionException('Confirm interrupted');
+                };
+                $gateway->chargeDomainsRenewal($invoice);
+                $property = 'ae_stripe_checkout_920';
+                $before = json_decode(User::$row->props->values[$property], true);
+                check($before['confirmation']['phase'] === 'sending' && $before['retry'], 'The interrupted Domains confirmation is scheduled for recovery');
+                $stripe->failure = null;
+                ExtensionHelper::addPayment($invoice, 'BankTransfer', 20, null, 'bank-transfer');
+                check($invoice->status === 'pending', 'The covered invoice is still pending during the recovery scan');
+                $gateway->retryChargeAttempts();
+                $after = json_decode(User::$row->props->values[$property], true);
+                check(($after['confirmation']['phase'] ?? null) === 'sending' && $after['confirmation']['key'] === $before['confirmation']['key']
+                    && $after['retry'] && !DB::$tables['ae_stripe_outbox'] && !Notification::$rows,
+                    'A covered balance leaves the sending Domains confirmation queued for recovery without a refusal notice');
+            } finally {
+                TestDomainsAutoPay::$context = null;
+                App\Models\Service::$row = $service;
+                unset($GLOBALS['fakeStripeTime']);
+            }
+        });
         foreach (['requires_payment_method', 'requires_action', 'processing', 'partial'] as $state) {
             $run('new-card-old-form-'.$state, function ($invoice, $stripe) use ($gateway, $state) {
                 $old = $gateway->pay($invoice, 20)['data']['intent'];
