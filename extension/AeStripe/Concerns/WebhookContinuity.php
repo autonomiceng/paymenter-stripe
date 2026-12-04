@@ -242,7 +242,7 @@ trait WebhookContinuity
                     $last = end($page->data); $after = $last->id ?? null;
                     if (($page->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
                 } while ($page->has_more ?? false);
-                if (isset($endpoint->api_version) && $endpoint->api_version !== self::API_VERSION) {
+                if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
                     throw new DisplayException('Create a new Stripe webhook endpoint using API version ' . self::API_VERSION . ' before saving these credentials.');
                 }
                 $events = $this->webhookEvents();
