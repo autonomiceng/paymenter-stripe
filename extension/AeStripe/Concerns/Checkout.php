@@ -286,15 +286,17 @@ trait Checkout
             return;
         }
         $this->ensureReceiptReturnSchema();
+        $expected = $this->readPaymentAttempt($invoice->user, $invoice) ?? [];
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
-            $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
+        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId, $expected) {
+            $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId, $expected);
             if ($status === 'succeeded') DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
         });
     }
 
-    private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
+    private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId, ?array $expected = null): void
     {
+        $expected ??= $this->readPaymentAttempt($user, $invoice) ?? [];
         $this->bindWebhookAttempt($user, $invoice, $intent);
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             $this->schedulePaymentReviewAlert($invoice, $intent->id);
@@ -347,7 +349,7 @@ trait Checkout
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded') {
             $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) === $intent->id) {
+            if (($attempt['intent'] ?? null) === $intent->id && $this->samePaymentCommand($attempt, $expected)) {
                 if ($this->paymentBalance($invoice) <= 0) $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->delete();
                 else $this->writePaymentAttempt($user, $invoice, ['version' => 2, 'key' => $attempt['key'],
                     'created' => $attempt['created'], 'intent' => $intent->id, 'retry' => false]);
@@ -355,7 +357,7 @@ trait Checkout
         }
         if (in_array($status, ['processing', 'failed'], true)) {
             $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) === $intent->id) {
+            if (($attempt['intent'] ?? null) === $intent->id && $this->samePaymentCommand($attempt, $expected)) {
                 if ($status === 'failed') $attempt['latest_charge'] = $intent->latest_charge->id ?? $intent->latest_charge ?? null;
                 if ($status === 'failed') $attempt = $this->renewalRefused($invoice, $attempt, $intent);
                 $this->writePaymentAttempt($user, $invoice,

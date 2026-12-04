@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use App\Models\{Invoice, InvoiceTransaction};
+use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
@@ -83,7 +83,10 @@ trait InvoicePayments
                 if (!in_array($intent->status, ['processing', 'requires_capture', 'succeeded', 'canceled'], true)) throw $e;
             }
         }
-        if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
+        if ($intent->status === 'succeeded') {
+            if (($intent->metadata->invoice_id ?? null) != $invoice->id || $intent->id !== $attempt['intent']) return false;
+            $this->recordIntentPayment($intent, 'succeeded');
+        }
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $forCredit) {
             if ($forCredit) {
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
@@ -91,8 +94,9 @@ trait InvoicePayments
             }
             if (($this->readPaymentAttempt($user, $current)['key'] ?? null) !== $attempt['key']) return false;
             if ($intent->status === 'canceled' && ($intent->amount_received ?? 0) === 0
-                || $intent->status === 'succeeded' && (!in_array($current->status, ['pending', 'paid'], true)
-                    || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists())) {
+                || $intent->status === 'succeeded'
+                    && ($current->transactions()->where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()
+                        || ($this->readReceipt($user, $intent->id)['invoice_id'] ?? null) === (int) $current->id)) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
                 return $intent->status === 'canceled' && !$this->lockedPaymentOpen($user, $current);
             }

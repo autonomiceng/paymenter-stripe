@@ -391,21 +391,17 @@ trait AutoPay
     /**
      * Settlement's half of a turn-on and pay, called by recordIntentPayment() under the user and invoice locks for
      * every payment it records on an invoice. The consent counts only for its own PaymentIntent: a success of that
-     * intent with the consent's card marks it paid; its failure, or a success of any other payment, ends it.
+     * intent with the consent's card marks it paid; its failure ends it.
      */
     private function settleAutoPayConsent(User $user, $invoice, $intent, string $status): void
     {
         $key = self::AUTO_PAY_CONSENT_KEY . $invoice->id;
         $consent = json_decode($this->lockedUserProperty($user, $key)?->value ?? 'null', true);
         if (!is_array($consent) || !in_array($status, ['succeeded', 'failed'], true) || ($consent['state'] ?? null) !== 'charging') return;
-        $own = is_string($consent['id'] ?? null) && ($intent->metadata->ae_stripe_auto_pay_consent ?? null) === $consent['id'];
-        if ($status === 'failed') {
-            if ($own) $user->properties()->where('key', $key)->delete();
-            return;
-        }
-        $agreement = is_int($consent['agreement_id'] ?? null) ? BillingAgreement::where('id', $consent['agreement_id'])
+        if (!is_string($consent['id'] ?? null) || ($intent->metadata->ae_stripe_auto_pay_consent ?? null) !== $consent['id']) return;
+        $agreement = $status === 'succeeded' && is_int($consent['agreement_id'] ?? null) ? BillingAgreement::where('id', $consent['agreement_id'])
             ->where('user_id', $user->id)->first() : null;
-        if (!$own || !$agreement || $agreement->external_reference !== ($intent->payment_method ?? null)) {
+        if (!$agreement || $agreement->external_reference !== ($intent->payment_method ?? null)) {
             $user->properties()->where('key', $key)->delete();
             return;
         }

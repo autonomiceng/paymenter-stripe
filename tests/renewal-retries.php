@@ -434,11 +434,19 @@ try {
             check($after === $waiting && $after['state'] === 'waiting' && $after['retries'] === 0 && count($stripe->confirms) === 1,
                 'A null Domains context preserves the waiting schedule and retry budget without a debit');
             TestDomainsAutoPay::$context = $context;
+            $notices = count(Notification::$rows);
+            $stripe->beforeCreate = function () { TestDomainsAutoPay::$unavailable = true; };
+            $gateway->retryChargeAttempts();
+            $active = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
+            check($active['renewal']['state'] === 'active' && $active['retry'] && count($stripe->confirms) === 1
+                && count(Notification::$rows) === $notices, 'An unavailable final authority check keeps the admitted retry and sends no refusal');
+            $stripe->beforeCreate = null;
+            TestDomainsAutoPay::$unavailable = false;
             $gateway->retryChargeAttempts();
             $after = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true)['renewal'];
             check(count($stripe->confirms) === 2 && $after['retries'] === 1,
                 'A deferred Domains retry resumes when current consent becomes readable');
-        } finally { TestDomainsAutoPay::$context = null; }
+        } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$unavailable = false; }
     });
     $run('renewal-domains-confirm-db-failure', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
         require_once __DIR__ . '/fixtures/domains-autopay.php';
@@ -542,15 +550,49 @@ try {
                 'Settlement ends the open debit and prevents a fresh first debit');
         } finally { TestDomainsAutoPay::$context = null; }
     });
+    $run('renewal-domains-revoked-after-send', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
+        $cutoverFixture($invoice, $stripe);
+        try {
+            $stripe->beforeConfirm = null;
+            $stripe->failure = function ($verb, $path) {
+                if ($verb === 'post' && str_ends_with($path, '/confirm')) throw new ConnectionException('Confirm interrupted');
+            };
+            check($gateway->chargeDomainsRenewal($invoice), 'An interrupted first confirmation leaves the renewal open');
+            $stripe->failure = null;
+            TestDomainsAutoPay::$ownerOn = false;
+            $notices = count(Notification::$rows);
+            $gateway->retryChargeAttempts();
+            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'] ?? 'null', true);
+            check($stripe->intents['pi_test1']->status === 'canceled' && !$stripe->confirms && count(Notification::$rows) === $notices + 1
+                && ($attempt === null || $attempt['renewal']['state'] === 'stopped') && !$gateway->invoicePaymentOpen($invoice),
+                'A revocation after an interrupted send cancels the unfunded payment, stops the renewal and tells the customer');
+        } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
+    });
     $run('renewal-domains-retired-customer-checkout', function ($invoice, $stripe) use ($gateway, $cutoverFixture) {
         $cutoverFixture($invoice, $stripe);
         try {
-            check($gateway->chargeDomainsRenewal($invoice), 'A temporary refusal leaves the first payment open for retirement');
+            $stripe->dropCreate = true;
+            check($gateway->chargeDomainsRenewal($invoice), 'An interrupted first creation leaves the payment open for recovery');
+            $property = 'ae_stripe_checkout_920';
+            $before = json_decode(User::$row->props->values[$property], true);
+            User::$row->props->values[$property] = json_encode(array_replace($before, ['created' => time() - 24 * 3600]));
+            $sent = null;
+            $stripe->failure = function ($verb, $path) use (&$sent) {
+                if ($verb !== 'post' || !str_ends_with($path, '/confirm')) return;
+                $sent = end(\Illuminate\Support\Facades\Http::$calls)[3]['Idempotency-Key'];
+                throw new RequestException(400, ['error' => ['code' => 'amount_too_small']]);
+            };
+            $gateway->retryChargeAttempts();
+            $after = json_decode(User::$row->props->values[$property], true);
+            check($after['key'] !== $before['key'] && $sent && $after['failure_notified']
+                && array_column(DB::$tables['ae_stripe_outbox'], 'source') === [$sent],
+                'A definite refusal after rotation sends one notice for the confirmation that reached Stripe');
+            $stripe->failure = null;
             $gateway->pay($invoice, 20);
             check($gateway->invoicePaymentOpen($invoice), 'The one-time checkout can still collect');
             check($gateway->cancelInvoicePayments($invoice), 'The one-time checkout can be retired without collecting');
             $gateway->retryChargeAttempts();
-            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
+            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && !$stripe->confirms,
                 'Retiring the one-time checkout ends the renewal without restarting Auto Pay');
         } finally { TestDomainsAutoPay::$context = null; }
     });
