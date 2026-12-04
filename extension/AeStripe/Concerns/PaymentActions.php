@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 trait PaymentActions
 {
     /** Claim an unconfirmed amount change or cancellation, send once per key, then record locally. */
-    private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null)
+    private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (($intent->amount_received ?? 0) !== 0
@@ -23,8 +23,13 @@ trait PaymentActions
             return $intent;
         }
         if ($kind === 'amount' && $intent->status === 'requires_action') $kind = 'cancel';
-        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked) {
+        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked, $closing, $staffRelease) {
             $attempt = $this->readPaymentAttempt($user, $current);
+            if ($closing !== null && (!$this->samePaymentCommand($attempt, $closing)
+                || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt)
+                || $staffRelease && (($attempt['state'] ?? null) !== 'reconcile' || !empty($attempt['funds_pending'])))) {
+                $this->paymentPending('The held payment could not be verified. Check it again.');
+            }
             if ($revoked !== null && !$this->samePaymentCommand($attempt, $revoked)) $this->paymentPending();
             if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
             if ($kind !== 'cancel' && in_array($attempt['confirmation']['phase'] ?? null, ['reserved', 'sending'], true)
@@ -72,8 +77,30 @@ trait PaymentActions
             });
             throw $e;
         }
-        $finish($answer);
+        // Staff release and invoice retirement record the result only after validating it under their final lock.
+        if ($closing === null) $finish($answer);
         return $answer;
+    }
+
+    private function canCancelPayment($intent): bool
+    {
+        return ($intent->amount_received ?? null) === 0
+            && in_array($intent->status ?? null, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true);
+    }
+
+    private function paymentMatchesAttempt($intent, $user, $invoice, array $attempt): bool
+    {
+        $customer = $attempt['params']['customer'] ?? $this->lockedUserProperty($user, 'stripe_id')?->value;
+        return isset($attempt['intent']) && ($intent->id ?? null) === $attempt['intent']
+            && in_array($intent->metadata->invoice_id ?? null, [$invoice->id, (string) $invoice->id], true)
+            && $customer && ($intent->customer ?? null) === $customer
+            && ($intent->currency ?? null) === strtolower($attempt['params']['currency'] ?? $invoice->currency_code);
+    }
+
+    private function verifiedPaymentCancellation($intent, $user, $invoice, array $attempt): bool
+    {
+        return ($intent->status ?? null) === 'canceled' && ($intent->amount_received ?? null) === 0
+            && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt);
     }
 
     private function notifyCanceledRenewal($invoice, array $attempt, $intent): bool

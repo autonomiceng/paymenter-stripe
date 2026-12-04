@@ -58,13 +58,19 @@ trait CheckoutIntent
                 $this->paymentStripeUnavailable = true;
                 if ($e instanceof RequestException && $e->response->status() === 404 && isset($attempt['intent'])) {
                     $this->paymentStripeUnavailable = false;
-                    $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason($attempt));
+                    $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
                 }
                 $this->storePaymentAttempt($invoice, $attempt, ['retry' => true]);
                 $this->paymentPending('Stripe is unavailable. We will check this payment automatically.');
             }
             if (empty($intent->id) || isset($attempt['intent']) && $intent->id !== $attempt['intent']) {
                 $this->holdPaymentAttempt($invoice, $attempt, 'Stripe returned a different payment ID. Link the verified payment before continuing.');
+            }
+            // Check before replaying an action that may clear the earlier payment.
+            if (!isset($intent->amount_received) && ($intent->status === 'canceled'
+                || !$creating && !in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true))) {
+                if (!isset($attempt['intent']) && !$this->rememberPaymentIntent($invoice, $attempt, $intent)) continue;
+                $this->holdPaymentAttempt($invoice, $attempt, 'Stripe did not report the received amount. Check the funds before replacing this payment.');
             }
             if (!empty($attempt['action'])) {
                 try { $this->sendPaymentAction($invoice, $intent, $attempt['action']['kind']); }

@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, PaymentPendingException};
 
 trait InvoicePayments
 {
@@ -72,34 +72,38 @@ trait InvoicePayments
         try { $intent = $this->request('get', '/payment_intents/' . $attempt['intent']); }
         catch (\Illuminate\Http\Client\RequestException $e) {
             if ($e->response->status() !== 404) throw $e;
-            return $this->deferInvoiceRetirement($invoice, $attempt, $this->missingPaymentReason($attempt));
+            return $this->deferInvoiceRetirement($invoice, $attempt, $this->missingPaymentReason());
         }
-        if (in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true)
-            && ($intent->amount_received ?? 0) === 0) {
-            try { $intent = $this->sendPaymentAction($invoice, $intent, 'cancel'); }
+        if (($intent->id ?? null) !== $attempt['intent']) return false;
+        $cancelReply = $this->canCancelPayment($intent);
+        if ($cancelReply) {
+            try { $intent = $this->sendPaymentAction($invoice, $intent, 'cancel', closing: $attempt); }
+            catch (PaymentPendingException $e) { return false; }
             catch (\Illuminate\Http\Client\RequestException $e) {
                 if ($e->response->status() !== 400) throw $e;
+                $cancelReply = false;
                 $intent = $this->request('get', '/payment_intents/' . $intent->id);
                 if (!in_array($intent->status, ['processing', 'requires_capture', 'succeeded', 'canceled'], true)) throw $e;
             }
         }
-        if ($intent->status === 'succeeded') {
+        if (!$cancelReply && $intent->status === 'succeeded') {
             if (($intent->metadata->invoice_id ?? null) != $invoice->id || $intent->id !== $attempt['intent']) return false;
             $this->recordIntentPayment($intent, 'succeeded');
         }
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $forCredit) {
+        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $forCredit, $cancelReply) {
             if ($forCredit) {
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
                 if ($current->status !== 'pending') return false;
             }
-            if (($this->readPaymentAttempt($user, $current)['key'] ?? null) !== $attempt['key']) return false;
-            if ($intent->status === 'canceled' && ($intent->amount_received ?? 0) === 0
-                || $intent->status === 'succeeded'
+            $stored = $this->readPaymentAttempt($user, $current);
+            if (($stored['key'] ?? null) !== $attempt['key']) return false;
+            if ($this->verifiedPaymentCancellation($intent, $user, $current, $stored)
+                || !$cancelReply && $intent->status === 'succeeded'
                     && $this->invoicePaymentSucceeded($current, $intent->id)) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
                 return $intent->status === 'canceled' && !$this->lockedPaymentOpen($user, $current);
             }
-            if (($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)) {
+            if (!$cancelReply && ($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)) {
                 return $this->deferInvoiceRetirement($current, $attempt, 'Stripe received part of this payment. Check the funds before applying credit.');
             }
             return false;

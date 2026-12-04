@@ -5,6 +5,7 @@ use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, Propert
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http};
+use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
 (function () use ($gateway) {
     $handler = Http::$handler; $rows = Invoice::$rows; $user = User::$row; $console = $GLOBALS['fakeConsole'] ?? true;
@@ -1006,8 +1007,10 @@ use Illuminate\Support\Facades\{DB, Http};
             check(($attempt['confirmation']['key'] ?? null) === end($stripe->confirms)[0], 'Authentication preserves the sent confirm key for a later missing-payment check');
             $stripe->failure = fn () => throw new RequestException(404);
             paymentStops(fn () => $gateway->pay($invoice, 20));
-            $gateway->resolveChargeAttempt($invoice, null, 'Original account support confirms this debit was never sent', '', $attempt['confirmation']['key']);
-            check(checkoutCommand($invoice) === null, 'An authenticated payment with verified no-charge proof has an audited way out');
+            $stripe->failure = null;
+            $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence for this payment');
+            check(checkoutCommand($invoice) === null && $stripe->intents[$attempt['intent']]->status === 'canceled',
+                'Staff can cancel a held authentication before releasing it');
         });
         $run('replacement-lock', function ($invoice, $stripe) use ($gateway) {
             $gateway->pay($invoice, 20); $stripe->intents['pi_test1']->status = 'canceled'; $GLOBALS['fakeConsole'] = true;
@@ -1190,18 +1193,64 @@ use Illuminate\Support\Facades\{DB, Http};
             check(count($stripe->confirms) === 1 && !$stripe->charges, 'A failed saved debit is never retried by recovery after its failure webhook');
             check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A customer can explicitly pay after a failed debit');
         });
-        $run('missing-release', function ($invoice, $stripe) use ($gateway) {
-            $gateway->pay($invoice, 20);
-            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            $locks = count(DB::$modelLocks);
-            $gateway->resolveChargeAttempt($invoice, null, 'Original Stripe account support case confirms no charge');
-            check(checkoutCommand($invoice) === null, 'A permanently missing ID has an audited no-charge release');
-            // A locking audits read would lock the gap after the invoice's records, shared with neighbouring invoices.
-            check(!in_array(Audit::class, array_slice(DB::$modelLocks, $locks), true), 'A no-charge release checks staff reviews without audit range locks');
-            $resolved = array_values(array_filter(Audit::$rows, fn ($a) => $a['event'] === 'ae_stripe_attempt_resolved'));
-            check(end($resolved)['new_values']['payment_intent_id'] === 'pi_test1', 'Missing-ID release audits the original identity');
-        });
+        foreach (['staff', 'invoice'] as $path) foreach (['missing-funds', 'wrong-invoice', 'wrong-customer', 'zero'] as $shape) {
+            $run($path . '-cancel-' . $shape, function ($invoice, $stripe) use ($gateway, $path, $shape) {
+                $gateway->pay($invoice, 20);
+                $attempt = checkoutCommand($invoice);
+                if ($path === 'staff') seedCheckoutCommand($invoice, array_replace($attempt, ['state' => 'reconcile', 'reason' => 'Stripe lookup failed']));
+                $handler = Http::$handler;
+                $claimed = null;
+                Http::$handler = function ($verb, $url, $data) use ($invoice, $handler, $shape, &$claimed) {
+                    $reply = $handler($verb, $url, $data);
+                    if (!str_ends_with($url, '/cancel')) return $reply;
+                    $claimed = checkoutCommand($invoice);
+                    if ($shape === 'missing-funds') unset($reply->amount_received);
+                    if ($shape === 'wrong-invoice') $reply->metadata = (object) ['invoice_id' => $invoice->id + 1];
+                    if ($shape === 'wrong-customer') $reply->customer .= '_other';
+                    return $reply;
+                };
+                $proof = 'Original account support evidence for this payment';
+                $before = [Audit::$rows, Notification::$rows, ExtensionHelper::$payments];
+                $locks = count(DB::$modelLocks);
+                if ($path === 'staff') {
+                    try { $gateway->resolveChargeAttempt($invoice, null, $proof); $released = true; }
+                    catch (\App\Exceptions\DisplayException $e) { $released = false; }
+                } else $released = $gateway->cancelInvoicePayments($invoice);
+                check($claimed !== null, "$path requested a fresh cancellation for $shape");
+                check($released === ($shape === 'zero'), "$path accepted only the bound cancellation with explicit zero funds: $shape");
+                if ($shape !== 'zero') {
+                    check(checkoutCommand($invoice) === $claimed && [Audit::$rows, Notification::$rows, ExtensionHelper::$payments] === $before,
+                        'An invalid cancel reply leaves the claim intact and records no outcome');
+                    if ($path === 'staff' && $shape === 'missing-funds') {
+                        $heldIntent = $stripe->intents[$attempt['intent']];
+                        unset($heldIntent->amount_received);
+                        $gateway->retryChargeAttempts();
+                        $held = checkoutCommand($invoice);
+                        check(($held['state'] ?? null) === 'reconcile' && $held['key'] === $attempt['key']
+                            && $held['intent'] === $heldIntent->id && count($stripe->intents) === 1,
+                            'Recovery keeps the same held attempt when the cancellation still has no received amount');
+                        try { $gateway->pay($invoice, 20); $pending = false; }
+                        catch (PaymentPendingException $e) { $pending = true; }
+                        check($pending && count($stripe->intents) === 1 && !$stripe->confirms && !$stripe->charges,
+                            'Pay stays pending without replacing or confirming the held intent');
+                        check(!array_filter(Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_attempt_resolved'),
+                            'Recovery and Pay record no resolution for an unverified cancellation');
+                        $heldIntent->amount_received = 0;
+                        $gateway->retryChargeAttempts();
+                        check(checkoutCommand($invoice) === null && count($stripe->intents) === 1,
+                            'Recovery clears the old attempt once Stripe reports an explicit zero');
+                    }
+                } else {
+                    check(checkoutCommand($invoice) === null, 'A verified cancellation closes the held attempt');
+                    if ($path === 'staff') {
+                        $resolved = array_values(array_filter(Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_attempt_resolved'));
+                        check(count($resolved) === 1 && $resolved[0]['new_values']['payment_intent_id'] === $attempt['intent']
+                            && $resolved[0]['new_values']['evidence'] === $proof, 'Staff release audits the original identity and evidence');
+                        check(!in_array(Audit::class, array_slice(DB::$modelLocks, $locks), true), 'Staff release checks prior reviews without audit range locks');
+                    }
+                }
+            });
+        }
         $run('missing-release-money', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'processing'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
@@ -1616,7 +1665,11 @@ use Illuminate\Support\Facades\{DB, Http};
             $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
             paymentStops(fn () => $gateway->pay($invoice, 20));
             $attempt = checkoutCommand($invoice);
-            $gateway->resolveChargeAttempt($invoice, null, 'Original account request log confirms this key never reached Stripe', '', $attempt['confirmation']['key']);
+            $proof = 'Original account request log confirms this key never reached Stripe';
+            paymentStops(fn () => $gateway->resolveChargeAttempt($invoice, null, $proof, '', $attempt['confirmation']['key']));
+            check(checkoutCommand($invoice) === $attempt, 'A matching checked key and a 404 keep a known intent held');
+            $stripe->failure = null;
+            $gateway->resolveChargeAttempt($invoice, null, $proof, '', $attempt['confirmation']['key']);
             check(checkoutCommand($invoice) === null && array_values(array_filter(Audit::$rows, fn ($a) => $a['event'] === 'ae_stripe_attempt_resolved'))[0]['new_values']['checked_confirm_key'] === $attempt['confirmation']['key'], 'No-charge resolution audits the exact confirm key staff checked in the original account');
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             $notice = end(Notification::$rows);
