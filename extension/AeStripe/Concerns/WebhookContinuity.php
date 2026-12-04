@@ -30,9 +30,9 @@ trait WebhookContinuity
             'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'])));
     }
 
-    private function reserveContinuity($gateway, array $values): array
+    private function reserveContinuity($gateway): array
     {
-        $claim = $values + ['key' => 'webhook_' . bin2hex(random_bytes(16)), 'created' => time()];
+        $claim = ['key' => 'webhook_' . bin2hex(random_bytes(16))];
         $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_CLAIM], ['value' => json_encode($claim, JSON_THROW_ON_ERROR), 'encrypted' => true]);
         return $claim;
     }
@@ -43,14 +43,11 @@ trait WebhookContinuity
         return $stored && json_decode($stored, true, flags: JSON_THROW_ON_ERROR)['key'] === $claim['key'];
     }
 
-    private function sendContinuityWrite($gateway, array $claim, string $key, string $path, array $data, ?string $idempotencyKey = null)
+    private function sendContinuityWrite($gateway, array $claim, string $key, string $path, array $data)
     {
-        $idempotencyKey ??= 'webhook_write_' . hash('sha256', $claim['key'] . ':' . $path . ':' . json_encode($data, JSON_THROW_ON_ERROR));
-        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $path, $data, $idempotencyKey) {
+        $idempotencyKey = 'webhook_write_' . hash('sha256', $claim['key'] . ':' . $path . ':' . json_encode($data, JSON_THROW_ON_ERROR));
+        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim) {
             abort_unless($this->ownsContinuity($gateway, $claim), 409);
-            $stored = json_decode($gateway->settings()->where('key', self::WEBHOOK_CLAIM)->first()->value, true, flags: JSON_THROW_ON_ERROR);
-            $stored['writes'][$idempotencyKey] = ['path' => $path, 'data' => $data];
-            $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_CLAIM], ['value' => json_encode($stored, JSON_THROW_ON_ERROR), 'encrypted' => true]);
         });
         return $this->continuityRequest($key, 'post', $path, $data, $idempotencyKey);
     }
@@ -133,7 +130,7 @@ trait WebhookContinuity
         if ($page instanceof \App\Admin\Resources\GatewayResource\Pages\EditGateway && $page->getRecord()->id === $gateway->id) {
             $page->data['settings']['stripe_revoke_previous_secrets'] = false;
         }
-        $claim = ExtensionLocks::transaction('gateway', function () use ($gateway) {
+        $verification = ExtensionLocks::transaction('gateway', function () use ($gateway) {
             \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $gateway->id)->firstOrFail();
             $stored = $gateway->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
             $state = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : [];
@@ -141,28 +138,24 @@ trait WebhookContinuity
             $credentials = [];
             foreach ($names as $name) $credentials[$name] = (string) ($gateway->settings()->where('key', $name)->first()?->value ?? '');
             $revokePrevious = (bool) $gateway->settings()->where('key', 'stripe_revoke_previous_secrets')->first()?->value;
-            $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->first()?->value;
+            $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->exists();
             $submitted = $credentials;
             // Compare persisted fields under the same scope, rather than the form snapshot.
             if (!$pending && $state && !$revokePrevious && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
             $gateway->settings()->updateOrCreate(['key' => 'stripe_revoke_previous_secrets'], ['value' => false]);
-            // Paymenter's edit hook runs after settings writes, with its previously loaded settings
-            // still supplied to this instance. Keep that snapshot on the first upgraded save too.
-            $old = $state['credentials'] ?? array_combine($names, array_map(fn ($name) => (string) parent::config($name), $names));
+            $old = $state['credentials'] ?? $submitted;
             foreach ($state['previous'] ?? [] as $entry) {
                 if ($entry['until'] !== null && $entry['secret'] === $credentials['stripe_webhook_secret']) {
                     $credentials['stripe_webhook_secret'] = $old['stripe_webhook_secret'];
                     break;
                 }
             }
-            if ($pending) {
-                $claim = json_decode($pending, true, flags: JSON_THROW_ON_ERROR);
-                if (($claim['submitted'] ?? null) === $submitted && ($claim['revokePrevious'] ?? false) === $revokePrevious) return $claim;
-            }
-            return $this->reserveContinuity($gateway, compact('state', 'old', 'credentials', 'submitted', 'revokePrevious') + ['kind' => 'settings']);
+            $claim = $this->reserveContinuity($gateway);
+            return compact('claim', 'state', 'old', 'credentials', 'submitted', 'revokePrevious');
         });
-        if (!$claim) return;
-        ['state' => $state, 'old' => $old, 'credentials' => $credentials, 'revokePrevious' => $revokePrevious] = $claim;
+        if (!$verification) return;
+        ['claim' => $claim, 'state' => $state, 'old' => $old, 'credentials' => $credentials,
+            'submitted' => $submitted, 'revokePrevious' => $revokePrevious] = $verification;
         $failure = null;
             try {
                 $key = $credentials['stripe_secret_key'];
@@ -171,17 +164,7 @@ trait WebhookContinuity
                 if ($this->stripeKeyMode($credentials['stripe_publishable_key']) !== $mode) throw new DisplayException('Use API and publishable keys from the same Stripe mode.');
                 $account = $this->continuityRequest($key, 'get', '/account')->id ?? null;
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
-                $oldAccount = $state['account'] ?? null;
-                if (!$oldAccount && $old['stripe_secret_key'] !== '' && $old['stripe_secret_key'] !== $key) {
-                    try {
-                        $oldAccount = $this->continuityRequest($old['stripe_secret_key'], 'get', '/account')->id ?? null;
-                        if (!$oldAccount) throw new DisplayException('Verify the existing Stripe account before replacing its API key.');
-                    } catch (\Illuminate\Http\Client\RequestException $e) {
-                        if ($e->response->status() !== 401) throw $e;
-                    }
-                }
-                $oldMode = $state['mode'] ?? ($old['stripe_secret_key'] !== '' ? $this->stripeKeyMode($old['stripe_secret_key']) : $mode);
-                if ($oldAccount && ($oldAccount !== $account || $oldMode !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
+                if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
                 if (!Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../routes.php';
                 $url = route('extensions.gateways.ae-stripe.webhook');
                 $endpoint = null; $after = null;
@@ -198,19 +181,11 @@ trait WebhookContinuity
                     if (($page->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
                 } while ($page->has_more ?? false);
                 if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
-                    throw new DisplayException('Create a new Stripe webhook endpoint using API version ' . self::API_VERSION . ' before saving these credentials.');
+                    throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
+                        . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
                 }
                 $events = $this->webhookEvents();
                 $params = ['url' => $url, 'enabled_events' => $events];
-                $createKey = 'ae_webhook_' . hash('sha256', $gateway->id . ':' . $account . ':' . $url);
-                $createParams = $params + ['api_version' => self::API_VERSION, 'metadata' => ['ae_stripe_create_key' => $createKey]];
-                if ($endpoint && $credentials['stripe_webhook_secret'] === ''
-                    && ($endpoint->metadata->ae_stripe_create_key ?? null) === $createKey
-                    && ($endpoint->created ?? 0) > time() - 23 * 3600) {
-                    // Recover a lost creation response with its original key, never another endpoint.
-                    $recovered = $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints', $createParams, $createKey);
-                    if (($recovered->id ?? null) === $endpoint->id) $credentials['stripe_webhook_secret'] = $recovered->secret ?? '';
-                }
                 if ($endpoint) {
                     // Stripe signs endpoint deliveries with the endpoint's own secret, not the CLI one.
                     $keepsCliSecret = ($state['delivery'] ?? null) === 'stripe_cli' && $credentials['stripe_webhook_secret'] === $old['stripe_webhook_secret'];
@@ -224,8 +199,8 @@ trait WebhookContinuity
                 } elseif ($mode !== 'test' || $credentials['stripe_webhook_secret'] === '') {
                     // Only a test-mode secret may come from Stripe CLI without a registered endpoint.
                     if ($credentials['stripe_webhook_secret'] !== '' || !empty($state['endpoint'])) throw new DisplayException('The saved Stripe webhook is missing. Restore its endpoint or verify its delivery history before changing setup.');
-                    $endpoint = $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints', $createParams, $createKey);
-                    if (empty($endpoint->id) || empty($endpoint->secret)) throw new DisplayException('Stripe did not return the new webhook details. Save again to recover the same endpoint.');
+                    $endpoint = $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints', $params + ['api_version' => self::API_VERSION]);
+                    if (empty($endpoint->id) || empty($endpoint->secret)) throw new DisplayException('Stripe did not return the new webhook details. Check the endpoint in Stripe before saving again.');
                     $credentials['stripe_webhook_secret'] = $endpoint->secret;
                 }
                 $previous = array_values(array_filter($state['previous'] ?? [], fn ($entry) =>
@@ -235,20 +210,20 @@ trait WebhookContinuity
                 if ($old['stripe_webhook_secret'] !== '' && $old['stripe_webhook_secret'] !== $credentials['stripe_webhook_secret']) {
                     $previous[] = ['secret' => $old['stripe_webhook_secret'], 'until' => null];
                 }
-                if ($revokePrevious) $previous = [];
+                if ($revokePrevious || ($state && ($endpoint->id ?? null) !== ($state['endpoint'] ?? null))) $previous = [];
                 $state = ['account' => $account, 'mode' => $mode, 'endpoint' => $endpoint->id ?? null,
                     'delivery' => $endpoint ? 'endpoint' : 'stripe_cli',
                     'credentials' => $credentials, 'previous' => $previous];
             } catch (\Throwable $e) {
                 $failure = $e instanceof DisplayException ? $e->getMessage() : 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.';
             }
-        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, &$failure) {
+        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, $submitted, &$failure) {
             if (!$this->ownsContinuity($gateway, $claim)) {
                 $failure = 'Stripe settings changed during verification. Save again.';
                 return;
             }
             // A later native form save can persist fields before its hook obtains our scope.
-            foreach ($claim['submitted'] as $name => $value) {
+            foreach ($submitted as $name => $value) {
                 if ((string) ($gateway->settings()->where('key', $name)->first()?->value ?? '') !== $value) {
                     $failure = 'Stripe settings changed during verification. Save again.';
                     return;
@@ -260,7 +235,8 @@ trait WebhookContinuity
             ]);
             if ($failure === null) {
                 // A signed delivery during verification may already have started a previous secret's clock.
-                $live = $this->savedContinuityState();
+                $stored = $gateway->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
+                $live = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : [];
                 foreach ($state['previous'] as &$entry) foreach ($live['previous'] ?? [] as $current) {
                     if ($entry['secret'] === $current['secret'] && $entry['until'] === null) $entry['until'] = $current['until'];
                 }
