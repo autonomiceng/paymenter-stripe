@@ -100,7 +100,7 @@ trait InvoicePayments
     private function invoicePaymentSucceeded($invoice, string $intentId): bool
     {
         return ExtensionLocks::currentRead($invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded'))->exists()
-            || ExtensionLocks::currentRead($this->receiptRows()->where('payment_intent_id', $intentId)->where('invoice_id', $invoice->id))->first() !== null;
+            || ExtensionLocks::currentRead($this->receiptHeaders()->where('intent_id', $intentId)->where('invoice_id', $invoice->id))->exists();
     }
 
     private function deferInvoiceRetirement($invoice, array $attempt, string $reason): bool

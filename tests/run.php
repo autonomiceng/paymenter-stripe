@@ -110,7 +110,8 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 // Select the existing behavior fragments without running the full offline suite.
 if ($suite = getenv('PAY_OFFLINE_SUITE')) {
     $files = match ($suite) {
-        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption' => [$suite],
+        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption',
+        'receipt-claim', 'reversal-history' => [$suite],
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
@@ -369,4 +370,12 @@ foreach (['account-during', 'reserved-account', 'repair-account', 'repair-servic
 require __DIR__ . '/panel-sync.php';
 require __DIR__ . '/native-ci-selection.php';
 require __DIR__ . '/native-fixture-lifetime.php';
+$user = User::$row = new User(new Properties('cus_owner'));
+$invoice = Invoice::$row = new Invoice($user);
+Gateway::$rows = null;
+Gateway::$enabled = Gateway::$present = true;
+Gateway::$deleted = false;
+$gateway = new AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
+require __DIR__ . '/receipt-claim.php';
+require __DIR__ . '/reversal-history.php';
 echo "PASS: $count offline assertions\n";

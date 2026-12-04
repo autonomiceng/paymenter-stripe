@@ -108,7 +108,7 @@ foreach ([[[], 'Dry run'], [['--apply' => true], 'Converted gateway #42'], [[], 
     if ($expected === 'Dry run' && str_contains($message, 'Previous apply was partial')) {
         throw new RuntimeException('Bootstrapping the mutex must not report a partial earlier conversion');
     }
-    if (!$schema->hasTable('ae_stripe_locks') || $schema->hasTable('ae_stripe_outbox') || $schema->hasTable('ae_stripe_settlements')) {
+    if (!$schema->hasTable('ae_stripe_locks') || $schema->hasTable('ae_stripe_outbox') || $schema->hasTable('ae_stripe_receipts')) {
         throw new RuntimeException('Conversion must create only its mutex, without running target migrations');
     }
     if (!$parameters && $expected === 'Dry run' && (!$schema->hasTable('stripe_saved_payment_fees')

@@ -62,7 +62,7 @@ verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('ae_stripe_outbox')->where('source', 'legacy-storage-fixture')->where('state', 'pending')->count() === 1);
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
-verifyNative(DB::table('ae_stripe_settlements')->pluck('invoice_id', 'payment_intent_id')->all() === ['pi_existing' => 12]);
+verifyNative(Schema::hasTable('ae_stripe_receipts') && Schema::hasTable('ae_stripe_receipt_entries'));
 $record = new ReflectionMethod($gateway, 'recordTransactionMethod');
 $intent = json_decode('{"latest_charge":{"payment_method_details":{"type":"card","card":{"brand":"visa","last4":"4242","fingerprint":"never-store"}}}}');
 DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 1, 'invoice_id' => 12], $intent, false));

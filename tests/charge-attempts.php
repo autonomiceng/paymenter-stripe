@@ -11,13 +11,13 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
     $handler = Http::$handler; $rows = Invoice::$rows; $user = User::$row; $console = $GLOBALS['fakeConsole'] ?? true;
     $payments = ExtensionHelper::$payments; $agreements = ExtensionHelper::$agreements;
     $audits = Audit::$rows; $notices = Notification::$rows; $enabled = Gateway::$enabled;
-    $returns = DB::$tables['ae_stripe_receipt_returns'];
+    $receiptTables = array_intersect_key(DB::$tables, array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries']));
     $run = function ($name, $test) use ($gateway) {
         if (($only = getenv('AE_STRIPE_CHARGE_CASE')) && $only !== $name) return;
         $GLOBALS['fakeConsole'] = false;
         User::$row = new User(new Properties('cus_owner'));
         $invoice = new Invoice(User::$row); $invoice->id = 920; Invoice::$rows[920] = $invoice;
-        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_settlements'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_returns'] = [];
+        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = [];
         ExtensionHelper::$agreements = ['pm_test' => ['id' => 4, 'user_id' => 7, 'gateway_id' => 3],
             'pm_other' => ['id' => 5, 'user_id' => 7, 'gateway_id' => 3]];
         $stripe = new class {
@@ -773,8 +773,8 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
             foreach ([false, true] as $nativeSuccess) {
                 if ($nativeSuccess) {
-                    DB::$tables['ae_stripe_receipt_returns'] = [];
-                    DB::$tables['ae_stripe_settlements'] = [];
+                    DB::$tables['ae_stripe_receipt_entries'] = [];
+                    DB::$tables['ae_stripe_receipts'] = [];
                     ExtensionHelper::addPayment($other, 'AeStripe', 20, null, $intent->id);
                 }
                 check(!$gateway->cancelInvoicePayments($invoice) && $gateway->invoicePaymentOpen($invoice)
@@ -2166,7 +2166,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
     } finally {
         Http::$handler = $handler; Invoice::$rows = $rows; User::$row = $user; Gateway::$enabled = $enabled;
         ExtensionHelper::$payments = $payments; ExtensionHelper::$agreements = $agreements; Audit::$rows = $audits;
-        DB::$tables['ae_stripe_receipt_returns'] = $returns;
+        DB::$tables = array_replace(DB::$tables, $receiptTables);
         Notification::$rows = $notices; Notification::$fail = false; DB::$beforeUserLock = null; DB::$afterTransaction = null; $GLOBALS['fakeConsole'] = $console;
     }
 })();

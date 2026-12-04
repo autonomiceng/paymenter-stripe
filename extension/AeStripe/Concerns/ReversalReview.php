@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Invoice};
 use Illuminate\Support\Facades\{Auth, Schema};
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 /** Review decisions only. Canonical reversals and money-return guards are never changed here. */
 trait ReversalReview
@@ -11,13 +12,11 @@ trait ReversalReview
     /** Read-only staff display; callers authorize the invoice. No provider calls or schema changes. */
     public function invoiceReversalReviews(Invoice $invoice): array
     {
-        if (!$invoice->exists || !Schema::hasTable('ae_stripe_receipt_returns')) return [];
+        if (!$invoice->exists || !Schema::hasTable('ae_stripe_receipts')) return [];
         $reviews = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
-            ->where('currency', strtolower($invoice->currency_code))->get() as $row) {
-            if (preg_match('/^stripe:(refund|dispute):(.+)$/D', $row->allocation_key, $parts)) {
-                $reviews[$parts[1] . ':' . $parts[2]] = $this->reversalReview($invoice, $row, false);
-            }
+            ->where('currency', strtolower($invoice->currency_code))->whereIn('kind', ['refund', 'dispute'])->get() as $row) {
+            $reviews[substr($row->allocation_key, strlen('stripe:'))] = $this->reversalReview($invoice, $row, (array) $row, false);
         }
         return $reviews;
     }
@@ -32,9 +31,10 @@ trait ReversalReview
         $this->withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
             $receipt = $this->readReceipt($user, $paymentId);
             abort_unless($receipt && $receipt['invoice_id'] === $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
-            $row = $this->receiptRows()->where('payment_intent_id', $paymentId)->where('allocation_key', 'stripe:' . $kind . ':' . $id)->first();
+            $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', 'stripe:' . $kind . ':' . $id);
+            $row = ExtensionLocks::currentRead($entry)->first();
             abort_unless($row, 409);
-            $review = $this->reversalReview($current, $row);
+            $review = $this->reversalReview($current, $row, $receipt);
             abort_unless(hash_equals($review['review_key'], $reviewKey), 409);
             if (!$review['needs_review']) return; // Includes a replay of the same resolution.
             Audit::create(['event' => 'ae_stripe_reversal_resolved', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
@@ -44,12 +44,11 @@ trait ReversalReview
         });
     }
 
-    private function reversalReview(Invoice $invoice, object $row, bool $locked = true): array
+    private function reversalReview(Invoice $invoice, object $row, array $receipt, bool $locked = true): array
     {
-        $query = $this->receiptRows()->where('payment_intent_id', $row->payment_intent_id);
+        $query = $this->receiptEntries()->where('payment_intent_id', $row->payment_intent_id);
         $rows = [];
-        foreach ($query->get() as $sibling) {
-            if ($locked && !$sibling = $this->lockedReceiptRow($sibling->payment_intent_id, $sibling->allocation_key)) continue;
+        foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
             $rows[$sibling->allocation_key] = $sibling;
         }
         $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
@@ -58,13 +57,11 @@ trait ReversalReview
         $evidence = []; $refunds = [];
         foreach ($rows as $key => $sibling) {
             $evidence[$key] = array_intersect_key((array) $sibling, array_flip([
-                'user_id', 'invoice_id', 'customer', 'currency', 'received_minor', 'amount_minor', 'state', 'refund_id', 'credit_id', 'recheck', 'updated_at',
+                'kind', 'amount_minor', 'state', 'refund_id', 'credit_id', 'recheck', 'updated_at',
             ]));
             // Allocation retry/notification touches are not new financial evidence.
             if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
             ksort($evidence[$key]);
-            if ((int) $sibling->user_id !== (int) $invoice->user_id || (int) $sibling->invoice_id !== (int) $invoice->id
-                || $sibling->currency !== strtolower($invoice->currency_code)) $safe = false;
             if (str_starts_with($key, 'stripe:dispute:')) {
                 if (!in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
             } elseif ($this->isReceiptObservation($key)) {
@@ -79,7 +76,7 @@ trait ReversalReview
                 else $refunds[$sibling->refund_id] = (int) $sibling->amount_minor;
             }
         }
-        if (array_sum($refunds) > (int) $row->received_minor) $safe = false;
+        if (array_sum($refunds) > (int) $receipt['received_minor']) $safe = false;
         $payments = $invoice->transactions();
         $creditEvidence = [];
         foreach (($locked ? $this->lockedTransactions($payments) : $payments->get()) as $payment) {
@@ -89,7 +86,7 @@ trait ReversalReview
             }
         }
         ksort($creditEvidence);
-        $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $evidence, $creditEvidence], JSON_THROW_ON_ERROR));
+        $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], $evidence, $creditEvidence], JSON_THROW_ON_ERROR));
         $cleared = in_array($row->state, ['won', 'cleared', 'failed'], true) || $safe;
         $resolution = null;
         if (!$cleared && ($locked || Schema::hasTable('audits'))) {
