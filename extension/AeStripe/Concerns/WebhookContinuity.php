@@ -56,11 +56,11 @@ trait WebhookContinuity
             $state = $claim['state']; $key = $claim['api_key']; $mode = $this->stripeKeyMode($key);
             $account = $this->continuityRequest($key, 'get', '/account');
             abort_unless(!empty($account->id) && ($state['account'] ?? $account->id) === $account->id && ($state['mode'] ?? $mode) === $mode, 409);
-            $url = route('extensions.gateways.ae-stripe.webhook'); $urls = [$url, str_replace('/extensions/ae-stripe/webhook', '/extensions/stripe-saved/webhook', $url)];
+            $url = route('extensions.gateways.ae-stripe.webhook');
             $page = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100]);
             abort_unless(is_array($page->data ?? null) && ($page->has_more ?? true) === false, 409);
-            $matches = array_values(array_filter($page->data, fn ($e) => $e->id === ($state['endpoint'] ?? null) || in_array($e->url, $urls, true)));
-            abort_unless(count($matches) === 1 && in_array($matches[0]->url, $urls, true) && ($state['endpoint'] ?? $matches[0]->id) === $matches[0]->id, 409);
+            $matches = array_values(array_filter($page->data, fn ($e) => $e->id === ($state['endpoint'] ?? null) || $e->url === $url));
+            abort_unless(count($matches) === 1 && $matches[0]->url === $url && ($state['endpoint'] ?? $matches[0]->id) === $matches[0]->id, 409);
             $endpoint = $matches[0]; $events = $this->webhookEvents($endpoint->enabled_events);
             if (array_diff($events, $endpoint->enabled_events)) $this->sendContinuityWrite($gateway, $claim, $key,
                 '/webhook_endpoints/' . $endpoint->id, ['enabled_events' => $events]);
@@ -234,7 +234,7 @@ trait WebhookContinuity
                     $page = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
                     foreach ($page->data as $candidate) {
                         if ($candidate->id === ($state['endpoint'] ?? null)
-                            || in_array($candidate->url, [$url, str_replace('/extensions/ae-stripe/webhook', '/extensions/stripe-saved/webhook', $url)], true)) {
+                            || $candidate->url === $url) {
                             if ($endpoint && $endpoint->id !== $candidate->id) throw new DisplayException('More than one Stripe webhook matches this gateway. Keep one delivery endpoint and save its signing secret.');
                             $endpoint = $candidate;
                         }

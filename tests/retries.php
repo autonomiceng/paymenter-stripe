@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
 use App\Models\{Gateway, Invoice};
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 
 Gateway::$enabled = true;
@@ -111,16 +110,5 @@ check(invoke($gateway, 'subscriptionAttempt', $user, $newSetup, $service, $data)
     && count(Http::$calls) === $before, 'New completed lifecycle also remains idempotent');
 $service->subscription_id = 'sub_test';
 
-$intent->status = 'requires_action';
-$intent->metadata->ae_stripe_consent = '0';
-Http::$handler = fn () => $intent;
-$gateway->consent(new Request(['intent' => 'pi_test', 'save' => false]));
-check(end(Http::$calls)[0] === 'get', '3DS resume preserves existing consent without mutation');
-$intent->metadata->ae_stripe_consent = '1';
-$gateway->consent(new Request(['intent' => 'pi_test', 'save' => true]));
-check(end(Http::$calls)[0] === 'get', 'Saved-choice 3DS resume preserves acceptance without mutation');
-$intent->metadata->ae_stripe_consent = '0';
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 409');
-$intent->status = 'succeeded';
 Http::$handler = $oldHandler;
 Gateway::$enabled = false;

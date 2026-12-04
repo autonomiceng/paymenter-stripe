@@ -2,34 +2,12 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
 use App\Models\Gateway;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 
 Gateway::$enabled = true;
 $oldHandler = Http::$handler;
 $optIntent = (object) ['id' => 'pi_options', 'confirmation_method' => 'manual', 'status' => 'requires_confirmation', 'customer' => 'cus_owner',
-    'payment_method' => 'pm_options', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
-Http::$handler = fn () => $optIntent;
-$priorStripeTime = $GLOBALS['fakeStripeTime'] ?? null;
-$GLOBALS['fakeStripeTime'] = 1794071701;
-foreach ([true, false] as $save) {
-    $gateway->consent(new Request(['intent' => 'pi_options', 'save' => $save]));
-    check(end(Http::$calls)[2] === [
-        'setup_future_usage' => '',
-        'payment_method_options' => ['card' => ['setup_future_usage' => $save ? 'off_session' : 'none'],
-            'link' => ['setup_future_usage' => $save ? 'off_session' : 'none']],
-        'metadata' => ['ae_stripe_consent' => $save ? '1' : '0',
-            'ae_stripe_consent_at' => $save ? '1794071701' : ''],
-    ], $save ? 'Saving sets card and Link usage and clears legacy usage' : 'Clearing removes legacy, card and Link usage');
-}
-if ($priorStripeTime === null) unset($GLOBALS['fakeStripeTime']);
-else $GLOBALS['fakeStripeTime'] = $priorStripeTime;
-$optIntent->status = 'requires_action';
-$optIntent->metadata->ae_stripe_consent = '1';
-$before = count(Http::$calls);
-$gateway->consent(new Request(['intent' => 'pi_options', 'save' => true]));
-check(count(Http::$calls) === $before + 1, '3DS resumes without modifying per-method consent');
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_options', 'save' => false])), 'HTTP 409');
+    'payment_method' => 'pm_options', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1']];
 $optIntent->setup_future_usage = 'off_session'; // Legacy top-level consent is insufficient.
 $optIntent->payment_method_options = (object) [
     'card' => (object) ['setup_future_usage' => 'off_session'],

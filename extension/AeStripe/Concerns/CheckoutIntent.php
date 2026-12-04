@@ -28,7 +28,8 @@ trait CheckoutIntent
             $creating = false;
             try {
                 if (isset($attempt['intent'])) $intent = $this->request('get', '/payment_intents/' . $attempt['intent']);
-                elseif (($attempt['version'] ?? 1) === 2 || $this->legacyUnconfirmedAttempt($invoice, $attempt, array_replace($data, ['amount' => $attempt['due_amount']]))) {
+                else {
+                    abort_unless(($attempt['version'] ?? null) === 2 && isset($attempt['params']), 409);
                     // Creation never confirms. After key expiry an orphan cannot have charged.
                     if (time() - $attempt['created'] >= 23 * 3600) {
                         if (!empty($attempt['automatic_renewal'])) {
@@ -47,9 +48,6 @@ trait CheckoutIntent
                     }
                     $creating = true;
                     $intent = $this->request('post', '/payment_intents', $attempt['params'], $attempt['key']);
-                } else {
-                    $intent = $this->findLegacyPayment($invoice, $attempt);
-                    if (!$intent) $this->holdPaymentAttempt($invoice, $attempt, 'Stripe has no payment ID for this older attempt. Check its request log before releasing it.');
                 }
             } catch (RequestException | ConnectionException $e) {
                 if ($e instanceof RequestException && $this->definitePaymentRefusal($e) && $creating && !in_array($e->response->status(), [401, 403], true)) {
@@ -137,18 +135,18 @@ trait CheckoutIntent
             // Recovery reports refusal; only explicit checkout can retire the old debit instruction.
             if (!$elements && $this->paymentAttemptFailed($attempt, $intent)) return $intent;
             $usesElements = $this->isElementsAttempt($attempt, $intent);
-            $legacyAutomatic = ($intent->confirmation_method ?? 'automatic') !== 'manual' && !$usesElements;
             $changeFlow = $usesElements && !$elements && isset($data['agreement_id'])
                 || $elements && !$usesElements && $intent->status === 'requires_payment_method';
+            $adoptedAutomatic = str_starts_with($attempt['key'], 'adopt_') && ($intent->confirmation_method ?? 'automatic') !== 'manual';
             $revokedAutoPay = $elements && isset($attempt['auto_pay_agreement'])
                 && (int) ($this->autoPayDefault($invoice->user)['agreement_id'] ?? 0) !== $attempt['auto_pay_agreement'];
             $mismatchedElements = $elements && $usesElements
                 && !self::matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link']);
             $failedElements = $usesElements && $intent->status === 'requires_payment_method' && !empty($intent->last_payment_error);
-            if ($legacyAutomatic || $changeFlow || $failedElements || $revokedAutoPay || $mismatchedElements
+            if ($changeFlow || $adoptedAutomatic || $failedElements || $revokedAutoPay || $mismatchedElements
                 || strtolower($intent->currency) !== strtolower($invoice->currency_code)
                 || $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) {
-                // Retire legacy tabs, failed Elements authentication and changes between native Pay and Elements.
+                // Retire failed Elements authentication and changes between native Pay and Elements.
                 try {
                     $fresh = $this->request('get', '/payment_intents/' . $intent->id);
                     $this->sendPaymentAction($invoice, $fresh, 'cancel');
@@ -215,10 +213,6 @@ trait CheckoutIntent
             foreach (['accepted_amount', 'accepted_currency', 'auto_pay_agreement', 'auto_pay_consent'] as $key) {
                 if (array_key_exists($key, $data)) $context[$key] = $data[$key];
             }
-            // Older accepted quotes already froze their currency in the creation parameters.
-            if (isset($context['accepted_amount'], $attempt['params']['currency'])) {
-                $context['accepted_currency'] ??= strtolower($attempt['params']['currency']);
-            }
             if (!($elements && $attempt) && isset($context['accepted_currency']) && strtolower($current->currency_code) !== $context['accepted_currency']) {
                 throw new DisplayException('The amount due changed. Refresh the invoice before paying.');
             }
@@ -236,7 +230,7 @@ trait CheckoutIntent
                 $processing = $this->lockedTransactions($current->transactions(), 'processing');
                 foreach ($processing as $transaction) {
                     if (($transaction->gateway->extension ?? null) === 'AeStripe') {
-                        $attempt = ['key' => 'adopt_' . $transaction->transaction_id, 'created' => time(), 'intent' => $transaction->transaction_id];
+                        $attempt = ['key' => 'adopt_' . $transaction->transaction_id, 'created' => time(), 'intent' => $transaction->transaction_id, 'retry' => true];
                         break;
                     }
                 }
@@ -284,7 +278,7 @@ trait CheckoutIntent
     {
         $values = [
             'intent' => $intent->id,
-            'latest_charge' => $intent->latest_charge ?? null,
+            'latest_charge' => $intent->latest_charge->id ?? $intent->latest_charge ?? null,
             'funds_pending' => ($intent->amount_received ?? 0) > 0 || in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true),
             'retry' => !empty($attempt['confirmation']) || !empty($attempt['agreement_id']) || in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true),
         ];
@@ -352,11 +346,10 @@ trait CheckoutIntent
         if ($intent->status !== 'requires_payment_method') return false;
         // A new explicit Pay is still unsent; an earlier decline cannot cancel that instruction.
         if (empty($attempt['confirmation']) && !empty($attempt['agreement_id']) && !empty($attempt['agreement_pending'])) return false;
-        if (!empty($attempt['confirmation']) && array_key_exists('previous_charge', $attempt['confirmation'])) {
+        if (in_array($attempt['confirmation']['phase'] ?? null, ['reserved', 'sending'], true)) {
             // A previous failed row/error says nothing about this later unknown confirm.
             if (empty($intent->latest_charge) || $intent->latest_charge === $attempt['confirmation']['previous_charge']) return false;
         }
-        // Older confirmations have no baseline: honor a known failure rather than risk repeating a failed debit.
         return !empty($intent->last_payment_error)
             || $this->hasFailedPayment(null, $intent->id);
     }
@@ -364,9 +357,6 @@ trait CheckoutIntent
     private function newPaymentAttempt($invoice, array $data, int $amount, bool $elements = false): array
     {
         $params = $this->checkoutPaymentData($invoice, $amount, $data['customer']);
-        // Stripe rejects automatic_payment_methods together with confirmation_method.
-        // Keep checkoutPaymentData unchanged for legacy digest reconstruction.
-        unset($params['automatic_payment_methods']);
         if ($elements) $params['allowed_payment_method_types'] = ['card', 'link'];
         else $params['confirmation_method'] = 'manual';
         $key = 'checkout_' . bin2hex(random_bytes(16));
@@ -567,22 +557,6 @@ trait CheckoutIntent
         });
     }
 
-    private function legacyUnconfirmedAttempt($invoice, array &$attempt, array $data): bool
-    {
-        if (isset($attempt['params'])) return empty($attempt['params']['confirm']);
-        $params = $this->checkoutPaymentData($invoice, $data['amount'], $data['customer']);
-        $legacy = $params;
-        $legacy['metadata'] = ['invoice_id' => $invoice->id, 'stripe_saved_gateway' => '1'];
-        foreach ([$params, $legacy] as $candidate) {
-            if (($attempt['digest'] ?? null) === hash('sha256', json_encode($candidate, JSON_THROW_ON_ERROR))) {
-                $attempt['params'] = $candidate;
-                $this->storePaymentAttempt($invoice, $attempt, ['params' => $candidate]);
-                return true;
-            }
-        }
-        return false;
-    }
-
     private function confirmationMatchesCaller(array $claim, array $params, ?BillingAgreement $agreement, ?int $amount, ?string $currency): bool
     {
         // Recovery supplies stored confirm fields; callers may also supply the complete instruction.
@@ -674,7 +648,7 @@ trait CheckoutIntent
             $method = $agreement && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)
                 ? $this->request('get', '/payment_methods/' . $agreement->external_reference) : null;
             $previous = clone $intent;
-            if (array_key_exists('previous_charge', $attempt['confirmation'])) $previous->latest_charge = $attempt['confirmation']['previous_charge'];
+            if ($attempt['confirmation']['phase'] !== 'observed') $previous->latest_charge = $attempt['confirmation']['previous_charge'];
             $send = $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $params, $agreement, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey) {
                 $stored = $this->readPaymentAttempt($user, $current);
                 $this->requireDomainsRenewalAttempt($stored, $expectedRenewalKey);

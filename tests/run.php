@@ -96,11 +96,6 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
         $path === '/payment_intents' => $intent,
         $path === '/customer_sessions' => ['client_secret' => 'cuss_test_secret'],
         $path === '/payment_intents/pi_test' && $verb === 'get' => $intent,
-        $path === '/payment_intents/pi_test' && $verb === 'post' => (function () use (&$intent, $data) {
-            $intent->payment_method_options = json_decode(json_encode($data['payment_method_options']));
-            $intent->metadata->ae_stripe_consent = $data['metadata']['ae_stripe_consent'];
-            return $intent;
-        })(),
         $path === '/payment_methods/' . $method->id => $method,
         $path === '/setup_intents/seti_test' => ['id' => 'seti_test', 'status' => 'succeeded',
             'payment_method' => $method->id, 'latest_attempt' => null,
@@ -200,17 +195,8 @@ if (in_array('--setup-intents', $argv, true)) {
 \Illuminate\Console\Application::$callbacks = [];
 $gateway->boot();
 check(count(Event::$listeners) === 2, 'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
-check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/stripe-saved/webhook',
-    '/extensions/ae-stripe/setup-agreement', '/extensions/stripe-saved/setup-agreement',
-    '/extensions/ae-stripe/consent', '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/disable-core', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
-$legacyWebhook = Route::$definitions['/extensions/stripe-saved/webhook'];
-check($legacyWebhook === Route::$definitions['/extensions/ae-stripe/webhook'], 'Legacy webhook shares the POST handler and CSRF exemption');
-[$handlerClass, $handlerMethod] = $legacyWebhook['action'];
-$legacyGateway = new $handlerClass(['stripe_webhook_secret' => 'whsec_test']);
-$legacyEvent = eventRequest((object) ['id' => 'evt_converted'], type: 'unhandled.event');
-check($legacyGateway->$handlerMethod($legacyEvent)['status'] === 200, 'Legacy webhook accepts an event signed with the stored secret');
-check($legacyGateway->$handlerMethod(new Request(body: $legacyEvent->body, signature: 't=' . time() . ',v1=invalid'))['status'] === 400, 'Legacy webhook refuses a bad signature');
-check(Route::$definitions['/extensions/stripe-saved/setup-agreement'] === Route::$definitions['/extensions/ae-stripe/setup-agreement'], 'Legacy setup return shares the authenticated GET handler');
+check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
+    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/disable-core', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
@@ -225,25 +211,15 @@ check(!isset($calls[1][2]['setup_future_usage']), 'No saving on initial intent')
 check($calls[2][2]['components']['payment_element']['features'] === [
     'payment_method_redisplay' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_remove' => 'disabled',
 ], 'Saved methods are listed natively, not again in the Stripe form; native consent/removal disabled');
-// The remaining consent endpoint checks exercise an older manual intent.
-$intent->confirmation_method = 'manual';
 Auth::$id = 99;
 rejects(fn () => $gateway->pay($invoice, 20), 'HTTP 403');
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 403');
 Auth::$id = 7;
-$intent->customer = 'cus_other';
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 403');
-$intent->customer = 'cus_owner';
-$intent->metadata->ae_stripe_gateway = '0';
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 403');
-$intent->metadata->ae_stripe_gateway = '1';
-$gateway->consent(new Request(['intent' => 'pi_test', 'save' => false]));
-check($intent->payment_method_options->card->setup_future_usage === 'none' && $intent->payment_method_options->link->setup_future_usage === 'none' && $intent->metadata->ae_stripe_consent === '0', 'Unchecked clears future usage');
+$intent->metadata->ae_stripe_consent = '0';
 $intent->amount_received = 2000;
 $gateway->webhook(eventRequest($intent));
 check(ExtensionHelper::$agreements === [], 'Unchecked never creates agreement');
-$gateway->consent(new Request(['intent' => 'pi_test', 'save' => true]));
-check($intent->payment_method_options->card->setup_future_usage === 'off_session' && $intent->payment_method_options->link->setup_future_usage === 'off_session' && $intent->metadata->ae_stripe_consent === '1', 'Explicit consent enables future usage');
+$intent->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
+$intent->metadata->ae_stripe_consent = '1';
 $gateway->webhook(eventRequest($intent));
 $gateway->webhook(eventRequest($intent));
 check(count(ExtensionHelper::$agreements) === 1, 'Retried success has one agreement per method');
@@ -270,7 +246,6 @@ check(count(Log::$warnings) === $warningCount + 1 && str_contains(end(Log::$warn
 check(count(Http::$calls) === $callCount, 'Intent customer mismatch returns before method lookup');
 $intent->customer = 'cus_owner';
 $intent->status = 'succeeded';
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 409');
 $intent->metadata->ae_stripe_consent = '0';
 $before = count(Http::$calls);
 invoke($gateway, 'savePaidMethod', $intent);
@@ -318,7 +293,6 @@ check($gateway->webhook($invalid)['status'] === 400 && Log::$lines === [], 'Disa
 check($gateway->webhook($valid)['status'] === 503, 'Disabled webhook is not acknowledged, so Stripe retries');
 check(count(Http::$calls) === $before, 'Disabled webhook makes no HTTP requests');
 check(Log::$lines === ['AeStripe webhook deferred: gateway disabled or missing'], 'Disabled log contains no payload or secrets');
-rejects(fn () => $gateway->consent(new Request(['intent' => 'pi_test', 'save' => true])), 'HTTP 409');
 $before = count(Http::$calls);
 rejects(fn () => $gateway->pay($invoice, 20), 'HTTP 409');
 check(count(Http::$calls) === $before, 'Disabled checkout rejects before any HTTP request');

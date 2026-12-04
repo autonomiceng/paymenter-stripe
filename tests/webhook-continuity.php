@@ -154,11 +154,11 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
         check(!str_contains($configFields['stripe_webhook_secret']['description'], 'save AE Stripe'), 'Successful repair clears the gateway action');
         unset($extension->settingValues->values[$subscriptionMarker]);
-        $endpoint->enabled_events = ['*']; $endpoint->url = str_replace('/extensions/ae-stripe/webhook', '/extensions/stripe-saved/webhook', $endpoint->url);
+        $endpoint->enabled_events = ['*'];
         $calls = count(Http::$calls); $gateway->retryReceiptReturns();
         check($extension->settingValues->values[$subscriptionMarker] === 'ready'
             && !array_filter(array_slice(Http::$calls, $calls), fn ($c) => $c[0] !== 'get') && $endpoint->enabled_events === ['*'],
-            'Legacy endpoints with wildcard subscriptions need no provider write');
+            'Wildcard subscriptions need no provider write');
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
         // Restore old subscriptions so the existing manual-save checks remain independent.
         unset($extension->settingValues->values[$subscriptionMarker], $extension->settingValues->values['ae_stripe_webhook_continuity']);

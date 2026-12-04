@@ -542,7 +542,8 @@ $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_metho
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
 $owner->properties()->create(['key' => 'ae_stripe_checkout_381', 'value' => json_encode(['version' => 2, 'key' => 'checkout_renewal381',
     'created' => time(), 'intent' => $intent->id, 'retry' => true, 'automatic_renewal' => true, 'agreement_id' => $agreement->id,
-    'confirmation' => ['key' => 'confirm_renewal381', 'params' => $params, 'agreement' => $agreement->id, 'amount' => 2000, 'currency' => 'usd', 'previous_charge' => 'ch_previous381'],
+    'confirmation' => ['key' => 'confirm_renewal381', 'params' => $params, 'agreement' => $agreement->id, 'amount' => 2000, 'currency' => 'usd',
+        'previous_charge' => 'ch_previous381', 'phase' => 'reserved'],
     'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'cutoff' => $due, 'retries' => 0]])]);
 $claimed = $owner->properties()->where('key', 'ae_stripe_checkout_381')->value('value');
 $earlierRefusal = function () use ($invoice, $intent) {

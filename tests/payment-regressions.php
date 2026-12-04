@@ -3,7 +3,6 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Gateway, Invoice, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http, Log};
 
 (function () use ($gateway) {
@@ -190,35 +189,6 @@ use Illuminate\Support\Facades\{DB, Http, Log};
         invoke($gateway, 'createOrGetStripeCustomer', $user, false);
         check(count(Http::$calls) === $before + ($replace ? 3 : 2), 'Repeated lookup creates at most one customer: ' . $state);
     }
-    $user->props->customer = 'cus_owner';
-    $legacy = (object) ['id' => 'pi_legacy_consent', 'confirmation_method' => 'manual', 'status' => 'requires_confirmation', 'customer' => 'cus_owner',
-        'setup_future_usage' => 'off_session',
-        'metadata' => (object) ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1']];
-    Http::$handler = function ($verb, $path, $data) use ($legacy) {
-        if ($path !== '/payment_intents/pi_legacy_consent') throw new RuntimeException('Unexpected consent request');
-        if ($verb === 'post') {
-            if (array_key_exists('setup_future_usage', $data)) $legacy->setup_future_usage = $data['setup_future_usage'] === '' ? null : $data['setup_future_usage'];
-            $legacy->metadata->ae_stripe_consent = $data['metadata']['ae_stripe_consent'];
-            $legacy->payment_method_options = json_decode(json_encode($data['payment_method_options']));
-        }
-        return $legacy;
-    };
-    foreach ([false, false, true, false] as $save) {
-        $gateway->consent(new Request(['intent' => $legacy->id, 'save' => $save]));
-        check($legacy->setup_future_usage === null, 'Consent update clears previous-release top-level future usage');
-        check($legacy->metadata->ae_stripe_consent === ($save ? '1' : '0')
-            && $legacy->payment_method_options->card->setup_future_usage === ($save ? 'off_session' : 'none')
-            && $legacy->payment_method_options->link->setup_future_usage === ($save ? 'off_session' : 'none'),
-            'Consent cycles preserve card and Link preferences');
-    }
-    $legacy->status = 'requires_action';
-    $legacy->setup_future_usage = 'off_session';
-    $legacy->metadata->ae_stripe_consent = '1';
-    $before = count(Http::$calls);
-    rejects(fn () => $gateway->consent(new Request(['intent' => $legacy->id, 'save' => false])), 'HTTP 409');
-    $gateway->consent(new Request(['intent' => $legacy->id, 'save' => true]));
-    check(count(Http::$calls) === $before + 2 && $legacy->setup_future_usage === 'off_session',
-        'Legacy authentication refuses withdrawal and resumes without any update');
     $invoice->status = $oldStatus;
     $invoice->currency_code = $oldCurrency;
     $user->props->customer = $oldCustomer;
