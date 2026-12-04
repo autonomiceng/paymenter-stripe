@@ -70,8 +70,7 @@ see [Auto Pay integration](auto-pay.md) for the theme calls and dates.
 Checkout's opt-in covers card and Link only. New-card token collection and confirmation
 use matching card and Link `setup_future_usage`: `off_session` when checked, `none` otherwise.
 Token collection waits for Stripe.js v3's `update-end` before submitting the updated Elements.
-The consent endpoint sets method-specific values to `none` when unchecked; confirmation clears top-level
-future usage left by earlier versions. Saving requires
+Confirmation sets method-specific values to `none` when unchecked and clears top-level future usage. Saving requires
 consent metadata and `off_session` for the actual method type. Bank debits are not saved by this checkout opt-in.
 Offline regressions cover $10.99 with saving on/off and a bank decline with a visible, clickable
 Refresh payment form action. Both method-specific options still need a live check on the pinned Stripe API version.
@@ -244,18 +243,15 @@ Currency and card refusals explain the reason and permit another method or a rep
 Cancellation requests have no persistent failure-cache key; replacement still needs a
 Stripe-confirmed cancellation with no received funds.
 
-Charge-attempt recovery needs no schema migration. Receipt returns have their own extension migration. Existing known IDs are retrieved. Existing unfinished
-automatic intents without the new durable `elements` marker are canceled before replacement, invalidating old tabs. Unconfirmed manual checkout intents are canceled before changing to Elements; existing native authentication stays manual. Switching to native Pay cancels an unfinished Elements intent before creating a manual replacement. Concurrent callers follow the current reservation after a proven replacement. Processing
-intents remain protected until Stripe settles or fails them. Old no-ID records with
-nonconfirming parameters can replay creation safely; digest-only records do so only when
-an exact AE Stripe or converted StripeSaved checkout payload can be reconstructed.
+Charge-attempt recovery needs no schema migration. Receipt returns have their own extension migration. Existing known IDs are retrieved.
+Unconfirmed manual checkout intents are canceled before changing to Elements. Existing native authentication stays manual. Switching to native Pay cancels an unfinished Elements intent before creating a manual replacement. Concurrent callers follow the current reservation after a proven replacement. Processing intents remain protected until Stripe settles or fails them.
+A current attempt with no ID can replay its unconfirmed creation for 23 hours using its stored payload and key.
 R3 version-2 creations with no ID and the invalid automatic/manual parameter pair are replaced automatically: their creation could not charge. The pending saved instruction survives replacement. Known IDs are unchanged.
-Old `confirm=true` payloads are never replayed. A matching attempt metadata key or webhook
-request idempotency key can supply their identity; an invoice metadata search alone cannot.
-Older unresolved records and saved instructions stranded without retry:true are included in automatic recovery without a manual property edit. A failed result still clears the old saved instruction. Only an eligible bounded
+A matching attempt metadata key or webhook request idempotency key can supply the identity after a lost creation response.
+Attempts marked for retry and saved instructions are prioritized for automatic recovery. A failed result clears the saved instruction. Only an eligible bounded
 native renewal retry can reserve a later debit; ordinary recovery never replays it.
 
-An unresolved legacy identity, missing known intent or partially received payment keeps
+An intent missing from Stripe or a partially received payment keeps
 its attempt and sends one staff alert linked to the invoice, after commit. Stripe cannot
 safely replace it because the earlier funds have not been accounted for. Staff can run:
 
@@ -352,14 +348,13 @@ In test mode, a saved signing secret with no matching endpoint records Stripe CL
 forwarding and shows that status beside the webhook setting. Live mode still refuses
 a missing endpoint. Account, mode, key-pairing and secret-rotation checks still apply.
 
-Existing endpoints are reused, including the legacy StripeSaved route. Webhook deliveries
-must use `2026-11-18.endive`, and a credential save refuses to reuse an endpoint explicitly
-configured for another API version. A credential
-save after a URL change updates the same endpoint; pending deliveries, API version,
+Existing AE Stripe endpoints are reused. Webhook deliveries must use `2026-11-18.endive`.
+If AE Stripe refuses an endpoint on another API version, delete it in Stripe and save the gateway credentials again.
+A credential save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
-An existing endpoint with a missing local secret is preserved and asks for its secret
-from Stripe, since Stripe's list API cannot recover it. No endpoint is deleted.
+When Stripe's list omits the signing secret, AE Stripe preserves the endpoint and asks staff for its secret.
+For a recent creation it can recover the secret by replaying the original request with the same key.
 Cutover still follows the paused-writer and missed-event reconciliation steps in
 [migration](migrating-from-bundled.md); this does not redirect the bundled core route
 or enable a disabled endpoint.

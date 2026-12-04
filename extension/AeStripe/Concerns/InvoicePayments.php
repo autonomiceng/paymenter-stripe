@@ -48,20 +48,13 @@ trait InvoicePayments
             if (!$attempt || !empty($attempt['renewal_only']) || !empty($attempt['notice_only'])) {
                 return !$this->lockedPaymentOpen($user, $current);
             }
+            abort_unless(!empty($attempt['intent']) || ($attempt['version'] ?? null) === 2 && isset($attempt['params']), 409);
             $attempt['retire'] = true;
             $attempt['retry'] = true;
             $this->writePaymentAttempt($user, $current, $attempt);
-            if (empty($attempt['intent'])) {
-                if (($attempt['version'] ?? 1) !== 2 && !isset($attempt['params'])) {
-                    return $this->deferInvoiceRetirement($current, $attempt, 'This invoice changed, but the older payment has no ID. Verify its Stripe request before applying credit.');
-                }
-                if (!empty($attempt['params']['confirm'])) {
-                    return $this->deferInvoiceRetirement($current, $attempt, 'An older debit may have been sent. Verify its Stripe request before applying credit.');
-                }
-                if (time() - $attempt['created'] >= 23 * 3600) {
-                    $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
-                    return !$this->lockedPaymentOpen($user, $current);
-                }
+            if (empty($attempt['intent']) && time() - $attempt['created'] >= 23 * 3600) {
+                $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
+                return !$this->lockedPaymentOpen($user, $current);
             }
             return $attempt;
         });

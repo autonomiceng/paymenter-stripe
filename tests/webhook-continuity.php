@@ -154,11 +154,11 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
         check(!str_contains($configFields['stripe_webhook_secret']['description'], 'save AE Stripe'), 'Successful repair clears the gateway action');
         unset($extension->settingValues->values[$subscriptionMarker]);
-        $endpoint->enabled_events = ['*']; $endpoint->url = str_replace('/extensions/ae-stripe/webhook', '/extensions/stripe-saved/webhook', $endpoint->url);
+        $endpoint->enabled_events = ['*'];
         $calls = count(Http::$calls); $gateway->retryReceiptReturns();
         check($extension->settingValues->values[$subscriptionMarker] === 'ready'
             && !array_filter(array_slice(Http::$calls, $calls), fn ($c) => $c[0] !== 'get') && $endpoint->enabled_events === ['*'],
-            'Legacy endpoints with wildcard subscriptions need no provider write');
+            'Wildcard subscriptions need no provider write');
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
         // Restore old subscriptions so the existing manual-save checks remain independent.
         unset($extension->settingValues->values[$subscriptionMarker], $extension->settingValues->values['ae_stripe_webhook_continuity']);
@@ -346,6 +346,16 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $creates = array_values(array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] === 'post'));
         check(count($creates) === 2 && !empty($creates[0][3]['Idempotency-Key']) && $creates[0][3]['Idempotency-Key'] === $creates[1][3]['Idempotency-Key'], 'Webhook creation uses a stable retry identity');
         check(!array_filter(Http::$calls, fn ($call) => $call[0] === 'delete'), 'No credential edit deletes a Stripe endpoint');
+
+        $extension->settingValues->values = $config;
+        $gateway = new AeStripe($config);
+        $before = count(Http::$calls);
+        $gateway->updated($extension);
+        $replayed = array_slice(Http::$calls, $before);
+        check(count($endpoints) === 1 && array_column($replayed, 1) === ['/account', '/webhook_endpoints', '/webhook_endpoints']
+            && $replayed[2][0] === 'post' && $replayed[2][3]['Idempotency-Key'] === $creates[0][3]['Idempotency-Key']
+            && $extension->settingValues->values['stripe_webhook_secret'] === 'whsec_created',
+            'A recent endpoint replays its creation and recovers its signing secret even when a secret is already saved');
 
         $endpoints = [];
         $extension->settingValues->values = $config;

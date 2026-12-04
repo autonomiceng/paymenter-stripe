@@ -10,18 +10,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
 trait ChargeRecovery
 {
-    private function findLegacyPayment($invoice, array $attempt)
-    {
-        // A positive, unambiguous match supplies an identity. An empty search proves nothing.
-        $result = $this->request('get', '/payment_intents/search', [
-            'query' => "metadata['invoice_id']:'" . $invoice->id . "'", 'limit' => 100,
-        ]);
-        $matches = array_values(array_filter($result->data ?? [], fn ($intent) =>
-            ($intent->metadata->ae_stripe_attempt ?? null) === $attempt['key']
-            && ($intent->customer ?? null) === $invoice->user->properties()->where('key', 'stripe_id')->first()?->value));
-        return !($result->has_more ?? false) && count($matches) === 1 ? $matches[0] : null;
-    }
-
     private function missingPaymentReason(array $attempt): string
     {
         return !empty($attempt['confirmation'])
@@ -66,8 +54,8 @@ trait ChargeRecovery
         $this->retryPaymentNotices();
         $this->paymentStripeUnavailable = false;
         foreach (Property::where('key', 'like', 'ae_stripe_checkout_%')
-            ->orderByRaw('CASE WHEN value LIKE ? OR value NOT LIKE ? OR (value LIKE ? AND value NOT LIKE ?) THEN 0 ELSE 1 END',
-                ['%"retry":true%', '%"version":2%', '%"agreement_id":%', '%"agreement_id":null%'])
+            ->orderByRaw('CASE WHEN value LIKE ? OR (value LIKE ? AND value NOT LIKE ?) THEN 0 ELSE 1 END',
+                ['%"retry":true%', '%"agreement_id":%', '%"agreement_id":null%'])
             ->orderBy('updated_at')->limit(100)->get() as $property) {
             if (!preg_match('/^ae_stripe_checkout_([0-9]+)$/', $property->key, $match)) continue;
             $attempt = null;
@@ -77,7 +65,7 @@ trait ChargeRecovery
                 $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($collect) {
                     $attempt = $this->readPaymentAttempt($user, $current);
                     if (!$attempt) return null;
-                    if ($collect && (($attempt['version'] ?? 1) !== 2 || !empty($attempt['retry']) || !empty($attempt['agreement_id']))) {
+                    if ($collect && (!empty($attempt['retry']) || !empty($attempt['agreement_id']))) {
                         $attempt['checks'] = ($attempt['checks'] ?? 0) + 1;
                     } else $attempt['scanned_at'] = microtime(true); // Keep updated_at moving, even for scans within one second.
                     $this->writePaymentAttempt($user, $current, $attempt);
@@ -98,7 +86,7 @@ trait ChargeRecovery
                     if (!$attempt) continue;
                 }
                 // Idle checkout forms need only a local balance check, never a new debit.
-                if (($attempt['version'] ?? 1) === 2 && empty($attempt['retry']) && empty($attempt['agreement_id'])) continue;
+                if (empty($attempt['retry']) && empty($attempt['agreement_id'])) continue;
                 $this->sendAttemptReview($invoice);
                 if (!empty($attempt['failure_reason']) && empty($attempt['failure_notified'])) {
                     $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'], storedRefusal: true);
@@ -190,7 +178,6 @@ trait ChargeRecovery
             }
             if (!empty($attempt['failure_notified'])) return;
             $charge = $attempt['latest_charge'] ?? null;
-            if (is_array($charge)) $charge = $charge['id'] ?? null;
             $source = $charge && $charge !== ($attempt['notified_charge'] ?? null) ? $charge : ($attempt['refusal_key'] ?? $attempt['key'] ?? $eventKey);
             $this->queueRefusalNotice($current, $reason, $source);
             if (!empty($attempt['notice_only'])) $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();

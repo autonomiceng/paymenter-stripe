@@ -33,7 +33,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ConvertFromStripeSavedCommand;
             'Filtered conversion renames the checkout retry key without changing its value');
         Gateway::$rows = ['AeStripe' => [new Extension(DB::$tables['extensions'][0])]];
         Gateway::$bundled = true; Auth::$id = 7; BillingAgreement::$snapshot = null;
-        [$returnClass, $returnMethod] = Route::$definitions['/extensions/stripe-saved/setup-agreement']['action'];
+        [$returnClass, $returnMethod] = Route::$definitions['/extensions/ae-stripe/setup-agreement']['action'];
         $gateway = new $returnClass(['stripe_secret_key' => 'fake-secret', 'stripe_webhook_secret' => 'whsec_test']);
         $card = fn ($id) => (object) ['id' => $id, 'customer' => 'cus_owner', 'type' => 'card',
             'allow_redisplay' => 'limited', 'card' => (object) ['fingerprint' => 'fp_converted',

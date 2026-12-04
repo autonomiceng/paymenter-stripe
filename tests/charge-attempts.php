@@ -35,7 +35,6 @@ use Illuminate\Support\Facades\{DB, Http};
                 if ($path === '/setup_intents/seti_display') return $this->setups['seti_display'];
                 if (str_starts_with($path, '/payment_methods/')) return (object) ['id' => substr($path, 17), 'customer' => 'cus_owner', 'type' => 'card',
                     'card' => (object) ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 4, 'exp_year' => 2030]];
-                if ($path === '/payment_intents/search') return (object) ['data' => [], 'has_more' => false];
                 if ($this->failure) ($this->failure)($verb, $path, $data);
                 if (str_starts_with($path, '/charges/ch_')) return (object) ['id' => substr($path, 9)];
                 $key = end(Http::$calls)[3]['Idempotency-Key'] ?? null;
@@ -309,12 +308,9 @@ use Illuminate\Support\Facades\{DB, Http};
                 catch (ConnectionException $error) {}
                 check(is_string($amountKey), 'Timed-out amount has a durable key');
                 $stripe->intents[$intent->id]->status = $state;
-                $stripe->failure = function ($verb, $path) use (&$cancelKeys, &$amountKey) {
+                $stripe->failure = function ($verb, $path) use (&$cancelKeys) {
                     if ($verb !== 'post') return;
                     check(!DB::$locked && str_ends_with($path, '/cancel'), 'Cancellation sends no amount replay or HTTP under row locks');
-                    $action = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true)['action'];
-                    check($action['kind'] === 'cancel' && $action['superseded_amount']['key'] === $amountKey,
-                        'Cancellation preserves the timed-out amount claim');
                     $cancelKeys[] = end(Http::$calls)[3]['Idempotency-Key'];
                     if (count($cancelKeys) === 1) throw new ConnectionException('Cancel acknowledgement lost');
                 };
@@ -621,14 +617,13 @@ use Illuminate\Support\Facades\{DB, Http};
             check(str_contains($message, 'changed') && !$stripe->confirms && !$stripe->charges && !$updates,
                 'A confirmation keeps its own accepted quote and refuses one another payment stored meanwhile');
         });
-        foreach (['recover', 'expired', 'canceled', 'invalid-params', 'legacy-currency'] as $replacement) {
+        foreach (['recover', 'expired', 'canceled', 'invalid-params'] as $replacement) {
             foreach (['eur', 'jpy'] as $currency) {
                 $run('accepted-currency-'.$replacement.'-'.$currency, function ($invoice, $stripe) use ($gateway, $replacement, $currency) {
                     $stripe->loseCreate = true;
                     paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
                     $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
                     check(($attempt['accepted_currency'] ?? null) === 'usd', 'Accepted currency commits before creation');
-                    if ($replacement === 'legacy-currency') unset($attempt['accepted_currency']);
                     if ($replacement === 'expired') $attempt['created'] = time() - 24 * 3600;
                     if ($replacement === 'canceled') $stripe->intents['pi_test1']->status = 'canceled';
                     if ($replacement === 'invalid-params') $attempt['params']['automatic_payment_methods'] = ['enabled' => 'true'];
@@ -971,8 +966,6 @@ use Illuminate\Support\Facades\{DB, Http};
             check($view['data']['intent']->confirmation_method === 'automatic' && !$stripe->charges, 'Opening Elements reserves an unconfirmed automatic intent without a debit');
             $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
             check(!empty($attempt['elements']) && !isset($attempt['params']['confirmation_method']), 'Elements uses the default confirmation method in its durable create parameters');
-            $gateway->consent(new Request(['intent' => $view['data']['intent']->id, 'save' => false]));
-            check($stripe->intents['pi_test1']->status === 'requires_payment_method', 'The old consent endpoint recognizes a current Elements attempt');
             $gateway->charge($invoice, 20, new BillingAgreement);
             check($stripe->intents['pi_test1']->status === 'canceled' && $stripe->intents['pi_test2']->confirmation_method === 'manual' && count($stripe->charges) === 1, 'Native Pay cancels the open Elements intent before creating its manual attempt');
         });
@@ -1519,15 +1512,11 @@ use Illuminate\Support\Facades\{DB, Http};
             $stripe->failure = null; $gateway->retryChargeAttempts();
             check(count($stripe->charges) === 1 && !Notification::$rows, 'An old error left by an unsent update cannot send a false recovery decline');
         });
-        foreach ([false, true] as $oldRecord) $run($oldRecord ? 'old-unknown-decline' : 'new-unknown-decline', function ($invoice, $stripe) use ($gateway, $oldRecord) {
+        $run('new-unknown-decline', function ($invoice, $stripe) use ($gateway) {
             $stripe->beforeConfirm = function ($intent) { $intent->last_payment_error = (object) ['code' => 'card_declined']; $intent->latest_charge = 'ch_failed'; throw new ConnectionException('Decline response lost'); };
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            if ($oldRecord) {
-                $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true); unset($attempt['confirmation']['previous_charge']);
-                User::$row->props->values['ae_stripe_checkout_920'] = json_encode($attempt);
-            }
             $stripe->beforeConfirm = null; $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            check(!$stripe->charges && count(Notification::$rows) === 1 && (failedPaymentRow(920, 'pi_test1')['status'] ?? null) === 'failed', 'A definite failure after an unknown confirm never retries a failed saved debit, including older records');
+            check(!$stripe->charges && count(Notification::$rows) === 1 && (failedPaymentRow(920, 'pi_test1')['status'] ?? null) === 'failed', 'A definite failure after an unknown confirm never retries a failed saved debit');
         });
         $run('unknown-debit-release', function ($invoice, $stripe) use ($gateway) {
             $stripe->loseConfirm = true; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
@@ -1552,11 +1541,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             $notice = end(Notification::$rows);
             check(!$stripe->charges && $notice['user_id'] === 7 && $notice['title'] === 'Payment not completed' && !empty($notice['url']), 'A staff release ends the renewal without re-debiting and tells the customer how to pay');
-        });
-        $run('customer-words', function ($invoice, $stripe) use ($gateway) {
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode(['key' => 'legacy', 'created' => time() - 90000, 'params' => ['confirm' => 'true']]);
-            $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(!str_contains($message, 'request log') && !str_contains($message, 'releasing') && str_contains($message, 'support'), 'Customers never receive staff reconciliation instructions');
         });
         $run('lost-response', function ($invoice, $stripe) use ($gateway) {
             $stripe->loseConfirm = true;
@@ -1658,9 +1642,9 @@ use Illuminate\Support\Facades\{DB, Http};
             $gateway->pay($invoice, 20); Property::$lastRawOrder = null;
             $gateway->retryChargeAttempts();
             check(Property::$lastRawOrder === [
-                'CASE WHEN value LIKE ? OR value NOT LIKE ? OR (value LIKE ? AND value NOT LIKE ?) THEN 0 ELSE 1 END',
-                ['%"retry":true%', '%"version":2%', '%"agreement_id":%', '%"agreement_id":null%'],
-            ], 'The production recovery priority SQL and four bindings match the dependency-free fake');
+                'CASE WHEN value LIKE ? OR (value LIKE ? AND value NOT LIKE ?) THEN 0 ELSE 1 END',
+                ['%"retry":true%', '%"agreement_id":%', '%"agreement_id":null%'],
+            ], 'The production recovery priority SQL and bindings match the dependency-free fake');
         });
         $run('idle-scan-progress', function ($invoice, $stripe) use ($gateway) {
             $gateway->pay($invoice, 20);
@@ -1739,13 +1723,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $gateway->retryChargeAttempts();
             check($confirms === 1 && !$stripe->charges, 'Console pending handling still stops the worker after one failed confirmation');
         });
-        $run('reconcile', function ($invoice, $stripe) use ($gateway) {
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode(['key' => 'legacy', 'created' => time() - 90000, 'params' => ['confirm' => 'true', 'amount' => 2000]]);
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(count(Notification::$rows) === 1 && isset(Notification::$rows[0]['url']) && !$stripe->charges, 'Unresolvable legacy charge alerts staff with an invoice link');
-            $gateway->resolveChargeAttempt($invoice, null, 'Stripe request log req_test proves creation was rejected');
-            check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'Staff can release a proven no-charge hold through the supported action');
-        });
         $run('accounted-funds', function ($invoice, $stripe) use ($gateway) {
             $gateway->pay($invoice, 20); $intent = $stripe->intents['pi_test1']; $intent->amount_received = 500;
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
@@ -1773,15 +1750,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $stripe->intents['pi_test1']->status = 'requires_confirmation';
             $result = $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'save' => false, 'amount' => 2000]));
             check($result['data']['status'] === 'succeeded' && count($stripe->charges) === 1, 'After 3DS the server rechecks and confirms the same intent');
-        });
-        $run('legacy-tab', function ($invoice, $stripe) use ($gateway) {
-            $gateway->pay($invoice, 20); $intent = $stripe->intents['pi_test1'];
-            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true); unset($attempt['elements']);
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode($attempt);
-            $invoice->total = 10;
-            $response = $gateway->consent(new Request(['intent' => $intent->id, 'save' => false]));
-            check($response['status'] === 409 && $intent->status === 'canceled' && !$stripe->charges,
-                'An old automatic checkout tab gets a refresh step and cannot confirm the stale amount');
         });
         $run('redirect', function ($invoice, $stripe) use ($gateway) {
             $view = $gateway->pay($invoice, 20); $intent = $stripe->intents[$view['data']['intent']->id];
@@ -1926,15 +1894,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $stripe->failure = null; $gateway->retryChargeAttempts();
             check(count($stripe->charges) === 1 && count($stripe->intents) === 1, 'Recovery resumes the known intent after lookup access is restored');
         });
-        $run('legacy-checkout', function ($invoice, $stripe) use ($gateway) {
-            $gateway->pay($invoice, 20);
-            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true); unset($attempt['version']);
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode($attempt);
-            $stripe->intents['pi_test1']->confirmation_method = 'automatic';
-            $gateway->charge($invoice, 20, new BillingAgreement);
-            check($stripe->intents['pi_test1']->status === 'canceled' && count($stripe->charges) === 1
-                && count($stripe->intents) === 2, 'Known legacy automatic checkout is canceled before a safe replacement can charge');
-        });
         $run('removed-card', function ($invoice, $stripe) use ($gateway) {
             $stripe->beforeCreate = function () { ExtensionHelper::$agreements = []; };
             check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'removed') && !$stripe->charges,
@@ -1956,24 +1915,6 @@ use Illuminate\Support\Facades\{DB, Http};
             $stored = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
             check($stored['intent'] === 'pi_test1' && $stored['key'] === $attempt['key'], 'Matching webhook metadata fills a lost creation identity');
         });
-        $run('legacy-search', function ($invoice, $stripe) use ($gateway) {
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode(['key' => 'old', 'created' => time() - 90000, 'params' => ['confirm' => 'true']]);
-            $handler = Http::$handler;
-            Http::$handler = function ($verb, $path, $data) use ($handler) {
-                if ($path === '/payment_intents/search') return ['data' => [(object) ['id' => 'pi_unrelated', 'customer' => 'cus_owner', 'status' => 'succeeded', 'metadata' => (object) ['invoice_id' => 920]]]];
-                return $handler($verb, $path, $data);
-            };
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(!isset(ExtensionHelper::$payments['920:pi_unrelated']) && !$stripe->charges, 'Invoice metadata alone cannot prove an unknown legacy attempt finished');
-        });
-        $run('legacy-search-refusal', function ($invoice, $stripe) use ($gateway) {
-            User::$row->props->values['ae_stripe_checkout_920'] = json_encode(['key' => 'unsafe_old', 'created' => time() - 90000, 'params' => ['confirm' => 'true']]);
-            $handler = Http::$handler;
-            Http::$handler = function ($verb, $path, $data) use ($handler) { if ($path === '/payment_intents/search') throw new RequestException(403); return $handler($verb, $path, $data); };
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(json_decode(User::$row->props->values['ae_stripe_checkout_920'], true)['key'] === 'unsafe_old' && !$stripe->charges,
-                'A refused lookup is not a refused charge and cannot release a legacy unknown');
-        });
         $run('refused-alert', function ($invoice, $stripe) use ($gateway) {
             $intent = (object) ['id' => 'pi_refused', 'customer' => 'cus_foreign', 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000, 'currency' => 'usd', 'metadata' => (object) ['invoice_id' => 920, 'ae_stripe_gateway' => '1']];
             DB::transaction(function () use ($gateway, $intent) { $gateway->webhook(eventRequest($intent)); check(!Notification::$rows, 'Refused success alert waits for commit'); });
@@ -1981,9 +1922,7 @@ use Illuminate\Support\Facades\{DB, Http};
             check(count(Notification::$rows) === 1 && isset(Notification::$rows[0]['url']) && !ExtensionHelper::$payments, 'Refused success alerts staff once with an invoice link and no money movement');
         });
         $run('cleanup', function ($invoice, $stripe) use ($gateway) {
-            $view = $gateway->pay($invoice, 20);
-            $attempt = json_decode(User::$row->props->values['ae_stripe_checkout_920'], true);
-            check(!isset($attempt['digest']), 'New attempts omit the unused legacy digest');
+            $gateway->pay($invoice, 20);
             $gateway->charge($invoice, 20, new BillingAgreement);
             check(!isset(User::$row->props->values['ae_stripe_checkout_920']), 'A fully recorded payment removes its finished attempt property');
         });

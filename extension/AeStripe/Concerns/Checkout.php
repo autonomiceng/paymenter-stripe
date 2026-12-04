@@ -120,7 +120,6 @@ trait Checkout
         return [
             'description' => __('invoices.payment_for_invoice', ['number' => $invoice->number ?? $invoice->id]),
             'amount' => $amount, 'currency' => $invoice->currency_code,
-            'automatic_payment_methods' => ['enabled' => 'true'],
             'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1'],
             'customer' => $customer,
         ];
@@ -129,45 +128,6 @@ trait Checkout
     private function gatewayEnabled(): bool
     {
         return (bool) \App\Models\Gateway::where('extension', 'AeStripe')->first()?->enabled;
-    }
-
-    public function consent(Request $request)
-    {
-        abort_unless($this->gatewayEnabled(), 409);
-        $request->validate([
-            'intent' => 'required|string|regex:/^pi_[a-zA-Z0-9]+$/|max:255',
-            'save' => 'required|boolean',
-        ]);
-        $intent = $this->request('get', '/payment_intents/' . $request->input('intent'));
-        $invoice = Invoice::findOrFail($intent->metadata->invoice_id ?? null);
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
-        abort_unless(Auth::id() == $invoice->user_id && $customer && $intent->customer === $customer
-            && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
-        $elements = $this->withPaymentLock($invoice, fn ($user, $current) => $this->isElementsAttempt($this->readPaymentAttempt($user, $current) ?? [], $intent));
-        if (($intent->confirmation_method ?? 'automatic') !== 'manual' && !$elements) {
-            // An already-open legacy tab must not confirm outside the invoice lock.
-            $this->sendPaymentAction($invoice, $intent, 'cancel');
-            return response()->json(['message' => 'The payment form changed. Refresh the invoice before paying.'], 409);
-        }
-        $save = $request->boolean('save');
-        if ($intent->status === 'requires_action') {
-            // Resume 3DS without changing the consent already used for confirmation.
-            abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1'), 409);
-            return response()->json(['ok' => true]);
-        }
-        abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation']), 409);
-        // Clear legacy top-level usage; consent applies only to card and Link.
-        $this->request('post', '/payment_intents/' . $intent->id, [
-            'setup_future_usage' => '',
-            'payment_method_options' => [
-                'card' => ['setup_future_usage' => $save ? 'off_session' : 'none'],
-                'link' => ['setup_future_usage' => $save ? 'off_session' : 'none'],
-            ],
-            'metadata' => ['ae_stripe_consent' => $save ? '1' : '0',
-                'ae_stripe_consent_at' => $save ? (string) time() : ''],
-        ]);
-
-        return response()->json(['ok' => true]);
     }
 
     public function confirmPayment(Request $request)
@@ -396,7 +356,7 @@ trait Checkout
         if (in_array($status, ['processing', 'failed'], true)) {
             $attempt = $this->readPaymentAttempt($user, $invoice);
             if (($attempt['intent'] ?? null) === $intent->id) {
-                if ($status === 'failed') $attempt['latest_charge'] = $intent->latest_charge ?? null;
+                if ($status === 'failed') $attempt['latest_charge'] = $intent->latest_charge->id ?? $intent->latest_charge ?? null;
                 if ($status === 'failed') $attempt = $this->renewalRefused($invoice, $attempt, $intent);
                 $this->writePaymentAttempt($user, $invoice,
                     array_replace($attempt, ['agreement_id' => null, 'confirmation' => null, 'retry' => $status === 'processing', 'funds_pending' => $status === 'processing' || ($intent->amount_received ?? 0) > 0]));
