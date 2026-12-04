@@ -252,9 +252,6 @@ these observations with its recorded credits/obligations, and route proven repai
 to staff; it must not issue another credit or guess a debit. No automatic debit,
 service deletion, or refund on a dispute is provided here.
 
-The first gateway save, a credential change, explicit secret revocation or any save that finds
-a pending claim checks the complete paginated endpoint list; other saves make no Stripe request
-([verification](verification.md#webhook-continuity)).
 Fresh installs subscribe at creation. No missed-event backfill is performed.
 Keep signing secrets under the overlap rules in
 [verification](verification.md#webhook-continuity).
