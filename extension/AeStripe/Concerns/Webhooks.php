@@ -93,7 +93,6 @@ trait Webhooks
                 break;
             case 'payment_intent.payment_failed':
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
-                $this->retireFailedElementsPayment(\App\Models\Invoice::findOrFail($object->metadata->invoice_id), $object);
                 $this->recordIntentPayment($object, 'failed');
                 break;
             case 'refund.created':

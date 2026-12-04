@@ -70,7 +70,7 @@ see [Auto Pay integration](auto-pay.md) for the theme calls and dates.
 Checkout's opt-in covers card and Link only. New-card token collection and confirmation
 use matching card and Link `setup_future_usage`: `off_session` when checked, `none` otherwise.
 Token collection waits for Stripe.js v3's `update-end` before submitting the updated Elements.
-Confirmation sets method-specific values to `none` when unchecked and clears top-level future usage. Saving requires
+Saving requires
 consent metadata and `off_session` for the actual method type. Bank debits are not saved by this checkout opt-in.
 Offline regressions cover $10.99 with saving on/off and a bank decline with a visible, clickable
 Refresh payment form action. Both method-specific options still need a live check on the pinned Stripe API version.
@@ -108,37 +108,24 @@ A stored intent that cannot be retrieved, including a 404 after changing API key
 also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
 
-Saved-card Pay, checkout and cron share `ae_stripe_checkout_<invoice-id>` in native
-user properties. New records have `version: 2`. Creation reserves a key and immutable
-parameters before HTTP and never confirms or supplies a card. Elements attempts use default
-automatic confirmation; native saved-method and bank-debit attempts use manual confirmation.
-The rendered checkout never includes the PaymentIntent client secret. Only a locked confirm
-result requiring authentication returns it. Opening checkout only prepares the form. Elements uses deferred `mode: payment` with the intent's integer amount and lowercase currency,
-plus manual payment-method creation. It offers only card and Link (`paymentMethodTypes`),
-and new Elements intents request the same types with `allowed_payment_method_types`.
-Opening checkout retires an older mismatched form only after confirmed cancellation without funds;
-an already open mismatched form cannot confirm a token. Processing and partial payments stay protected.
+Saved-card Pay, Elements and scheduled collection share one live command per invoice in
+`ae_stripe_checkout_<invoice-id>`. Each version 3 command owns one PaymentIntent.
+The reservation freezes the Create inputs under the user and invoice locks. Create runs
+outside the locks with the command key and leaves the intent unconfirmed.
+Elements opens with a quote and a Customer Session when available. It creates an automatic
+intent at submit after checking the invoice, amount and currency shown in that tab.
+Saving consent goes on Create. The ConfirmationToken goes in the first Confirm
+with the method-specific saving choice. Confirm runs outside the locks after rechecking
+the balance and claiming the send. Fresh Elements submissions retire older idle or
+declined forms with verified cancellation before creating a replacement.
+Processing and partial payments keep the invoice slot until their funds are accounted for.
 
-Payment Elements keep Link and its default-on sign-up box (see [Auto Pay](auto-pay.md#stripe-link));
-automated card tests untick `linkOptIn` in the Stripe frame.
-Submission sends a ConfirmationToken to the authenticated,
-CSRF-protected confirm endpoint. Under user then invoice locks, the server retrieves
-the intent, rechecks the balance, customer and active saved agreement, updates the amount,
-and confirms. Locks remain held through confirmation to keep the balance and card checks valid.
-Every Stripe request has a five-second timeout and a two-second connection timeout;
-the four-call confirmation section is bounded by those individual request limits.
-A Stripe timeout stays pending. After a saved instruction commits, statement errors and raw PDO commit errors also stay pending for automatic recovery, without a failed-payment email. A first-lock failure before reservation surfaces as a failure because nothing was saved to retry. Paused saved charges are reserved without HTTP and resume when the gateway is enabled. A changed checkout
-amount or currency requires a refresh because the customer has not agreed to the new total.
-Accepted saved-method quotes retain both minor units and currency through interrupted creation
-and recovery. The Pay button shows the exact intent amount and currency, including resumed payments.
+Elements uses deferred `mode: payment` with integer minor units, lowercase currency
+and manual payment-method creation. It offers only card and Link and requests the same
+methods on Create. The rendered checkout never includes the PaymentIntent client secret.
 Elements 3DS uses `handleNextAction` and completes without another server confirmation.
-The first confirm rechecks the balance; if the invoice changes after authentication starts,
+The first confirm rechecks the balance. If the invoice changes after authentication starts,
 the original amount can complete and any excess is automatically returned through the receipt ledger.
-Failed Elements authentication is canceled on the next page load, return or failure webhook,
-after retrieving the current status; a fresh attempt then permits another payment.
-Native manual authentication and bank verification still reconfirm under the server checks.
-After a resumed payment declines, the form requires a refresh before accepting another card;
-the refreshed checkout retires the unfunded old payment before preparing a replacement. Card/Link saving consent remains explicit and method-specific.
 The GET payment return compares Stripe's redirect secret before any write. Missing or wrong secrets show read-only status with an invoice link; the webhook, recovery or authenticated payment form can still finish it.
 
 Customer creation commits its immutable payload and retry key before HTTP. An old-key
@@ -180,7 +167,7 @@ Offline Elements checks use local Stripe.js and HTTP fixtures. They do not prove
 
 Tests execute the gateway with PHP-only model, lock and HTTP fakes; unexpected
 HTTP requests fail. No Stripe or application server is contacted. They verify
-customer binding, consent, intent updates, agreement retry keys/locking, labels,
+customer binding, consent, agreement retry keys/locking, labels,
 signatures, disabled handling and monotonic successful payments. Amounts use
 integer minor units with half-up rounding and Stripe zero-decimal currencies
 (including the UGX/ISK whole-unit, two-decimal API compatibility representation);
@@ -217,14 +204,13 @@ Overpayments and payments on closed invoices are returned automatically; see
 
 ## Charge recovery
 
-A lost confirm response is recovered by intent ID, beyond key expiry. An unconfirmed
-creation can be abandoned after 23 hours because it cannot have taken money. No frozen
-confirmation is replayed. Native bank verification that finishes later is polled and reconfirmed without replaying a consumed token. Automatic Elements payments are read after authentication, not reconfirmed.
-Definite results clear the saved agreement instruction. New confirmations retain the preceding charge ID so an earlier failed row or error cannot cancel a later unknown confirmation. Older confirmations without that baseline honor a known failure and do not retry that debit. Recovery never repeats a failed
-card or bank debit. A new Pay, or the bounded native renewal retry policy in
-[Auto Pay integration](auto-pay.md), can reserve a new debit after definite refusal. Authentication resumes keep
-the agreement in the separate confirmation record. Recovery records definite declines
-for native failed-payment notices and adds one plain customer notice with the invoice link.
+For a lost Confirm response, recovery reads the command's intent. A native send can
+replay its frozen Confirm under the same key while its balance and authority still match.
+Only the observed native return claims the second Confirm after authentication. An
+unanswered Elements send that still has no funds retires through verified cancellation
+after the recovery scan cutoff. Recovery checks automatic authentication hourly and
+settles the result if the webhook or return was missed. Failed rows use the intent ID.
+A new payment or an eligible [renewal retry](auto-pay.md) reserves its own command.
 Processing bank debits show pending and block another payment,
 including pre-upgrade Processing transactions with no attempt property. Recorded successes
 with an unpaid remainder finish their attempt so the rest can be paid. Fully settled
@@ -237,14 +223,12 @@ The five-minute recovery task reads unresolved payments and retries interrupted 
 using the current balance and active agreement. It stops its batch on a Stripe outage and
 rotates checked records so one outage does not hold the whole queue. Keep Paymenter's
 scheduler running. Notification failures are retried separately after settlement commits.
-Known, unfunded automatic Elements payments awaiting authentication are checked hourly because only the customer can authenticate. Resume evidence and recovery stay enabled so a missed webhook still settles later. Manual bank verification, new unknown confirmations and money-bearing outcomes keep normal recovery.
 A definite create refusal clears a no-ID creation and tells the customer how to pay. A 401/403 retains the unsent instruction; recovery resumes after access is fixed. Refused reads also retain recovery. A repeated refusal stops the batch and alerts staff once per configured key across invoices, after commit; only staff can restore Stripe access. Lookup errors never prove a charge failed.
 Currency and card refusals explain the reason and permit another method or a repaired setup.
 Cancellation requests have no persistent failure-cache key; replacement still needs a
 Stripe-confirmed cancellation with no received funds.
 
 Charge-attempt recovery needs no schema migration. Receipt returns have their own extension migration. Existing known IDs are retrieved.
-Unconfirmed manual checkout intents are canceled before changing to Elements. Existing native authentication stays manual. Switching to native Pay cancels an unfinished Elements intent before creating a manual replacement. Concurrent callers follow the current reservation after a proven replacement. Processing intents remain protected until Stripe settles or fails them.
 A current attempt with no ID can replay its unconfirmed creation for 23 hours using its stored payload and key.
 A matching attempt metadata key or webhook request idempotency key can supply the identity after a lost creation response.
 Attempts marked for retry and saved instructions are prioritized for automatic recovery. A failed result clears the saved instruction. Only an eligible bounded
@@ -376,10 +360,8 @@ still needs the sandbox checks below.
 
 An existing Stripe customer is replaced only when Stripe returns `deleted: true`
 or HTTP 404 with `resource_missing`. Other lookup failures stop the operation and
-preserve `stripe_id`. Before confirmation, consent updates also clear legacy
-top-level `setup_future_usage` with an empty form value. During authentication,
-consent changes still return 409 and resuming performs no update. Include an
-unfinished intent from the earlier release in the sandbox consent checks.
+preserve `stripe_id`. During authentication, consent changes still return 409.
+Include an unfinished intent from the earlier release in the sandbox consent checks.
 
 Confirmed and processing payments retain a display label in the extension-owned
 `ae_stripe_transaction_methods` table, keyed by native invoice transaction ID.

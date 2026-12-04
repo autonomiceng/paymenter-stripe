@@ -208,11 +208,15 @@ function lockedThenInserted(array $trace): array
     }
     return $gaps;
 }
-/** Open Pay as the invoice's customer, tracing the properties gaps each transaction locks and inserts into. */
-$open = function ($gateway, Invoice $invoice): array {
+/** Trace the properties gaps when Pay opens or reserves its command. */
+$open = function ($gateway, Invoice $invoice, bool $reserve = false): array {
     auth()->login(User::findOrFail($invoice->user_id));
     $GLOBALS['gapTrace'] = [];
-    try { $view = $gateway->pay($invoice, 20); } finally { $trace = $GLOBALS['gapTrace']; $GLOBALS['gapTrace'] = null; }
+    try {
+        $view = $reserve
+            ? invoke($gateway, 'checkoutIntent', $invoice, ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]
+            : $gateway->pay($invoice, 20);
+    } finally { $trace = $GLOBALS['gapTrace']; $GLOBALS['gapTrace'] = null; }
     return [$view, $trace];
 };
 $customer = function (int $id, ?string $stripeId): User {
@@ -228,15 +232,13 @@ $invoiceFor = function (int $id, int $userId): Invoice {
 // Stripe: PaymentIntents are keyed by idempotency key, as Stripe replays a repeated creation.
 $intents = [];
 $customers = 0;
-$onCreate = null;
-$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$intents, &$customers, &$onCreate) {
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$intents, &$customers) {
     if ($verb === 'get' && preg_match('#^/customers/(cus_[a-z0-9_]+)$#', $path, $id)) return ['id' => $id[1]];
     if ($verb === 'post' && $path === '/customers') return ['id' => 'cus_new_' . (++$customers) . '_' . $data['metadata']['user_id']];
     if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_' . $data['customer']];
     if ($verb === 'get' && ($intent = current(array_filter($intents, fn ($intent) => $path === '/payment_intents/' . $intent->id)))) return $intent;
     if ($verb === 'post' && $path === '/payment_intents') {
         check(DB::transactionLevel() === 0, 'PaymentIntent creation runs outside the payment lock');
-        if ($hook = $onCreate) { $onCreate = null; $hook(); }
         return $intents[idempotencyKey($request)] ??= (object) ['id' => 'pi_lock_' . (count($intents) + 1), 'status' => 'requires_payment_method',
             'amount' => $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']), 'customer' => $data['customer'],
             'confirmation_method' => 'automatic', 'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null,
@@ -245,7 +247,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$inte
     throw new RuntimeException('Unexpected checkout lock request: ' . $verb . ' ' . $path);
 };
 
-// Two customers open Pay at once, each on an invoice with no stored attempt (demo invoice 239). Each reservation
+// Two customers submit Pay, each on an invoice with no stored attempt (demo invoice 239). Each reservation
 // writes the checkout command; the two keys sort into the same index gap.
 $customer(8, 'cus_second');
 $first = $invoiceFor(301, 7);
@@ -265,15 +267,15 @@ DB::transaction(function () use ($unsaved) {
 });
 check(array_map(fn ($event) => array_slice($event, 1), $GLOBALS['gapTrace']) === [['lock', 0, checkoutCommandKey(301)], ['lock', 2, 'stripe_id']], 'The trace records a locking read of a missing property as a lock on its index gap, and none for an existing row');
 $GLOBALS['gapTrace'] = null;
-[$firstView, $firstTrace] = $open($gateway, $first);
-[$secondView, $secondTrace] = $open($gateway, $second);
+[$firstView, $firstTrace] = $open($gateway, $first, true);
+[$secondView, $secondTrace] = $open($gateway, $second, true);
 $inserted = fn ($trace, $key) => (bool) array_filter($trace, fn ($event) => $event[1] === 'insert' && $event[3] === $key);
 check($inserted($firstTrace, checkoutCommandKey(301)) && $inserted($secondTrace, checkoutCommandKey(302)), 'Each reservation inserts its attempt row');
 check(!array_intersect_key(lockedThenInserted($firstTrace), lockedThenInserted($secondTrace)),
-    'Two customers opening Pay never both lock the same properties gap and insert into it, so neither deadlocks');
-check($firstView->getData()['intent']->id !== $secondView->getData()['intent']->id
-    && $firstView->getData()['intent']->customer === 'cus_owner' && $secondView->getData()['intent']->customer === 'cus_second',
-    'Each customer gets a working Pay page with their own intent');
+    'Two customers submitting Pay never both lock the same properties gap and insert into it, so neither deadlocks');
+check($firstView->id !== $secondView->id
+    && $firstView->customer === 'cus_owner' && $secondView->customer === 'cus_second',
+    'Each customer reserves their own intent');
 
 // Trace the money prefix through the invoice items.
 User::findOrFail(7)->credits()->create(['currency_code' => 'USD', 'amount' => 1]);
@@ -301,20 +303,17 @@ $GLOBALS['gapIndex'] = DB::table('properties')->get(['key', 'model_id', 'model_t
 check($inserted($thirdTrace, 'stripe_id') && $inserted($fourthTrace, 'stripe_id'), 'Each first-time customer inserts its stripe_id');
 check(!array_intersect_key(lockedThenInserted($thirdTrace), lockedThenInserted($fourthTrace)),
     'Two first-time customers opening Pay never both lock the stripe_id gap and insert into it');
-check($customers === 2 && User::find(9)->properties()->where('key', 'stripe_id')->value('value') === $thirdView->getData()['intent']->customer
-    && User::find(10)->properties()->where('key', 'stripe_id')->value('value') === $fourthView->getData()['intent']->customer,
+check($customers === 2 && User::find(9)->properties()->where('key', 'stripe_id')->value('value') === 'cus_new_1_9'
+    && User::find(10)->properties()->where('key', 'stripe_id')->value('value') === 'cus_new_2_10',
     'Each first-time customer gets one Stripe customer and a working Pay page');
 
-// One customer opens Pay twice on one invoice: the second open runs while the first is creating its intent.
+// Two page opens quote the same balance without creating an intent or a command.
 $fifth = $invoiceFor(305, 7);
 $created = count($intents);
-$inner = null;
-$onCreate = function () use (&$inner, $open, $gateway, $fifth) { [$inner] = $open($gateway, $fifth); };
+[$inner] = $open($gateway, $fifth);
 [$outer] = $open($gateway, $fifth);
-$attempt = checkoutCommand((object) ['id' => 305, 'user' => User::find(7)]);
-check($inner && $inner->getData()['intent']->id === $outer->getData()['intent']->id && count($intents) === $created + 1
-    && ($attempt['intent'] ?? null) === $outer->getData()['intent']->id,
-    'Two opens of Pay on one invoice give both pages the same single intent');
+check($inner->getData()['quote']->amount === $outer->getData()['quote']->amount && count($intents) === $created
+    && checkoutCommand($fifth) === null, 'Two page opens leave the invoice ready for submit');
 check(!array_filter($GLOBALS['stripeCalls'], fn ($call) => str_contains($call[1], '/confirm') || str_starts_with($call[1], '/charges')),
     'Opening Pay never confirms or charges');
 
@@ -523,14 +522,14 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$crea
 };
 $victims = 1;
 try {
-    try { [$view] = $open($gateway, $invoiceFor(371, 11)); } catch (Throwable $e) { $view = get_class($e) . ': ' . $e->getMessage(); }
+    try { [$view] = $open($gateway, $invoiceFor(371, 11), true); } catch (Throwable $e) { $view = get_class($e) . ': ' . $e->getMessage(); }
 } finally {
     beforeWrite('properties', null);
 }
 $attempt = checkoutCommand((object) ['id' => 371, 'user' => User::find(11)]);
-check(is_object($view) && $victims === 0 && $view->getData()['intent']->id === 'pi_victim_371' && $created === 1
+check(is_object($view) && $victims === 0 && $view->id === 'pi_victim_371' && $created === 1
     && ($attempt['intent'] ?? null) === 'pi_victim_371',
-    'A Pay chosen as a deadlock victim runs again and gives one working page with one intent: ' . (is_string($view) ? $view : ''));
+    'A Pay chosen as a deadlock victim runs again and reserves one intent: ' . (is_string($view) ? $view : ''));
 // A deadlock while recording a declined renewal never resends its Confirm; the decline is recorded in new transactions.
 $invoice = nativeInvoice(381, 20, 'USD');
 $due = now()->addDays(7)->format('Y-m-d');
@@ -642,13 +641,13 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$created) {
 $victims = 3;
 $loseWrites('properties', checkoutCommandKey(372));
 try {
-    try { $open($gateway, $invoiceFor(372, 11)); $view = 'no error'; } catch (Throwable $e) { $view = get_class($e) . ': ' . $e->getMessage(); }
+    try { $open($gateway, $invoiceFor(372, 11), true); $view = 'no error'; } catch (Throwable $e) { $view = $e; }
 } finally {
     beforeWrite('properties', null);
 }
-check($victims === 0 && $view === 'App\Exceptions\DisplayException: Could not prepare your payment. Try again.' && $created === 0
+check($victims === 0 && $view instanceof Illuminate\Database\DeadlockException && $created === 0
     && DB::transactionLevel() === 0 && checkoutCommand((object) ['id' => 372, 'user' => User::find(11)]) === null,
-    'A Pay that loses every attempt to a deadlock asks the customer to try again: ' . $view);
+    'A reservation that loses every attempt to a deadlock writes no intent or command');
 
 // Expired customer claims: remote success is recovered, failed creation can be retried, and stale readers cannot bind.
 if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $customer) {

@@ -8,12 +8,12 @@ use Illuminate\Support\Facades\DB;
 trait PaymentActions
 {
     /** Claim a cancellation, send once per key, then record locally. */
-    private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
+    private function sendPaymentCancellation($invoice, $intent, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (!isset($intent->amount_received) && !in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true))
             $this->paymentPending();
-        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked, $closing, $staffRelease, $scan, $automated) {
+        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
             if (!$this->canCancelPayment($intent)) {
                 if (($attempt['action']['intent'] ?? null) === $intent->id) $this->finishPaymentAction($user, $current, $attempt, $intent);
@@ -28,10 +28,7 @@ trait PaymentActions
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt))) $this->paymentPending();
             if (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)) $this->paymentPending();
             if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
-            if (($attempt['action']['kind'] ?? null) === 'amount' && $kind === 'cancel') {
-                // Amount changes cannot debit or reopen a canceled intent.
-                unset($attempt['action']);
-            }
+            if (($attempt['action']['kind'] ?? 'cancel') !== 'cancel') unset($attempt['action']);
             if (!empty($attempt['action'])) {
                 // A fresh canonical read still proves this cancel is safe. A Stripe 500 may be cached
                 // under its old key, so reserve a new key for the same non-debit operation after that observation.
@@ -43,7 +40,7 @@ trait PaymentActions
                 return $attempt['action'];
             }
             $attempt ??= ['version' => 2, 'key' => 'retire_' . $intent->id, 'created' => time(), 'intent' => $intent->id];
-            $action = ['kind' => $kind, 'key' => 'action_' . bin2hex(random_bytes(16)), 'intent' => $intent->id, 'params' => []];
+            $action = ['key' => 'action_' . bin2hex(random_bytes(16)), 'intent' => $intent->id, 'params' => []];
             if ($revoked !== null) $action += ['revoked' => $revoked['confirmation']['key'], 'reason' => $revoked['reason'] ?? null];
             $this->writePaymentAttempt($user, $current, array_replace($attempt, ['action' => $action, 'retry' => true]));
             return $action;

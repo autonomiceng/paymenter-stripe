@@ -69,7 +69,7 @@ trait InvoicePayments
         if (($intent->id ?? null) !== $attempt['intent']) return false;
         $cancelReply = $this->canCancelPayment($intent);
         if ($cancelReply) {
-            try { $intent = $this->sendPaymentAction($invoice, $intent, 'cancel', closing: $attempt, scan: $scan, automated: $automated); }
+            try { $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated); }
             catch (PaymentPendingException $e) { return false; }
             catch (\Illuminate\Http\Client\RequestException $e) {
                 if ($e->response->status() !== 400) throw $e;

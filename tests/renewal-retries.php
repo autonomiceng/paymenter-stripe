@@ -82,6 +82,21 @@ try {
                 'A blocked first send leaves the due renewal in the same scan free to charge');
         } finally { unset(\App\Models\Invoice::$rows[921]); }
     });
+    $run('active-before-idle', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
+        for ($id = 921; $id <= 1021; ++$id) {
+            $idle = clone $invoice; $idle->id = $id; \App\Models\Invoice::$rows[$id] = $idle;
+            seedCheckoutCommand($idle, ['elements' => true, 'retry' => false, 'agreement_id' => null]);
+        }
+        try {
+            $renewalFixture($invoice, $stripe); $initialRefusal($invoice); $dueRetry();
+            $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
+            $gateway->retryChargeAttempts();
+            check(array_column($stripe->charges, 1) === [2000] && count($stripe->confirms) === 2,
+                'The first scan sends the due renewal behind 101 idle forms');
+        } finally {
+            for ($id = 921; $id <= 1021; ++$id) unset(\App\Models\Invoice::$rows[$id]);
+        }
+    });
     $run('renewal-failure-webhook-unknown-funds', function ($invoice, $stripe) use ($gateway, $renewalFixture) {
         $renewalFixture($invoice, $stripe);
         $stripe->loseConfirm = true;
@@ -268,7 +283,7 @@ try {
             $GLOBALS['fakeConsole'] = false;
             $view = $gateway->pay($invoice, 20);
             $after = checkoutCommand($invoice)['renewal'];
-            check($view['data']['intent']->amount === 2000 && $after['state'] === 'stopped'
+            check($view['data']['quote']->amount === 2000 && $after['state'] === 'stopped'
                 && $after['retries'] === 3 && $after['cutoff'] === $stopped['renewal']['cutoff'],
                 'Manual Pay stays open without erasing the exhausted renewal budget for ' . $path);
         });
@@ -722,11 +737,12 @@ try {
         $cutoverFixture($invoice, $stripe);
         try {
             check($gateway->chargeDomainsRenewal($invoice), 'A temporary refusal leaves the first payment open for retirement');
-            $gateway->pay($invoice, 20);
+            $stripe->status = 'requires_action';
+            check(submitElements($gateway, $invoice)['data']['status'] === 'requires_action', 'A customer submission starts its own authentication');
             check($gateway->invoicePaymentOpen($invoice), 'The one-time checkout can still collect');
             check($gateway->cancelInvoicePayments($invoice), 'The one-time checkout can be retired without collecting');
             $gateway->retryChargeAttempts();
-            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
+            check(!$gateway->invoicePaymentOpen($invoice) && !$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 2,
                 'Retiring the one-time checkout ends the renewal without restarting Auto Pay');
         } finally { TestDomainsAutoPay::$context = null; }
     });

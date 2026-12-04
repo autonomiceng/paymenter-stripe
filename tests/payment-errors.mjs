@@ -29,11 +29,13 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replaceAll('@js($stripePublishableKey)', "'fixture-key'")
         .replaceAll('@js($intent->client_secret)', "'fixture-secret'")
         .replaceAll('@js($intent->id)', "'fixture-intent'")
+        .replace('@js($intent?->id)', resuming ? "'fixture-intent'" : 'null')
+        .replace('@js($invoice->id)', '12')
         .replace('@js($customerSessionSecret)', 'null')
         .replace('@js($linkDisplay)', JSON.stringify(linkDisplay))
         .replace('@js($businessName)', JSON.stringify(businessName))
-        .replace("@js(in_array($intent->status, ['requires_action', 'requires_confirmation'], true))", JSON.stringify(resuming))
-        .replaceAll('@js($intent->amount)', JSON.stringify(amount)).replace("@js(strtolower($intent->currency))", "'usd'")
+        .replace("@js(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true))", JSON.stringify(resuming))
+        .replaceAll('@js($quote->amount)', JSON.stringify(amount)).replaceAll("@js($quote->currency)", "'usd'")
         .replace("@js(($intent->metadata->ae_stripe_consent ?? null) === '1')", JSON.stringify(savedConsent))
         .replace(/@checked\([^\n]+? disabled/, resuming && savedConsent ? 'checked disabled' : 'disabled')
         .replace(/\{\{[^\n]+?\}\}/g, "'Fixture'")
@@ -316,7 +318,7 @@ try {
                 await page.waitForFunction(() => linkRequests.length === 3);
                 assert.deepEqual((await page.evaluate(() => linkRequests)).map(r => ({...r, body: paymentFields(r.body)})), [false, true, false].map(save => ({
                     url: '/extensions.gateways.ae-stripe.confirm', method: 'POST', csrf: 'fixture-csrf',
-                    body: {intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', amount: 2000, save, auto_pay: false},
+                    body: {invoice: 12, confirmation_token: 'ctoken_fixture', currency: 'usd', amount: 2000, save, auto_pay: false},
                 })), 'Link uses the same deferred server confirm route and amount; a bank form cannot inherit Link saving');
                 assert.deepEqual(await page.evaluate(() => linkFailures), [{reason: 'fail'}, {reason: 'fail'}],
                     'Server refusal also dismisses the Express payment UI');
@@ -335,7 +337,7 @@ try {
                 window.fetch = async (_, options) => {
                     await onRequest(JSON.parse(options.body));
                     return {ok: true, async json() { return ++calls === 1
-                        ? {status: 'requires_action', client_secret: 'fixture-secret'} : {status: 'succeeded', saved_notice: 'a'.repeat(32)}; }};
+                        ? {intent: 'fixture-intent', status: 'requires_action', client_secret: 'fixture-secret'} : {status: 'succeeded', saved_notice: 'a'.repeat(32)}; }};
                 };
             });
             if (linkDisplay === 'above_card' && !expressThrows) {
@@ -354,8 +356,8 @@ try {
             assert.equal(new Set(requests.map(r => r.saved_notice)).size, 1, 'Authentication keeps the same checkout-tab token');
             assert.deepEqual(actions, [{clientSecret: 'fixture-secret'}]);
             assert.deepEqual(requests.map(paymentFields), [
-                {intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', amount: 2000, save: false, auto_pay: false},
-                {intent: 'fixture-intent', confirmation_token: null, amount: 2000, save: false, auto_pay: false},
+                {invoice: 12, confirmation_token: 'ctoken_fixture', currency: 'usd', amount: 2000, save: false, auto_pay: false},
+                {invoice: 12, intent: 'fixture-intent', amount: 2000, save: false, auto_pay: false},
             ], `${linkDisplay}: authentication reads the same payment without replaying its token before redirecting`);
         }
         if (name === 'billing-agreement' && expressThrows) {
@@ -419,7 +421,7 @@ try {
         assert.equal(await page.evaluate(() => requests.length), requestCount, 'A second card cannot send another tokenless request');
         assert.equal(await page.evaluate(() => tokens), 0);
         assert.deepEqual((await page.evaluate(() => requests)).map(paymentFields), Array.from({length: requestCount}, () => ({
-            intent: 'fixture-intent', confirmation_token: null, amount: 2000, save: true, auto_pay: false,
+            invoice: 12, intent: 'fixture-intent', amount: 2000, save: true, auto_pay: false,
         })), 'Authentication keeps the resumed intent, amount and consent');
         await page.route('https://example.com/resume', route => route.fulfill({contentType: 'text/html', body: 'Fresh payment checkout'}));
         await page.locator('#refresh-payment').click();
@@ -601,7 +603,7 @@ try {
         assert.equal(sent.length, 1, 'One submit sends one confirmation');
         assert.deepEqual(sent[0].order, ['updated', 'submit', 'token'], 'Card and Link submit only after options apply');
         const save = scenario.startsWith('save') || autoPay;
-        assert.deepEqual(paymentFields(sent[0].body), {intent: 'fixture-intent', confirmation_token: 'ctoken_newcard', amount: 1099, save, auto_pay: autoPay});
+        assert.deepEqual(paymentFields(sent[0].body), {invoice: 12, confirmation_token: 'ctoken_newcard', currency: 'usd', amount: 1099, save, auto_pay: autoPay});
         assert.deepEqual(sent[0].tokenOptions.paymentMethodTypes, ['card', 'link']);
         assert.deepEqual(sent[0].tokenOptions.paymentMethodOptions, {
             card: {setup_future_usage: save ? 'off_session' : 'none'},

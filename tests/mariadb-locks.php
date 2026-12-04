@@ -629,10 +629,10 @@ $cases = [
             return invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']);
         }, 'check' => fn () => App\Models\BillingAgreement::count() === 1 && App\Models\BillingAgreement::first()->external_reference === 'pm_7'
             && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 1],
-    // Two customers open Pay on invoices with no stored attempt; each reserves its attempt row in the properties index.
+    // Two customers submit Pay on invoices with no stored attempt; each reserves its attempt row in the properties index.
     'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `properties`/',
-        'a' => function ($gateway) { auth()->login(User::find(7)); return $gateway->pay(Invoice::find(301), 20)->getData()['intent']->id; },
-        'b' => function ($gateway) { auth()->login(User::find(8)); return $gateway->pay(Invoice::find(302), 20)->getData()['intent']->id; },
+        'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
+        'b' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(302), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
         'check' => fn () => $attempt(7, 301)['intent'] === 'pi_301' && $attempt(8, 302)['intent'] === 'pi_302'],
     // Pay now on a card the bank declines, recording the failed payment, while a neighbouring invoice settles.
     'pay-settlement' => ['seed' => function () {

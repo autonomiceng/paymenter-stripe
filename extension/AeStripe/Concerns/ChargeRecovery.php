@@ -145,7 +145,12 @@ trait ChargeRecovery
                 + ($phase === 'sending' ? ['confirmation' => ['phase' => 'observed'] + $stored['confirmation']] : []), confirmationOnly: true);
             return;
         }
-        if ($phase === null && !empty($stored['elements'])) return; // An idle form waits for its customer.
+        if (!empty($stored['elements'])) {
+            // An interrupted Elements send releases by verified cancel after the same scan cutoff as native retirement.
+            if (!empty($stored['state'])) return;
+            $this->cancelInvoicePayments($invoice, expectedAttemptKey: $stored['key'], scan: $scan, automated: true);
+            return;
+        }
         $intent = $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $stored['key'],
             expectedRenewalKey: $domains ? $stored['key'] : null, recovering: true, scan: $scan);
         if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
@@ -235,7 +240,7 @@ trait ChargeRecovery
             throw new DisplayException($this->missingPaymentReason());
         }
         if ($release && $heldIntent && $this->canCancelPayment($intent)) {
-            $intent = $this->sendPaymentAction($invoice, $intent, 'cancel', closing: $held, staffRelease: true);
+            $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
         }
         $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
             $attempt = $this->readPaymentAttempt($user, $current);
