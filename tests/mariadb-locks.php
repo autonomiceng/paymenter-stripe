@@ -863,7 +863,7 @@ $cases['outbox-return-credit-deposit'] = ['seed' => function () {
             . '; spendable_usd=' . $credit?->amount . '; return=' . $return->state . '; returned_minor=' . $return->amount_minor . "\n";
         return DB::table('credits')->count() === 1 && (float) $credit?->amount === 30.0
             && $return->state === 'credited' && (int) $return->amount_minor === 1000
-            && (int) $return->credit_id === $credit->id && !$return->retry && !$return->recheck
+            && (int) $return->credit_id === $credit->id && $return->due_at === null && !$return->recheck
             && $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && $rows(970) === [[20.0, 'succeeded', false]] && Invoice::find(970)->status === 'paid'
             && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 1;

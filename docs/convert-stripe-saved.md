@@ -52,8 +52,8 @@ and rerun the same `ae_convert --apply`. A dry run reports the partial apply and
 the remaining work. Completed schema renames remain; failed row updates roll back together.
 A database restore with the matching old files is the rollback path.
 
-After success, verify row IDs and counts, clear application/view caches and restart
-workers. Change the existing endpoint URL in Stripe to `/extensions/ae-stripe/webhook`
+After success, run the AE Stripe upgrade hook so its current tables exist, verify row IDs
+and counts, clear application/view caches and restart workers. Change the existing endpoint URL in Stripe to `/extensions/ae-stripe/webhook`
 before resuming delivery. Keep the endpoint and its signing secret when it uses the
 pinned API version. Follow [webhook verification](verification.md) for an endpoint on another version.
 The command does not contact Stripe or change its endpoint configuration.
