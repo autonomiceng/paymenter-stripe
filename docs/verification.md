@@ -246,7 +246,6 @@ Stripe-confirmed cancellation with no received funds.
 Charge-attempt recovery needs no schema migration. Receipt returns have their own extension migration. Existing known IDs are retrieved.
 Unconfirmed manual checkout intents are canceled before changing to Elements. Existing native authentication stays manual. Switching to native Pay cancels an unfinished Elements intent before creating a manual replacement. Concurrent callers follow the current reservation after a proven replacement. Processing intents remain protected until Stripe settles or fails them.
 A current attempt with no ID can replay its unconfirmed creation for 23 hours using its stored payload and key.
-R3 version-2 creations with no ID and the invalid automatic/manual parameter pair are replaced automatically: their creation could not charge. The pending saved instruction survives replacement. Known IDs are unchanged.
 A matching attempt metadata key or webhook request idempotency key can supply the identity after a lost creation response.
 Attempts marked for retry and saved instructions are prioritized for automatic recovery. A failed result clears the saved instruction. Only an eligible bounded
 native renewal retry can reserve a later debit; ordinary recovery never replays it.

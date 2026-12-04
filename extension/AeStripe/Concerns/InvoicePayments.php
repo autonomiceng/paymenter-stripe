@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use App\Models\{Invoice, InvoiceTransaction};
+use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
@@ -83,7 +83,10 @@ trait InvoicePayments
                 if (!in_array($intent->status, ['processing', 'requires_capture', 'succeeded', 'canceled'], true)) throw $e;
             }
         }
-        if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
+        if ($intent->status === 'succeeded') {
+            if (($intent->metadata->invoice_id ?? null) != $invoice->id || $intent->id !== $attempt['intent']) return false;
+            $this->recordIntentPayment($intent, 'succeeded');
+        }
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $intent, $forCredit) {
             if ($forCredit) {
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
@@ -91,8 +94,8 @@ trait InvoicePayments
             }
             if (($this->readPaymentAttempt($user, $current)['key'] ?? null) !== $attempt['key']) return false;
             if ($intent->status === 'canceled' && ($intent->amount_received ?? 0) === 0
-                || $intent->status === 'succeeded' && (!in_array($current->status, ['pending', 'paid'], true)
-                    || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists())) {
+                || $intent->status === 'succeeded'
+                    && $this->invoicePaymentSucceeded($current, $intent->id)) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
                 return $intent->status === 'canceled' && !$this->lockedPaymentOpen($user, $current);
             }
@@ -101,6 +104,12 @@ trait InvoicePayments
             }
             return false;
         });
+    }
+
+    private function invoicePaymentSucceeded($invoice, string $intentId): bool
+    {
+        return $invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded')->exists()
+            || $this->receiptRows()->where('payment_intent_id', $intentId)->where('invoice_id', $invoice->id)->first() !== null;
     }
 
     private function deferInvoiceRetirement($invoice, array $attempt, string $reason): bool

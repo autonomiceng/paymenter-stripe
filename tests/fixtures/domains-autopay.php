@@ -5,6 +5,7 @@ class TestDomainsAutoPay
     public static ?array $context = null;
     public static bool $ownerOn = true;
     public static int $checks = 0;
+    public static bool $unavailable = false;
     public function renewalAutoPayContext(int $invoiceId): ?array
     {
         check(\Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Domains enrollment runs outside payment transactions');
@@ -14,6 +15,7 @@ class TestDomainsAutoPay
     {
         check(\Illuminate\Support\Facades\DB::$userLocked, 'Domains final authority is checked under the existing payment locks');
         ++self::$checks;
+        if (self::$unavailable) throw new RuntimeException('Domains authority temporarily unavailable');
         return self::$ownerOn && self::$context !== null && self::$context === $expected;
     }
 }

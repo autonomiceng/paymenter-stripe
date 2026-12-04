@@ -281,19 +281,20 @@ trait Checkout
     private function recordIntentPayment($intent, $status, bool $prepareMethod = true, ?string $subscriptionInvoiceId = null)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        if (DB::transactionLevel() > 0 && !ExtensionLocks::holds('user:' . $invoice->user_id)) {
+        $owned = ExtensionLocks::holds('user:' . $invoice->user_id);
+        if (DB::transactionLevel() > 0 && !$owned) {
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
             return;
         }
         $this->ensureReceiptReturnSchema();
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
-            $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
+        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId, $owned) {
+            $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId, $owned);
             if ($status === 'succeeded') DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
         });
     }
 
-    private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
+    private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId, bool $owned = false): void
     {
         $this->bindWebhookAttempt($user, $invoice, $intent);
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
@@ -336,31 +337,27 @@ trait Checkout
         };
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         $this->settleAutoPayConsent($user, $invoice, $intent, $status);
-        if ($status === 'failed') {
-            $failedId = $this->failedPaymentId($intent, $this->readPaymentAttempt($user, $invoice) ?? []);
+        $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
+        $currentIntent = ($attempt['intent'] ?? null) === $intent->id;
+        $ownsCharge = $currentIntent && ($owned || $this->chargeOfCommand($attempt, $intent));
+        $failedId = $status === 'failed' ? $this->failedPaymentId($intent, $ownsCharge ? $attempt : []) : null;
+        if ($failedId && $ownsCharge) {
             foreach ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'processing') as $pending) {
                 InvoiceTransaction::whereKey($pending->id)->update(['transaction_id' => $failedId]);
             }
         }
-        $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null,
-            $status === 'failed' ? $this->failedPaymentId($intent, $this->readPaymentAttempt($user, $invoice) ?? []) : $intent->id);
+        $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $failedId ?? $intent->id);
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
-        if ($status === 'succeeded') {
-            $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) === $intent->id) {
-                if ($this->paymentBalance($invoice) <= 0) $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->delete();
-                else $this->writePaymentAttempt($user, $invoice, ['version' => 2, 'key' => $attempt['key'],
-                    'created' => $attempt['created'], 'intent' => $intent->id, 'retry' => false]);
-            }
+        if ($status === 'succeeded' && $currentIntent) {
+            if ($this->paymentBalance($invoice) <= 0) $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->delete();
+            else $this->writePaymentAttempt($user, $invoice, ['version' => 2, 'key' => $attempt['key'],
+                'created' => $attempt['created'], 'intent' => $intent->id, 'retry' => false]);
         }
-        if (in_array($status, ['processing', 'failed'], true)) {
-            $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) === $intent->id) {
-                if ($status === 'failed') $attempt['latest_charge'] = $intent->latest_charge->id ?? $intent->latest_charge ?? null;
-                if ($status === 'failed') $attempt = $this->renewalRefused($invoice, $attempt, $intent);
-                $this->writePaymentAttempt($user, $invoice,
-                    array_replace($attempt, ['agreement_id' => null, 'confirmation' => null, 'retry' => $status === 'processing', 'funds_pending' => $status === 'processing' || ($intent->amount_received ?? 0) > 0]));
-            }
+        if ($ownsCharge && in_array($status, ['processing', 'failed'], true)) {
+            $attempt['latest_charge'] = $intent->latest_charge->id ?? $intent->latest_charge ?? null;
+            if ($status === 'failed') $attempt = $this->renewalRefused($invoice, $attempt, $intent);
+            $this->writePaymentAttempt($user, $invoice,
+                array_replace($attempt, ['agreement_id' => null, 'confirmation' => null, 'retry' => $status === 'processing', 'funds_pending' => $status === 'processing' || ($intent->amount_received ?? 0) > 0]));
         }
     }
 

@@ -30,7 +30,7 @@ trait RenewalRetry
                 foreach ($this->lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
-                if (!$this->renewalStillAuthorized($current, $renewal, $services)) return null;
+                if (!$this->renewalAuthority($current, $renewal, $services)) return null;
                 $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
                 $amount = $this->paymentBalance($current);
@@ -45,7 +45,7 @@ trait RenewalRetry
             if ($attempt) {
                 try { $this->recoverChargeAttempt($invoice, $attempt); }
                 catch (PaymentPendingException) { /* The durable attempt owns recovery. */ }
-                catch (DisplayException $e) { $this->notifyRecoveryRefusal($invoice, $e->getMessage(), expectedRenewalKey: $attempt['key']); }
+                catch (DisplayException $e) { $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt); }
             }
         }
         return $this->invoicePaymentOpen($invoice);
@@ -102,7 +102,7 @@ trait RenewalRetry
         $renewal = ['services' => $ids, 'agreement_id' => $agreementId,
             'cutoff' => $cutoff, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'state' => 'active'];
         if ($overdue) $renewal['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
-        return $this->renewalStillAuthorized($invoice, $renewal, $services) ? $renewal : null;
+        return $this->renewalAuthority($invoice, $renewal, $services) ? $renewal : null;
     }
 
     private function nativeRenewalServices($invoice): ?array
@@ -117,7 +117,7 @@ trait RenewalRetry
     }
 
     /** Check consent, calendar and balance. Initial native reservations already hold the order and service locks. */
-    private function renewalStillAuthorized($invoice, array $renewal, ?array $services = null): bool
+    private function renewalAuthority($invoice, array $renewal, ?array $services = null): ?bool
     {
         if ($invoice->status !== 'pending') return false;
         if (isset($renewal['domains'])) {
@@ -133,9 +133,9 @@ trait RenewalRetry
                 if (!$agreement || $agreement->user_id != $invoice->user_id
                     || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
                 // Revocation during an in-flight confirm may lose that race; normal refunds apply.
-                return $this->domainsAutoPay()?->renewalAutoPayStillAllowed((int) $invoice->id, $renewal['domains']) === true;
+                return $this->domainsAutoPay()?->renewalAutoPayStillAllowed((int) $invoice->id, $renewal['domains']);
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
-            catch (\Throwable $e) { report($e); return false; }
+            catch (\Throwable $e) { report($e); return null; }
         }
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
@@ -174,7 +174,8 @@ trait RenewalRetry
             . ($willRetry
                 ? ' We may retry in two days, before the renewal due date.' : ' Automatic retries have stopped.');
         $attempt['failure_notified'] = false;
-        DB::afterCommit(fn () => $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'], storedRefusal: true));
+        DB::afterCommit(fn () => $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'],
+            array_replace($attempt, ['confirmation' => null]), storedRefusal: true));
         return $attempt;
     }
 
@@ -194,7 +195,7 @@ trait RenewalRetry
             if ($renewal['state'] === 'stopped') return null;
             if ($renewal['retries'] >= self::RENEWAL_RETRIES
                 || (isset($renewal['domains']) ? $renewal['domains']['cutoff'] <= time()
-                    : !$this->renewalStillAuthorized($current, $renewal))) {
+                    : !$this->renewalAuthority($current, $renewal))) {
                 $attempt['renewal']['state'] = 'stopped';
                 $this->writePaymentAttempt($user, $current, $attempt);
                 return null;
@@ -202,7 +203,7 @@ trait RenewalRetry
             if ($renewal['next_at'] > time()) return null;
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
             if (isset($renewal['domains']) && ($domains !== $renewal['domains']
-                || !$this->renewalStillAuthorized($current, $renewal))) return null;
+                || !$this->renewalAuthority($current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;
             if (!$this->cancelInvoicePayments($current)) return null;
