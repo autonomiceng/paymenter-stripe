@@ -1033,6 +1033,11 @@ class AeStripe extends Gateway
     /** $autoPayConsent: a turn-on and pay's consent id. The attempt keeps it and every confirmation puts it on the PaymentIntent. */
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
     {
+        $renewalStart = app()->runningInConsole();
+        if ($renewalStart && class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && $this->retainedRenewalInvoice($invoice)) {
+            if ($acceptedAmount === null) $this->paymentPending(); // Domains owns first dispatch after cutover.
+            $renewalStart = false;
+        }
         $this->paymentRetryReserved = false;
         $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
         if (!$customer) {
@@ -1040,7 +1045,7 @@ class AeStripe extends Gateway
         }
         try {
             $data = $this->checkoutPaymentData($invoice, $this->toMinorUnits($amount, $invoice->currency_code), $customer)
-                + ['agreement_id' => $billingAgreement->id, 'renewal_start' => app()->runningInConsole()];
+                + ['agreement_id' => $billingAgreement->id, 'renewal_start' => $renewalStart];
             if ($acceptedAmount !== null) {
                 $data['accepted_amount'] = $acceptedAmount;
                 $data['accepted_currency'] = strtolower($acceptedCurrency ?? $invoice->currency_code);

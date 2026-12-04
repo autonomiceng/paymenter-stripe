@@ -2,14 +2,60 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use App\Models\{BillingAgreement, Service};
+use App\Exceptions\DisplayException;
+use App\Models\{BillingAgreement, Invoice, Service};
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
 trait RenewalRetry
 {
     // Three retries 48 hours apart let temporary card problems clear within a seven-day renewal window.
     private const RENEWAL_RETRIES = 3;
     private const RENEWAL_RETRY_SECONDS = 48 * 3600;
+    private const DOMAINS_RENEWAL_AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+
+    /** First retained renewal payment, called after the issuing transaction commits. */
+    public function chargeDomainsRenewal(Invoice $invoice): bool
+    {
+        abort_unless(DB::transactionLevel() === 0, 409);
+        if (class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && $this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
+            && ($domains = $this->domainsRenewalContext($invoice))) {
+            $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
+                $agreementId = $domains['agreement_id'] ?? null;
+                if (!is_int($agreementId)) return null;
+                $renewal = $this->renewalEnrollment($current, $agreementId, $domains, null);
+                if (!$renewal || !$this->retainedRenewalInvoice($current)) return null;
+                $services = $this->lockPaymentServices([$domains['service_id']]);
+                if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || $this->readPaymentAttempt($user, $current)) return null;
+                foreach ($this->lockedTransactions($current->transactions()) as $payment) {
+                    if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
+                }
+                if (!$this->renewalStillAuthorized($current, $renewal, $services)) return null;
+                $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
+                if (!$customer) return null;
+                $amount = $this->paymentBalance($current);
+                $attempt = $this->newPaymentAttempt($current, ['customer' => $customer], $amount) + [
+                    'renewal' => $renewal, 'automatic_renewal' => true, 'agreement_id' => $agreementId,
+                    'agreement_pending' => true, 'retry' => true,
+                ];
+                $this->writePaymentAttempt($user, $current, $attempt);
+                $user->properties()->updateOrCreate(['key' => 'ae_stripe_renewal_' . $current->id], ['value' => 'started']);
+                return $attempt;
+            });
+            if ($attempt) {
+                try { $this->recoverChargeAttempt($invoice, $attempt); }
+                catch (PaymentPendingException) { /* The durable attempt owns recovery. */ }
+                catch (DisplayException $e) { $this->notifyRecoveryRefusal($invoice, $e->getMessage(), expectedRenewalKey: $attempt['key']); }
+            }
+        }
+        return $this->invoicePaymentOpen($invoice);
+    }
+
+    private function requireDomainsRenewalAttempt(?array $attempt, ?string $key): void
+    {
+        if ($key !== null && (($attempt['key'] ?? null) !== $key || empty($attempt['renewal']['domains'])
+            || !empty($attempt['retire']))) $this->paymentPending();
+    }
 
     /** Retained Domains invoices have exactly one line without a native service reference. */
     private function retainedRenewalInvoice($invoice): bool
@@ -21,7 +67,8 @@ trait RenewalRetry
 
     private function domainsAutoPay(): ?object
     {
-        $class = 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay';
+        $class = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? self::DOMAINS_RENEWAL_AUTHORIZATION
+            : 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay';
         if (!class_exists($class) || !method_exists($class, 'renewalAutoPayContext')
             || !method_exists($class, 'renewalAutoPayStillAllowed')) return null;
         return app($class);
@@ -38,7 +85,7 @@ trait RenewalRetry
     private function renewalEnrollment($invoice, int $agreementId, ?array $domains, ?array $services): ?array
     {
         if ($services !== null) return $this->nativeRenewal($invoice, $agreementId, $services);
-        if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId
+        if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
         return ['domains' => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
             'retries' => 0, 'state' => 'active'];
@@ -77,7 +124,8 @@ trait RenewalRetry
             try {
                 if (!is_int($renewal['domains']['cutoff'] ?? null) || $renewal['domains']['cutoff'] <= time()) return false;
                 $id = $renewal['domains']['service_id'];
-                $service = $this->lockPaymentServices([$id])[$id] ?? null;
+                $services ??= $this->lockPaymentServices([$id]);
+                $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal['agreement_id']) return false;
                 if ($this->paymentBalance($invoice) <= 0) return false;

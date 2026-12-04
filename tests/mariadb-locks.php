@@ -813,7 +813,7 @@ foreach (['settings', 'reconcile'] as $operation) {
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($native) {
                 if ($path === '/account') return ['id' => 'acct_fixture'];
                 if ($verb === 'get') return ['data' => [['id' => 'we_fixture', 'url' => route('extensions.gateways.ae-stripe.webhook'),
-                    'enabled_events' => ['payment_intent.succeeded']]], 'has_more' => false];
+                    'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
                 check(DB::transactionLevel() === 0, 'Webhook writes run outside every transaction');
                 $claim = json_decode($native->settings()->where('key', 'ae_stripe_webhook_claim')->first()?->value, true);
                 $key = $request->header('Idempotency-Key')[0];

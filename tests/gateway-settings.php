@@ -4,6 +4,7 @@
 // The native staff gateway editor keeps saved secrets out of the page and keeps them on a blank save.
 use App\Admin\Resources\GatewayResource\Pages\EditGateway;
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 nativeSharedCache();
 
@@ -65,7 +66,7 @@ check(count($GLOBALS['stripeCalls']) === $calls, 'Keeping the saved credentials 
 $GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
     ['get', '/account'] => ['id' => 'acct_fixture'],
     ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook',
-        'enabled_events' => ['*'], 'metadata' => (object) []]], 'has_more' => false],
+        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
 };
 $page->set('data.settings.stripe_webhook_secret', 'whsec_replaced')->call('save');
 check($saved('stripe_webhook_secret') === 'whsec_replaced' && $saved('stripe_secret_key') === $credentials['stripe_secret_key'],

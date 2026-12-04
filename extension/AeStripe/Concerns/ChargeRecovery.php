@@ -70,6 +70,7 @@ trait ChargeRecovery
                 ['%"retry":true%', '%"version":2%', '%"agreement_id":%', '%"agreement_id":null%'])
             ->orderBy('updated_at')->limit(100)->get() as $property) {
             if (!preg_match('/^ae_stripe_checkout_([0-9]+)$/', $property->key, $match)) continue;
+            $attempt = null;
             try {
                 $invoice = Invoice::findOrFail($match[1]);
                 if ($property->model_id != $invoice->user_id || $property->model_type !== $invoice->user->getMorphClass()) continue;
@@ -106,63 +107,82 @@ trait ChargeRecovery
                 if (!empty($attempt['authentication_check']) && empty($attempt['funds_pending'])
                     && $attempt['authentication_check']['key'] === ($attempt['confirmation']['key'] ?? null)
                     && $attempt['authentication_check']['at'] > time() - 3600) continue;
-                // Recovery keeps customer-accepted constraints; ordinary renewals use today's balance.
-                // No frozen confirmation is replayed, and every saved agreement must still be active.
-                $data = $attempt['params'] ?? $this->checkoutPaymentData($invoice, 0,
-                    $invoice->user->properties()->where('key', 'stripe_id')->firstOrFail()->value);
-                foreach (['accepted_amount', 'accepted_currency', 'auto_pay_agreement', 'auto_pay_consent'] as $key) {
-                    if (array_key_exists($key, $attempt)) $data[$key] = $attempt[$key];
-                }
-                if (!isset($attempt['intent']) && !empty($attempt['agreement_id'])) $data['agreement_id'] = $attempt['agreement_id'];
-                $intent = $this->checkoutIntent($invoice, $data);
-                if ($intent->status === 'succeeded') { $this->recordIntentPayment($intent, 'succeeded'); continue; }
-                $attempt = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
-                if (($attempt['intent'] ?? null) !== $intent->id) continue;
-                if ($this->isElementsAttempt($attempt, $intent) && $intent->status === 'requires_action' && ($intent->amount_received ?? 0) === 0) {
-                    // Only the customer can authenticate; hourly reads recover a missed webhook.
-                    $this->storePaymentAttempt($invoice, $attempt, ['authentication_check' => [
-                        'key' => $attempt['confirmation']['key'] ?? null, 'at' => time(),
-                    ]], confirmationOnly: true);
-                    continue;
-                }
-                if ($this->paymentAttemptFailed($attempt, $intent)) {
-                    $this->recordIntentPayment($intent, 'failed');
-                    $this->notifyRecoveryRefusal($invoice, $this->paymentFailureReason($intent->last_payment_error->code ?? null));
-                    continue;
-                }
-                $confirmation = $attempt['confirmation'] ?? null;
-                if ($confirmation && !empty($attempt['agreement_id']) && ($confirmation['agreement'] ?? null) != $attempt['agreement_id']) $confirmation = null;
-                if (!$confirmation && !empty($attempt['agreement_id']) && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
-                    $agreement = BillingAgreement::where('id', $attempt['agreement_id'])->first();
-                    if ($agreement) $this->charge($invoice, 0, $agreement);
-                    else $this->notifyRecoveryRefusal($invoice, 'This payment method was removed. Choose another payment method.');
-                    if ($this->paymentStripeUnavailable) break;
-                    continue;
-                }
-                if ($confirmation && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
-                    $agreement = !empty($confirmation['agreement']) ? BillingAgreement::where('id', $confirmation['agreement'])->first() : null;
-                    if (!empty($confirmation['agreement']) && !$agreement) {
-                        $this->notifyRecoveryRefusal($invoice, 'This payment method was removed. Choose another payment method.');
-                        continue;
-                    }
-                    $intent = $this->confirmAttempt($invoice, $intent->id, $confirmation['params'], $agreement, $confirmation['amount'] ?? null);
-                    if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
-                }
+                $this->recoverChargeAttempt($invoice, $attempt);
+                if ($this->paymentStripeUnavailable) break;
             } catch (PaymentPendingException $e) {
                 if ($this->paymentStripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
-                $this->notifyRecoveryRefusal($invoice, $e->getMessage());
+                $key = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && !empty($attempt['renewal']['domains']) ? $attempt['key'] : null;
+                $this->notifyRecoveryRefusal($invoice, $e->getMessage(), expectedRenewalKey: $key);
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) { report($e); break; }
             catch (\Throwable $e) { report($e); }
         }
     }
 
-    private function notifyRecoveryRefusal($invoice, string $reason, bool $storedRefusal = false): void
+    private function recoverChargeAttempt($invoice, array $attempt): void
+    {
+        // Recovery keeps customer-accepted constraints; ordinary renewals use today's balance.
+        // No frozen confirmation is replayed, and every saved agreement must still be active.
+        $data = $attempt['params'] ?? $this->checkoutPaymentData($invoice, 0,
+            $invoice->user->properties()->where('key', 'stripe_id')->firstOrFail()->value);
+        foreach (['accepted_amount', 'accepted_currency', 'auto_pay_agreement', 'auto_pay_consent'] as $key) {
+            if (array_key_exists($key, $attempt)) $data[$key] = $attempt[$key];
+        }
+        if (!isset($attempt['intent']) && !empty($attempt['agreement_id'])) $data['agreement_id'] = $attempt['agreement_id'];
+        $domains = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? ($attempt['renewal']['domains'] ?? null) : null;
+        $intent = $this->checkoutIntent($invoice, $data, expectedRenewalKey: $domains ? $attempt['key'] : null);
+        if ($intent->status === 'succeeded') { $this->recordIntentPayment($intent, 'succeeded'); return; }
+        $attempt = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
+        if (($attempt['intent'] ?? null) !== $intent->id || $domains && ($attempt['renewal']['domains'] ?? null) !== $domains) return;
+        $expectedRenewalKey = $domains ? $attempt['key'] : null;
+        if ($this->isElementsAttempt($attempt, $intent) && $intent->status === 'requires_action' && ($intent->amount_received ?? 0) === 0) {
+            // Only the customer can authenticate; hourly reads recover a missed webhook.
+            $this->storePaymentAttempt($invoice, $attempt, ['authentication_check' => [
+                'key' => $attempt['confirmation']['key'] ?? null, 'at' => time(),
+            ]], confirmationOnly: true);
+            return;
+        }
+        if ($this->paymentAttemptFailed($attempt, $intent)) {
+            $this->recordIntentPayment($intent, 'failed');
+            $this->notifyRecoveryRefusal($invoice, $this->paymentFailureReason($intent->last_payment_error->code ?? null));
+            return;
+        }
+        $confirmation = $attempt['confirmation'] ?? null;
+        if ($confirmation && !empty($attempt['agreement_id']) && ($confirmation['agreement'] ?? null) != $attempt['agreement_id']) $confirmation = null;
+        if (!$confirmation && !empty($attempt['agreement_id']) && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+            $agreement = BillingAgreement::where('id', $attempt['agreement_id'])->first();
+            if (!$agreement) {
+                $this->notifyRecoveryRefusal($invoice, 'This payment method was removed. Choose another payment method.');
+                return;
+            }
+            if ($domains || class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && $this->retainedRenewalInvoice($invoice)) {
+                $intent = $this->confirmAttempt($invoice, $intent->id, [
+                    'payment_method' => $agreement->external_reference, 'off_session' => 'true',
+                ], $agreement, expectedRenewalKey: $expectedRenewalKey);
+                if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
+            } else $this->charge($invoice, 0, $agreement);
+            return;
+        }
+        if ($confirmation && in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+            $agreement = !empty($confirmation['agreement']) ? BillingAgreement::where('id', $confirmation['agreement'])->first() : null;
+            if (!empty($confirmation['agreement']) && !$agreement) {
+                $this->notifyRecoveryRefusal($invoice, 'This payment method was removed. Choose another payment method.');
+                return;
+            }
+            $intent = $this->confirmAttempt($invoice, $intent->id, $confirmation['params'], $agreement, $confirmation['amount'] ?? null,
+                expectedRenewalKey: $expectedRenewalKey);
+            if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
+        }
+    }
+
+    private function notifyRecoveryRefusal($invoice, string $reason, bool $storedRefusal = false, ?string $expectedRenewalKey = null): void
     {
         $eventKey = 'refusal_' . bin2hex(random_bytes(16));
-        $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $storedRefusal, $eventKey) {
+        $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $storedRefusal, $eventKey, $expectedRenewalKey) {
             $attempt = $this->readPaymentAttempt($user, $current);
+            if ($expectedRenewalKey !== null && (($attempt['key'] ?? null) !== $expectedRenewalKey
+                || empty($attempt['renewal']['domains']) || ($attempt['confirmation']['phase'] ?? null) === 'sending')) return;
             if ($storedRefusal && ($attempt['failure_reason'] ?? null) !== $reason) return;
             if (!$attempt) {
                 DB::afterCommit(fn () => $this->notifyUnpaidInvoice($current, $reason, $eventKey));

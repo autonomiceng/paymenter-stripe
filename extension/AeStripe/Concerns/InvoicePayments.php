@@ -2,12 +2,28 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use App\Models\InvoiceTransaction;
+use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 trait InvoicePayments
 {
+    public function invoicePaymentOpen(Invoice $invoice): bool
+    {
+        abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+        return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current));
+    }
+
+    private function lockedPaymentOpen($user, $invoice): bool
+    {
+        $attempt = $this->readPaymentAttempt($user, $invoice);
+        if ($attempt && empty($attempt['renewal_only']) && empty($attempt['notice_only'])) return true;
+        foreach ($this->lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
+            if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;
+        }
+        return false;
+    }
+
     /** Retire the provider form before a caller applies credit. Unknown funds keep credit waiting. */
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null): bool
     {
@@ -26,15 +42,11 @@ trait InvoicePayments
             }
             $attempt = $this->readPaymentAttempt($user, $current);
             if ($expectedAttemptKey !== null && ($attempt['key'] ?? null) !== $expectedAttemptKey) return false;
-            if (!$attempt) {
-                foreach ($this->lockedTransactions($current->transactions(), 'processing') as $transaction) {
-                    if (($transaction->gateway->extension ?? null) === 'AeStripe') return false;
-                }
-                return true;
-            }
             if (!empty($attempt['renewal_only'])) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
-                return true;
+            }
+            if (!$attempt || !empty($attempt['renewal_only']) || !empty($attempt['notice_only'])) {
+                return !$this->lockedPaymentOpen($user, $current);
             }
             $attempt['retire'] = true;
             $attempt['retry'] = true;
@@ -48,7 +60,7 @@ trait InvoicePayments
                 }
                 if (time() - $attempt['created'] >= 23 * 3600) {
                     $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
-                    return true;
+                    return !$this->lockedPaymentOpen($user, $current);
                 }
             }
             return $attempt;
@@ -89,7 +101,7 @@ trait InvoicePayments
                 || $intent->status === 'succeeded' && (!in_array($current->status, ['pending', 'paid'], true)
                     || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists())) {
                 $this->replacePaymentAttempt($current, $attempt, keepWaitingRenewal: true);
-                return $intent->status === 'canceled';
+                return $intent->status === 'canceled' && !$this->lockedPaymentOpen($user, $current);
             }
             if (($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)) {
                 return $this->deferInvoiceRetirement($current, $attempt, 'Stripe received part of this payment. Check the funds before applying credit.');
