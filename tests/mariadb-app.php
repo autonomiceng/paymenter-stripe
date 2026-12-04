@@ -10,6 +10,7 @@ if (!getenv('PAY_MARIADB_PORT')) throw new RuntimeException('The MariaDB lock te
 $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
 require_once __DIR__ . '/temporary-root.php';
+require_once __DIR__ . '/fixtures/checkout-command.php';
 $root = TemporaryRoot::create('ae-stripe-mariadb-');
 foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
 foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'themes', 'lang'] as $path) symlink($release . '/' . $path, $root . '/' . $path);

@@ -96,7 +96,7 @@ namespace App\Models {
                         ? str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)
                         : (str_starts_with($this->pattern, 'ae_stripe_auto_pay_consent_')
                         ? str_starts_with($key, 'ae_stripe_auto_pay_consent_') && ($record['state'] ?? null) === 'paid'
-                        : str_starts_with($key, 'ae_stripe_checkout_') && (!$this->filtered || ($record['retry'] ?? false) || !empty($record['agreement_id'])));
+                        : str_starts_with($key, checkoutCommandKey()) && (!$this->filtered || ($record['retry'] ?? false) || !empty($record['agreement_id'])));
                     if ($selected) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
                 }
                 if ($this->rawOrder) {
@@ -701,6 +701,7 @@ namespace Carbon {
     }
 }
 namespace {
+    require_once __DIR__ . '/fixtures/checkout-command.php';
     $GLOBALS['fakeConfig']['cache.default'] = 'database';
     $GLOBALS['fakeConfig']['cache.stores.database.driver'] = 'database';
     function failedPaymentRowForKey(string $key): ?array {

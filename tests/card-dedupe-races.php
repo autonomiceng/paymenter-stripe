@@ -22,8 +22,8 @@ foreach (['unrelated', 'active', 'duplicate', 'late duplicate'] as $case) {
     $methods = ['pm_old' => nativeCard('pm_old', 'fp_active'),
         'pm_new' => nativeCard('pm_new', $case === 'unrelated' ? 'fp_other' : 'fp_active')];
     $active = nativeAgreement(19, 'pm_old'); $removing = nativeAgreement(20, 'pm_new');
-    $claim = fn () => $owner->properties()->create(['key' => 'ae_stripe_checkout_9983', 'value' => json_encode([
-        'confirmation' => ['phase' => 'sending', 'agreement' => $active->id, 'params' => ['payment_method' => $active->external_reference]]])]);
+    $claim = fn () => seedCheckoutCommand((object) ['id' => 9983, 'user' => $owner], [
+        'confirmation' => ['phase' => 'sending', 'agreement' => $active->id, 'params' => ['payment_method' => $active->external_reference]]]);
     if ($case !== 'late duplicate') $claim();
     $late = false;
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($handler, $case, $claim, &$late) {

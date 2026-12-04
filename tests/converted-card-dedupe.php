@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Extension, Gateway, Properties, User};
+use App\Models\{BillingAgreement, Extension, Gateway, Invoice, Properties, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth, DB, Http, Route};
 use Paymenter\Extensions\Gateways\AeStripe\ConvertFromStripeSavedCommand;
@@ -29,7 +29,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ConvertFromStripeSavedCommand;
         check(DB::$tables['billing_agreements'] === $before['billing_agreements']
             && DB::$tables['services'] === $before['services'], 'Conversion preserves duplicate IDs, gateway ownership and service bindings');
         check(count(Http::$calls) === $calls, 'Conversion does not look up or detach saved cards');
-        check(DB::$tables['properties'][0] === array_replace($before['properties'][0], ['key' => 'ae_stripe_checkout_12']),
+        check(DB::$tables['properties'][0] === array_replace($before['properties'][0], ['key' => checkoutCommandKey(12)]),
             'Filtered conversion renames the checkout retry key without changing its value');
         Gateway::$rows = ['AeStripe' => [new Extension(DB::$tables['extensions'][0])]];
         Gateway::$bundled = true; Auth::$id = 7; BillingAgreement::$snapshot = null;
@@ -40,7 +40,9 @@ use Paymenter\Extensions\Gateways\AeStripe\ConvertFromStripeSavedCommand;
                 'brand' => 'visa', 'last4' => '4242', 'exp_month' => 5, 'exp_year' => 2030]];
         foreach (['unbound', 'bound', 'different fingerprint', 'consent override'] as $case) {
             User::$row = new User(new Properties('cus_owner'));
-            User::$row->props->values['ae_stripe_checkout_12'] = DB::$tables['properties'][0]['value'];
+            $convertedInvoice = new Invoice(User::$row);
+            $convertedCheckout = json_decode(DB::$tables['properties'][0]['value'], true);
+            seedCheckoutCommand($convertedInvoice, $convertedCheckout);
             ExtensionHelper::$agreements = array_column($before['billing_agreements'], null, 'external_reference');
             DB::$tables['services'] = $case === 'bound' ? $before['services'] : [];
             $services = DB::$tables['services'];
@@ -86,7 +88,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ConvertFromStripeSavedCommand;
                 && $incoming['id'] === 82 && $incoming['gateway_id'] === 42,
                 'Converted cards keep their original IDs and gateway after ' . $case);
             check(DB::$tables['services'] === $services
-                && User::$row->props->values['ae_stripe_checkout_12'] === $before['properties'][0]['value'],
+                && checkoutCommand($convertedInvoice) === $convertedCheckout,
                 'Duplicate handling preserves converted checkout retries and service preferences for ' . $case);
             check($incoming['deleted_at'] === null && $methods['pm_converted_new']->customer === 'cus_owner'
                 && !array_filter(array_slice(Http::$calls, $start), fn ($call) => str_ends_with($call[1], '/detach')),

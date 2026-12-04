@@ -30,10 +30,10 @@ invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
 check($posts === 2 && end(Http::$calls)[0] === 'get', 'Later render retrieves the same intent');
 invoke($gateway, 'checkoutIntent', $checkoutInvoice, ['amount' => 30]);
 check($posts === 2, 'Stale caller amount cannot create a different intent');
-$stored = json_decode($user->props->values['ae_stripe_checkout_919'], true);
+$stored = checkoutCommand($checkoutInvoice);
 unset($stored['intent']);
 $stored['created'] = time() - 86400;
-$user->props->values['ae_stripe_checkout_919'] = json_encode($stored);
+seedCheckoutCommand($checkoutInvoice, $stored);
 invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
 check($posts === 3, 'An expired unconfirmed creation can safely start again without a hold');
 
