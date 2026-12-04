@@ -349,7 +349,7 @@ trait Checkout
         $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $failedId ?? $intent->id);
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded' && $currentIntent) {
-            if ($this->paymentBalance($invoice) <= 0) $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->delete();
+            if (isset($attempt['renewal']) || $this->paymentBalance($invoice) <= 0) $this->endPaymentAttempt($user, $invoice, $attempt);
             else $this->writePaymentAttempt($user, $invoice, ['version' => 2, 'key' => $attempt['key'],
                 'created' => $attempt['created'], 'intent' => $intent->id, 'retry' => false]);
         }

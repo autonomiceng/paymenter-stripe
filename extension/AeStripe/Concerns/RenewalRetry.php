@@ -48,7 +48,7 @@ trait RenewalRetry
                 catch (DisplayException $e) { $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt); }
             }
         }
-        return $this->invoicePaymentOpen($invoice);
+        return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current, includeScheduledRenewal: true));
     }
 
     private function requireDomainsRenewalAttempt(?array $attempt, ?string $key): void
@@ -179,18 +179,26 @@ trait RenewalRetry
         return $attempt;
     }
 
+    private function stopRenewal(array $renewal): array
+    {
+        $renewal['state'] = 'stopped';
+        unset($renewal['retry_due']);
+        return $renewal;
+    }
+
     /** Reserve the next shared attempt atomically. HTTP confirmation belongs to ordinary recovery. */
-    private function advanceRenewalRetry($invoice): ?array
+    private function advanceRenewalRetry($invoice, array $scan): ?array
     {
         $domains = $this->retainedRenewalInvoice($invoice) ? $this->domainsRenewalContext($invoice) : null;
-        $before = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
+        $before = $scan['attempt'];
         if (($before['renewal']['state'] ?? null) === 'waiting' && ($before['renewal']['next_at'] ?? PHP_INT_MAX) <= time()
             && empty($before['funds_pending']) && empty($before['confirmation']) && empty($before['agreement_id'])
-            && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before['key'])) return null;
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
+            && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before['key'], scan: $scan)) return null;
+        return $this->withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
             $attempt = $this->readPaymentAttempt($user, $current);
+            if (($attempt['key'] ?? null) !== $before['key'] || ($attempt['scanned_at'] ?? null) !== $before['scanned_at']) return null;
             $renewal = $attempt['renewal'] ?? null;
-            if (!$renewal || $renewal['state'] === 'active') return $attempt;
+            if (!$renewal || $renewal['state'] === 'active') return null;
             if (!empty($attempt['funds_pending']) || ($attempt['state'] ?? null) === 'reconcile') return $attempt;
             if ($renewal['state'] === 'stopped') return null;
             if ($renewal['retries'] >= self::RENEWAL_RETRIES
@@ -206,14 +214,14 @@ trait RenewalRetry
                 || !$this->renewalAuthority($current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;
-            if (!$this->cancelInvoicePayments($current)) return null;
-            $this->replacePaymentAttempt($current, $attempt); // Consume any retained schedule in this same reservation transaction.
+            if (empty($attempt['renewal_only']) || $this->lockedPaymentOpen($user, $current)) return null;
+            $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
             $data = $this->checkoutPaymentData($current, $this->paymentBalance($current),
                 $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
                 + ['agreement_id' => $renewal['agreement_id']];
             $next = $this->reservePaymentAttempt($current, $data);
             $next['automatic_renewal'] = true;
-            $next['renewal'] = array_replace($renewal, ['state' => 'active', 'retries' => $renewal['retries'] + 1]);
+            $next['renewal'] = array_replace($renewal, ['state' => 'active', 'retry_due' => true]);
             $this->writePaymentAttempt($user, $current, $next);
             return $next;
         });

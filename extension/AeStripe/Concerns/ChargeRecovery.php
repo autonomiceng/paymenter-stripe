@@ -61,27 +61,31 @@ trait ChargeRecovery
             try {
                 $invoice = Invoice::findOrFail($match[1]);
                 if ($property->model_id != $invoice->user_id || $property->model_type !== $invoice->user->getMorphClass()) continue;
-                $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($collect) {
+                $scan = $this->withPaymentLock($invoice, function ($user, $current) use ($collect) {
                     $attempt = $this->readPaymentAttempt($user, $current);
                     if (!$attempt) return null;
+                    $previousScan = $attempt['scanned_at'] ?? 0;
+                    $attempt['scanned_at'] = microtime(true);
                     if ($collect && (!empty($attempt['retry']) || !empty($attempt['agreement_id']))) {
                         $attempt['checks'] = ($attempt['checks'] ?? 0) + 1;
-                    } else $attempt['scanned_at'] = microtime(true); // Keep updated_at moving, even for scans within one second.
+                    }
                     $this->writePaymentAttempt($user, $current, $attempt);
-                    return $attempt;
+                    return ['attempt' => $attempt, 'previous_at' => $previousScan,
+                        'retire' => $this->shouldRetireScannedAttempt($current, $attempt)];
                 });
-                if (!$attempt) continue;
-                if ($invoice->status !== 'pending' || !empty($attempt['retire'])
-                    || !empty($attempt['elements']) && isset($attempt['params']['amount']) && $this->withPaymentLock($invoice, fn ($user, $current) => $this->paymentBalance($current)) < $attempt['params']['amount']) {
-                    $this->cancelInvoicePayments($invoice);
+                if (!$scan) continue;
+                $attempt = $scan['attempt'];
+                if ($scan['retire']) {
+                    $this->cancelInvoicePayments($invoice, scan: $scan);
                     continue;
                 }
                 if (!$collect) continue; // Paused collection still retires old forms.
-                if (!empty($attempt['renewal']) && $attempt['renewal']['state'] !== 'active') {
+                if ((!empty($attempt['automatic_renewal']) || !empty($attempt['renewal_only']))
+                    && isset($attempt['renewal']) && $attempt['renewal']['state'] !== 'active') {
                     if (!empty($attempt['failure_reason']) && empty($attempt['failure_notified'])) {
                         $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'], $attempt, storedRefusal: true);
                     }
-                    $attempt = $this->advanceRenewalRetry($invoice);
+                    $attempt = $this->advanceRenewalRetry($invoice, $scan);
                     if (!$attempt) continue;
                 }
                 // Idle checkout forms need only a local balance check, never a new debit.
@@ -94,22 +98,41 @@ trait ChargeRecovery
                 if (!empty($attempt['authentication_check']) && empty($attempt['funds_pending'])
                     && $attempt['authentication_check']['key'] === ($attempt['confirmation']['key'] ?? null)
                     && $attempt['authentication_check']['at'] > time() - 3600) continue;
-                $this->recoverChargeAttempt($invoice, $attempt);
+                $this->recoverChargeAttempt($invoice, $attempt, $scan);
                 if ($this->paymentStripeUnavailable) break;
             } catch (PaymentPendingException $e) {
                 if ($this->paymentStripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
-                if ($attempt) $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt, keepSending: !empty($attempt['renewal']['domains']));
+                if ($attempt) $this->notifyRecoveryRefusal($invoice, $e->getMessage(), $attempt, keepSending: !empty($attempt['automatic_renewal']) && !empty($attempt['renewal']['domains']));
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) { report($e); break; }
             catch (\Throwable $e) { report($e); }
         }
     }
 
-    private function recoverChargeAttempt($invoice, array $attempt): void
+    private function shouldRetireScannedAttempt($invoice, array $attempt): bool
     {
-        $domains = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? ($attempt['renewal']['domains'] ?? null) : null;
-        $intent = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, recovery: $attempt);
+        return $invoice->status !== 'pending' || !empty($attempt['retire'])
+            || !empty($attempt['elements']) && isset($attempt['params']['amount'])
+                && $this->paymentBalance($invoice) < $attempt['params']['amount'];
+    }
+
+    private function canCancelAttemptAutomatically(?array $stored, ?array $scan): bool
+    {
+        $phase = $stored['confirmation']['phase'] ?? null;
+        if ($scan === null) return $phase !== 'sending';
+        $selected = $scan['attempt'];
+        return $this->samePaymentCommand($stored, $selected) && ($stored['scanned_at'] ?? null) === $selected['scanned_at']
+            && $phase === ($selected['confirmation']['phase'] ?? null)
+            && ($phase !== 'sending' || isset($stored['confirmation']['sent_at'])
+                && $stored['confirmation']['sent_at'] < $scan['previous_at']);
+    }
+
+    private function recoverChargeAttempt($invoice, array $attempt, ?array $scan = null): void
+    {
+        $domains = !empty($attempt['automatic_renewal']) && class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION)
+            ? ($attempt['renewal']['domains'] ?? null) : null;
+        $intent = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, recovery: $attempt, scan: $scan);
         if ($intent->status === 'succeeded') { $this->recordIntentPayment($intent, 'succeeded'); return; }
         if ($this->declinedCommand($attempt, $intent)) return; // Checkout has committed the refusal.
         $stored = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
@@ -137,7 +160,7 @@ trait ChargeRecovery
         }
         $params = $confirmation['params'] ?? ['payment_method' => $agreement->external_reference, 'off_session' => 'true'];
         $intent = $this->confirmAttempt($invoice, $intent->id, $params, $agreement, $confirmation['amount'] ?? null,
-            expectedRenewalKey: $expectedRenewalKey, recovery: $attempt);
+            expectedRenewalKey: $expectedRenewalKey, recovery: $attempt, scan: $scan);
         if ($intent->status === 'succeeded') $this->recordIntentPayment($intent, 'succeeded');
     }
 
@@ -152,11 +175,17 @@ trait ChargeRecovery
             if (!empty($attempt['failure_notified'])) return;
             $charge = $attempt['latest_charge'] ?? null;
             $source ??= $charge && $charge !== ($attempt['notified_charge'] ?? null) ? $charge : ($attempt['refusal_key'] ?? $attempt['key'] ?? $eventKey);
-            $this->queueRefusalNotice($current, $reason, $source);
-            if ($canceled || !empty($attempt['notice_only'])) $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
-            else $this->writePaymentAttempt($user, $current, array_replace($attempt, [
-                'agreement_id' => null, 'confirmation' => null, 'failure_reason' => $reason, 'failure_notified' => true, 'notified_charge' => $charge, 'retry' => false,
-            ]));
+            if (!$canceled || $current->status === 'pending' && $this->paymentBalance($current) > 0) {
+                $this->queueRefusalNotice($current, $reason, $source);
+            }
+            $attempt['failure_notified'] = true;
+            if ($canceled || !empty($attempt['notice_only'])) $this->endPaymentAttempt($user, $current, $attempt);
+            else {
+                if (($attempt['renewal']['state'] ?? null) === 'active') $attempt['renewal'] = $this->stopRenewal($attempt['renewal']);
+                $this->writePaymentAttempt($user, $current, array_replace($attempt, [
+                    'agreement_id' => null, 'confirmation' => null, 'failure_reason' => $reason, 'notified_charge' => $charge, 'retry' => false,
+                ]));
+            }
         });
     }
 
@@ -232,7 +261,7 @@ trait ChargeRecovery
             if ($accountedEvidence !== '') {
                 if (($attempt['intent'] ?? null) !== $intent->id || !in_array($intent->status, ['succeeded', 'canceled'], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
-                $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
+                $this->endPaymentAttempt($user, $current, $attempt);
             } elseif (!$release) {
                 if (!empty($attempt['intent']) && $attempt['intent'] !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
@@ -243,7 +272,7 @@ trait ChargeRecovery
                 if ($heldIntent && !$this->verifiedPaymentCancellation($intent, $user, $current, $attempt))
                     throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
                 $this->requireNoFundsToRelease($current, $attempt);
-                $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
+                $this->endPaymentAttempt($user, $current, $attempt);
             }
             $resolution = Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [

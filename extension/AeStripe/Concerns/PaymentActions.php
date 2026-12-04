@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 trait PaymentActions
 {
     /** Claim an unconfirmed amount change or cancellation, send once per key, then record locally. */
-    private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false)
+    private function sendPaymentAction($invoice, $intent, string $kind, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (($intent->amount_received ?? 0) !== 0
@@ -23,7 +23,7 @@ trait PaymentActions
             return $intent;
         }
         if ($kind === 'amount' && $intent->status === 'requires_action') $kind = 'cancel';
-        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked, $closing, $staffRelease) {
+        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $kind, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
             if ($closing !== null && (!$this->samePaymentCommand($attempt, $closing)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt)
@@ -31,6 +31,8 @@ trait PaymentActions
                 $this->paymentPending('The held payment could not be verified. Check it again.');
             }
             if ($revoked !== null && !$this->samePaymentCommand($attempt, $revoked)) $this->paymentPending();
+            if ($kind === 'cancel' && ($automated || $scan !== null)
+                && !$this->canCancelAttemptAutomatically($attempt, $scan)) $this->paymentPending();
             if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
             if ($kind !== 'cancel' && in_array($attempt['confirmation']['phase'] ?? null, ['reserved', 'sending'], true)
                 && !$this->declinedCommand($attempt, $intent)) $this->paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
