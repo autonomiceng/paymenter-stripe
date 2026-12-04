@@ -347,16 +347,6 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(count($creates) === 2 && !empty($creates[0][3]['Idempotency-Key']) && $creates[0][3]['Idempotency-Key'] === $creates[1][3]['Idempotency-Key'], 'Webhook creation uses a stable retry identity');
         check(!array_filter(Http::$calls, fn ($call) => $call[0] === 'delete'), 'No credential edit deletes a Stripe endpoint');
 
-        $extension->settingValues->values = $config;
-        $gateway = new AeStripe($config);
-        $before = count(Http::$calls);
-        $gateway->updated($extension);
-        $replayed = array_slice(Http::$calls, $before);
-        check(count($endpoints) === 1 && array_column($replayed, 1) === ['/account', '/webhook_endpoints', '/webhook_endpoints']
-            && $replayed[2][0] === 'post' && $replayed[2][3]['Idempotency-Key'] === $creates[0][3]['Idempotency-Key']
-            && $extension->settingValues->values['stripe_webhook_secret'] === 'whsec_created',
-            'A recent endpoint replays its creation and recovers its signing secret even when a secret is already saved');
-
         $endpoints = [];
         $extension->settingValues->values = $config;
         $gateway = new AeStripe($config); $before = count(Http::$calls);

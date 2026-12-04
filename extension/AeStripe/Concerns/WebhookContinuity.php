@@ -189,7 +189,7 @@ trait WebhookContinuity
             $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->first()?->value;
             $submitted = $credentials;
             // Compare persisted fields under the same scope, rather than the form snapshot.
-            if (!$pending && $state && empty($state['replace_endpoint']) && !$revokePrevious && !$eventsRetry && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
+            if (!$pending && $state && !$revokePrevious && !$eventsRetry && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
             $gateway->settings()->updateOrCreate(['key' => 'stripe_revoke_previous_secrets'], ['value' => false]);
             // Paymenter's edit hook runs after settings writes, with its previously loaded settings
             // still supplied to this instance. Keep that snapshot on the first upgraded save too.
@@ -208,7 +208,7 @@ trait WebhookContinuity
         });
         if (!$claim) return;
         ['state' => $state, 'old' => $old, 'credentials' => $credentials, 'revokePrevious' => $revokePrevious] = $claim;
-        $failure = $unpinned = null;
+        $failure = null;
             try {
                 $key = $credentials['stripe_secret_key'];
                 $mode = $this->stripeKeyMode($key);
@@ -229,13 +229,11 @@ trait WebhookContinuity
                 if ($oldAccount && ($oldAccount !== $account || $oldMode !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
                 if (!Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../routes.php';
                 $url = route('extensions.gateways.ae-stripe.webhook');
-                $replacement = $state['replace_endpoint'] ?? null;
-                $replaceId = ($replacement['account'] ?? null) === $account && $replacement['mode'] === $mode ? $replacement['id'] : null;
                 $endpoint = null; $after = null;
                 do {
                     $page = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
                     foreach ($page->data as $candidate) {
-                        if ($candidate->id === ($state['endpoint'] ?? null) || $candidate->id === $replaceId
+                        if ($candidate->id === ($state['endpoint'] ?? null)
                             || $candidate->url === $url) {
                             if ($endpoint && $endpoint->id !== $candidate->id) throw new DisplayException('More than one Stripe webhook matches this gateway. Keep one delivery endpoint and save its signing secret.');
                             $endpoint = $candidate;
@@ -245,14 +243,14 @@ trait WebhookContinuity
                     if (($page->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
                 } while ($page->has_more ?? false);
                 if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
-                    $unpinned = ['account' => $account, 'mode' => $mode, 'id' => $endpoint->id];
-                    throw new DisplayException('Delete the Stripe webhook endpoint that uses the old API version, then save again to create its replacement.');
+                    throw new DisplayException('Create a new Stripe webhook endpoint using API version ' . self::API_VERSION . ' before saving these credentials.');
                 }
                 $events = $this->webhookEvents();
                 $params = ['url' => $url, 'enabled_events' => $events];
-                $createKey = 'ae_webhook_' . hash('sha256', $gateway->id . ':' . $account . ':' . $url . ($replaceId ? ':' . $replaceId : ''));
+                $createKey = 'ae_webhook_' . hash('sha256', $gateway->id . ':' . $account . ':' . $url);
                 $createParams = $params + ['api_version' => self::API_VERSION, 'metadata' => ['ae_stripe_create_key' => $createKey]];
-                if ($endpoint && ($endpoint->metadata->ae_stripe_create_key ?? null) === $createKey
+                if ($endpoint && $credentials['stripe_webhook_secret'] === ''
+                    && ($endpoint->metadata->ae_stripe_create_key ?? null) === $createKey
                     && ($endpoint->created ?? 0) > time() - 23 * 3600) {
                     // Recover a lost creation response with its original key, never another endpoint.
                     $recovered = $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints', $createParams, $createKey);
@@ -268,9 +266,9 @@ trait WebhookContinuity
                     if ($endpoint->url !== $url || !in_array('*', $existingEvents, true) && array_diff($events, $existingEvents)) {
                         $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints/' . $endpoint->id, $params);
                     }
-                } elseif ($replaceId || $mode !== 'test' || $credentials['stripe_webhook_secret'] === '') {
+                } elseif ($mode !== 'test' || $credentials['stripe_webhook_secret'] === '') {
                     // Only a test-mode secret may come from Stripe CLI without a registered endpoint.
-                    if (!$replaceId && ($credentials['stripe_webhook_secret'] !== '' || !empty($state['endpoint']))) throw new DisplayException('The saved Stripe webhook is missing. Restore its endpoint or verify its delivery history before changing setup.');
+                    if ($credentials['stripe_webhook_secret'] !== '' || !empty($state['endpoint'])) throw new DisplayException('The saved Stripe webhook is missing. Restore its endpoint or verify its delivery history before changing setup.');
                     $endpoint = $this->sendContinuityWrite($gateway, $claim, $key, '/webhook_endpoints', $createParams, $createKey);
                     if (empty($endpoint->id) || empty($endpoint->secret)) throw new DisplayException('Stripe did not return the new webhook details. Save again to recover the same endpoint.');
                     $credentials['stripe_webhook_secret'] = $endpoint->secret;
@@ -289,7 +287,7 @@ trait WebhookContinuity
             } catch (\Throwable $e) {
                 $failure = $e instanceof DisplayException ? $e->getMessage() : 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.';
             }
-        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, $unpinned, &$failure) {
+        ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, &$failure) {
             if (!$this->ownsContinuity($gateway, $claim)) {
                 $failure = 'Stripe settings changed during verification. Save again.';
                 return;
@@ -315,9 +313,6 @@ trait WebhookContinuity
                 $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_STATE], ['value' => json_encode($state, JSON_THROW_ON_ERROR), 'encrypted' => true]);
                 $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_EVENTS], ['value' => 'ready']);
                 $this->config = array_replace($this->config, $credentials, [self::WEBHOOK_STATE => json_encode($state, JSON_THROW_ON_ERROR), 'stripe_revoke_previous_secrets' => false]);
-            } elseif ($unpinned) {
-                $state = array_replace($this->savedContinuityState(), ['credentials' => $old, 'replace_endpoint' => $unpinned]);
-                $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_STATE], ['value' => json_encode($state, JSON_THROW_ON_ERROR), 'encrypted' => true]);
             }
             $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
         });

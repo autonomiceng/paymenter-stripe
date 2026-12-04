@@ -348,13 +348,14 @@ In test mode, a saved signing secret with no matching endpoint records Stripe CL
 forwarding and shows that status beside the webhook setting. Live mode still refuses
 a missing endpoint. Account, mode, key-pairing and secret-rotation checks still apply.
 
-Existing AE Stripe endpoints are reused. Webhook deliveries must use `2026-11-18.endive`.
-If AE Stripe refuses an endpoint on another API version, delete it in Stripe and save the gateway credentials again.
-A credential save after a URL change updates the same endpoint; pending deliveries, API version,
+Existing AE Stripe endpoints are reused. Webhook deliveries
+must use `2026-11-18.endive`, and a credential save refuses to reuse an endpoint explicitly
+configured for another API version. A credential
+save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
-When Stripe's list omits the signing secret, AE Stripe preserves the endpoint and asks staff for its secret.
-For a recent creation it can recover the secret by replaying the original request with the same key.
+An existing endpoint with a missing local secret is preserved and asks for its secret
+from Stripe, since Stripe's list API cannot recover it. No endpoint is deleted.
 Cutover still follows the paused-writer and missed-event reconciliation steps in
 [migration](migrating-from-bundled.md); this does not redirect the bundled core route
 or enable a disabled endpoint.
