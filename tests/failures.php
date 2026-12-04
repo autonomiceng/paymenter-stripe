@@ -27,8 +27,8 @@ Http::$handler = function ($verb, $path) {
     throw new RuntimeException('Unexpected request: ' . $path);
 };
 $view = $gateway->pay($invoice, 20);
-check($view['data']['customerSessionSecret'] === null && $view['data']['intent']->id === 'pi_session',
-    'Session request failure still renders a customer-bound intent for a new method');
+check($view['data']['customerSessionSecret'] === null && $view['data']['quote']->amount === 2000,
+    'Session request failure still renders a quote for a new method');
 check(end(Log::$warnings) === ['AeStripe customer session unavailable', ['invoice_id' => 916, 'http_status' => 503]],
     'Session failure logs no request payload or secrets');
 $user->props->values = [];
@@ -40,10 +40,9 @@ Http::$handler = function ($verb, $path) {
     throw new RuntimeException('Unexpected request: ' . $path);
 };
 $view = $gateway->pay($invoice, 20);
-check($view['data']['customerSessionSecret'] === null && $view['data']['intent']->id === 'pi_connection',
+check($view['data']['customerSessionSecret'] === null && $view['data']['quote']->amount === 2000,
     'Customer Session connection failure still renders checkout');
-check(($view['data']['intent']->client_secret ?? null) === 'pi_connection_secret',
-    'Customer Session connection failure passes the PaymentIntent client secret to checkout unchanged');
+check($view['data']['intent'] === null, 'A fresh checkout has no intent even when Customer Session is unavailable');
 check(end(Log::$warnings) === ['AeStripe customer session unavailable', ['invoice_id' => 916, 'http_status' => null]],
     'Connection failure logs invoice and absent status without exception payload');
 $user->props->values = [];

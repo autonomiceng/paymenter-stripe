@@ -573,19 +573,13 @@ check(($gateway->autoPayDefault($user)['agreement_id'] ?? null) === 95 && count(
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 unset(Invoice::$rows[61]);
 // The dialog refuses Auto Pay before any charge when the card is not being saved, or when Auto Pay is already on.
-$confirmIntent = (object) ['id' => 'pi_confirm', 'customer' => 'cus_owner', 'status' => 'requires_payment_method', 'amount' => 2000,
-    'amount_received' => 0, 'currency' => 'usd', 'confirmation_method' => 'automatic', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
-$priorHandler = Http::$handler;
-Http::$handler = fn () => $confirmIntent;
-$confirm = fn (array $extra) => $gateway->confirmPayment(new Request(array_replace(['intent' => 'pi_confirm',
-    'confirmation_token' => 'ctoken_fixture', 'amount' => 2000, 'save' => true, 'auto_pay' => true], $extra)));
-$sent = fn () => count(array_filter(Http::$calls, fn ($call) => $call[0] === 'post' && str_contains($call[1], 'pi_confirm')));
+$confirm = fn (array $extra) => submitElements($gateway, Invoice::findOrFail(12), $extra + ['save' => true, 'auto_pay' => true]);
+$sent = fn () => count(array_filter(Http::$calls, fn ($call) => $call[0] === 'post' && str_starts_with($call[1], '/payment_intents')));
 $calls = $sent();
 check($confirm(['save' => false])['status'] === 409 && $sent() === $calls, 'Auto Pay without saving the card is refused before any charge');
 $gateway->saveAutoPayDefault(new Request($choice));
 check($confirm([])['status'] === 409 && $sent() === $calls, 'Auto Pay already on is refused before any charge');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
-Http::$handler = $priorHandler;
 
 // A first new-card payment confirmed before a later On and Off cannot turn Auto Pay back on when it lands late.
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;

@@ -4,14 +4,14 @@
 
     </div>
     <label class="mt-4 flex items-center gap-2">
-        <input type="checkbox" id="save-card" @checked(in_array($intent->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
+        <input type="checkbox" id="save-card" @checked(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
         {{ __('Save this card') }}
     </label>
     {{-- Offered only while Auto Pay is off. Its line is the consent, so it shows before the tick and never moves. --}}
     @if($autoPay)
     <div id="auto-pay-choice" class="mt-2">
         <label class="flex items-center gap-2">
-            <input type="checkbox" id="auto-pay" aria-describedby="auto-pay-terms" @checked(in_array($intent->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
+            <input type="checkbox" id="auto-pay" aria-describedby="auto-pay-terms" @checked(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
             {{ $autoPay['label'] }}
         </label>
         {{-- An inline indent lines the line up under the label in themes built without a padding class for it. --}}
@@ -60,10 +60,10 @@ async function initializePaymentForm() {
     }
     const form = paymentForm;
     form.addEventListener('submit', (event) => event.preventDefault());
-    const resuming = @js(in_array($intent->status, ['requires_action', 'requires_confirmation'], true));
+    const resuming = @js(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true));
     const savedConsent = @js(($intent->metadata->ae_stripe_consent ?? null) === '1');
     const savedAutoPay = @js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '');
-    let intentId = @js($intent->id);
+    let intentId = @js($intent?->id);
     const savedNoticeToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     let canSave = resuming && savedConsent;
     let linkAvailable = false;
@@ -145,8 +145,8 @@ async function initializePaymentForm() {
 
             const options = {
                 mode: 'payment',
-                amount: @js($intent->amount),
-                currency: @js(strtolower($intent->currency)),
+                amount: @js($quote->amount),
+                currency: @js($quote->currency),
                 // Card and Link only: the methods Auto Pay and saved payments can charge later.
                 paymentMethodTypes: ['card', 'link'],
                 paymentMethodCreation: 'manual',
@@ -261,8 +261,9 @@ async function initializePaymentForm() {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json', 'Accept': 'application/json',
                                 'X-CSRF-TOKEN': @js(csrf_token())},
-                            body: JSON.stringify({intent: intentId, confirmation_token: token,
-                                amount: @js($intent->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken}),
+                            body: JSON.stringify({invoice: @js($invoice->id), ...(token
+                                ? {confirmation_token: token, currency: @js($quote->currency)} : {intent: intentId}),
+                                amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken}),
                         });
                         const result = await response.json();
                         if (result.intent) intentId = result.intent;

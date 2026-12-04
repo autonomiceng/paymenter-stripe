@@ -206,9 +206,9 @@ Gateway::$bundled = true;
 $view = $gateway->pay($invoice, 20);
 check($view['data']['customerSessionSecret'] === 'cuss_test_secret', 'Session secret passed to Elements');
 $calls = Http::$calls;
-check($calls[1][2]['customer'] === $calls[2][2]['customer'], 'Intent and session share the invoice customer');
-check(!isset($calls[1][2]['setup_future_usage']), 'No saving on initial intent');
-check($calls[2][2]['components']['payment_element']['features'] === [
+check($calls[1][2]['customer'] === 'cus_owner' && $view['data']['intent'] === null,
+    'Pay starts a Customer Session for the invoice owner without an intent');
+check($calls[1][2]['components']['payment_element']['features'] === [
     'payment_method_redisplay' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_remove' => 'disabled',
 ], 'Saved methods are listed natively, not again in the Stripe form; native consent/removal disabled');
 Auth::$id = 99;
