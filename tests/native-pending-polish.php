@@ -4,6 +4,7 @@
 use App\Models\{Role, Service, User};
 use Illuminate\Support\Facades\{Cache, DB};
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $setDefault();
 $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
@@ -242,7 +243,7 @@ if (str_starts_with($case, 'polish-staff')) {
             });
             (new ReflectionMethod($gateway, 'retrySavedMethodNotices'))->invoke($gateway);
         } else {
-            $body = json_encode(['api_version' => '2025-07-30.basil', 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
+            $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
             $signature = 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture');
             $request = Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => $signature], $body);
             $assert($gateway->webhook($request)->getStatusCode() === 200, 'Deferred webhook saves and settles successfully.');

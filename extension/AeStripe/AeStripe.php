@@ -403,6 +403,11 @@ class AeStripe extends Gateway
         if ($gateway->enabled && $gateway->wasChanged('enabled')) $this->disableEmptyBundled();
     }
 
+    private static function matchesRequestedMethodTypes(array $returned, array $requested): bool
+    {
+        return $returned !== [] && array_diff($returned, $requested) === [];
+    }
+
     private function request($method, $url, $data = [], ?string $idempotencyKey = null)
     {
         $response = StripeRequest::send($this->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);

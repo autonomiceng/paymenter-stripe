@@ -51,6 +51,7 @@ use App\Models\{Gateway, Invoice, Properties, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth, Event, Http, Log, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $count = 0;
 function check($value, $label) {
@@ -74,7 +75,7 @@ function paymentStops($callback) {
     throw new RuntimeException('Expected a payment status message');
 }
 function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
-function eventRequest($intent, $time = null, $type = 'payment_intent.succeeded', $apiVersion = '2025-07-30.basil') {
+function eventRequest($intent, $time = null, $type = 'payment_intent.succeeded', $apiVersion = StripeRequest::API_VERSION) {
     if (str_starts_with($type, 'charge.')) $intent = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $intent);
     $body = json_encode(['api_version' => $apiVersion, 'type' => $type, 'data' => ['object' => $intent]]);
     $time ??= time();

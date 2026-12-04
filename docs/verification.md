@@ -353,7 +353,7 @@ forwarding and shows that status beside the webhook setting. Live mode still ref
 a missing endpoint. Account, mode, key-pairing and secret-rotation checks still apply.
 
 Existing endpoints are reused, including the legacy StripeSaved route. Webhook deliveries
-must use `2025-07-30.basil`, and a credential save refuses to reuse an endpoint explicitly
+must use `2026-11-18.endive`, and a credential save refuses to reuse an endpoint explicitly
 configured for another API version. A credential
 save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)

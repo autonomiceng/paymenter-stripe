@@ -460,6 +460,13 @@ use Illuminate\Support\Facades\{DB, Http};
                 && (failedPaymentRowForKey('920:'.$intent->id)['status'] ?? null) === 'failed' && !$stripe->charges,
                 'A new-card refusal reaches the bank decline path and records failure instead of a generic integration 409');
         });
+        $run('new-card-filtered-types-open', function ($invoice, $stripe) use ($gateway) {
+            $old = $gateway->pay($invoice, 20)['data']['intent'];
+            $stripe->intents[$old->id]->payment_method_types = ['card'];
+            $reopened = $gateway->pay($invoice, 20)['data']['intent'];
+            check($reopened->id === $old->id && $stripe->intents[$old->id]->status === 'requires_payment_method',
+                'Reopening checkout reuses the card-only intent when Stripe filters out Link');
+        });
         $run('new-card-missing-types-open', function ($invoice, $stripe) use ($gateway) {
             $old = $gateway->pay($invoice, 20)['data']['intent'];
             unset($stripe->intents[$old->id]->payment_method_types);

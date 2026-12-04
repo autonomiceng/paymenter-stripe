@@ -4,6 +4,7 @@ use App\Models\{Extension, Gateway, Properties};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 (function () {
     if (!\Illuminate\Support\Facades\Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../extension/AeStripe/routes.php';
@@ -202,7 +203,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         check($refused && $extension->settingValues->values['stripe_secret_key'] === $previousKey
             && array_column(array_slice(Http::$calls, $before), 0) === ['get', 'get'],
             'A credential save refuses an endpoint on an unsupported API version before writing to Stripe');
-        $endpoint->api_version = '2025-07-30.basil';
+        $endpoint->api_version = StripeRequest::API_VERSION;
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
         // The retry notice tells staff to save; that save must check Stripe even with unchanged keys.
         $extension->settingValues->values['ae_stripe_webhook_events'] = 'retry'; $before = count(Http::$calls);
