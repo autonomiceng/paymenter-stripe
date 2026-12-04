@@ -622,7 +622,7 @@ namespace Illuminate\Support\Facades {
         public static $tables = [], $locks = [], $updates = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery, 'ae_stripe_settlements' => new \SettlementQuery, 'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipt_returns' => new \ReceiptReturnQuery, 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, default => new \AdoptionQuery($name) }; }
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, default => new \AdoptionQuery($name) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -754,14 +754,6 @@ namespace {
     }
     function pendingOutbox(): array { return array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['state'] === 'pending'); }
     function dueOutbox(): void { foreach (\Illuminate\Support\Facades\DB::$tables['ae_stripe_outbox'] ?? [] as $id => $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_outbox'][$id]['next_at'] = 0; }
-    class SettlementQuery {
-        public function insertOrIgnore(array $row) {
-            $key = $row['payment_intent_id'];
-            if (isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_settlements'][$key])) return 0;
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_settlements'][$key] = $row;
-            return 1;
-        }
-    }
     class ExtensionLockQuery {
         private ?string $scope = null;
         public function insertOrIgnore(array $row) {
@@ -958,30 +950,50 @@ namespace Filament\View { class PanelsRenderHook { const PAGE_START = 'panels::p
 
 namespace {
     class ReceiptReturnQuery {
-        private $filters = [], $order = [], $limit = PHP_INT_MAX;
-        public function where($key, $value) { return $this->whereIn($key, [$value]); }
-        public function whereIn($key, $values) { $this->filters[$key] = $values; return $this; }
+        private $filters = [], $order = [], $limit = PHP_INT_MAX, $joined = false;
+        public function __construct(private string $table) {}
+        public function join(...$args) { $this->joined = true; return $this; }
+        public function where($key, $operator, $value = null) {
+            if (func_num_args() === 2) return $this->whereIn($key, [$operator]);
+            $this->filters[] = fn ($row) => $row[$key] !== null && $row[$key] <= $value;
+            return $this;
+        }
+        public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key] ?? null, $values); return $this; }
+        public function whereNotNull($key) { $this->filters[] = fn ($row) => isset($row[$key]); return $this; }
         public function orderBy($key) { $this->order[] = $key; return $this; }
         public function limit($value) { $this->limit = $value; return $this; }
         public function lockForUpdate() { if (!\Illuminate\Support\Facades\DB::$locked) throw new RuntimeException('Return read needs transaction'); return $this; }
         public function get() {
+            $tables = \Illuminate\Support\Facades\DB::$tables;
             $rows = [];
-            foreach (\Illuminate\Support\Facades\DB::$tables['ae_stripe_receipt_returns'] ?? [] as $row) {
-                foreach ($this->filters as $key => $values) if (!in_array($row[$key], $values)) continue 2;
+            foreach ($tables[$this->table] ?? [] as $row) {
+                if ($this->joined) {
+                    if (!isset($tables['ae_stripe_receipts'][$row['payment_intent_id']])) continue;
+                    $row += $tables['ae_stripe_receipts'][$row['payment_intent_id']];
+                }
+                foreach ($this->filters as $matches) if (!$matches($row)) continue 2;
                 $rows[] = (object) $row;
             }
             usort($rows, function ($a, $b) { foreach ($this->order as $key) if ($a->$key !== $b->$key) return $a->$key <=> $b->$key; return 0; });
             return array_slice($rows, 0, $this->limit);
         }
         public function first() { return $this->get()[0] ?? null; }
-        public function updateOrInsert($identity, $values) {
+        public function exists() { return $this->first() !== null; }
+        public function insertOrIgnore($row) {
+            $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
+            if (isset($rows[$row['intent_id']])) return 0;
+            $rows[$row['intent_id']] = $row;
+            return 1;
+        }
+        public function upsert($row, $uniqueBy) {
             if (!\Illuminate\Support\Facades\DB::$userLocked) throw new RuntimeException('Return write needs owner lock');
-            $row = $identity + $values;
-            if (strlen($row['return_key']) > 74) throw new \Illuminate\Database\QueryException('Data too long for column return_key');
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_receipt_returns'][$row['payment_intent_id'] . ':' . $row['allocation_key']] = $row;
+            if (strlen($row['return_key'] ?? '') > 74) throw new \Illuminate\Database\QueryException('Data too long for column return_key');
+            $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
+            $key = $row['payment_intent_id'] . ':' . $row['allocation_key'];
+            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false]);
         }
         public function update($values) {
-            foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_receipt_returns'][$row->payment_intent_id . ':' . $row->allocation_key] = array_replace((array) $row, $values);
+            foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->payment_intent_id . ':' . $row->allocation_key] = array_replace((array) $row, $values);
         }
     }
 }

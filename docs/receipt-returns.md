@@ -55,10 +55,9 @@ returned state. Rollback discards the reservation without refund I/O. Backend
 callers treat a 409 as a refused allocation, never as permission for independent
 credit.
 
-The extension's install/upgrade hook creates `ae_stripe_receipt_returns`: one row
-per allocation, unique on receipt/allocation, with a state/retry/time index for due
-work. Immutable invoice, owner, customer, currency and receipt amounts accompany
-each row. The shared lock order serializes reservations and completion. Keep
+The extension's install/upgrade hook creates `ae_stripe_receipts` and
+`ae_stripe_receipt_entries`. Each intent has one verified receipt. Typed entries
+are unique within the receipt and indexed by due time for workers. The shared lock order serializes reservations and completion. Keep
 completed rows permanently. Nothing is stored in the native profile properties.
 Ordinary receipts retain their positive transaction; each completed allocation
 adds one deterministic negative transaction. Credit and its adjustment commit
@@ -109,13 +108,11 @@ Never clear a reservation to retry.
 ## Automatic overpayment returns
 
 A successful checkout or bound subscription charge on an already paid invoice is
-recorded in full. Each validated excess reserves one row in the extension-owned
-`ae_stripe_receipt_returns` table, in the settlement transaction. Install/upgrade
-creates the table; native profile properties contain no receipt history. After
+recorded in full. Each validated excess reserves an entry in the settlement
+transaction. After
 commit, AE Stripe returns the excess to the original method. The five-minute
-`ae-stripe:receipt-returns` task selects up to 100 indexed due allocations, including
-completed returns whose current notice has not been delivered, and stops on a
-connection or authentication failure. Refund read/write access is required.
+`ae-stripe:receipt-returns` task selects up to 100 indexed due allocations and stops
+on a connection or authentication failure. Refund read/write access is required.
 
 Each immutable allocation has a payment/allocation/amount-bound idempotency key.
 Recovery verifies customer, currency, dispute status and complete refund history
@@ -130,9 +127,8 @@ these subscriptions to an existing endpoint in place; verify this on upgrade.
 Ordinary receipts retain their full positive native transaction. Completion adds
 one keyed negative transaction, marked as a credit transaction only for credit
 fallback. Credit, adjustment and completion commit atomically. Audit entries and
-customer notices show progress, completion or a problem; notification retries
-compare against the current state/reason, so a prior pending notice cannot hide a
-missing completion notice. Exercise both pending-to-refunded and pending-to-credit
+customer notices show progress, completion or a problem. The outcome commits
+with its notices in the outbox, which retries failed deliveries. Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
 
 A successful checkout or exactly bound subscription payment on a closed invoice

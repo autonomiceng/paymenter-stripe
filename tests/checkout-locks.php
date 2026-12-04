@@ -120,7 +120,7 @@ foreach (['gateway', 'user:8', 'user:7'] as $scope) {
     Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::transaction($scope, function () use ($scope, $guardInvoice) {
         $read = fn () => App\Models\Audit::where('auditable_type', $guardInvoice->getMorphClass())
             ->where('auditable_id', $guardInvoice->id)->where('event', 'fixture')->first();
-        $write = fn () => DB::table('ae_stripe_receipt_returns')->where('invoice_id', -1)->update(['user_id' => 7]);
+        $write = fn () => DB::table('ae_stripe_receipts')->where('invoice_id', -1)->update(['user_id' => 7]);
         if ($scope !== 'user:7') {
             rejects($read, 'Review guard needs the owner lock');
             rejects($write, 'Return write needs owner lock');
@@ -150,7 +150,7 @@ function gapCount(array $index, array $entry, bool $inclusive = false): int
 DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction) {
     if (!is_array($GLOBALS['gapTrace']) || DB::transactionLevel() === 0) return;
     $trace = function ($kind, $gap, $label) use (&$transaction) { $GLOBALS['gapTrace'][] = [$transaction, $kind, $gap, $label]; };
-    if (preg_match('/^select .* from "(properties|audits|ae_stripe_receipt_returns)" where (.*) \/\* for update \*\/$/', $sql, $where)
+    if (preg_match('/^select .* from "(properties|audits|ae_stripe_receipt_entries)" where (.*) \/\* for update \*\/$/', $sql, $where)
         && preg_match_all('/"([a-z_]+)" (=|like) \?/', $where[2], $columns, PREG_SET_ORDER)) {
         $values = [];
         foreach ($columns as $index => $column) $values[$column[1]] = [$column[2], $bindings[$index]];
@@ -160,12 +160,12 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
             $trace('lock', 'audits:' . gapCount($GLOBALS['gapAudits'], $entry, true), 'audit');
             return;
         }
-        if ($where[1] === 'ae_stripe_receipt_returns') {
+        if ($where[1] === 'ae_stripe_receipt_entries') {
             if (!isset($values['payment_intent_id'])) return;
             $intent = $values['payment_intent_id'][1];
             if (isset($values['allocation_key'])) {
                 $entry = [$intent, $values['allocation_key'][1]];
-                if (!DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', $entry[0])->where('allocation_key', $entry[1])->exists()) {
+                if (!DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $entry[0])->where('allocation_key', $entry[1])->exists()) {
                     $trace('lock', 'receipts:' . gapCount($GLOBALS['gapReceipts'], $entry), 'receipt');
                 }
                 return;
@@ -194,7 +194,7 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
     [$table, $row] = $write;
     if ($table === 'properties') $trace('insert', gapOf([$row['key'], $row['model_id'], $row['model_type']]), $row['key']);
     if ($table === 'audits') $trace('insert', 'audits:' . gapCount($GLOBALS['gapAudits'], [$row['auditable_type'], (int) $row['auditable_id']], true), 'audit');
-    if ($table === 'ae_stripe_receipt_returns') {
+    if ($table === 'ae_stripe_receipt_entries') {
         $trace('insert', 'receipts:' . gapCount($GLOBALS['gapReceipts'], [$row['payment_intent_id'], $row['allocation_key']]), 'receipt');
     }
 });
@@ -345,7 +345,7 @@ function traced(callable $request): array
 $indexNow = function () {
     $GLOBALS['gapIndex'] = DB::table('properties')->get(['key', 'model_id', 'model_type'])->map(fn ($row) => [$row->key, $row->model_id, $row->model_type])->all();
     $GLOBALS['gapAudits'] = DB::table('audits')->get(['auditable_type', 'auditable_id'])->map(fn ($row) => [$row->auditable_type, (int) $row->auditable_id])->all();
-    $GLOBALS['gapReceipts'] = DB::table('ae_stripe_receipt_returns')->get(['payment_intent_id', 'allocation_key'])->map(fn ($row) => [$row->payment_intent_id, $row->allocation_key])->all();
+    $GLOBALS['gapReceipts'] = DB::table('ae_stripe_receipt_entries')->get(['payment_intent_id', 'allocation_key'])->map(fn ($row) => [$row->payment_intent_id, $row->allocation_key])->all();
 };
 $insertedKey = fn ($trace, $prefix) => (bool) array_filter($trace, fn ($event) => $event[1] === 'insert' && str_starts_with($event[3], $prefix));
 $customer(11, 'cus_11');
@@ -469,7 +469,7 @@ $indexNow();
 $firstTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $firstPayment, 'succeeded', false));
 $secondTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $secondPayment, 'succeeded', false));
 $nativeGateway->update(['enabled' => true]);
-$returns = tableRows('ae_stripe_receipt_returns', ['payment_intent_id', 'allocation_key']);
+$returns = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
 check(($returns['pi_over_361:excess']['amount_minor'] ?? null) == 500 && ($returns['pi_over_362:excess']['amount_minor'] ?? null) == 500
     && (moneyRows()['payments']['361:pi_over_361'] ?? 0) === 1 && (moneyRows()['payments']['362:pi_over_362'] ?? 0) === 1, 'Each overpayment is recorded once and its excess reserved for return');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two overpayments settling at once never deadlock on their receipt returns');
@@ -492,7 +492,7 @@ $indexNow();
 $dispute = fn (int $invoiceId) => traced(fn () => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 'dp_rev_' . $invoiceId, 'payment_intent' => 'pi_rev' . $invoiceId], 'dispute'));
 $firstTrace = $dispute(391);
 $secondTrace = $dispute(392);
-$returns = tableRows('ae_stripe_receipt_returns', ['payment_intent_id', 'allocation_key']);
+$returns = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
 check(($returns['pi_rev391:stripe:dispute:dp_rev_391']['state'] ?? null) === 'open' && ($returns['pi_rev392:stripe:dispute:dp_rev_392']['state'] ?? null) === 'open'
     && App\Models\Audit::where('event', 'ae_stripe_receipt_reversal')->whereIn('auditable_id', [391, 392])->count() === 2, 'Each dispute is recorded once beside its receipt, with one staff record');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two disputes reported at once never deadlock on their receipt rows or staff records');

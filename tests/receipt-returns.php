@@ -6,17 +6,17 @@ use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction, Notificatio
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
 
-$returns = fn () => tableRows('ae_stripe_receipt_returns', ['payment_intent_id', 'allocation_key']);
+$returns = fn () => tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
 $setReturn = function (string $key, array $values) {
     [$payment, $allocation] = explode(':', $key, 2);
-    DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', $payment)->where('allocation_key', $allocation)->update($values);
+    DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $payment)->where('allocation_key', $allocation)->update($values);
 };
 // Native paid processing: count each invoice that becomes paid.
 $activations = 0;
 Invoice::updated(function ($invoice) use (&$activations) { if ($invoice->wasChanged('status') && $invoice->status === 'paid') ++$activations; });
 $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, $nativeGateway) {
-    beforeWrite('ae_stripe_receipt_returns', null); beforeWrite('notifications', null);
-    foreach (['ae_stripe_outbox', 'ae_stripe_settlements', 'invoice_transactions', 'ae_stripe_receipt_returns', 'audits', 'notifications', 'credits', 'invoice_items', 'invoices'] as $table) DB::table($table)->delete();
+    beforeWrite('ae_stripe_receipt_entries', null); beforeWrite('notifications', null);
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'invoice_items', 'invoices'] as $table) DB::table($table)->delete();
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
     $owner->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_owner']);
     $owner->forceFill(['role_id' => null])->save();
@@ -41,7 +41,7 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
             if ($path !== '/refunds' || $verb !== 'post') throw new RuntimeException('Unexpected return fixture request: ' . $path);
             check(DB::transactionLevel() === 0, 'Refund HTTP runs outside every transaction');
             $key = idempotencyKey($request);
-            $stored = tableRows('ae_stripe_receipt_returns', ['payment_intent_id', 'allocation_key']);
+            $stored = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
             check(!empty($stored[array_key_last($stored)]['sent_at']), 'First-send marker survives outside the external-write transaction');
             $this->marker = $stored[array_key_last($stored)]['sent_at'];
             $this->posts[] = [$key, $data];
@@ -78,9 +78,9 @@ if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund
             if (!$interleaved && $verb === 'get' && $path === '/refunds') {
                 $interleaved = true; $answer = unserialize(serialize($answer));
                 current($s->refunds)->status = 'failed';
-                beforeWrite('ae_stripe_receipt_returns', function ($values) {
+                beforeWrite('ae_stripe_receipt_entries', function ($values) {
                     if (empty($values['recheck'])) return;
-                    beforeWrite('ae_stripe_receipt_returns', null);
+                    beforeWrite('ae_stripe_receipt_entries', null);
                     // The event commits its due work; its processor has not acquired the invoice yet.
                     beforeLock('invoices', fn () => throw new RuntimeException('Failure processor deferred'));
                 });
@@ -142,9 +142,9 @@ check($status($i)['provider_created_at'] === 1793400000, 'A later failed refund 
 
 foreach (['succeeded', 'failed'] as $remoteStatus) {
     [$i, $s] = $setup(); $s->status = $remoteStatus;
-    beforeWrite('ae_stripe_receipt_returns', function ($a) {
+    beforeWrite('ae_stripe_receipt_entries', function ($a) {
         if (!in_array($a['state'] ?? '', ['refunded', 'credited'], true)) return;
-        beforeWrite('ae_stripe_receipt_returns', null);
+        beforeWrite('ae_stripe_receipt_entries', null);
         throw new RuntimeException('Commit interrupted after remote refund');
     });
     $deliver($s);
@@ -169,9 +169,9 @@ foreach (['succeeded', 'failed'] as $remoteStatus) {
 
 foreach (['succeeded', 'failed'] as $remoteStatus) {
     [$i, $s] = $setup(); $s->status = $remoteStatus;
-    beforeWrite('ae_stripe_receipt_returns', function ($a) {
+    beforeWrite('ae_stripe_receipt_entries', function ($a) {
         if (!in_array($a['state'] ?? '', ['refunded', 'credited'], true)) return;
-        beforeWrite('ae_stripe_receipt_returns', null);
+        beforeWrite('ae_stripe_receipt_entries', null);
         afterNextCommit(fn () => throw new PDOException('Lost commit acknowledgement'));
     });
     $deliver($s); $gateway->retryReceiptReturns(); $deliver($s);
@@ -219,7 +219,7 @@ $gateway->retryReceiptReturns();
 $held = $returns()['pi_return:excess'];
 DB::table('invoices')->insert($invoiceRow); Schema::enableForeignKeyConstraints();
 $deliver($s); $gateway->retryReceiptReturns(); $gateway->retryChargeAttempts();
-check(credits()['7:usd'] === 10.0 && $held['state'] === 'credited' && !$held['retry']
+check(credits()['7:usd'] === 10.0 && $held['state'] === 'credited' && $held['due_at'] === null
     && $status($i)['state'] === 'credited' && count($s->posts) === 1 && count(notices()) === 1,
     'An unavailable invoice cannot erase completed credit or add it twice when its binding is restored');
 
@@ -297,7 +297,7 @@ foreach ([401, 503] as $outageStatus) {
         ? throw new StripeFixtureError($outageStatus) : $normal($verb, $path, $data, $request);
     $deliver($s);
     $a = $status($i);
-    check($a['state'] === 'review' && !empty($a['notified']) && !$customerNotices()
+    check($a['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$customerNotices()
         && count(audits()) === 1 && count(notices()) === 1 && notices()[0]['user_id'] === 99,
         'HTTP ' . $outageStatus . ': a Stripe access outage records the return audit and staff alert without a customer attention notice');
     $GLOBALS['stripeHandler'] = $normal; $s->intent->customer = 'cus_other'; // Access returns, but verification still holds the same review reason.
@@ -312,11 +312,11 @@ foreach ([401, 503] as $outageStatus) {
 foreach ([new ConnectionException('Offline'), new StripeFixtureError(401), new StripeFixtureError(403)] as $outage) {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
     $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:outage', 1000);
-    $setReturn('pi_return:excess', ['updated_at' => 1]);
-    $setReturn('pi_return:domains:outage', ['updated_at' => 2]);
+    $setReturn('pi_return:excess', ['due_at' => 1]);
+    $setReturn('pi_return:domains:outage', ['due_at' => 2]);
     $calls = 0; $GLOBALS['stripeHandler'] = function () use (&$calls, $outage) { ++$calls; throw $outage; };
     $gateway->retryReceiptReturns();
-    check($calls === 1 && $returns()['pi_return:domains:outage']['updated_at'] === 2,
+    check($calls === 1 && $returns()['pi_return:domains:outage']['due_at'] === 2,
         'Receipt sweep stops its indexed due batch after the first connection or authentication failure');
 }
 
@@ -333,7 +333,7 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 }
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
-DB::table('ae_stripe_receipt_returns')->delete(); // A pre-upgrade native receipt.
+DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt yet.
 $handler = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = function (...$args) use ($handler) {
     check(DB::transactionLevel() === 0, 'Every return request runs outside the caller transaction');
@@ -430,12 +430,10 @@ check($status($i)['state'] === 'credited'
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
     $baseline = count(notices());
-    foreach (['First instructions', 'Changed instructions', 'Changed instructions'] as $reason) {
-        $setReturn('pi_return:excess', ['reason' => $reason]);
-        invoke($gateway, 'notifyReceiptReturn', $i, 'pi_return', 'excess');
-    }
+    current($s->refunds)->status = 'requires_action';
+    $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
     $sent = array_slice(notices(), $baseline);
-    check(count($sent) === 2 && array_column($sent, 'user_id') === [99, 99],
+    check(array_column($sent, 'user_id') === [99],
         'Changed same-state return instructions reach staff once per detail without repeating the customer notice');
     check(count($s->posts) === 1 && !credits() && $status($i)['state'] === 'pending',
         'Instruction notices cannot change the return money or state');

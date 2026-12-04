@@ -45,7 +45,6 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 
 require_once __DIR__ . '/ExtensionLocks.php';
 require_once __DIR__ . '/StripeRequest.php';
-require_once __DIR__ . '/SettlementStore.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
 require_once __DIR__ . '/Concerns/Signature.php';

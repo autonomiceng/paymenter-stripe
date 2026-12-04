@@ -271,7 +271,6 @@ trait Checkout
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
             return;
         }
-        $this->ensureReceiptReturnSchema();
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
         $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
             $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
@@ -300,27 +299,26 @@ trait Checkout
             if ($status === 'succeeded') $this->recordPaymentReview($invoice, $intent, 'currency mismatch');
             return;
         }
-        if ($status === 'succeeded' && !\Paymenter\Extensions\Gateways\AeStripe\SettlementStore::claim($intent->id, (int) $invoice->id)) {
-            if ($this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
-            DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
+        $closed = !in_array($invoice->status, ['pending', 'paid'], true);
+        if ($status === 'succeeded' && !($receipt = $this->claimReceipt($invoice, $intent, $closed, $subscriptionInvoiceId))) {
+            if ($this->invoicePaymentSucceeded($invoice, $intent->id)) {
+                $this->endSettledAttempt($user, $invoice, $intent->id);
+                DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
+            }
             return;
         }
-        if (($receipt = $this->readReceipt($user, $intent->id))['closed_invoice'] ?? false) {
-            // A closed receipt remains wholly reserved even if the invoice is reopened.
-            if ($status === 'succeeded' && $receipt['invoice_id'] === (int) $invoice->id) $this->endSettledAttempt($user, $invoice, $intent->id);
-            DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
-            return;
-        }
-        if ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true)) {
+        if ($status !== 'succeeded' && ExtensionLocks::currentRead(
+            $this->receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
+        if ($status === 'succeeded' && $closed) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            $this->recordReceipt($invoice, $intent, $intent->amount_received, closed: true, subscriptionInvoiceId: $subscriptionInvoiceId);
+            $this->reserveCapturedExcess($invoice, $receipt, $intent->amount_received);
             $this->endSettledAttempt($user, $invoice, $intent->id);
             return;
         }
         if ($status === 'succeeded' && ($invoice->status === 'paid' || $intent->amount_received > $this->paymentBalance($invoice))) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
         }
-        if ($status === 'succeeded') $this->recordReceipt($invoice, $intent,
+        if ($status === 'succeeded') $this->reserveCapturedExcess($invoice, $receipt,
             max(0, $intent->amount_received - ($invoice->status === 'paid' ? 0 : max(0, $this->paymentBalance($invoice)))));
         $helper = match ($status) {
             'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',

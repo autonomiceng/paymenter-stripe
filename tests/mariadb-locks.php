@@ -213,16 +213,13 @@ $cases = [
             $GLOBALS['stripeHandler'] = fn () => throw new RuntimeException('Backfill must never call Stripe');
             $columns = array_map(fn ($index) => $index->Column_name, DB::select("show index from ae_stripe_outbox where Key_name = 'ae_stripe_outbox_state_next_at_index'"));
             check($columns === ['state', 'next_at'], 'Pending work has the state and due-time index');
-            Paymenter\Extensions\Gateways\AeStripe\SettlementStore::backfill();
             $gateway->backfillPaymentNotices(); $gateway->backfillPaymentNotices();
             check(Illuminate\Support\Facades\Artisan::call('ae-stripe:backfill-outbox') === 0
                 && Illuminate\Support\Facades\Artisan::call('ae-stripe:backfill-outbox') === 0, 'The registered backfill command is safe to repeat');
             return 'copied';
         }, 'b' => function ($gateway) {
-            Paymenter\Extensions\Gateways\AeStripe\SettlementStore::backfill();
             $gateway->backfillPaymentNotices(); return 'copied';
         }, 'check' => fn () => DB::table('ae_stripe_outbox')->count() === 1
-            && DB::table('ae_stripe_settlements')->where('payment_intent_id', 'pi_963')->count() === 1
             && DB::table('notifications')->count() === 0 && $rows(963) === [[20.0, 'succeeded', false]]],
     'outbox-allocation-http' => ['seed' => function () {
         customerInvoice(7, 954);
@@ -271,7 +268,7 @@ $cases = [
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
                 if ($verb === 'post' && $path === '/refunds') {
                     check(DB::transactionLevel() === 0, 'Receipt HTTP runs outside every transaction');
-                    $row = DB::table('ae_stripe_receipt_returns')->where('return_key', $data['metadata']['ae_stripe_return'])->first();
+                    $row = DB::table('ae_stripe_receipt_entries')->where('return_key', $data['metadata']['ae_stripe_return'])->first();
                     check($row->sent_at !== null && $request->header('Idempotency-Key')[0] === $row->return_key,
                         'Refund uses its committed reservation and key');
                 }
@@ -291,7 +288,7 @@ $cases = [
             };
             return invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded';
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
-        'check' => fn () => DB::table('ae_stripe_receipt_returns')->where('allocation_key', 'stripe:refund:re_561')->value('state') === 'refunded'
+        'check' => fn () => DB::table('ae_stripe_receipt_entries')->where('allocation_key', 'stripe:refund:re_561')->value('state') === 'refunded'
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1
             && $rows(561) === [[20.0, 'succeeded', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-confirm-http' => ['seed' => function () {
@@ -325,13 +322,15 @@ $cases = [
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
         'check' => fn ($results) => $results['a']['ok'] === true && empty($attempt(7, 931)['action'])
             && DB::table('invoice_transactions')->count() === 0 && User::find(7)->first_name === 'Updated'],
-    'outbox-settlement-stale-snapshot' => ['seed' => fn () => customerInvoice(7, 941), 'waits' => true,
+    'outbox-settlement-stale-snapshot' => ['seed' => function () { customerInvoice(7, 941); customerInvoice(8, 942); }, 'waits' => true,
         'pause' => '/^insert into `invoice_transactions`/', 'a' => fn ($gateway) => settle($gateway, 941),
         'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
             DB::table('invoice_transactions')->count();
-            return settle($gateway, 941);
-        }), 'check' => fn () => $rows(941) === [[20.0, 'succeeded', false]] && Invoice::find(941)->status === 'paid'
-            && DB::table('ae_stripe_settlements')->where('payment_intent_id', 'pi_941')->count() === 1],
+            $intent = intentOf(942, 'succeeded', 2000); $intent->id = 'pi_941';
+            invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
+            return 'settled';
+        }), 'check' => fn () => $rows(941) === [[20.0, 'succeeded', false]] && !$rows(942)
+            && DB::table('ae_stripe_receipts')->where('intent_id', 'pi_941')->sole()->invoice_id === 941],
     'outbox-credit-status' => ['seed' => fn () => customerInvoice(7, 904),
         'pause' => '/^select .* from `invoices`.*for update$/',
         'a' => function ($gateway) { auth()->login(User::find(7)); return $gateway->cancelInvoicePayments(Invoice::find(904), true); },
@@ -492,7 +491,7 @@ $cases = [
         invoke($gateway, 'retryPaymentNotices');
         invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund');
         return 'retried';
-    }, 'check' => fn () => DB::table('ae_stripe_receipt_returns')->count() === 1 && DB::table('notifications')->count() === 2
+    }, 'check' => fn () => DB::table('ae_stripe_receipt_entries')->count() === 1 && DB::table('notifications')->count() === 2
         && noticeAuditCount('ae_stripe_receipt_reversal', true) === 1],
     'staff-reversals' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 561); customerInvoice(8, 562);
@@ -501,7 +500,7 @@ $cases = [
     }, 'pause' => '/^insert into `notifications`/',
     'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
     'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_562', 'payment_intent' => 'pi_562'], 'refund') ?? 'recorded',
-    'check' => fn () => DB::table('ae_stripe_receipt_returns')->count() === 2 && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 2
+    'check' => fn () => DB::table('ae_stripe_receipt_entries')->count() === 2 && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 2
         && DB::table('notifications')->count() === 4], 'staff-attempt-review' => ['seed' => function () {
         customerInvoice(7, 571); customerInvoice(8, 572);
         invoiceStaff();
@@ -673,13 +672,14 @@ $cases = [
     // Two customers overpay neighbouring invoices; Stripe refuses each refund, so each excess becomes account credit. Another customer's finished return sorts between their payments in the receipt index, as in a used ledger.
     'receipt-returns' => ['seed' => function () {
             customerInvoice(7, 601); customerInvoice(8, 602);
-            DB::table('ae_stripe_receipt_returns')->insert(['payment_intent_id' => 'pi_6015', 'allocation_key' => 'excess', 'user_id' => 9,
-                'invoice_id' => 6015, 'currency' => 'usd', 'received_minor' => 3000, 'amount_minor' => 1000, 'return_key' => 'ae-return-6015',
-                'state' => 'refunded', 'retry' => false, 'updated_at' => time()]);
+            DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_6015', 'invoice_id' => 6015, 'user_id' => 9,
+                'currency' => 'usd', 'received_minor' => 3000]);
+            DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => 'pi_6015', 'allocation_key' => 'excess', 'kind' => 'allocation',
+                'amount_minor' => 1000, 'return_key' => 'ae-return-6015', 'state' => 'refunded', 'updated_at' => time()]);
         }, 'pause' => '/^insert into `credits`/', 'a' => fn ($gateway) => settle($gateway, 601, 3000), 'b' => fn ($gateway) => settle($gateway, 602, 3000),
         'check' => fn () => $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]] && $rows(602) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && DB::table('credits')->orderBy('user_id')->get(['user_id', 'amount'])->map(fn ($c) => [$c->user_id, (float) $c->amount])->all() === [[7, 10.0], [8, 10.0]]
-            && DB::table('ae_stripe_receipt_returns')->whereIn('invoice_id', [601, 602])->orderBy('invoice_id')->pluck('state')->all() === ['credited', 'credited']
+            && DB::table('ae_stripe_receipt_entries')->whereIn('payment_intent_id', ['pi_601', 'pi_602'])->orderBy('payment_intent_id')->pluck('state')->all() === ['credited', 'credited']
             && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 2 && DB::table('notifications')->where('title', 'Payment return')->count() === 2],
     // The same webhook is delivered twice at once: B waits for the customer, then finds the payment settled.
     'same-payment-duplicate' => ['seed' => fn () => customerInvoice(7, 521), 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/',
@@ -718,7 +718,7 @@ $cases = [
     'reversal-duplicate' => ['seed' => function () use ($gateway) { customerInvoice(7, 561); settle($gateway, 561); }, 'waits' => true, 'pause' => '/^insert into `audits`/',
         'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
         'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
-        'check' => fn () => DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', 'pi_561')->orderBy('allocation_key')
+        'check' => fn () => DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_561')->orderBy('allocation_key')
                 ->get(['allocation_key', 'state'])->map(fn ($row) => [$row->allocation_key, $row->state])->all() === [['stripe:refund:re_561', 'refunded']]
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1 && $rows(561) === [[20.0, 'succeeded', false]]],
 ];
@@ -852,18 +852,18 @@ $cases['outbox-return-credit-deposit'] = ['seed' => function () {
     'a' => function ($gateway) {
         settle($gateway, 601, 3000);
         return ['credits' => DB::table('credits')->orderBy('id')->pluck('amount')->all(),
-            'return' => DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', 'pi_601')->value('state')];
+            'return' => DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_601')->value('state')];
     }, 'b' => function () {
         App\Helpers\ExtensionHelper::addPayment(970, 'Other', 20, null, 'deposit_970');
         return 'deposit fulfilled';
     }, 'check' => function () use ($rows) {
         $credit = User::find(7)->credits()->where('currency_code', 'USD')->first();
-        $return = DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', 'pi_601')->sole();
+        $return = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_601')->sole();
         echo 'outbox-return-credit-deposit: credit_rows=' . DB::table('credits')->count()
             . '; spendable_usd=' . $credit?->amount . '; return=' . $return->state . '; returned_minor=' . $return->amount_minor . "\n";
         return DB::table('credits')->count() === 1 && (float) $credit?->amount === 30.0
             && $return->state === 'credited' && (int) $return->amount_minor === 1000
-            && (int) $return->credit_id === $credit->id && !$return->retry && !$return->recheck
+            && (int) $return->credit_id === $credit->id && $return->due_at === null && !$return->recheck
             && $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && $rows(970) === [[20.0, 'succeeded', false]] && Invoice::find(970)->status === 'paid'
             && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 1;
@@ -910,7 +910,7 @@ $cases['receipt-current-enclosing'] = [
         $GLOBALS['stripeHandler'] = fn () => $intent;
         try { $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'first', 1000); }
         finally { $GLOBALS['stripeHandler'] = $handler; }
-    }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_returns`/',
+    }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_entries`/',
     'a' => fn ($gateway) => $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'second', 5000)['state'],
     'b' => fn ($gateway) => $gateway->withReceiptScope(7, function () use ($gateway) {
         User::whereKey(7)->lockForUpdate()->firstOrFail();
@@ -921,7 +921,7 @@ $cases['receipt-current-enclosing'] = [
         return 'overallocated';
     }),
     'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 409
-        && (int) DB::table('ae_stripe_receipt_returns')->sum('amount_minor') === 6000,
+        && (int) DB::table('ae_stripe_receipt_entries')->sum('amount_minor') === 6000,
 ];
 
 $cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocation-http'], [
@@ -945,7 +945,7 @@ $cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocati
     },
     'check' => fn ($r) => $r['a']['ok'] === [409, 1] && $r['b']['ok'] === 'updated'
         && $rows(954) === [[19.0, 'succeeded', false]]
-        && DB::table('ae_stripe_receipt_returns')->count() === 0 && DB::table('credits')->count() === 0,
+        && DB::table('ae_stripe_receipt_entries')->count() === 0 && DB::table('credits')->count() === 0,
 ]);
 
 // A competing transaction holds an independent row and waits on the invoice. The victim tries
@@ -968,8 +968,8 @@ $retryWinner = function () {
         // The victim has lost its invoice lock. Its tentative row and every AeStripe money effect must be gone.
         check(!DB::table('lock_ballast')->where('id', 1)->exists() && $invoice->status === 'pending'
             && DB::table('invoice_transactions')->pluck('transaction_id')->diff(['native_prior'])->isEmpty()
-            && DB::table('credits')->count() === 0 && DB::table('ae_stripe_settlements')->count() === 0
-            && DB::table('ae_stripe_receipt_returns')->count() === 0,
+            && DB::table('credits')->count() === 0 && DB::table('ae_stripe_receipts')->count() === 0
+            && DB::table('ae_stripe_receipt_entries')->count() === 0,
             'The winning session sees the whole victim transaction rolled back before its retry');
         App\Helpers\ExtensionHelper::addPayment($invoice, 'Other', 8, null, 'native_partial');
         return 'committed';
@@ -1012,9 +1012,9 @@ $runWebhookVictim = function ($gateway) use ($tentative, $victimStart) {
     $rounds = $commits = 0;
     Illuminate\Support\Facades\Event::listen(App\Events\InvoiceTransaction\Created::class, function ($event) use (&$rounds, &$commits, $tentative) {
         if ($rounds >= 2) return; // The later receipt-return credit is separate work, not a settlement retry.
-        check(DB::transactionLevel() > 1 && DB::table('ae_stripe_settlements')->where('payment_intent_id', 'pi_945')->count() === 1
+        check(DB::transactionLevel() > 1 && DB::table('ae_stripe_receipts')->where('intent_id', 'pi_945')->count() === 1
             && DB::table('invoice_transactions')->where('transaction_id', 'pi_945')->count() === 1
-            && (int) DB::table('ae_stripe_receipt_returns')->where('payment_intent_id', 'pi_945')->where('allocation_key', 'excess')
+            && (int) DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_945')->where('allocation_key', 'excess')
                 ->value('amount_minor') === ($rounds === 0 ? 500 : 1300),
             'Each settlement attempt has written its claim, receipt return and payment from a fresh balance');
         $tentative($rounds, $commits);
@@ -1040,12 +1040,12 @@ $victimCase = fn (bool $webhook, callable $check) => ['seed' => fn () => $victim
         && DB::table('lock_ballast')->count() === 202 && Invoice::findOrFail(945)->status === 'paid' && $check($r)];
 $cases['payment-owned-row-victim'] = $victimCase(false, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1]
     && $rows(945) === [[8.0, 'succeeded', false], [12.0, 'succeeded', false]] && DB::table('credits')->count() === 0
-    && DB::table('ae_stripe_settlements')->count() === 0 && DB::table('ae_stripe_receipt_returns')->count() === 0);
+    && DB::table('ae_stripe_receipts')->count() === 0 && DB::table('ae_stripe_receipt_entries')->count() === 0);
 $cases['webhook-owned-row-victim'] = $victimCase(true, fn ($r) => $r['a']['ok'] === ['attempts' => 2, 'commits' => 1, 'refunds' => 1]
     && $rows(945) === [[5.0, 'succeeded', false], [8.0, 'succeeded', false], [20.0, 'succeeded', false], [-13.0, 'succeeded', true]]
     && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 13.0
-    && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
-    && DB::table('ae_stripe_receipt_returns')->where('state', 'credited')->where('amount_minor', 1300)->count() === 1
+    && DB::table('ae_stripe_receipts')->count() === 1 && DB::table('ae_stripe_receipt_entries')->count() === 1
+    && DB::table('ae_stripe_receipt_entries')->where('state', 'credited')->where('amount_minor', 1300)->count() === 1
     && checkoutCommand((object) ['id' => 945, 'user' => User::findOrFail(7)]) === null);
 
 $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'timeout' => 1, 'waits' => true,
@@ -1057,9 +1057,9 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         Illuminate\Support\Facades\Event::listen(App\Events\InvoiceTransaction\Created::class,
             function ($event) use (&$armed, &$rounds, &$commits, $tentative) {
                 if (!$armed) return;
-                check(DB::transactionLevel() > 1 && DB::table('ae_stripe_settlements')->count() === 1
+                check(DB::transactionLevel() > 1 && DB::table('ae_stripe_receipts')->count() === 1
                     && DB::table('invoice_transactions')->where('transaction_id', 'pi_945')->count() === 1
-                    && (int) DB::table('ae_stripe_receipt_returns')->value('amount_minor') === 500,
+                    && (int) DB::table('ae_stripe_receipt_entries')->value('amount_minor') === 500,
                     'Each failing settlement has tentatively written the payment, claim and excess receipt');
                 if ($rounds > 0) pauseBefore('/^victim-owned-row-lock$/');
                 $tentative($rounds, $commits);
@@ -1079,7 +1079,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
             'All three settlement attempts fail and discard their after-commit callbacks');
         check($response->getStatusCode() === 500, 'Exhausted settlement retries return an HTTP error for Stripe to redeliver');
         check($rows(945) === [[5.0, 'succeeded', false]] && Invoice::findOrFail(945)->status === 'pending'
-            && DB::table('ae_stripe_settlements')->count() === 0 && DB::table('ae_stripe_receipt_returns')->count() === 0
+            && DB::table('ae_stripe_receipts')->count() === 0 && DB::table('ae_stripe_receipt_entries')->count() === 0
             && DB::table('credits')->count() === 0 && DB::table('ae_stripe_transaction_methods')->count() === 0
             && DB::table('ae_stripe_payment_fees')->count() === 0 && !DB::table('lock_ballast')->where('id', 1)->exists()
             && !$GLOBALS['stripeCalls'], 'An exhausted delivery changes no money and runs no provider work');
@@ -1097,7 +1097,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
                 $invoice = Invoice::whereKey(945)->lockForUpdate()->firstOrFail();
                 check($invoice->status === 'pending' && !DB::table('lock_ballast')->where('id', 1)->exists()
                     && DB::table('invoice_transactions')->pluck('transaction_id')->all() === ['native_prior']
-                    && DB::table('ae_stripe_settlements')->count() === 0 && DB::table('ae_stripe_receipt_returns')->count() === 0
+                    && DB::table('ae_stripe_receipts')->count() === 0 && DB::table('ae_stripe_receipt_entries')->count() === 0
                     && DB::table('credits')->count() === 0, 'Each winning transaction sees every victim money write rolled back');
             });
         }
@@ -1106,8 +1106,8 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         && $r['a']['ok'] === ['attempts' => 3, 'commits' => 0, 'refunds' => 1]
         && DB::table('lock_ballast')->count() === 601 && Invoice::findOrFail(945)->status === 'paid'
         && $rows(945) === [[5.0, 'succeeded', false], [20.0, 'succeeded', false], [-5.0, 'succeeded', true]]
-        && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
-        && DB::table('ae_stripe_receipt_returns')->where('state', 'credited')->where('amount_minor', 500)->count() === 1
+        && DB::table('ae_stripe_receipts')->count() === 1 && DB::table('ae_stripe_receipt_entries')->count() === 1
+        && DB::table('ae_stripe_receipt_entries')->where('state', 'credited')->where('amount_minor', 500)->count() === 1
         && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 5.0
         && checkoutCommand((object) ['id' => 945, 'user' => User::findOrFail(7)]) === null];
 
@@ -1138,13 +1138,15 @@ $cases['subscription-core-upgrade'] = [
         && App\Models\ServiceUpgrade::where('status', 'completed')->count() === 1
         && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid'
         && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 0.0
-        && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 0,
+        && DB::table('ae_stripe_receipts')->count() === 1 && DB::table('ae_stripe_receipt_entries')->count() === 0,
 ];
 
 // Ledger fixtures use only local rows. No settlement, allocation or provider calls are needed.
 $ledgerRow = function (int $invoice, string $payment, string $key, string $state, int $at): void {
-    DB::table('ae_stripe_receipt_returns')->insert(['invoice_id' => $invoice, 'user_id' => Invoice::findOrFail($invoice)->user_id,
-        'payment_intent_id' => $payment, 'allocation_key' => $key, 'currency' => 'usd', 'received_minor' => 10000,
+    DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $payment, 'invoice_id' => $invoice,
+        'user_id' => Invoice::findOrFail($invoice)->user_id, 'currency' => 'usd', 'received_minor' => 10000]);
+    DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => $payment, 'allocation_key' => $key,
+        'kind' => explode(':', $key)[1] ?? 'allocation',
         'amount_minor' => 1000, 'return_key' => hash('sha256', $payment . ':' . $key), 'state' => $state, 'updated_at' => $at]);
 };
 $ledgerSeed = function () use ($ledgerRow) {
@@ -1182,9 +1184,9 @@ $cases['settlement-close'] = [
 $cases['ledger-current-snapshot'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger-snapshot$/',
     'a' => fn ($gateway) => DB::transaction(function () use ($gateway, $domainsLocks) {
         check(DB::selectOne('select @@tx_isolation as isolation_level')->isolation_level === 'REPEATABLE-READ', 'Ledger snapshot uses repeatable read');
-        $snapshot = DB::table('ae_stripe_receipt_returns')->where('invoice_id', 943)->count();
+        $snapshot = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_ledger')->count();
         pausePoint('ledger-snapshot');
-        $stillOld = DB::table('ae_stripe_receipt_returns')->where('invoice_id', 943)->count() === $snapshot;
+        $stillOld = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_ledger')->count() === $snapshot;
         $ledger = $gateway->receiptLedger($domainsLocks());
         return $stillOld && count($ledger) === 2 && count(array_filter($ledger, fn ($r) => $r['state'] === 'lost')) === 1
             && DB::table('ae_stripe_locks')->count() === 0 && !$GLOBALS['stripeCalls'];
@@ -1202,9 +1204,9 @@ $cases['ledger-other-invoice-update'] = ['seed' => $ledgerSeed, 'pause' => '/^le
         return count($ledger) === 1 && $ledger[0]['state'] === 'reserved' && !$GLOBALS['stripeCalls'];
     }), 'b' => fn () => DB::transaction(function () {
         Invoice::whereKey(944)->lockForUpdate()->firstOrFail();
-        return DB::table('ae_stripe_receipt_returns')->where('invoice_id', 944)->update(['state' => 'review']);
+        return DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_other')->update(['state' => 'review']);
     }), 'check' => fn ($r) => $r['a']['ok'] === true && $r['b']['ok'] === 1
-        && DB::table('ae_stripe_receipt_returns')->where('invoice_id', 944)->value('state') === 'review'];
+        && DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_other')->value('state') === 'review'];
 $cases['ledger-dispute-pages'] = ['seed' => function () use ($ledgerSeed, $ledgerRow) {
     $ledgerSeed();
     foreach ([['pi_a', 'stripe:dispute:z', 'lost', 600], ['pi_a0', 'stripe:dispute:a', 'lost', 600],
@@ -1229,44 +1231,6 @@ $cases['ledger-dispute-pages'] = ['seed' => function () use ($ledgerSeed, $ledge
         && count($last) === 1 && $last[0]['allocation_key'] === 'stripe:dispute:cutoff' && $next($last) === []
         && $page === $gateway->lostDisputes(0, '', 2) && !$GLOBALS['stripeCalls'];
 }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
-$cases['ledger-schema-healing'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger-schema$/',
-    'a' => function ($gateway, bool $recorded = false) {
-        pausePoint('ledger-schema');
-        $schema = Illuminate\Support\Facades\Schema::getFacadeRoot();
-        $invoice = Invoice::findOrFail(943);
-        $refuses = function ($read) {
-            try { $read(); } catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { return $e->getStatusCode() === 409; }
-            return false;
-        };
-        $noTransaction = $refuses(fn () => $gateway->receiptLedger($invoice));
-        $schema->drop('ae_stripe_receipt_returns');
-        $absent = DB::transaction(fn () => $gateway->receiptLedger($invoice)) === [] && !$schema->hasTable('ae_stripe_receipt_returns');
-        foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php') as $migration) {
-            if (!str_ends_with($migration, 'add_receipt_invoice_index.php')) (require $migration)->up();
-        }
-        $missingIndex = $refuses(fn () => DB::transaction(fn () => $gateway->receiptLedger($invoice)));
-        $noDdlInTransaction = $refuses(fn () => DB::transaction(fn () => invoke($gateway, 'ensureReceiptReturnSchema')))
-            && !$schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id']);
-        // Supply the actual extension migrations to the real upgrade hook, as an installed extension does.
-        symlink(realpath(__DIR__ . '/../extension/AeStripe'), base_path('extensions/Gateways/AeStripe'));
-        $repository = app(Illuminate\Database\Migrations\Migrator::class)->getRepository();
-        foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php') as $migration) {
-            $name = pathinfo($migration, PATHINFO_FILENAME);
-            if ($recorded || !str_ends_with($name, 'add_receipt_invoice_index')) $repository->log($name, 1);
-        }
-        $readyBeforeScope = $gateway->withReceiptScope((int) $invoice->user_id,
-            fn () => $gateway->receiptLedger($invoice)) === [];
-        check($schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id']), 'Schema check repairs the invoice index before becoming ready');
-        $migration = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_11_15_000001_add_receipt_invoice_index.php';
-        $migration->up(); // Repeated upgrades keep one usable index.
-        return $noTransaction && $absent && $missingIndex && $noDdlInTransaction && $readyBeforeScope && $schema->hasIndex('ae_stripe_receipt_returns', ['invoice_id'])
-            && DB::transaction(fn () => $gateway->receiptLedger($invoice)) === [] && !$GLOBALS['stripeCalls'];
-    }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
-$schemaHealing = $cases['ledger-schema-healing']['a'];
-$cases['ledger-schema-healing-recorded'] = array_replace($cases['ledger-schema-healing'], [
-    'a' => fn ($gateway) => $schemaHealing($gateway, true),
-]);
-
 // Install once, then give each independent concurrency scenario its own process-tree budget.
 if (getenv('PAY_TEST_CGROUP') && !in_array($argv[1] ?? null, ['worker', 'case'], true)) {
     $failed = [];
@@ -1330,8 +1294,8 @@ foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
     if (getenv('PAY_MARIADB_CASE') && !in_array($name, explode(',', getenv('PAY_MARIADB_CASE')), true)) continue;
     DB::statement('set foreign_key_checks = 0');
-    foreach (['ae_stripe_outbox', 'ae_stripe_settlements', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_returns', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
-        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'] as $table) { if (in_array($table, ['ae_stripe_locks', 'ae_stripe_settlements', 'ae_stripe_outbox'], true) && !Illuminate\Support\Facades\Schema::hasTable($table)) continue; DB::table($table)->truncate(); }
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'] as $table) { if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true) && !Illuminate\Support\Facades\Schema::hasTable($table)) continue; DB::table($table)->truncate(); }
     DB::statement('set foreign_key_checks = 1');
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);

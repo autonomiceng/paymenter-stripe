@@ -99,16 +99,17 @@ $connection->beforeExecuting(function ($sql, $bindings) {
             ->where('transaction_id', $bindings[0])->value('invoices.user_id');
         if (!holdsOwnerScope($owner)) throw new RuntimeException('Settlement guard needs the owner lock');
     }
-    if (preg_match('/^select .* from "ae_stripe_receipt_returns"/', $sql) && $locked && $level === 0) throw new RuntimeException('Return read needs transaction');
+    if (preg_match('/^select .* from "ae_stripe_receipt_entries"/', $sql) && $locked && $level === 0) throw new RuntimeException('Return read needs transaction');
     if (str_starts_with($sql, 'update "invoice_transactions" set "is_credit_transaction" = ? where "id" = ?') && !holdsOwnerScope(DB::table('invoice_transactions')->join('invoices', 'invoices.id', '=', 'invoice_transactions.invoice_id')
             ->where('invoice_transactions.id', $bindings[1])->value('invoices.user_id'))) {
         throw new RuntimeException('Classification requires payment locks');
     }
     if (!$write = nativeWrite($sql, $bindings)) return;
     [$table, $values] = $write;
-    if ($table === 'ae_stripe_receipt_returns') {
-        // Allocation and observation writes carry their owner; queue maintenance updates do not.
-        if (array_key_exists('user_id', $values) && !holdsOwnerScope($values['user_id'])) throw new RuntimeException('Return write needs owner lock');
+    if ($table === 'ae_stripe_receipts' && !holdsOwnerScope($values['user_id'])) throw new RuntimeException('Return write needs owner lock');
+    if ($table === 'ae_stripe_receipt_entries') {
+        if (isset($values['payment_intent_id']) && !holdsOwnerScope(DB::table('ae_stripe_receipts')
+            ->where('intent_id', $values['payment_intent_id'])->value('user_id'))) throw new RuntimeException('Return write needs owner lock');
         if (strlen((string) ($values['return_key'] ?? '')) > 74) throw new Illuminate\Database\QueryException('sqlite', $sql, $bindings, new PDOException('Data too long for column return_key'));
     }
     foreach ($GLOBALS['nativeBeforeWrite'][$table] ?? [] as $hook) $hook($values, $sql);

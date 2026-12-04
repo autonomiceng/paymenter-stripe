@@ -81,7 +81,7 @@ if ($scenario === 'all') {
     $service->auto_pay = false;
     $serviceBefore = serialize($service);
     DB::$tables['ae_stripe_locks']['user:7'] = ['scope' => 'user:7'];
-    DB::$tables['ae_stripe_settlements'] ??= [];
+    DB::$tables['ae_stripe_receipts'] ??= [];
     $tablesBefore = DB::$tables;
     $entries = [
         'persistence' => fn () => invoke($gateway, 'persistAgreement', $user, $agreementMethod),
@@ -191,8 +191,9 @@ if ($scenario === 'all') {
         $entries[$entry]();
         check(count(ExtensionHelper::$agreements) === 1, "$entry retries redisplay without a second agreement");
     }
-    $tablesBefore['ae_stripe_settlements']['pi_duplicate'] = [
-        'payment_intent_id' => 'pi_duplicate', 'invoice_id' => 12, 'state' => 'succeeded',
+    $tablesBefore['ae_stripe_receipts']['pi_duplicate'] = [
+        'intent_id' => 'pi_duplicate', 'invoice_id' => 12, 'user_id' => 7, 'charge_id' => null, 'customer' => 'cus_owner',
+        'currency' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false, 'subscription_invoice_id' => null,
     ];
     check(serialize($service) === $serviceBefore && DB::$tables === $tablesBefore,
         'All agreement entry points preserve service assignments, Auto Pay and other tables');

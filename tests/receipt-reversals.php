@@ -58,7 +58,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
             $s->refunds['foreign']->status = $newer;
             $response = $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
             $committed = $returns()['pi_return:stripe:refund:re_delayed'];
-            check($response->getStatusCode() === 200 && $committed['state'] === $expected && !$committed['retry'],
+            check($response->getStatusCode() === 200 && $committed['state'] === $expected && $committed['due_at'] === null,
                 'The later canonical refund response commits and is acknowledged first');
         }
         return $answer;
