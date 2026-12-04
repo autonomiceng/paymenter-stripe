@@ -4,6 +4,7 @@
 use App\Models\{BillingAgreement, Gateway, Invoice, Property, Service, User};
 use Illuminate\Support\Facades\{Cache, DB, Http, Log};
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $invoke = fn ($method, ...$args) => (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args);
 $intent = json_decode(json_encode(['id' => 'pi_followup', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
@@ -59,7 +60,7 @@ if ($case === 'followup-staff-race') {
     $key = $notice($token);
     $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
     if (str_contains($case, 'discard')) $methods['pm_new']['customer'] = 'cus_foreign';
-    $body = json_encode(['type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
+    $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
     $signature = 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture');
     $request = Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => $signature], $body);
     if ($case === 'followup-webhook-save-failure') {

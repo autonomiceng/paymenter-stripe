@@ -352,7 +352,9 @@ In test mode, a saved signing secret with no matching endpoint records Stripe CL
 forwarding and shows that status beside the webhook setting. Live mode still refuses
 a missing endpoint. Account, mode, key-pairing and secret-rotation checks still apply.
 
-Existing endpoints are reused, including the legacy StripeSaved route. A credential
+Existing endpoints are reused, including the legacy StripeSaved route. Webhook deliveries
+must use `2026-11-18.endive`, and a credential save refuses to reuse an endpoint explicitly
+configured for another API version. A credential
 save after a URL change updates the same endpoint; pending deliveries, API version,
 enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.

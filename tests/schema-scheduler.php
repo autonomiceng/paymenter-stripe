@@ -10,6 +10,7 @@ if (!function_exists('check')) {
 use Illuminate\Console\Application;
 use Illuminate\Support\Facades\{DB, Schedule, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $resetFeeSchema = function () {
     if (property_exists(AeStripe::class, 'paymentFeeSchemaReady')) {
@@ -64,7 +65,7 @@ if (in_array($scenario, ['all', 'fee'], true)) {
             Schema::$beforeCreate = function () { check(!DB::$locked, 'Fee table DDL runs before DB transaction'); };
             $firstGateway = new AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
             if ($entry === 'webhook') {
-                $body = json_encode(['type' => 'charge.succeeded', 'data' => ['object' => [
+                $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => 'charge.succeeded', 'data' => ['object' => [
                     'id' => 'ch_schema', 'payment_intent' => 'pi_schema', 'balance_transaction' => 'bt_schema',
                     'paid' => true, 'status' => 'succeeded',
                 ]]]);

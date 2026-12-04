@@ -3,7 +3,7 @@
 use App\Events\Service\Updated;
 use App\Events\ServiceCancellation\Created;
 use App\Models\{Gateway, Service};
-use Illuminate\Support\Facades\{Event, Http};
+use Illuminate\Support\Facades\{Event, Http, Log};
 
 $previousHandler = Http::$handler;
 $previousBundled = Gateway::$bundled;
@@ -73,10 +73,12 @@ $service = $subscriptionService();
 $service->dirty = ['expires_at'];
 $service->expires_at = new \Carbon\Carbon('2026-12-14T00:00:00Z');
 $before = count(Http::$calls);
+$warningsBefore = count(Log::$warnings);
 $dispatchers['Updated']($service);
 check(array_map(fn ($call) => array_slice($call, 0, 2), array_slice(Http::$calls, $before))
     === [['get', '/subscriptions/sub_test']],
     'Expiry before the subscription item period end leaves billing unchanged');
+check(count(Log::$warnings) === $warningsBefore, 'Expiry dispatch completes without a subscription sync warning');
 
 Http::$handler = $previousHandler;
 Gateway::$bundled = $previousBundled;

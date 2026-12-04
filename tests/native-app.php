@@ -8,6 +8,7 @@ use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Http, Schema};
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
@@ -175,7 +176,7 @@ function rejects($callback, $message) {
 function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
 function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
     if (str_starts_with($type, 'charge.') && !str_starts_with($type, 'charge.dispute.')) $object = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $object);
-    $body = json_encode(['type' => $type, 'data' => ['object' => $object]]);
+    $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]]);
     $time ??= time();
     return Illuminate\Http\Request::create('/extensions/ae-stripe/webhook', 'POST', [], [], [],
         ['HTTP_STRIPE_SIGNATURE' => 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, 'whsec_test')], $body);

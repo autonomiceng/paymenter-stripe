@@ -33,10 +33,18 @@ trait Webhooks
             return response()->json(['error' => 'Gateway disabled'], 503);
         }
 
-        $event = $this->readStripeObject(json_decode($request->getContent()));
+        $event = json_decode($request->getContent());
         if (!is_object($event) || !isset($event->type, $event->data->object)) {
             return response()->json(['error' => 'Invalid event'], 400);
         }
+        if (($event->api_version ?? null) !== self::API_VERSION) {
+            \Illuminate\Support\Facades\Log::warning('AeStripe webhook deferred: unsupported API version', [
+                'expected_api_version' => self::API_VERSION,
+            ]);
+            return response()->json(['error' => 'Unsupported API version'], 503);
+        }
+
+        $event = $this->readStripeObject($event);
 
         $object = $event->data->object;
         if ((str_starts_with($event->type, 'payment_intent.') || $event->type === 'setup_intent.succeeded'

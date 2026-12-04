@@ -42,7 +42,7 @@ trait SetupIntent
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
             abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
             if (isset($data['allowed_payment_method_types'], $intent->payment_method_types)
-                && !self::sameMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
+                && !self::matchesRequestedMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
                 // An unfinished intent from an earlier release offers other methods. Replace it with the current set.
                 try {
                     $canceled = $this->request('post', '/setup_intents/' . $intent->id . '/cancel');
@@ -69,12 +69,5 @@ trait SetupIntent
             $owner->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt + ['intent' => $intent->id], JSON_THROW_ON_ERROR)]);
         });
         return $intent;
-    }
-
-    private static function sameMethodTypes(array $current, array $wanted): bool
-    {
-        sort($current);
-        sort($wanted);
-        return $current === $wanted;
     }
 }
