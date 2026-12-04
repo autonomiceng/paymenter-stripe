@@ -93,7 +93,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
 };
 // Cases: seed (driver), A and B (worker processes), where A pauses, and the rows both must leave behind.
-$attempt = fn (int $user, int $invoice) => json_decode(User::find($user)->properties()->where('key', 'ae_stripe_checkout_' . $invoice)->value('value') ?? 'null', true);
+$attempt = fn (int $user, int $invoice) => checkoutCommand((object) ['id' => $invoice, 'user' => User::find($user)]);
 $rows = fn (int $invoice) => DB::table('invoice_transactions')->where('invoice_id', $invoice)->orderBy('id')->get(['amount', 'status', 'is_credit_transaction'])
     ->map(fn ($row) => [(float) $row->amount, $row->status, (bool) $row->is_credit_transaction])->all();
 $payAndSave = function ($gateway, int $userId, int $invoiceId) {
@@ -286,8 +286,7 @@ $cases = [
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1
             && $rows(561) === [[20.0, 'succeeded', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-confirm-http' => ['seed' => function () {
-        customerInvoice(7, 401)->user->properties()->create(['key' => 'ae_stripe_checkout_401', 'value' => json_encode([
-            'version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401'])]);
+        seedCheckoutCommand(customerInvoice(7, 401), ['version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401']);
     }, 'pause' => '#^POST /payment_intents/pi_401/confirm$#',
         'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler']; $levels = [];
@@ -303,14 +302,13 @@ $cases = [
             && $results['a']['ok']['declined'] === 'Insufficient funds. Try a different card, or contact your bank.'
             && $rows(401) === [[20.0, 'failed', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-action-http' => ['seed' => function () {
-        customerInvoice(7, 931)->user->properties()->create(['key' => 'ae_stripe_checkout_931', 'value' => json_encode([
-            'version' => 2, 'key' => 'checkout_931', 'created' => time(), 'intent' => 'pi_931'])]);
+        seedCheckoutCommand(customerInvoice(7, 931), ['version' => 2, 'key' => 'checkout_931', 'created' => time(), 'intent' => 'pi_931']);
     }, 'pause' => '#^POST /payment_intents/pi_931/cancel$#',
         'a' => function ($gateway) {
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) {
                 check(DB::transactionLevel() === 0, 'Cancellation HTTP runs outside every transaction');
                 if ($verb === 'get') return intentOf(931, 'requires_payment_method', 0);
-                $claim = json_decode(User::find(7)->properties()->where('key', 'ae_stripe_checkout_931')->value('value'), true)['action'];
+                $claim = checkoutCommand((object) ['id' => 931, 'user' => User::find(7)])['action'];
                 check($request->header('Idempotency-Key')[0] === $claim['key'], 'Cancellation uses its committed key');
                 return intentOf(931, 'canceled', 0);
             };
@@ -429,8 +427,7 @@ $cases = [
             if ($fail) { $fail = false; throw new RuntimeException('First refusal delivery interrupted'); }
         });
         foreach (['first', 'second'] as $event) {
-            User::find(7)->properties()->create(['key' => 'ae_stripe_checkout_591', 'value' => json_encode([
-                'version' => 2, 'key' => 'checkout_' . $event, 'state' => 'reconcile'])]);
+            seedCheckoutCommand((object) ['id' => 591, 'user' => User::find(7)], ['version' => 2, 'key' => 'checkout_' . $event, 'state' => 'reconcile']);
             $gateway->resolveChargeAttempt(Invoice::find(591), null, 'Verified no charge in the original account');
             if ($event === 'first') check(noticeAuditCount('ae_stripe_payment_refused', false) === 1, 'Failed refusal delivery retains its own retry marker');
         }
@@ -500,8 +497,8 @@ $cases = [
         customerInvoice(7, 571); customerInvoice(8, 572);
         invoiceStaff();
         foreach ([7 => 571, 8 => 572] as $user => $invoice) {
-            User::find($user)->properties()->create(['key' => 'ae_stripe_checkout_' . $invoice, 'value' => json_encode([
-                'key' => 'checkout_' . $invoice, 'state' => 'reconcile', 'reason' => 'Verify the original payment'])]);
+            seedCheckoutCommand((object) ['id' => $invoice, 'user' => User::find($user)], [
+                'key' => 'checkout_' . $invoice, 'state' => 'reconcile', 'reason' => 'Verify the original payment']);
         }
     }, 'pause' => '/^insert into `notifications`/', 'a' => fn ($gateway) => invoke($gateway, 'sendAttemptReview', Invoice::find(571)) ?? 'reviewed',
     'b' => fn ($gateway) => invoke($gateway, 'sendAttemptReview', Invoice::find(572)) ?? 'reviewed',
@@ -527,8 +524,7 @@ $cases = [
             customerInvoice(7, 801);
             $role = App\Models\Role::create(['name' => 'Gateway staff', 'permissions' => ['admin.gateways.viewAny', 'admin.gateways.update']]);
             User::find(7)->update(['role_id' => $role->id]);
-            User::find(7)->properties()->create(['key' => 'ae_stripe_checkout_801', 'value' => json_encode([
-                'version' => 2, 'key' => 'checkout_801', 'created' => time(), 'retry' => true])]);
+            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['version' => 2, 'key' => 'checkout_801', 'created' => time(), 'retry' => true]);
         }, 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
             $intent = intentOf(801, 'succeeded', 2000);
             $intent->metadata->ae_stripe_attempt = 'checkout_801';
@@ -564,8 +560,7 @@ $cases = [
     // Audited settlement against a missing-subscription review, with normal web auditing.
     'subscription-review-vs-settlement' => [ 'seed' => function () {
             customerInvoice(7, 801);
-            User::find(7)->properties()->create(['key' => 'ae_stripe_checkout_801', 'value' => json_encode([
-                'version' => 2, 'key' => 'checkout_801', 'created' => time(), 'retry' => true])]);
+            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['version' => 2, 'key' => 'checkout_801', 'created' => time(), 'retry' => true]);
         }, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
             $intent = intentOf(801, 'succeeded', 2000);
             $intent->metadata->ae_stripe_attempt = 'checkout_801';
@@ -632,8 +627,7 @@ $cases = [
         'check' => fn () => $attempt(7, 301)['intent'] === 'pi_301' && $attempt(8, 302)['intent'] === 'pi_302'],
     // Pay now on a card the bank declines, recording the failed payment, while a neighbouring invoice settles.
     'pay-settlement' => ['seed' => function () {
-            customerInvoice(7, 401)->user->properties()->create(['key' => 'ae_stripe_checkout_401',
-                'value' => json_encode(['version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401'])]);
+            seedCheckoutCommand(customerInvoice(7, 401), ['version' => 2, 'key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401']);
             customerInvoice(8, 402);
         }, 'pause' => '#^POST /payment_intents/pi_401/confirm$#', 'a' => function ($gateway) {
             try { invoke($gateway, 'confirmAttempt', Invoice::find(401), 'pi_401', ['payment_method' => 'pm_401'], null, 2000, 'usd'); }
@@ -871,8 +865,7 @@ $cases['outbox-deposit-return-credit']['a'] = $cases['outbox-return-credit-depos
 $cases['outbox-deposit-return-credit']['b'] = $cases['outbox-return-credit-deposit']['a'];
 
 $cases['outbox-credit-after-http'] = ['seed' => function () {
-    customerInvoice(7, 968)->user->properties()->create(['key' => 'ae_stripe_checkout_968', 'value' => json_encode([
-        'version' => 2, 'key' => 'checkout_968', 'created' => time(), 'intent' => 'pi_968'])]);
+    seedCheckoutCommand(customerInvoice(7, 968), ['version' => 2, 'key' => 'checkout_968', 'created' => time(), 'intent' => 'pi_968']);
 }, 'pause' => '#^POST /payment_intents/pi_968/cancel$#', 'a' => function ($gateway) {
     auth()->login(User::find(7));
     $GLOBALS['stripeHandler'] = fn ($verb) => intentOf(968, $verb === 'get' ? 'requires_payment_method' : 'canceled', 0);
@@ -950,8 +943,7 @@ $cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocati
 // that row while holding the invoice. Ballast makes the other transaction heavier.
 $victimSeed = function (bool $webhook) {
     $invoice = customerInvoice(7, 945);
-    $invoice->user->properties()->create(['key' => 'ae_stripe_checkout_945',
-        'value' => json_encode(['version' => 2, 'key' => 'checkout_fixture', 'created' => time(), 'retry' => true])]);
+    seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'checkout_fixture', 'created' => time(), 'retry' => true]);
     // An earlier native $5 makes part of the Stripe payment excess, so settlement also writes a receipt return.
     if ($webhook) App\Helpers\ExtensionHelper::addPayment($invoice, 'Other', 5, null, 'native_prior');
     DB::statement('create table if not exists lock_ballast (id int primary key)');
@@ -1045,7 +1037,7 @@ $cases['webhook-owned-row-victim'] = $victimCase(true, fn ($r) => $r['a']['ok'] 
     && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 13.0
     && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
     && DB::table('ae_stripe_receipt_returns')->where('state', 'credited')->where('amount_minor', 1300)->count() === 1
-    && !User::findOrFail(7)->properties()->where('key', 'ae_stripe_checkout_945')->exists());
+    && checkoutCommand((object) ['id' => 945, 'user' => User::findOrFail(7)]) === null);
 
 $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'timeout' => 1, 'waits' => true,
     'deadlocks' => 3, 'rounds' => 3, 'blocked_sql' => '/^select .* from `invoices`.*for update$/',
@@ -1108,7 +1100,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         && DB::table('ae_stripe_settlements')->count() === 1 && DB::table('ae_stripe_receipt_returns')->count() === 1
         && DB::table('ae_stripe_receipt_returns')->where('state', 'credited')->where('amount_minor', 500)->count() === 1
         && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 5.0
-        && !User::findOrFail(7)->properties()->where('key', 'ae_stripe_checkout_945')->exists()];
+        && checkoutCommand((object) ['id' => 945, 'user' => User::findOrFail(7)]) === null];
 
 // Core upgrade holds Service before User. Settlement releases its prefix before waiting on Service,
 // so the zero-cost product change and its payment both commit without a deadlock.

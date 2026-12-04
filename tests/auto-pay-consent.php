@@ -166,24 +166,26 @@ $gateway->saveAutoPayDefault(new Request($choice));
 check($current->billing_agreement_id === 91, 'Turning Auto Pay on moves every current service to the account card');
 Gateway::$enabled = false;
 rejects(fn () => $gateway->saveAutoPayDefault(new Request($choice)), 'HTTP 409');
-$retry = fn ($state) => json_encode(['key' => 'k', 'renewal' => ['state' => $state, 'agreement_id' => 91, 'retries' => 1]]);
-$user->props->values['ae_stripe_checkout_18'] = $retry('waiting');
-$user->props->values['ae_stripe_checkout_19'] = $retry('active');
+$waitingInvoice = new Invoice($user); $waitingInvoice->id = 18;
+$activeInvoice = new Invoice($user); $activeInvoice->id = 19;
+$retry = fn ($state) => ['key' => 'k', 'renewal' => ['state' => $state, 'agreement_id' => 91, 'retries' => 1]];
+seedCheckoutCommand($waitingInvoice, $retry('waiting'));
+seedCheckoutCommand($activeInvoice, $retry('active'));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 Gateway::$enabled = true;
 check($current->billing_agreement_id === null, 'Turning Auto Pay off unlinks current services, even while the gateway is paused');
-check(json_decode($user->props->values['ae_stripe_checkout_18'], true)['renewal']['state'] === 'stopped'
-    && $user->props->values['ae_stripe_checkout_19'] === $retry('active'), 'Turning Auto Pay off stops a waiting renewal retry and leaves a charge in flight');
+check(checkoutCommand($waitingInvoice)['renewal']['state'] === 'stopped'
+    && checkoutCommand($activeInvoice) === $retry('active'), 'Turning Auto Pay off stops a waiting renewal retry and leaves a charge in flight');
 // A service linked before the account switch (no account record) is also unlinked by Off.
 $legacy = $newService(); $legacy->billing_agreement_id = 91;
 check($gateway->autoPayDefault($user) === null, 'Legacy link has no account record');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check($legacy->billing_agreement_id === null, 'Off unlinks a service linked per service before the account switch');
 // Turning it on never lets a waiting retry charge an open invoice: the confirm says open invoices are not charged.
-$user->props->values['ae_stripe_checkout_18'] = $retry('waiting');
+seedCheckoutCommand($waitingInvoice, $retry('waiting'));
 $gateway->saveAutoPayDefault(new Request($choice));
-check(json_decode($user->props->values['ae_stripe_checkout_18'], true)['renewal']['state'] === 'stopped', 'Turning Auto Pay on stops a waiting renewal retry');
-unset($user->props->values['ae_stripe_checkout_18'], $user->props->values['ae_stripe_checkout_19']);
+check(checkoutCommand($waitingInvoice)['renewal']['state'] === 'stopped', 'Turning Auto Pay on stops a waiting renewal retry');
+unset($user->props->values[checkoutCommandKey($waitingInvoice->id)], $user->props->values[checkoutCommandKey($activeInvoice->id)]);
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 $service = $newService(); $created($service);
 check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Off enrolls no new service');
@@ -500,9 +502,9 @@ check($result['enabled'] === true && $result['message'] === null
 // The invoice page says when Auto Pay will not pay an open invoice.
 $open = new Invoice($user); $open->id = 33;
 check($payer->autoPayCoversInvoice($open) === false, 'With Auto Pay on, an open invoice with no planned renewal charge is not covered');
-$user->props->values['ae_stripe_checkout_33'] = json_encode(['renewal' => ['state' => 'waiting']]);
+seedCheckoutCommand($open, ['renewal' => ['state' => 'waiting']]);
 check($payer->autoPayCoversInvoice($open) === true, 'A renewal retry still planned covers the invoice');
-unset($user->props->values['ae_stripe_checkout_33']);
+unset($user->props->values[checkoutCommandKey($open->id)]);
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check($payer->autoPayCoversInvoice($open) === null, 'With Auto Pay off there is nothing to say');
 // Every turn-on stores the current consent version and queues one "Auto Pay is on" email; off and a declined

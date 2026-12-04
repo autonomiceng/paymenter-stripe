@@ -414,17 +414,17 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     DB::connection()->beforeExecuting(function ($sql) use (&$first, &$tracing, &$concurrent) {
         if ($tracing && !$concurrent && $first === null && DB::transactionLevel() > 0) $first = $sql;
     });
-    beforeLock('users', function () use ($owner, $intent, &$concurrent) {
+    beforeLock('users', function () use ($invoice, $intent, &$concurrent) {
         $concurrent = true;
-        $owner->properties()->create(['key' => 'ae_stripe_checkout_421', 'value' => json_encode(['version' => 2,
-            'key' => 'adopt_' . $intent->id, 'created' => time(), 'intent' => $intent->id, 'retry' => true, 'funds_pending' => true])]);
+        seedCheckoutCommand($invoice, ['version' => 2,
+            'key' => 'adopt_' . $intent->id, 'created' => time(), 'intent' => $intent->id, 'retry' => true, 'funds_pending' => true]);
         $concurrent = false;
     });
     $before = $applications;
     try { invoke($gateway, 'recordSubscriptionPayment', $stripeInvoice); } finally { $tracing = false; }
     check(is_string($first) && str_starts_with($first, 'select * from "ae_stripe_locks"') && str_ends_with($first, '/* for update */'),
         'Subscription settlement locks the customer before its first read, so it sees an attempt committed while it waited');
-    check(!$owner->properties()->where('key', 'ae_stripe_checkout_421')->exists()
+    check(checkoutCommand($invoice) === null
         && payments()['421:' . $intent->id]['status'] === 'succeeded' && moneyRows()['payments'] === ['421:' . $intent->id => 1]
         && $applications === $before + 1,
         'Subscription settlement pays the adopted processing debit once and retires its completed attempt');
@@ -451,13 +451,13 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         $invoice = nativeInvoice(431, 20, 'USD');
         $intent = (object) ['id' => 'pi_deadlock_victim', 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
             'currency' => 'usd', 'customer' => 'cus_owner', 'metadata' => (object) ['invoice_id' => '431']];
-        $owner->properties()->create(['key' => 'ae_stripe_checkout_431', 'value' => json_encode(['version' => 2, 'key' => 'checkout_victim',
-            'created' => time(), 'intent' => $intent->id, 'retry' => true])]);
+        seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'checkout_victim',
+            'created' => time(), 'intent' => $intent->id, 'retry' => true]);
         $before = $applications;
         $victims = 1;
         $result = $settle(fn () => invoke($gateway, 'recordIntentPayment', $intent, 'succeeded', false));
         check($result === true && $victims === 0 && $applications === $before + 1
-            && moneyRows()['payments'] === ['431:' . $intent->id => 1] && !$owner->properties()->where('key', 'ae_stripe_checkout_431')->exists(),
+            && moneyRows()['payments'] === ['431:' . $intent->id => 1] && checkoutCommand($invoice) === null,
             'A deadlocked PaymentIntent settlement runs again, pays once and retires its attempt: ' . var_export($result, true));
         invoke($gateway, 'recordIntentPayment', $intent, 'succeeded', false);
         check($applications === $before + 1 && moneyRows()['payments'] === ['431:' . $intent->id => 1], 'A repeated delivery after the rerun records nothing more');
