@@ -21,20 +21,20 @@ Http::$handler = function ($verb, $path, $data) use (&$posts, &$lost, $checkoutI
 };
 $checkoutInvoice = clone $invoice; $checkoutInvoice->id = 919; $checkoutInvoice->total = 0.29; Invoice::$rows[919] = $checkoutInvoice;
 $data = ['amount' => 29, 'currency' => 'usd', 'customer' => 'cus_owner'];
-rejects(fn () => invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data), 'Lost response');
+rejects(fn () => invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true), 'Lost response');
 $key = end(Http::$calls)[3]['Idempotency-Key'];
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
-check(end(Http::$calls)[3]['Idempotency-Key'] === $key, 'Lost response retries persisted checkout key');
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
+check(Http::$calls[count(Http::$calls) - 2][3]['Idempotency-Key'] === $key, 'Lost response retries persisted checkout key');
 $checkoutIntent->status = 'requires_payment_method';
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
 check($posts === 2 && end(Http::$calls)[0] === 'get', 'Later render retrieves the same intent');
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, ['amount' => 30]);
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, ['amount' => 30, 'customer' => 'cus_owner'], true);
 check($posts === 2, 'Stale caller amount cannot create a different intent');
 $stored = checkoutCommand($checkoutInvoice);
 unset($stored['intent']);
 $stored['created'] = time() - 86400;
 seedCheckoutCommand($checkoutInvoice, $stored);
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
 check($posts === 3, 'An expired unconfirmed creation can safely start again without a hold');
 
 unset(Invoice::$rows[919]);

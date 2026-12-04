@@ -30,15 +30,16 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'cancel') (funct
     $property->delete();
 })();
 
-// A second caller cannot take over a confirmation during provider reads or while its response is pending.
+// A second Pay can retire the command while the owner reads its intent, but not after the owner claims the Confirm.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') foreach (['reserved', 'sending'] as $phase) (function () use ($gateway, $owner, $phase) {
     Illuminate\Support\Facades\Route::get('/fixture/payment-return', fn () => null)->name('extensions.gateways.ae-stripe.payment-return');
     Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
     $invoice = nativeInvoice($phase === 'reserved' ? 9982 : 9984);
     $first = nativeAgreement(9981, 'pm_first'); $second = nativeAgreement(9982, 'pm_second');
     $intent = (object) ['id' => 'pi_overlap', 'status' => 'requires_payment_method', 'amount' => 2000,
-        'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual'];
-    $property = seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'overlap', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $first->id]);
+        'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method' => 'pm_first', 'metadata' => (object) ['invoice_id' => $invoice->id]];
+    seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'overlap', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $first->id,
+        'params' => ['amount' => 2000, 'payment_method' => 'pm_first']]);
     $params = ['payment_method' => $first->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'];
     $posts = []; $reservationBlocked = $confirmationBlocked = $paramsBlocked = false; $during = $claim = null;
     $interleaved = false;
@@ -46,64 +47,68 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') foreac
         if (!$interleaved && ($phase === 'reserved' && $verb === 'get' && $path === '/payment_intents/' . $intent->id
             || $phase === 'sending' && str_ends_with($path, '/confirm'))) {
             $interleaved = true;
-            $claim = checkoutCommand($invoice)['confirmation'];
-            check($claim['phase'] === $phase, 'The competing caller enters during the requested confirmation phase');
+            $claim = checkoutCommand($invoice)['confirmation'] ?? null;
+            check(($claim['phase'] ?? 'reserved') === $phase, 'The competing caller enters during the requested confirmation phase');
             try {
-                invoke($gateway, 'reservePaymentAttempt', $invoice, ['customer' => 'cus_owner', 'agreement_id' => $second->id, 'renewal_start' => false]);
+                invoke($gateway, 'checkoutIntent', $invoice, ['customer' => 'cus_owner', 'agreement_id' => $second->id, 'renewal_start' => false]);
             } catch (Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) { $reservationBlocked = true; }
             try {
                 invoke($gateway, 'confirmAttempt', $invoice, $intent->id,
-                    ['payment_method' => $second->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'], $second, 2000, 'usd');
+                    ['payment_method' => $second->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'], null, 2000, 'usd');
             } catch (App\Exceptions\DisplayException $e) { $confirmationBlocked = $e instanceof Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException; }
             try {
-                invoke($gateway, 'confirmAttempt', $invoice, $intent->id, array_replace($params, ['return_url' => '/changed-return']), $first, 2000, 'usd');
+                invoke($gateway, 'confirmAttempt', $invoice, $intent->id, array_replace($params, ['return_url' => '/changed-return']), 'overlap', 2000, 'usd');
             } catch (Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) { $paramsBlocked = true; }
             $during = checkoutCommand($invoice);
-            check($reservationBlocked && $confirmationBlocked && $paramsBlocked && $during['confirmation'] === $claim,
+            check($reservationBlocked === ($phase === 'sending') && $confirmationBlocked && $paramsBlocked && ($during['confirmation'] ?? null) === $claim,
                 'A competing caller preserves the original confirmation while ' . $phase);
         }
         if ($verb === 'get' && str_starts_with($path, '/payment_methods/')) return nativeCard(basename($path));
         if ($verb === 'get') return $intent;
         $posts[] = [$path, $data];
-        return (object) array_replace((array) $intent, ['status' => str_ends_with($path, '/confirm') ? 'requires_action' : 'requires_payment_method']);
+        return (object) array_replace((array) $intent, $path === '/payment_intents' ? ['id' => 'pi_second', 'status' => 'requires_payment_method']
+            : ['status' => str_ends_with($path, '/confirm') ? 'requires_action' : 'canceled']);
     };
-    $result = invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, $first, 2000, 'usd');
+    try { $result = invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'overlap', 2000, 'usd'); }
+    catch (Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) { $result = null; }
     $stored = checkoutCommand($invoice);
-    check($reservationBlocked && $confirmationBlocked && $paramsBlocked && count($posts) === 2 && $during['agreement_id'] === $first->id
+    $invoice->user->properties()->where('key', checkoutCommandKey($invoice->id))->delete(); $first->forceDelete(); $second->forceDelete();
+    if ($phase === 'reserved') return check($result === null && $stored['intent'] === 'pi_second' && array_column($posts, 0) === ['/payment_intents/pi_overlap/cancel', '/payment_intents'],
+        'A second Pay that wins verified retirement during the first read starts its own intent; the old intent gets no Confirm');
+    check($reservationBlocked && $confirmationBlocked && $paramsBlocked && count($posts) === 1 && $during['agreement_id'] === $first->id
         && $during['confirmation'] === $claim,
         'Overlapping Pay cannot send or replace the first instruction while ' . $phase);
     check($result->status === 'requires_action' && $stored['confirmation']['agreement'] === $first->id
         && $stored['confirmation']['params']['payment_method'] === $first->external_reference && !payments(),
         'Authentication recovery stays bound to the card that was actually confirmed');
-    $property->delete(); $first->forceDelete(); $second->forceDelete();
 })();
 
-// Recovery after a failed provider read must retain the already committed confirmation key.
+// An interrupted provider read claims nothing; the owner's next call claims the command's one send.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') (function () use ($gateway, $owner) {
     $invoice = nativeInvoice(9983);
     $agreement = nativeAgreement(9983, 'pm_reserved');
     $intent = (object) ['id' => 'pi_reserved', 'status' => 'requires_payment_method', 'amount' => 2000,
-        'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual'];
+        'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method' => 'pm_reserved'];
     $params = ['payment_method' => $agreement->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'];
-    $property = seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'reserved', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $agreement->id]);
+    $property = seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'reserved', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $agreement->id,
+        'params' => ['amount' => 2000, 'payment_method' => 'pm_reserved']]);
     $claim = null; $failRead = true; $keys = [];
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($intent, $invoice, &$claim, &$failRead, &$keys) {
         if ($failRead) {
             $failRead = false;
-            $claim = checkoutCommand($invoice)['confirmation'];
+            $claim = checkoutCommand($invoice)['confirmation'] ?? null;
             throw new Illuminate\Http\Client\ConnectionException('Provider read interrupted');
         }
         if ($verb === 'get') return str_starts_with($path, '/payment_methods/') ? nativeCard(basename($path)) : $intent;
         $keys[] = idempotencyKey($request);
         return (object) array_replace((array) $intent, ['status' => str_ends_with($path, '/confirm') ? 'requires_action' : 'requires_payment_method']);
     };
-    try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, $agreement, 2000, 'usd'); }
+    try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'reserved', 2000, 'usd'); }
     catch (Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {}
-    check($claim['phase'] === 'reserved' && !$keys, 'An interrupted read commits a reservation without sending a payment');
-    $result = invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, $agreement, 2000, 'usd');
-    check($result->status === 'requires_action' && $keys === [$claim['key'] . '_update', $claim['key']]
-        && checkoutCommand($invoice)['confirmation']['key'] === $claim['key'],
-        'The matching caller resumes the reserved confirmation under its original keys');
+    check($claim === null && !isset(checkoutCommand($invoice)['confirmation']) && !$keys, 'An interrupted read claims nothing and sends no payment');
+    $result = invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'reserved', 2000, 'usd');
+    check($result->status === 'requires_action' && $keys === ['reserved_c'] && checkoutCommand($invoice)['confirmation']['key'] === 'reserved_c',
+        'The owner then claims the one send under the command key');
     $property->delete(); $agreement->forceDelete();
 })();
 if (getenv('PAY_OUTBOX_CASE')) return;
@@ -228,6 +233,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$inte
     if ($verb === 'get' && preg_match('#^/customers/(cus_[a-z0-9_]+)$#', $path, $id)) return ['id' => $id[1]];
     if ($verb === 'post' && $path === '/customers') return ['id' => 'cus_new_' . (++$customers) . '_' . $data['metadata']['user_id']];
     if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_' . $data['customer']];
+    if ($verb === 'get' && ($intent = current(array_filter($intents, fn ($intent) => $path === '/payment_intents/' . $intent->id)))) return $intent;
     if ($verb === 'post' && $path === '/payment_intents') {
         check(DB::transactionLevel() === 0, 'PaymentIntent creation runs outside the payment lock');
         if ($hook = $onCreate) { $onCreate = null; $hook(); }
@@ -525,8 +531,7 @@ $attempt = checkoutCommand((object) ['id' => 371, 'user' => User::find(11)]);
 check(is_object($view) && $victims === 0 && $view->getData()['intent']->id === 'pi_victim_371' && $created === 1
     && ($attempt['intent'] ?? null) === 'pi_victim_371',
     'A Pay chosen as a deadlock victim runs again and gives one working page with one intent: ' . (is_string($view) ? $view : ''));
-// A deadlock while recording a declined renewal never sends the Stripe update or confirmation again: the confirmation
-// does not rerun after its update, and the decline Stripe already returned is recorded in new transactions.
+// A deadlock while recording a declined renewal never resends its Confirm; the decline is recorded in new transactions.
 $invoice = nativeInvoice(381, 20, 'USD');
 $due = now()->addDays(7)->format('Y-m-d');
 $invoice->update(['due_at' => $due]);
@@ -535,16 +540,14 @@ $service = nativeService(null, [$invoice]);
 $service->update(['billing_agreement_id' => $agreement->id, 'expires_at' => $due]);
 $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_method', 'amount' => 2000, 'amount_received' => 0, 'currency' => 'usd',
     'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method_types' => ['card'], 'latest_charge' => 'ch_previous381',
-    'metadata' => (object) ['invoice_id' => '381']];
+    'metadata' => (object) ['invoice_id' => '381'], 'payment_method' => 'pm_renewal381'];
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
-seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'checkout_renewal381',
-    'created' => time(), 'intent' => $intent->id, 'retry' => true, 'automatic_renewal' => true, 'agreement_id' => $agreement->id,
-    'confirmation' => ['key' => 'confirm_renewal381', 'params' => $params, 'agreement' => $agreement->id, 'amount' => 2000, 'currency' => 'usd',
-        'previous_charge' => 'ch_previous381', 'phase' => 'reserved'],
+seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'checkout_renewal381', 'created' => time(), 'intent' => $intent->id, 'retry' => true,
+    'automatic_renewal' => true, 'agreement_id' => $agreement->id, 'params' => ['amount' => 2000, 'payment_method' => 'pm_renewal381'],
     'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'cutoff' => $due, 'retries' => 0]]);
 $claimed = checkoutCommand($invoice);
 $earlierRefusal = function () use ($invoice, $intent) {
-    $row = App\Helpers\ExtensionHelper::addFailedPayment($invoice, 'AeStripe', 20, null, $intent->id);
+    $row = App\Helpers\ExtensionHelper::addFailedPayment($invoice, 'AeStripe', 20, null, 'pi_previous381'); // The previous intent's refusal.
     DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => $row->id,
         'label' => 'Visa ending in 1111', 'failure_reason' => 'This card has expired.']);
     return $row->id;
@@ -565,18 +568,18 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$intent, &$posts) {
 $victims = 1;
 $loseWrites('invoice_transactions');
 try {
-    try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, $agreement, 2000, 'usd'); $declined = 'not declined'; }
+    try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'checkout_renewal381', 2000, 'usd'); $declined = 'not declined'; }
     catch (Throwable $e) { $declined = get_class($e) . ': ' . $e->getMessage(); }
 } finally {
     beforeWrite('invoice_transactions', null);
 }
 $stored = checkoutCommand($invoice);
-check($victims === 0 && $posts === ['/payment_intents/pi_renewal381', '/payment_intents/pi_renewal381/confirm']
+check($victims === 0 && $posts === ['/payment_intents/pi_renewal381/confirm']
     && str_ends_with($declined, 'PaymentDeclinedException: Insufficient funds. Try a different card, or contact your bank.')
-    && App\Models\InvoiceTransaction::where('invoice_id', 381)->where('status', 'failed')->count() === 2 && $stored['confirmation'] === null
-    && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_renewal381:ch_previous381'
+    && App\Models\InvoiceTransaction::where('invoice_id', 381)->where('status', 'failed')->count() === 2 && !isset($stored['confirmation'])
+    && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_previous381'
     && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
-    'A deadlock recording a declined renewal sends one update and one confirmation and keeps both refusals and the earlier method label: '
+    'A deadlock recording a declined renewal sends one confirmation and keeps both refusals and the earlier method label: '
         . json_encode(['posts' => $posts, 'result' => $declined]));
 // Native transaction rollback must preserve the earlier refusal until recovery commits both rows.
 // Run the same fixture for automatic renewal and an ordinary customer saved-card payment.
@@ -589,12 +592,12 @@ foreach ([true, false] as $automatic) {
         $attempt['latest_charge'] = 'ch_previous381';
     }
     seedCheckoutCommand($invoice, $attempt, replace: true);
-    [$intent->latest_charge, $posts, $victims] = ['ch_previous381', [], 4];
+    [$intent->latest_charge, $posts, $victims] = ['ch_previous381', [], 3];
     $earlierId = $earlierRefusal();
     unset($intent->last_payment_error);
     $loseWrites('invoice_transactions');
     try {
-        try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, $agreement, 2000, 'usd'); $declined = 'not declined'; }
+        try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'checkout_renewal381', 2000, 'usd'); $declined = 'not declined'; }
         catch (Throwable $e) { $declined = get_class($e) . ': ' . $e->getMessage(); }
     } finally {
         beforeWrite('invoice_transactions', null);
@@ -602,10 +605,8 @@ foreach ([true, false] as $automatic) {
     $stored = checkoutCommand($invoice);
     check($victims === 0 && DB::transactionLevel() === 0 && $declined === 'Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException: '
         . 'We are checking this payment automatically. Refresh the invoice for its status.'
-        && !empty($stored['confirmation']['key']) && $stored['confirmation']['previous_charge'] === 'ch_previous381' && $stored['retry'] === true
-        && (!$automatic || $stored['confirmation']['key'] === 'confirm_renewal381' && $stored['renewal']['state'] === 'active')
-        && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1
-        && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_renewal381',
+        && $stored['confirmation']['key'] === 'checkout_renewal381_c' && $stored['retry'] === true
+        && (!$automatic || $stored['renewal']['state'] === 'active') && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
         'A decline whose every recording is a deadlock victim keeps its claimed confirmation and records nothing alone: '
             . json_encode(['result' => $declined, 'attempt' => $stored]));
     if ($automatic) {
@@ -618,15 +619,15 @@ foreach ([true, false] as $automatic) {
             beforeWrite('properties', null);
             beforeWrite('invoice_transactions', null);
         }
-        check($pending === true && count($posts) === 2 && $writes === 0 && checkoutCommand($invoice) === $stored
+        check($pending === true && count($posts) === 1 && $writes === 0 && checkoutCommand($invoice) === $stored
             && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
             'Competing console dispatch returns pending without writing Stripe or recording a local payment');
     }
     try { $next = $gateway->retryChargeAttempts(); } catch (Throwable $e) { $next = get_class($e) . ': ' . $e->getMessage(); }
     $stored = checkoutCommand($invoice);
-    check(count($posts) === 2 && $stored['confirmation'] === null && (!$automatic || $stored['renewal']['state'] === 'waiting')
+    check(count($posts) === 1 && !isset($stored['confirmation']) && (!$automatic || $stored['renewal']['state'] === 'waiting')
         && App\Models\InvoiceTransaction::where('invoice_id', 381)->where('status', 'failed')->count() === 2
-        && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_renewal381:ch_previous381'
+        && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_previous381'
         && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
         ($automatic ? 'The renewal worker' : 'Ordinary saved-card recovery') . ' records that decline once and never confirms it again: ' . json_encode(['posts' => $posts, 'result' => $next]));
 }

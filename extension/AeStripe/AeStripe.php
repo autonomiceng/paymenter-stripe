@@ -1051,15 +1051,13 @@ class AeStripe extends Gateway
             // Kept with the payment attempt, so every confirmation of it, recovered or not, carries the consent.
             if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
             if (!$this->gatewayEnabled()) {
-                $this->reservePaymentAttempt($invoice, $data);
+                $this->reservePaymentAttempt($invoice, $data, paused: true);
                 $this->paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
-            $intent = $this->checkoutIntent($invoice, $data);
+            [$command, $intent] = $this->checkoutIntent($invoice, $data);
             if (in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
-                $intent = $this->confirmAttempt($invoice, $intent->id, [
-                    'payment_method' => $billingAgreement->external_reference, 'off_session' => 'true',
-                ], $billingAgreement, $acceptedAmount, $acceptedAmount === null ? null : $data['accepted_currency'], $acceptedAmount !== null,
-                    callerConsent: [$data['auto_pay_agreement'] ?? null, $data['auto_pay_consent'] ?? null]);
+                // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
+                $intent = $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command['key']);
             }
             if ($intent->status === 'succeeded') {
                 try { $this->recordIntentPayment($intent, 'succeeded'); }
@@ -1087,9 +1085,9 @@ class AeStripe extends Gateway
             if (app()->runningInConsole()) return true;
             throw $e;
         } catch (DisplayException $e) {
-            if (app()->runningInConsole() && isset($intent) && $this->withPaymentLock($invoice, function ($user, $current) use ($intent) {
+            if (app()->runningInConsole() && isset($command) && $this->withPaymentLock($invoice, function ($user, $current) use ($command) {
                 $attempt = $this->readPaymentAttempt($user, $current);
-                return ($attempt['intent'] ?? null) === $intent->id && !empty($attempt['failure_notified']) && !empty($attempt['failure_reason'])
+                return ($attempt['key'] ?? null) === $command['key'] && !empty($attempt['failure_notified']) && !empty($attempt['failure_reason'])
                     && in_array($attempt['renewal']['state'] ?? null, ['waiting', 'stopped'], true);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
