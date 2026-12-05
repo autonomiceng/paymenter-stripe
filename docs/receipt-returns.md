@@ -32,10 +32,6 @@ allocation key. `excess` is reserved for automatic overpayment returns and
 `stripe:` keys for gateway observations. AE owns return status; the caller reads it
 by allocation key rather than storing a second state machine.
 
-For a close or replacement decision, call `cancelInvoicePayments` before opening the
-transaction, then check `invoicePaymentOpen` inside the `withReceiptScope` callback
-before making the decision there.
-
 ### Payment lock order
 
 1. At transaction level 0, take the gateway scope through `withReceiptScope`.
