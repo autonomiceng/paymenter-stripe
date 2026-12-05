@@ -3,7 +3,6 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
-use Illuminate\Support\Facades\Schema;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 trait ReceiptReversals
@@ -11,7 +10,7 @@ trait ReceiptReversals
     /** Display-only history for an already authorized invoice. No provider calls, migrations or locks. */
     public function invoiceReversalHistory(Invoice $invoice): array
     {
-        if (!$invoice->exists || !Schema::hasTable('ae_stripe_receipts')) return [];
+        if (!$invoice->exists) return [];
         $result = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency', strtolower($invoice->currency_code))->orderBy('updated_at')->get() as $row) {
@@ -111,7 +110,6 @@ trait ReceiptReversals
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
     {
-        if (!Schema::hasTable('ae_stripe_receipts')) return [];
         $rows = $this->receiptRows()->where('intent_id', $paymentIntentId)->get();
         if ($rows->isEmpty()) return [];
         $receipt = (array) $rows->first();

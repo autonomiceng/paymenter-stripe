@@ -12,7 +12,7 @@ trait ReversalReview
     /** Read-only staff display; callers authorize the invoice. No provider calls or schema changes. */
     public function invoiceReversalReviews(Invoice $invoice): array
     {
-        if (!$invoice->exists || !Schema::hasTable('ae_stripe_receipts')) return [];
+        if (!$invoice->exists) return [];
         $reviews = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency', strtolower($invoice->currency_code))->whereIn('kind', ['refund', 'dispute'])->get() as $row) {

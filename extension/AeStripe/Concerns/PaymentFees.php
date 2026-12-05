@@ -21,18 +21,8 @@ trait PaymentFees
         $this->backfillPaymentNotices();
     }
 
-    private static bool $paymentFeeSchemaReady = false;
-
-    private function ensurePaymentFeeSchema(): void
-    {
-        if (self::$paymentFeeSchemaReady) return;
-        if (!\Illuminate\Support\Facades\Schema::hasTable('ae_stripe_payment_fees')) $this->upgraded();
-        self::$paymentFeeSchemaReady = true;
-    }
-
     private function feeRows()
     {
-        $this->ensurePaymentFeeSchema();
         return DB::table('ae_stripe_payment_fees');
     }
 

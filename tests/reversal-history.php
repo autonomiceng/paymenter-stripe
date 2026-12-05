@@ -1,6 +1,6 @@
 <?php
 
-use Illuminate\Support\Facades\{DB, Schema};
+use Illuminate\Support\Facades\DB;
 
 // A failed owned refund has already been returned as credit. Foreign failures are still failures.
 $binding = ['payment_intent_id' => 'pi_history', 'invoice_id' => $invoice->id, 'user_id' => $user->id,
@@ -18,12 +18,8 @@ foreach ([
     $source = $kind === 'refund' ? 'stripe:refund:' . $refundId : $key;
     $entry = ['allocation_key' => $source, 'state' => $state, 'refund_id' => $refundId, 'amount_minor' => $amount,
         'return_key' => $kind === 'allocation' ? $key : null, 'updated_at' => $updated, 'provider_created_at' => null];
-    if (Schema::hasTable('ae_stripe_receipts')) {
-        DB::$tables['ae_stripe_receipts']['pi_history'] = ['intent_id' => 'pi_history'] + array_diff_key($binding, ['payment_intent_id' => true]);
-        DB::$tables['ae_stripe_receipt_entries']['pi_history:' . $source] = $entry + ['payment_intent_id' => 'pi_history', 'kind' => $kind];
-    } else {
-        DB::$tables['ae_stripe_receipt_returns']['pi_history:' . $source] = $entry + $binding;
-    }
+    DB::$tables['ae_stripe_receipts']['pi_history'] = ['intent_id' => 'pi_history'] + array_diff_key($binding, ['payment_intent_id' => true]);
+    DB::$tables['ae_stripe_receipt_entries']['pi_history:' . $source] = $entry + ['payment_intent_id' => 'pi_history', 'kind' => $kind];
 }
 $history = $gateway->invoiceReversalHistory($invoice);
 $byRefund = array_column($history, null, 'id');
