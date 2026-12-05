@@ -16,9 +16,9 @@ native invoice and line entitlement decisions remain with the caller.
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
 | `receiptReversals($invoice, $paymentIntentId)` | Current recorded observations, including cleared items, under the payment lock. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
-| `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. |
+| `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
-| `invoicePaymentOpen($invoice)` | Current attempt/processing check inside the scope or standalone. |
+| `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
 | `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, once the published renewal class is installed. Returns whether payment work remains open. Until cutover, the native saved-agreement charge remains the entry point. |
 
 Amounts are positive integer Stripe minor units in the receipt's currency. The
@@ -31,6 +31,10 @@ allocation key and amount. The result's `key` is this AE return key, not the cal
 allocation key. `excess` is reserved for automatic overpayment returns and
 `stripe:` keys for gateway observations. AE owns return status; the caller reads it
 by allocation key rather than storing a second state machine.
+
+For a close or replacement decision, call `cancelInvoicePayments` before opening the
+transaction, then check `invoicePaymentOpen` inside the `withReceiptScope` callback
+before making the decision there.
 
 ### Payment lock order
 

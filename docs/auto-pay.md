@@ -170,7 +170,7 @@ Artisan command. Neither path is proved live by offline tests.
 
 ## Retained Domains renewals
 
-Retire or check open payment attempts and read receipt outcomes using the
+Follow the close and replacement decision requirements and read receipt outcomes using the
 [caller contract](receipt-returns.md#caller-contract).
 
 The Domains switch installs `Paymenter\Extensions\Servers\Domains\Renewal\AutoPayAuthorization`

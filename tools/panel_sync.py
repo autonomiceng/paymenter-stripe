@@ -92,7 +92,7 @@ def rewrite(text, namespace, views):
     return text
 
 
-def local_panel(path, text):
+def local_panel(path, text, namespace):
     # Keep the presentation of explicit demo/test flags, not the registrar's record detection or hooks.
     if path.endswith('/DemoData.php'):
         text = re.sub(r'^use .*Servers\\Domains\\Models.*;\n', '', text, flags=re.M)
@@ -105,8 +105,10 @@ def local_panel(path, text):
         text = text.replace('DemoTag::apply(OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME))',
                             'OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME)')
     if path.endswith('/StaffTime.php'):
-        text = text.replace("config('domains.time_zone')?:config('app.timezone')", "config('app.timezone')")
-        text = text.replace("The zone is domains.time_zone: the site's default in its Domains config, which the host app may set to the staff\n * member's own. Without one it is the app zone.", "The zone is the app zone.")
+        stripe = namespace == TARGETS['extension/AeStripe'][0]
+        zone = "\\" + namespace + "DomainsRenewal::staffZone()" if stripe else "config('app.timezone')"
+        text = text.replace("config('domains.time_zone')?:config('app.timezone')", zone)
+        text = text.replace("The zone is domains.time_zone: the site's default in its Domains config, which the host app may set to the staff\n * member's own. Without one it is the app zone.", "The zone is the configured staff zone, falling back to the app zone." if stripe else "The zone is the app zone.")
     return text
 
 
@@ -125,7 +127,7 @@ def build(checkout, rev, root):
     copied = {class_of(path) for path in FILES if path.endswith('.php') and not path.endswith('.blade.php')}
     out = {}
     for path in FILES:
-        text = local_panel(path, rewrite(source(checkout, rev, path), namespace, views))
+        text = local_panel(path, rewrite(source(checkout, rev, path), namespace, views), namespace)
         # Every class the copy names in our namespace is copied, owned here, or on a path we never call.
         for name in re.findall(re.escape(namespace) + r'(Panel\\[A-Za-z\\]+)', text.replace('{', '')):
             name = name.rstrip('\\')

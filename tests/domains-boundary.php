@@ -32,6 +32,11 @@
             foreach ($blocks[1] as $block) {
                 if ($peer(token_get_all('<?php ' . $block))) return true;
             }
+            // Bound component attributes are PHP expressions too.
+            preg_match_all('/\s:[\w:-]+\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/', $token[1], $bound);
+            foreach (array_merge($bound[1], $bound[2]) as $expression) {
+                if ($peer(token_get_all('<?php ' . $expression))) return true;
+            }
             // Blade expressions and directives are PHP even without PHP opening tags.
             // Tokenize their bodies up to the matching delimiter, including nested calls.
             preg_match_all('/{{|{!!|(?<!@)@\w+\s*\(/', $token[1], $starts, PREG_OFFSET_CAPTURE);
@@ -66,6 +71,8 @@ CODE,
         'view' => '<?php view("domains::partials.demo-tag");',
         'Blade include' => '@include("domains::partials.demo-tag")',
         'Blade component' => '<x-domains::panel.row />',
+        'bound Blade attribute' => '<x-filament-panels::header :heading="config(\'domains.time_zone\')" />',
+        'bound dynamic component' => '<x-dynamic-component :component="\'domains::panel.row\'" />',
         'Blade echo' => '{{ \\Paymenter\\Extensions\\Servers\\Domains\\Models\\Domain::count() }}',
         'Blade PHP block' => '@php $view = view("domains::admin.trace-step"); @endphp',
         'Blade directive' => '@if (config("domains.time_zone")) @endif',

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation;
 /** The one staff time format for plain text (notices and alerts, where no script can show the viewer's zone):
  * Nov 4, 2026, 1:53 PM PST. Pages with markup use the moment partial, which starts from the same text.
- * The zone is the app zone. The text always names the zone. */
+ * The zone is the configured staff zone, falling back to the app zone. The text always names the zone. */
 final class StaffTime
 {
     public static function at(int $at): string { return self::local($at)->format('M j, Y, g:i A T'); }
@@ -14,7 +14,7 @@ final class StaffTime
     { return (new \DateTimeImmutable('@'.$at))->setTimezone(new \DateTimeZone(self::zone())); }
     private static function zone(): string
     {
-        $zone=config('app.timezone');
+        $zone=\Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::staffZone();
         return is_string($zone)&&in_array($zone,\DateTimeZone::listIdentifiers(),true)?$zone:'UTC';
     }
 }

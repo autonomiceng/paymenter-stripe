@@ -12,6 +12,11 @@ final class DomainsRenewal
     // Keep the persisted identity of existing renewal attempts.
     public const CONTEXT = 'domains';
 
+    public static function staffZone(): mixed
+    {
+        return config('domains.time_zone') ?: config('app.timezone');
+    }
+
     public static function published(): bool
     {
         return class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION);
