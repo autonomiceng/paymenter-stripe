@@ -125,6 +125,15 @@ check([DB::transaction(fn () => $gateway->receiptLedgerProjection($i)), $gateway
     && count(lockLog()) === $plainAt, 'Projection preserves the ledger and reversal review without locks inside a transaction');
 
 
+[$i, $s] = $setup(); $normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $s) {
+    $answer = $normal($verb, $path, $data, $request);
+    return $verb === 'post' && $path === '/refunds' && count($s->posts) === 1 ? null : $answer;
+};
+$deliver($s); $GLOBALS['stripeHandler'] = $normal;
+check($status($i)['state'] === 'review' && count($s->posts) === 1 && !credits() && count(payments()) === 1,
+    'A non-object refund response stops the send pass and leaves the receipt in review');
+
 [$i, $s] = $setup(); $s->lose = true; $deliver($s);
 check($status($i)['state'] === 'review' && count($s->refunds) === 1 && !credits(), 'A lost refund response cannot create spendable credit');
 $setReturn('pi_return:excess', ['sent_at' => time() - 3 * 86400]);
@@ -226,6 +235,21 @@ $s->refunds['re_whole']->status = 'failed'; $s->intent->latest_charge->amount_re
 $gateway->webhook(eventRequest($s->refunds['re_whole'], type: 'refund.failed'));
 check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
     'A later failure of that refund reopens the return without a send or credit');
+[$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_whole', 2000);
+$posted = payments();
+$s->refunds['re_whole']->status = 'failed'; // The failure event has not arrived yet.
+$s->refunds['re_second'] = (object) (['id' => 're_second', 'status' => 'succeeded'] + (array) $s->refunds['re_whole']);
+beforeWrite('ae_stripe_receipt_entries', function ($values) {
+    if (empty($values['recheck'])) return;
+    beforeWrite('ae_stripe_receipt_entries', null);
+    beforeLock('invoices', fn () => throw new RuntimeException('Recheck processor deferred'));
+});
+$gateway->webhook(eventRequest($s->refunds['re_second'], type: 'refund.created'));
+beforeWrite('ae_stripe_receipt_entries', null);
+check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null
+    && payments() === $posted && !$s->posts && !credits(),
+    'Recording another outside refund reopens a completed return immediately without moving money');
+
 // That refund fails while a retry matches it: the failure is recorded before (by a webhook, or by another retry that
 // lists it), or after, the retry settles (by a webhook, or by a retry that listed it before that settlement, with the
 // return's generation unchanged or newer). Last, the failure stays unseen while a second refund is recorded.

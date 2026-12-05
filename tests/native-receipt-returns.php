@@ -29,12 +29,8 @@ $container->instance('db', $capsule->getDatabaseManager());
 $container->bind('db.schema', fn () => $capsule->getConnection()->getSchemaBuilder());
 $capsule->getConnection()->setTransactionManager(new DatabaseTransactionsManager);
 Facade::setFacadeApplication($container);
-$gateway = new AeStripe([]);
 $historyInvoice = new Invoice;
 $historyInvoice->forceFill(['id' => 54, 'user_id' => 1, 'currency_code' => 'USD']); $historyInvoice->exists = true;
-if ($gateway->invoiceReversalHistory($historyInvoice) !== [] || Schema::hasTable('ae_stripe_receipt_entries')) {
-    throw new RuntimeException('An invoice read must not install the missing ledger');
-}
 (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_11_15_000001_create_ae_stripe_receipts.php')->up();
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }

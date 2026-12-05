@@ -7,7 +7,6 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 
 trait ReceiptReturns
@@ -40,7 +39,6 @@ trait ReceiptReturns
     public function receiptLedger(Invoice $invoice): array
     {
         abort_unless(DB::transactionLevel() > 0, 409);
-        if (!Schema::hasTable('ae_stripe_receipts')) return [];
         $ledger = [];
         foreach ($this->receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id')->lockForUpdate()->get() as $header) {
             $entries = $this->receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key')->lockForUpdate();
@@ -52,7 +50,6 @@ trait ReceiptReturns
     /** Advisory joined ledger read, including inside an enclosing transaction. */
     public function receiptLedgerProjection(Invoice $invoice): array
     {
-        if (!Schema::hasTable('ae_stripe_receipts')) return [];
         return $this->receiptRows()->where('invoice_id', $invoice->id)->orderBy('intent_id')->orderBy('allocation_key')
             ->get()->map(fn ($row) => (array) $row)->all();
     }
@@ -62,7 +59,6 @@ trait ReceiptReturns
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         abort_unless($limit > 0, 409);
-        if (!Schema::hasTable('ae_stripe_receipts')) return [];
         $key = DB::connection()->getDriverName() === 'sqlite'
             ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
         return $this->receiptRows()->where('kind', 'dispute')->where('state', 'lost')
@@ -360,6 +356,7 @@ trait ReceiptReturns
                                     $sending = true;
                                     $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
                                         'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
+                                    abort_unless(is_object($refund), 409);
                                     return true; // Apply the response under the locks it needs.
                                 }
                                 abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']

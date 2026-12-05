@@ -68,6 +68,7 @@ trait Checkout
             ]);
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
+        if ($intent && $intent->customer !== $customer->id) $this->paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.
         // https://docs.stripe.com/api/customer_sessions/create
         // Removal is disabled: native agreements may still reference a removed method.

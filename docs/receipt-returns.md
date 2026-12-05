@@ -205,15 +205,14 @@ credit changes are made by observation.
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe
 calls, schema installation, payment lock or writes. It works when the gateway is
-disabled and returns an empty array before the ledger is installed. Results are
+disabled. Results are
 scoped to the stored invoice, owner and currency, with `kind`, `id`, `status`,
 `payment_intent_id`, `received_minor`, `amount_minor`, `amount` (major units),
 `currency`, `provider_created_at` and `recorded_at` (epoch seconds).
 `provider_created_at` is Stripe's creation date, stored once from its refund/dispute
 response. Later status changes never move it. Same-state observations fill missing
 dates without another audit/notice. Owned refund responses also supply this date.
-An additive nullable-column migration runs on upgrade or before a writer needs it;
-the reader installs nothing and tolerates the old schema. Display the provider
+The install or upgrade hook creates the ledger before use. Display the provider
 date when present; otherwise use `recorded_at`, labelled “Recorded.” The latter is
 the last ledger observation time, not Stripe's creation date.
 Owned allocations with a Stripe refund ID or completed account credit are included,
