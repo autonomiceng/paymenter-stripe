@@ -312,13 +312,18 @@ trait ReceiptReturns
                             && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
                             && ($intent->amount_received ?? null) === $receipt['received_minor']
                             && $invoiceMatches, 409);
+                        // Record each outside refund this read saw, as its webhook would, before any decision reads history.
+                        $outside = array_filter($otherRefunds, fn ($r) => count(array_filter($receipt['allocations'],
+                            fn ($o) => $o['key'] === ($r->metadata->ae_stripe_return ?? null) && $o['amount_minor'] === ($r->amount ?? null))) !== 1);
+                        foreach ($outside as $r) $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null);
+                        // A recheck that this recording started owns the next observation.
+                        if ($outside && $this->readReceipt($user, $id)['allocations'][$key]['recheck_generation'] !== $a['recheck_generation']) return false;
                         $reversals = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->whereIn('kind', ['refund', 'dispute']))->get();
-                        $hasDispute = $hold = $openDispute = false; $recordedRefunds = $failedRefunds = [];
+                        $hasDispute = $hold = $openDispute = false; $failedRefunds = [];
                         foreach ($reversals as $row) {
                             $hasDispute = $hasDispute || $row->kind === 'dispute';
                             $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
                             $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
-                            if ($row->kind === 'refund') $recordedRefunds[$row->refund_id][] = $row->amount_minor;
                             if ($row->kind === 'refund' && $row->state === 'failed') $failedRefunds[] = $row->refund_id;
                         }
                         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund && empty($a['recheck']);
@@ -327,13 +332,8 @@ trait ReceiptReturns
                         // A failure recorded after the Stripe read is newer than it and refuses the match.
                         $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
                             ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds, $failedRefunds) : null;
-                        $blocking = [];
-                        foreach ($otherRefunds as $otherRefund) {
-                            $known = array_filter($receipt['allocations'], fn ($a) => $a['key'] === ($otherRefund->metadata->ae_stripe_return ?? null) && $a['amount_minor'] === ($otherRefund->amount ?? null));
-                            if ($otherRefund === $external || count($known) === 1) continue;
-                            abort_unless(!$known && !empty($otherRefund->id), 409);
-                            if (!$canVoid || !in_array($otherRefund->amount ?? null, $recordedRefunds[$otherRefund->id] ?? [])) $blocking[] = $otherRefund;
-                        }
+                        // Every outside refund is recorded above, so a void needs nothing more; otherwise each unmatched one holds the return.
+                        $blocking = $canVoid ? [] : array_filter($outside, fn ($r) => $r !== $external);
                         $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
                         // A recorded or linked outside refund bars our send, even after it fails.
                         if ($blocking || !$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
@@ -390,7 +390,7 @@ trait ReceiptReturns
                         return false;
                     };
                     // Each pass reserves, sends or applies a response. A lock conflict reruns a pass only before its send.
-                    while ($this->withPaymentLock($invoice, $process, fn () => !$sending, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true))) $sending = false;
+                    while ($this->withPaymentLock($invoice, $process, fn () => !$sending, withCredit: $otherRefunds || in_array($refund->status ?? null, ['failed', 'canceled'], true))) $sending = false;
                 } catch (\Throwable $e) {
                     report($e);
                     if ($e instanceof ConnectionException || $e instanceof RequestException

@@ -46,8 +46,9 @@ until known). `credit_id` identifies the fallback credit when completed. States:
 A void means AE Stripe never sent the return key and a recorded reversal blocked it.
 It does not prove Stripe has no other reversal; the caller is responsible for recovery
 when later reversals are recorded. For a void, a disputed charge needs any recorded dispute
-on that receipt (the flag stays set after closure), and each foreign refund needs its ID and
-amount recorded. Without those observations, the allocation stays in review and due for retry.
+on that receipt (the flag stays set after closure). Without one, the allocation stays in review
+and due for retry. A complete refund list records each foreign refund it shows, through the
+same writer and terminal-failure rule as its webhook, before any void, match or send decision.
 
 An allocation that cannot void and covers the whole receipt completes without a send
 when Stripe shows exactly one refund outside this ledger: succeeded, on the same charge
