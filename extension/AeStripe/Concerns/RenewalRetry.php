@@ -5,21 +5,19 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service};
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingException};
 
 trait RenewalRetry
 {
     // Three retries 48 hours apart let temporary card problems clear within a seven-day renewal window.
     private const RENEWAL_RETRIES = 3;
     private const RENEWAL_RETRY_SECONDS = 48 * 3600;
-    private const DOMAINS_RENEWAL_AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
-
     /** First retained renewal payment, called after the issuing transaction commits. */
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && $this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
-            && ($domains = $this->domainsRenewalContext($invoice))) {
+        if (DomainsRenewal::published() && $this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
+            && ($domains = DomainsRenewal::context($invoice))) {
             $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
@@ -51,7 +49,7 @@ trait RenewalRetry
 
     private function requireDomainsRenewalAttempt(?array $attempt, ?string $key): void
     {
-        if ($key !== null && (($attempt['key'] ?? null) !== $key || empty($attempt['renewal']['domains'])
+        if ($key !== null && (($attempt['key'] ?? null) !== $key || empty($attempt['renewal'][DomainsRenewal::CONTEXT])
             || !empty($attempt['retire']))) $this->paymentPending();
     }
 
@@ -63,29 +61,12 @@ trait RenewalRetry
         return count($rows) === 1 && $rows[0]->reference_type === null && $rows[0]->reference_id === null;
     }
 
-    private function domainsAutoPay(): ?object
-    {
-        $class = class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? self::DOMAINS_RENEWAL_AUTHORIZATION
-            : 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay';
-        if (!class_exists($class) || !method_exists($class, 'renewalAutoPayContext')
-            || !method_exists($class, 'renewalAutoPayStillAllowed')) return null;
-        return app($class);
-    }
-
-    /** The Domains locking context is only acquired before entering payment transactions. */
-    private function domainsRenewalContext($invoice): ?array
-    {
-        if (DB::transactionLevel() !== 0) return null;
-        try { return $this->domainsAutoPay()?->renewalAutoPayContext((int) $invoice->id); }
-        catch (\Throwable $e) { report($e); return null; }
-    }
-
     private function renewalEnrollment($invoice, int $agreementId, ?array $domains, ?array $services): ?array
     {
         if ($services !== null) return $this->nativeRenewal($invoice, $agreementId, $services);
         if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
-        return ['domains' => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
+        return [DomainsRenewal::CONTEXT => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
             'retries' => 0, 'state' => 'active'];
     }
 
@@ -118,10 +99,10 @@ trait RenewalRetry
     private function renewalAuthority($invoice, array $renewal, ?array $services = null): ?bool
     {
         if ($invoice->status !== 'pending') return false;
-        if (isset($renewal['domains'])) {
+        if (isset($renewal[DomainsRenewal::CONTEXT])) {
             try {
-                if (!is_int($renewal['domains']['cutoff'] ?? null) || $renewal['domains']['cutoff'] <= time()) return false;
-                $id = $renewal['domains']['service_id'];
+                if (!is_int($renewal[DomainsRenewal::CONTEXT]['cutoff'] ?? null) || $renewal[DomainsRenewal::CONTEXT]['cutoff'] <= time()) return false;
+                $id = $renewal[DomainsRenewal::CONTEXT]['service_id'];
                 $services ??= $this->lockPaymentServices([$id]);
                 $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
@@ -131,7 +112,7 @@ trait RenewalRetry
                 if (!$agreement || $agreement->user_id != $invoice->user_id
                     || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
                 // Revocation during an in-flight confirm may lose that race; normal refunds apply.
-                return $this->domainsAutoPay()?->renewalAutoPayStillAllowed((int) $invoice->id, $renewal['domains']);
+                return DomainsRenewal::stillAllowed((int) $invoice->id, $renewal[DomainsRenewal::CONTEXT]);
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
             catch (\Throwable $e) { report($e); return null; }
         }
@@ -146,7 +127,7 @@ trait RenewalRetry
                 || ($service->plan?->type ?? null) !== 'recurring' || $service->subscription_id
                 || $service->cancellation || $service->billing_agreement_id != $renewal['agreement_id']
                 || $service->expires_at?->format('Y-m-d') !== $renewal['cutoff']
-                || $service->product?->server?->extension === 'Domains') return false;
+                || DomainsRenewal::isService($service)) return false;
         }
         $agreement = BillingAgreement::where('id', $renewal['agreement_id'])->lockForUpdate()->first();
         return $agreement && $agreement->user_id == $invoice->user_id && ($agreement->gateway->extension ?? null) === 'AeStripe';
@@ -163,8 +144,8 @@ trait RenewalRetry
             && !in_array($error->advice_code ?? null, ['do_not_try_again', 'confirm_card_data'], true);
         $attempt['renewal']['next_at'] = time() + self::RENEWAL_RETRY_SECONDS;
         $willRetry = $retryable && $attempt['renewal']['retries'] < self::RENEWAL_RETRIES
-            && (isset($attempt['renewal']['domains'])
-                ? $attempt['renewal']['next_at'] < $attempt['renewal']['domains']['cutoff']
+            && (isset($attempt['renewal'][DomainsRenewal::CONTEXT])
+                ? $attempt['renewal']['next_at'] < $attempt['renewal'][DomainsRenewal::CONTEXT]['cutoff']
                 : date('Y-m-d', $attempt['renewal']['next_at']) < $attempt['renewal']['cutoff']);
         $attempt['renewal']['state'] = $willRetry ? 'waiting' : 'stopped';
         $attempt['failure_reason'] = $this->paymentFailureReason($intent->last_payment_error->code ?? null)
@@ -187,7 +168,7 @@ trait RenewalRetry
     /** Reserve the next shared attempt atomically. HTTP confirmation belongs to ordinary recovery. */
     private function advanceRenewalRetry($invoice, array $scan): ?array
     {
-        $domains = $this->retainedRenewalInvoice($invoice) ? $this->domainsRenewalContext($invoice) : null;
+        $domains = $this->retainedRenewalInvoice($invoice) ? DomainsRenewal::context($invoice) : null;
         $before = $scan['attempt'];
         if (($before['renewal']['state'] ?? null) === 'waiting' && ($before['renewal']['next_at'] ?? PHP_INT_MAX) <= time()
             && empty($before['funds_pending']) && empty($before['confirmation']) && empty($before['agreement_id'])
@@ -200,7 +181,7 @@ trait RenewalRetry
             if (!empty($attempt['funds_pending']) || ($attempt['state'] ?? null) === 'reconcile') return $attempt;
             if ($renewal['state'] === 'stopped') return null;
             if ($renewal['retries'] >= self::RENEWAL_RETRIES
-                || (isset($renewal['domains']) ? $renewal['domains']['cutoff'] <= time()
+                || (isset($renewal[DomainsRenewal::CONTEXT]) ? $renewal[DomainsRenewal::CONTEXT]['cutoff'] <= time()
                     : !$this->renewalAuthority($current, $renewal))) {
                 $attempt['renewal']['state'] = 'stopped';
                 $this->writePaymentAttempt($user, $current, $attempt);
@@ -208,7 +189,7 @@ trait RenewalRetry
             }
             if ($renewal['next_at'] > time()) return null;
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
-            if (isset($renewal['domains']) && ($domains !== $renewal['domains']
+            if (isset($renewal[DomainsRenewal::CONTEXT]) && ($domains !== $renewal[DomainsRenewal::CONTEXT]
                 || !$this->renewalAuthority($current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;

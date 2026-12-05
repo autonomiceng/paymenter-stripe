@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Property, Service, User};
 use Illuminate\Http\Request;
@@ -637,24 +637,8 @@ trait AutoPay
         $pending = $service->invoices()->where('status', 'pending')->first();
         if ($pending) return array_replace($dates, ['state' => 'existing_invoice',
             'invoice_on' => $pending->created_at?->format('Y-m-d'), 'invoice_id' => (int) $pending->id]);
-        if ($service->product?->server?->extension === 'Domains') {
-            // Use Domains' calendar, never the hosting cron offset or a watched hosting domain.
-            $presenter = \Paymenter\Extensions\Servers\Domains\Services\NativePresenter::class;
-            if (!class_exists($presenter) || !app()->bound($presenter)) return $dates;
-            $adapter = app($presenter);
-            $domain = $adapter->service($service->user, (int) $service->id);
-            if (!$domain) return $dates;
-            if (isset($domain->renewNow['invoice'])) return array_replace($dates, ['state' => 'existing_invoice',
-                'invoice_url' => $domain->renewNow['invoice']]);
-            if ($domain->renewal !== 'On') return array_replace($dates, ['state' => $domain->renewal === 'Off' ? 'not_scheduled' : 'missing']);
-            // The owner record carries the saved calendar's next issue date. The full summary builds the whole domain
-            // card, prices included, and is slow over a long list, so it is read only when the record has no date
-            // (a past issue date, or a Domains release without renewalSchedule).
-            $issue = $domain->renewalSchedule['issue'] ?? null;
-            if (!$issue) {
-                $summary = $adapter->domainSummaries($service->user, [(int) $service->id])[$service->id] ?? null;
-                $issue = $summary?->renewalIssueAt;
-            }
+        if (DomainsRenewal::isService($service)) {
+            [$dates, $issue] = DomainsRenewal::calendar($service, $dates);
         } else {
             $expiry = $service->expires_at;
             $issue = $expiry ? \DateTimeImmutable::createFromInterface($expiry)
