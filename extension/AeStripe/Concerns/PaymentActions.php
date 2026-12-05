@@ -27,6 +27,10 @@ trait PaymentActions
             if ($revoked !== null && (!$this->samePaymentCommand($attempt, $revoked)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt))) $this->paymentPending();
             if (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)) $this->paymentPending();
+            if ($closing !== null && !empty($scan['retire'])) {
+                if (!$this->shouldRetireScannedAttempt($current, $attempt)) $this->paymentPending();
+                $attempt['retire'] = true;
+            }
             if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
             if (($attempt['action']['kind'] ?? 'cancel') !== 'cancel') unset($attempt['action']);
             if (!empty($attempt['action'])) {

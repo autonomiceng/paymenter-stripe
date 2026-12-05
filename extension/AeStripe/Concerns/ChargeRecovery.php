@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, Gateway, Invoice, InvoiceTransaction, Property, User};
+use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, Property, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 
@@ -121,9 +121,22 @@ trait ChargeRecovery
 
     private function shouldRetireScannedAttempt($invoice, array $attempt): bool
     {
-        return $invoice->status !== 'pending' || !empty($attempt['retire'])
+        return $invoice->status !== 'pending' || !empty($attempt['retire']) || $this->shouldRetireObservedAttempt($invoice, $attempt)
             || !empty($attempt['elements']) && isset($attempt['params']['amount'])
                 && $this->paymentBalance($invoice) < $attempt['params']['amount'];
+    }
+
+    private function shouldRetireObservedAttempt($invoice, array $attempt): bool
+    {
+        if (($attempt['version'] ?? null) !== 3 || ($attempt['confirmation']['phase'] ?? null) !== 'observed' || !empty($attempt['elements'])
+            || !empty($attempt['automatic_renewal']) || !empty($attempt['state']) || !empty($attempt['funds_pending'])) return false;
+        if ($attempt['params']['amount'] !== $this->paymentBalance($invoice)
+            || strtolower($attempt['params']['currency']) !== strtolower($invoice->currency_code)) return true;
+        $card = $attempt['params']['payment_method'];
+        $agreement = BillingAgreement::where('id', $attempt['agreement_id'])->lockForUpdate()->first();
+        $index = $agreement ? $this->savedMethodIndex($invoice->user, $card, $attempt['params']['customer'], $agreement->gateway) : [];
+        return !$agreement || $agreement->user_id != $invoice->user_id || ($agreement->gateway->extension ?? null) !== 'AeStripe'
+            || $agreement->external_reference !== $card || !empty($index['removing']) || !empty($index['removed']);
     }
 
     private function canCancelAttemptAutomatically(?array $stored, ?array $scan): bool

@@ -50,7 +50,8 @@ trait InvoicePayments
             // confirms, so it cannot have charged.
             if ($attempt && (!empty($attempt['renewal_only']) || empty($attempt['intent']))) $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
             if (!$attempt || !empty($attempt['renewal_only']) || empty($attempt['intent'])) return !$this->lockedPaymentOpen($user, $current);
-            $attempt['retire'] = true;
+            // An observed quote or card change is rechecked before claiming the cancellation.
+            if ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt)) $attempt['retire'] = true;
             $attempt['retry'] = true;
             $this->writePaymentAttempt($user, $current, $attempt);
             return $attempt;

@@ -1591,14 +1591,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending') && !ExtensionHelper::$payments,
                 'A stale 402 body cannot override a fresh processing status or send a failure notice');
         });
-        $run('adopted-no-redebit', function ($invoice, $stripe) use ($gateway) {
-            $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920]];
-            ExtensionHelper::$payments['920:pi_old'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            $stripe->intents['pi_old']->status = 'requires_payment_method';
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            check(!$stripe->confirms && !$stripe->charges, 'An adopted old debit that fails without a webhook is never debited again by recovery');
-        });
         $run('return-outage', function ($invoice, $stripe) use ($gateway) {
             legacyElementsIntent($gateway, $invoice); $stripe->failure = fn () => throw new ConnectionException('Outage');
             $result = $gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'invoice' => 920]));
@@ -1787,12 +1779,11 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920]];
             ExtensionHelper::$payments['920:pi_old'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(count($stripe->intents) === 1 && !$stripe->charges, 'Pre-upgrade processing debit blocks another debit without an attempt property');
-            $stripe->intents['pi_old']->status = 'requires_payment_method';
+            $stripe->intents['pi_old']->status = 'requires_payment_method'; $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+            check(count($stripe->intents) === 1 && !$stripe->confirms && !$stripe->charges, 'A processing row without a command holds Pay and is not debited again by recovery');
             invoke($gateway, 'recordIntentPayment', $stripe->intents['pi_old'], 'failed');
-            $gateway->charge($invoice, 20, new BillingAgreement);
-            check(count($stripe->charges) === 1, 'A pre-upgrade debit holds Pay until its failure settles, which permits payment');
+            check($gateway->charge($invoice, 20, new BillingAgreement) && count($stripe->charges) === 1, 'A pre-upgrade debit holds Pay until its failure settles, which permits payment');
         });
         $run('refusal', function ($invoice, $stripe) use ($gateway) {
             $stripe->failure = function ($verb, $path) { if ($path === '/payment_intents') throw new RequestException(400, ['error' => ['message' => 'The currency provided is not supported']]); };
@@ -2061,17 +2052,26 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         });
         $run('authentication-removed-card', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            ExtensionHelper::$agreements = []; $stripe->intents['pi_test1']->status = 'requires_confirmation';
+            unset(ExtensionHelper::$agreements['pm_test']); $stripe->intents['pi_test1']->status = 'requires_confirmation';
             $result = $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'save' => false, 'amount' => 2000]));
             check($result['status'] === 409 && str_contains($result['data']['message'], 'removed') && !$stripe->charges,
                 'Authentication cannot revive a saved card removed before reconfirmation');
+            $gateway->retryChargeAttempts(); $stripe->status = 'succeeded';
+            check($stripe->intents['pi_test1']->status === 'canceled' && !checkoutCommand($invoice)
+                && $gateway->charge($invoice, 20, new BillingAgreement(['id' => 5])) && count($stripe->charges) === 1,
+                'Recovery retires the removed card and permits a different saved card');
         });
-        $run('redirect-amount', function ($invoice, $stripe) use ($gateway) {
+        foreach (['amount', 'currency'] as $change) $run('redirect-' . $change, function ($invoice, $stripe) use ($gateway, $change) {
             $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            $stripe->intents['pi_test1']->status = 'requires_confirmation'; $invoice->total = 30;
-            paymentStops(fn () => $gateway->pay($invoice, 30)); $stripe->status = 'succeeded';
+            $stripe->intents['pi_test1']->status = 'requires_confirmation';
+            if ($change === 'amount') $invoice->total = 30; else $invoice->currency_code = 'eur';
+            paymentStops(fn () => $gateway->pay($invoice, $invoice->total)); $stripe->status = 'succeeded';
             check(str_contains($gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'payment_intent_client_secret' => $stripe->intents['pi_test1']->client_secret]))['data']['message'], 'amount due changed')
-                && !$stripe->charges, 'A bank redirect preserves the amount authorized before authentication even if another tab updated the intent');
+                && !$stripe->charges, 'A bank redirect preserves the authorized quote even if another tab updated the invoice');
+            $gateway->retryChargeAttempts();
+            check($stripe->intents['pi_test1']->status === 'canceled' && !checkoutCommand($invoice)
+                && $gateway->charge($invoice, $invoice->total, new BillingAgreement) && count($stripe->charges) === 1,
+                'Recovery releases the stale quote before a fresh Pay');
         });
         $run('decimal-charge', function ($invoice, $stripe) use ($gateway) {
             $invoice->total = '19.99'; $gateway->charge($invoice, '19.99', new BillingAgreement);
