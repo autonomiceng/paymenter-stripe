@@ -262,12 +262,12 @@ $cases = [
         }, 'b' => fn () => App\Models\Service::where('subscription_id', 'sub_952')->update(['price' => 21]),
         'check' => fn ($results) => $results['a']['ok'] === true && (float) App\Models\Service::where('subscription_id', 'sub_952')->value('price') === 21.0
             && DB::table('invoice_transactions')->count() === 0],
-    'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601),
+    'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601), 'waits' => true,
         'pause' => '#^POST /refunds$#', 'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler'];
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
                 if ($verb === 'post' && $path === '/refunds') {
-                    check(DB::transactionLevel() === 0, 'Receipt HTTP runs outside every transaction');
+                    check(DB::transactionLevel() === 1, 'Receipt HTTP runs only under its own payment lock');
                     $row = DB::table('ae_stripe_receipt_entries')->where('return_key', $data['metadata']['ae_stripe_return'])->first();
                     check($row->sent_at !== null && $request->header('Idempotency-Key')[0] === $row->return_key,
                         'Refund uses its committed reservation and key');

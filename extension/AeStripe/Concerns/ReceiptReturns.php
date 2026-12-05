@@ -292,7 +292,8 @@ trait ReceiptReturns
                     $invoiceMatches = $this->receiptInvoiceMatches($snapshot, $intent);
                     $otherRefunds = [];
                     $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
-                    $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund, $otherRefunds) {
+                    $sending = false;
+                    $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund, $otherRefunds, &$sending) {
                         $receipt = $this->readReceipt($user, $id);
                         $a = &$receipt['allocations'][$key];
                         // An event committed after the read owns the next observation, even if recheck was already true.
@@ -334,14 +335,15 @@ trait ReceiptReturns
                             if (!$canVoid || !in_array($otherRefund->amount ?? null, $recordedRefunds[$otherRefund->id] ?? [])) $blocking[] = $otherRefund;
                         }
                         $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
+                        // A recorded or linked outside refund bars our send, even after it fails.
                         if ($blocking || !$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
                             || $receipt['charge_id'] !== null && $receipt['charge_id'] !== ($charge->id ?? null)
-                            || $hold)) {
+                            || $hold || !$found && $a['refund_id'] !== null)) {
                             $a['state'] = !$blocking && $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
                             $a['reason'] = $a['state'] === 'void' ? null : $this->heldReturnReason($receipt, $reversals, array_filter([...$blocking, $refund]));
                         } else {
                             if (!$found && $a['sent_at'] === null) {
-                                // Commit a send reservation only after reads prove a refund can run.
+                                // Commit a send reservation only after reads prove a refund can run; the next pass decides again.
                                 $a['sent_at'] = time();
                                 $this->writeReceipt($user, $id, $receipt, $key);
                                 return true;
@@ -349,7 +351,14 @@ trait ReceiptReturns
                             if (!$found && time() - $a['sent_at'] >= 23 * 3600) {
                                 $a['state'] = 'review'; $a['reason'] = 'Refund outcome missing. Check this payment in Stripe and its return key in the invoice Audit Log; do not send another refund or credit.';
                             } else {
-                                if (!$found) return true; // The committed reservation authorizes the send outside this lock.
+                                if (!$found) {
+                                    // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
+                                    abort_unless(DB::transactionLevel() === 1, 409);
+                                    $sending = true;
+                                    $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
+                                        'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
+                                    return true; // Apply the response under the locks it needs.
+                                }
                                 abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']
                                     && strtolower($found->currency ?? '') === $receipt['currency'] && !empty($found->id)
                                     && ($found === $external || ($found->metadata->ae_stripe_return ?? null) === $a['key']), 409);
@@ -380,11 +389,8 @@ trait ReceiptReturns
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;
                     };
-                    if ($this->withPaymentLock($invoice, $process, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true))) {
-                        $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $allocation['amount_minor'],
-                            'metadata' => ['ae_stripe_return' => $allocation['key']]], $allocation['key']);
-                        $this->withPaymentLock($invoice, $process, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true));
-                    }
+                    // Each pass reserves, sends or applies a response. A lock conflict reruns a pass only before its send.
+                    while ($this->withPaymentLock($invoice, $process, fn () => !$sending, withCredit: in_array($refund->status ?? null, ['failed', 'canceled'], true))) $sending = false;
                 } catch (\Throwable $e) {
                     report($e);
                     if ($e instanceof ConnectionException || $e instanceof RequestException

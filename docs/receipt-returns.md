@@ -56,7 +56,8 @@ dispute won or closed (the disputed flag then needs a recorded dispute). Our own
 must be absent or have failed. That refund becomes `refund_id`, the state becomes
 `refunded` and the native adjustment posts. A recorded failure of that refund refuses the
 match; a failure recorded after the match rechecks the allocation and returns it to review.
-Both run under the payment lock, so either order ends in review and due. Any other refund
+Both run under the payment lock, so either order ends in review and due. A matched or
+recorded outside refund bars our send, even after it fails. Any other refund
 outside this ledger, a partial one included, keeps the allocation in review and due; its
 reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
 
@@ -134,7 +135,9 @@ on a connection or authentication failure. Refund read/write access is required.
 
 Each immutable allocation has a payment/allocation/amount-bound idempotency key.
 Recovery verifies customer, currency, dispute status and complete refund history
-before sending. A first-send marker commits before HTTP. Matching refund metadata
+before sending. A first-send marker commits before HTTP. The send then repeats the
+locked decision and holds the payment lock for that one bounded refund request; a lock
+conflict after the request starts never resends it. Matching refund metadata
 recovers a lost response; unknown sends are not replayed after our 23-hour boundary
 because Stripe may expire keys after 24 hours. Pending refunds remain reserved.
 Only a proved failed/canceled refund on an undisputed receipt becomes account

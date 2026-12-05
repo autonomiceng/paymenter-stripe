@@ -39,11 +39,11 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
             }
             if ($path === '/refunds' && $verb === 'get') return (object) ['data' => array_values($this->refunds), 'has_more' => false];
             if ($path !== '/refunds' || $verb !== 'post') throw new RuntimeException('Unexpected return fixture request: ' . $path);
-            check(DB::transactionLevel() === 0, 'Refund HTTP runs outside every transaction');
+            check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Refund HTTP never runs in a caller transaction');
             $key = idempotencyKey($request);
-            $stored = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
-            check(!empty($stored[array_key_last($stored)]['sent_at']), 'First-send marker survives outside the external-write transaction');
-            $this->marker = $stored[array_key_last($stored)]['sent_at'];
+            $stored = DB::table('ae_stripe_receipt_entries')->where('return_key', $key)->first();
+            check(!empty($stored->sent_at), 'First-send marker survives outside the external-write transaction');
+            $this->marker = $stored->sent_at;
             $this->posts[] = [$key, $data];
             if ($this->drop) throw new ConnectionException('Not sent');
             $this->refunds[$key] ??= (object) ['id' => 're_' . count($this->refunds), 'payment_intent' => $data['payment_intent'],
@@ -251,6 +251,20 @@ foreach (['before', 'after'] as $order) {
     check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
         'A matched refund that fails ' . $order . ' the retry settles leaves the return due and in review without a send or credit');
 }
+// A retry commits its send reservation; before it sends, a whole Stripe refund is matched and then fails.
+[$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $interleaved = false;
+beforeWrite('ae_stripe_receipt_entries', function ($a) use ($gateway, $s, $outsideRefund, &$interleaved) {
+    if ($interleaved || empty($a['sent_at'])) return;
+    $interleaved = true;
+    afterNextCommit(function () use ($gateway, $s, $outsideRefund) {
+        $outsideRefund($s, 're_stale', 2000);
+        $s->refunds['re_stale']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
+        $gateway->webhook(eventRequest($s->refunds['re_stale'], type: 'refund.failed'));
+    });
+});
+$deliver($s); beforeWrite('ae_stripe_receipt_entries', null);
+check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
+    'A send reserved before an outside refund is matched is never sent, even after that refund fails');
 
 [$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_partial', 500);
 $a = $status($i);
@@ -496,7 +510,7 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt yet.
 $handler = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = function (...$args) use ($handler) {
-    check(DB::transactionLevel() === 0, 'Every return request runs outside the caller transaction');
+    check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Every return request runs outside the caller transaction');
     return $handler(...$args);
 };
 $underCallerLocks = fn (callable $work) => $gateway->withReceiptScope((int) $i->user_id, function () use ($i, $work) {
