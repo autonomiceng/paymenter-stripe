@@ -21,8 +21,8 @@ trait ReceiptReversals
             if (!$id && $row->state !== 'credited') continue;
             $key = $id ? $kind . ':' . $id : 'credit:' . $row->return_key;
             $existing = $result[$key] ?? null;
-            // An owned account credit describes the completed return even if the refund itself failed.
-            if ((!$observation && $row->state !== 'credited' || $row->state === 'failed' && ($existing['status'] ?? null) === 'credited') && $existing) {
+            // An owned account credit describes the completed return, even against a later or failed observation.
+            if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
                 $result[$key]['provider_created_at'] ??= $row->provider_created_at;
                 continue;
             }
