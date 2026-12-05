@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Credit, Invoice, InvoiceTransaction, Order, Service, User};
@@ -127,7 +127,7 @@ trait CheckoutIntent
     {
         $this->paymentRetryReserved = false;
         $domains = !empty($data['renewal_start']) && $this->retainedRenewalInvoice($invoice)
-            ? $this->domainsRenewalContext($invoice) : null;
+            ? DomainsRenewal::context($invoice) : null;
         [$command, $earlier] = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $domains, $expectedRenewalKey, $resume, $paused) {
             // Lock the native renewal's orders and services before reading any payment rows.
             $renewalServices = null;

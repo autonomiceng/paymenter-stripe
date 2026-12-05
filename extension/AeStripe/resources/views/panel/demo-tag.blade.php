@@ -1,0 +1,4 @@
+{{-- Synced from Domains 08c94293c3a93f4afcd4704186dc0cf420dc5ea3 Domains/resources/views/partials/demo-tag.blade.php by tools/panel_sync.py. Change it in Domains and run the script again. --}}
+{{-- MIT, Copyright (c) 2026 Autonomic Engineering. Demo tag after an object's name; $test switches to the Test variant for registrar test-mode registrations. $inline adds the shared light and dark rules where the client stylesheet is absent (staff and native pages). --}}
+@php($tip = empty($test) ? \Paymenter\Extensions\Gateways\AeStripe\Panel\Support\DemoData::TOOLTIP : \Paymenter\Extensions\Gateways\AeStripe\Panel\Support\DemoData::TEST_TOOLTIP)
+<span class="domains-demo-tag{{ empty($test) ? '' : ' domains-demo-tag--test' }}" title="{{ $tip }}">{{ empty($test) ? 'Demo' : 'Test' }}<span class="domains-tag-tip"> {{ $tip }}</span></span>@if (!empty($inline))<style>@include('gateways.ae-stripe::panel.demo-tag-colors')</style>@endif

@@ -1,25 +1,56 @@
 # Shared receipt returns
 
-```php
-$proof = $gateway->prepareReceiptReturn($invoice, $paymentIntentId); // before the transaction; null when already recorded
-$gateway->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof);
-$gateway->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey); // array or null
-$gateway->receiptReversals($invoice, $paymentIntentId); // observation arrays, including cleared items
-```
-
-Inside a caller transaction, `allocateReceiptReturn` only reserves locally under the
-caller's locks and makes no Stripe request. Call `prepareReceiptReturn` first, outside
-the transaction, and pass its result; missing proof or capacity refuses the
-reservation. The refund request starts after commit. Outside a transaction it
-prepares, reserves and sends by itself.
+## Caller contract
 
 Use the configured AE Stripe gateway instance. These are internal service methods,
-not customer HTTP endpoints. Amounts are positive integer Stripe minor units in the
-receipt's currency. `excess` is reserved for automatic overpayment returns. Other
-callers use stable namespaced keys, such as `domains:failed:123:pi_ABC`. Retry the
-same key with the same amount. A changed amount is refused. A genuinely new
-incremental entitlement gets a different key; keys are at most 180 bytes.
-`stripe:` keys are reserved for gateway observations, not return allocations.
+not customer HTTP endpoints. Domains calls them through its gateway adapter;
+native invoice and line entitlement decisions remain with the caller.
+
+| Method | Contract |
+| --- | --- |
+| `autoPayDefault($user)` | Read account consent; not authority to charge a particular invoice. |
+| `prepareReceiptReturn($invoice, $paymentIntentId)` | Prepare historical receipt proof before opening a transaction; null when already recorded. |
+| `withReceiptScope($ownerId, $work)` | Start the caller's money transaction with the gateway scope held. |
+| `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, prepare, reserve and send itself. |
+| `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |
+| `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
+| `receiptReversals($invoice, $paymentIntentId)` | Current recorded observations, including cleared items, under the payment lock. |
+| `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
+| `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. |
+| `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
+| `invoicePaymentOpen($invoice)` | Current attempt/processing check inside the scope or standalone. |
+| `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, once the published renewal class is installed. Returns whether payment work remains open. Until cutover, the native saved-agreement charge remains the entry point. |
+
+Amounts are positive integer Stripe minor units in the receipt's currency. The
+caller chooses a stable allocation key for each proved receipt share, such as
+`domains:failed:123:receipt`, and commits it with the return plan. Retry that key
+with the same amount; a different amount is refused. A genuinely new incremental
+entitlement gets a different key, at most 180 bytes. AE Stripe owns uniqueness
+and the separate provider idempotency key, derived from the payment intent,
+allocation key and amount. The result's `key` is this AE return key, not the caller's
+allocation key. `excess` is reserved for automatic overpayment returns and
+`stripe:` keys for gateway observations. AE owns return status; the caller reads it
+by allocation key rather than storing a second state machine.
+
+### Payment lock order
+
+1. At transaction level 0, take the gateway scope through `withReceiptScope`.
+2. Lock the owner's `users` row first among native rows. Then lock credit used,
+   invoices and items, orders, services and dependent rows in the caller's native
+   order, with multiple rows within each group in key order. The owner row
+   serializes differences in the dependent-row order between extensions.
+3. Lock AE receipt ledger rows last.
+
+The current ledger and allocation status reads can run under the caller's
+existing invoice lock. An invoice-only writer must defer any work needing the
+gateway scope or owner until commit. Never run Stripe HTTP inside a caller
+transaction; prepare proof beforehand and reserve locally. Missing proof or
+capacity refuses reservation. The AE-owned payment transaction may hold the
+owner lock over at most one Stripe request bounded to five seconds; that is not
+permission for a caller to send under its transaction. Rollback discards the
+reservation without refund I/O. After commit, recovery may finish before the
+method returns; inspect the result. A 409 is not permission for independent
+credit.
 
 All allocations share one immutable receipt budget. Combined allocations cannot
 exceed `received_minor`, including reserved and pending amounts but excluding
@@ -64,19 +95,6 @@ adjustment. Both run under the payment lock, so either order ends in review and 
 recorded outside refund bars our send, even after it fails. Any other refund
 outside this ledger, a partial one included, keeps the allocation in review and due; its
 reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
-
-To reserve inside a native money operation, start the transaction with
-`withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any
-credit used, then the invoices and items, followed by orders, services and their
-dependent rows. Take multiple rows in key order within each group.
-`receiptLedger` and `receiptReturnStatus` can read under an existing invoice lock.
-An invoice-only writer defers any work that needs the gateway scope or owner until
-after commit.
-
-After commit, recovery may complete before the method returns. Inspect the
-returned state. Rollback discards the reservation without refund I/O. Backend
-callers treat a 409 as a refused allocation, never as permission for independent
-credit.
 
 The extension's install/upgrade hook creates `ae_stripe_receipts` and
 `ae_stripe_receipt_entries`. Each intent has one verified receipt. Typed entries

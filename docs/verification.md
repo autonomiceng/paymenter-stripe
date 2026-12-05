@@ -273,9 +273,7 @@ also mean do not apply credit. No processing payment is cancelled. Successes use
 existing settlement/late-money handler.
 
 For an explicit credit action, retire payments before starting the core credit
-transaction. The gateway takes its own user scope, invoice and user locks. Holding
-core user or invoice locks before calling it can deadlock with Pay on another invoice
-of the same customer. Apply credit only on `true`:
+transaction. Follow the [caller contract](receipt-returns.md#caller-contract) for the payment lock order. Apply credit only on `true`:
 
 ```php
 if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== true) {

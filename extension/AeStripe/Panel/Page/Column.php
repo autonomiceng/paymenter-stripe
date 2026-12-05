@@ -7,7 +7,7 @@ use Filament\Support\Enums\FontFamily;
 use Filament\Tables\Columns\TextColumn;
 use Illuminate\Database\Eloquent\{Builder, Model};
 use Illuminate\Support\HtmlString;
-use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\{DemoTag, OneLine};
+use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\OneLine;
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Value;
 /** One list column, as data: plain text, a domain name, or a panel Value (a state with its mark, a plain word or a
  * fact). The list type builds the Filament column, so a page can't add classes, colours or markup to a cell.
@@ -66,7 +66,7 @@ final class Column
         if ($this->from !== null) { $column->visibleFrom($this->from); }
         if ($this->link !== null) { $link = $this->link; $column->url(static fn (array|Model $record): ?string => $link($record)); }
         return match ($this->kind) {
-            'domain' => DemoTag::apply(OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME)),
+            'domain' => OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME),
             'value' => $column->state(fn (array|Model $record): ?string => $this->valueOf($record)?->word)
                 // Our own escaped piece markup, passed as Htmlable: Filament's sanitizer would drop its data-* markers.
                 ->formatStateUsing(fn (array|Model $record): HtmlString => new HtmlString((string) $this->valueOf($record)?->toHtml())),
