@@ -201,6 +201,86 @@ check($status($i)['state'] === 'review' && !$s->posts && !credits() && count(not
 [$i, $s] = $setup(); $s->refunds['external'] = (object) ['id' => 're_external', 'amount' => 1000]; $deliver($s);
 check($status($i)['state'] === 'review' && !$s->posts && !credits(), 'Unallocated external returns cannot cause duplicate reimbursement');
 
+// Reversal evidence ends only a caller allocation that has never been sent.
+foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
+    foreach ([false, true] as $sent) {
+        [$i, $s] = $setup(2000, 20); $deliver($s);
+        $key = 'domains:void';
+        if ($sent) {
+            $s->drop = true;
+            $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
+            $marker = $status($i, $key)['sent_at'];
+            check($marker !== null, 'An uncertain send has a committed marker');
+        }
+        if ($reversal === 'foreign') {
+            $s->refunds['external'] = (object) ['id' => 're_external', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'succeeded'];
+            $event = eventRequest($s->refunds['external'], type: 'refund.created');
+        } else {
+            $s->dispute = (object) ['id' => 'dp_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100,
+                'status' => $reversal === 'open' ? 'needs_response' : $reversal];
+            $s->intent->latest_charge->disputed = true;
+            $event = eventRequest($s->dispute, type: 'charge.dispute.updated');
+        }
+        $a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
+        check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null
+            && !$gateway->receiptReversals($i, 'pi_return') && count($s->posts) === (int) $sent && !credits(),
+            'Remote-only ' . $reversal . ' retains the reservation until its webhook records the reversal');
+        $gateway->webhook($event);
+        if (in_array($reversal, ['lost', 'open'], true)) $s->intent->latest_charge->disputed = false;
+        $gateway->retryReceiptReturns();
+        $a = $status($i, $key);
+        $observations = $gateway->receiptReversals($i, 'pi_return');
+        check(count($observations) === 1 && $observations[0]['status'] === ($reversal === 'foreign' ? 'refunded' : $reversal)
+            && $observations[0]['amount_minor'] === 100, 'The caller sees the recorded reversal when reading the return outcome');
+        check($a['state'] === ($sent ? 'review' : 'void') && $a['sent_at'] === ($sent ? $marker : null)
+            && count($s->posts) === (int) $sent && !credits() && count(payments()) === 1, 'Reversal ' . $reversal . ' voids only an unsent caller allocation');
+        if ($sent) continue;
+        $calls = count($GLOBALS['stripeCalls']);
+        $gateway->retryReceiptReturns();
+        check($gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000) === $a && count($GLOBALS['stripeCalls']) === $calls
+            && $returns()['pi_return:' . $key]['due_at'] === null, 'Void is terminal across sweep, status and same-key allocation');
+        $replacement = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:replacement', 2000);
+        check($replacement['state'] === 'void' && !$s->posts && !credits(), 'Void releases the full reserved capacity without moving money');
+    }
+}
+
+// A recorded reversal is not proof of a different, as-yet-unrecorded reversal.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+foreach (['first', 'second'] as $suffix) {
+    $s->refunds[$suffix] = (object) ['id' => 're_' . $suffix, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'succeeded'];
+}
+$gateway->webhook(eventRequest($s->refunds['first'], type: 'refund.created'));
+$key = 'domains:multiple-reversals';
+$a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
+check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits(),
+    'A recorded foreign refund cannot stand in for another unrecorded refund');
+$gateway->webhook(eventRequest($s->refunds['second'], type: 'refund.created'));
+$s->intent->latest_charge->disputed = true;
+$s->dispute = (object) ['id' => 'dp_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'needs_response'];
+$gateway->retryReceiptReturns();
+check($status($i, $key)['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits(),
+    'Recorded refunds cannot stand in for an unrecorded dispute');
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$gateway->retryReceiptReturns();
+check($status($i, $key)['state'] === 'void' && count($gateway->receiptReversals($i, 'pi_return')) === 3 && !$s->posts && !credits(),
+    'Void leaves all the recorded reversals visible to the caller');
+
+// A sibling finishes while the first worker is reading Stripe, after its snapshot was taken.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$normal = $GLOBALS['stripeHandler']; $interleaved = false;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $i, &$interleaved) {
+    if (!$interleaved && $verb === 'get' && $path === '/refunds') {
+        $interleaved = true;
+        $sibling = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:sibling', 1000);
+        check($sibling['state'] === 'refunded', 'Sibling refund commits before the first worker lists refunds');
+    }
+    return $normal($verb, $path, $data, $request);
+};
+$a = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:first', 1000);
+$GLOBALS['stripeHandler'] = $normal;
+check($interleaved && $a['state'] === 'refunded' && count($s->posts) === 2 && !credits()
+    && !$gateway->receiptReversals($i, 'pi_return'), 'Locked current ownership permits both legitimate sibling returns');
+
 [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
 $i->update(['currency_code' => 'EUR']); current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1,

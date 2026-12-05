@@ -51,7 +51,7 @@ check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'],
     'Refreshing an allocation retry or notification timestamp does not reopen unchanged financial facts');
 $resolve();
 $blocked = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:after-resolution', 1);
-check($blocked['state'] === 'review', 'Staff resolution cannot release the money-return hold');
+check($blocked['state'] === 'void', 'Staff resolution cannot release the money-return hold');
 // Changed local evidence invalidates the old decision, including changes outside the reversal itself.
 $setReturn('pi_return:excess', ['amount_minor' => 999]);
 check($gateway->receiptReversals($i, 'pi_return')[0]['needs_review'], 'New allocation evidence reopens a manually resolved case');

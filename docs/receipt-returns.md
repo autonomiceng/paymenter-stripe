@@ -22,13 +22,13 @@ incremental entitlement gets a different key; keys are at most 180 bytes.
 `stripe:` keys are reserved for gateway observations, not return allocations.
 
 All allocations share one immutable receipt budget. Combined allocations cannot
-exceed `received_minor`, including reserved and pending amounts. AE Stripe owns
-refund requests, retry keys, recovery, return transactions and credit fallback.
+exceed `received_minor`, including reserved and pending amounts but excluding
+`void`. AE Stripe owns refund requests, retry keys, recovery, return transactions and credit fallback.
 Callers must prove the failed invoice line and its return entitlement, net prior
 refunds/credits outside this ledger, allocate it across positive receipts, and
 retire/correct the failed obligation. Do not independently create credit or negative
-transactions for an allocation handled here. This API does not infer line ownership
-or refund another gateway's receipts. A verified pre-upgrade AE Stripe payment can
+transactions for an allocation handled here except as permitted by `void`. This API
+does not infer line ownership or refund another gateway's receipts. A verified pre-upgrade AE Stripe payment can
 be adopted on explicit allocation; a foreign refund prevents another return.
 
 Each result includes `state`, `amount_minor`, `key`, `sent_at` and `refund_id` (null
@@ -40,7 +40,13 @@ until known). `credit_id` identifies the fallback credit when completed. States:
 | `pending` | Refund is still open. Wait; do not credit or send another refund. |
 | `refunded` | Original-method return completed. Record the returned allocation. |
 | `credited` | Refund definitively failed or was canceled; credit and native adjustment committed together. |
+| `void` | A reversal recorded in the receipt ledger blocked an unsent allocation. No money moved for this allocation; its capacity is released. The caller may credit its proved remaining entitlement, net of reversals and prior returns. |
 | `review` | Read `reason` and follow the invoice Audit Log/Stripe resolution path. No proof of no refund. |
+
+A void means AE Stripe never sent the return key and a recorded reversal blocked it.
+It does not prove Stripe has no other reversal; the caller is responsible for recovery
+when later reversals are recorded. Remote-only reversal evidence without a matching
+ledger observation keeps an allocation in review and due for retry.
 
 To reserve inside a native money operation, start the transaction with
 `withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any
