@@ -1,6 +1,10 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 require_once __DIR__ . '/entered.php';
+if (getenv('PAY_OFFLINE_SUITE') === 'domains-boundary') {
+    require __DIR__ . '/domains-boundary.php';
+    return;
+}
 if ($directory = getenv('PAY_CI_COVERAGE_DIRECTORY')) {
     $run = proc_open([PHP_BINARY, '-n', __DIR__ . '/ci-coverage.php', $directory], [], $pipes);
     exit(proc_close($run));
@@ -111,6 +115,7 @@ if ($suite = getenv('PAY_OFFLINE_SUITE')) {
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
         'ci-coverage' => ['native-ci-selection'],
+        'panel-sync' => ['panel-sync'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
     if ($suite === 'subscription-listeners') {
@@ -359,6 +364,7 @@ foreach (['pending-survivor', 'removed-survivor', 'reserved-survivor', 'bound-re
 foreach (['account-during', 'reserved-account', 'repair-account', 'repair-service', 'lost-detach', 'unreconciled', 'survivor-change', 'missing-identity', 'missing-customer', 'turn-off', 'inherit-during', 're-add'] as $bindingCase) {
     (function () use ($bindingCase) { require __DIR__ . '/cleanup-bindings.php'; })();
 }
+require __DIR__ . '/domains-boundary.php';
 require __DIR__ . '/panel-sync.php';
 require __DIR__ . '/native-ci-selection.php';
 require __DIR__ . '/native-fixture-lifetime.php';

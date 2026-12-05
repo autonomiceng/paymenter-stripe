@@ -44,6 +44,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\StripeMetadata;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 
 require_once __DIR__ . '/ExtensionLocks.php';
+require_once __DIR__ . '/DomainsRenewal.php';
 require_once __DIR__ . '/StripeRequest.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
@@ -1029,7 +1030,7 @@ class AeStripe extends Gateway
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
     {
         $renewalStart = app()->runningInConsole();
-        if ($renewalStart && class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) && $this->retainedRenewalInvoice($invoice)) {
+        if ($renewalStart && DomainsRenewal::published() && $this->retainedRenewalInvoice($invoice)) {
             if ($acceptedAmount === null) $this->paymentPending(); // Domains owns first dispatch after cutover.
             $renewalStart = false;
         }
