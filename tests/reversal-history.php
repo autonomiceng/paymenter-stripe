@@ -12,10 +12,12 @@ foreach ([
     ['failure', 'refund', 'failed', 're_failure', 500],
     ['credit', 'allocation', 'credited', 're_credit', 500],
     ['credit-no-id', 'allocation', 'credited', null, 500],
-] as [$key, $kind, $state, $refundId, $amount]) {
+    ['late-open', 'refund', 'open', 're_credit', 500, 2000], // Read before the credit, written after it.
+] as $fixture) {
+    [$key, $kind, $state, $refundId, $amount, $updated] = $fixture + [5 => 1000];
     $source = $kind === 'refund' ? 'stripe:refund:' . $refundId : $key;
     $entry = ['allocation_key' => $source, 'state' => $state, 'refund_id' => $refundId, 'amount_minor' => $amount,
-        'return_key' => $kind === 'allocation' ? $key : null, 'updated_at' => 1000, 'provider_created_at' => null];
+        'return_key' => $kind === 'allocation' ? $key : null, 'updated_at' => $updated, 'provider_created_at' => null];
     if (Schema::hasTable('ae_stripe_receipts')) {
         DB::$tables['ae_stripe_receipts']['pi_history'] = ['intent_id' => 'pi_history'] + array_diff_key($binding, ['payment_intent_id' => true]);
         DB::$tables['ae_stripe_receipt_entries']['pi_history:' . $source] = $entry + ['payment_intent_id' => 'pi_history', 'kind' => $kind];

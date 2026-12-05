@@ -201,6 +201,51 @@ check($status($i)['state'] === 'review' && !$s->posts && !credits() && count(not
 [$i, $s] = $setup(); $s->refunds['external'] = (object) ['id' => 're_external', 'amount' => 1000]; $deliver($s);
 check($status($i)['state'] === 'review' && !$s->posts && !credits(), 'Unallocated external returns cannot cause duplicate reimbursement');
 
+// Staff refund a closed-invoice receipt in Stripe while its return waits for a retry.
+$heldClosedReturn = function () use ($setup, $deliver) {
+    [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $normal = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $path === '/refunds'
+        ? throw new StripeFixtureError(503) : $normal($verb, $path, $data, $request);
+    $deliver($s); $GLOBALS['stripeHandler'] = $normal;
+    return [$i, $s];
+};
+$outsideRefund = function ($s, $id, $amount) use ($gateway) {
+    $s->refunds[$id] = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+        'amount' => $amount, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
+    $s->intent->latest_charge->amount_refunded = $amount;
+    $gateway->webhook(eventRequest($s->refunds[$id], type: 'refund.created'));
+    $gateway->retryReceiptReturns();
+};
+[$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_whole', 2000);
+$a = $status($i);
+check($a['state'] === 'refunded' && $a['refund_id'] === 're_whole' && $a['sent_at'] === null && !$s->posts && !credits()
+    && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0 && $i->refresh()->status === 'cancelled'
+    && $returns()['pi_return:excess']['due_at'] === null && !$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'],
+    'One Stripe refund of the whole closed receipt completes its return and native pair without a send');
+$s->refunds['re_whole']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
+$gateway->webhook(eventRequest($s->refunds['re_whole'], type: 'refund.failed'));
+check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
+    'A later failure of that refund reopens the return without a send or credit');
+
+[$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_partial', 500);
+$a = $status($i);
+check($a['state'] === 'review' && str_contains($a['reason'], 're_partial') && $returns()['pi_return:excess']['due_at'] !== null
+    && !$s->posts && !credits() && !payments(), 'A partial Stripe refund holds the whole return with its refund ID, without a send, credit or posting');
+
+// The pending return fails on a dispute that is later won; staff then refund the receipt in Stripe.
+[$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
+current($s->refunds)->status = 'failed'; current($s->refunds)->failure_reason = 'charge_for_pending_refund_disputed';
+$s->intent->latest_charge->disputed = true;
+$s->dispute = (object) ['id' => 'dp_won', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'won'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
+check($status($i)['state'] === 'review' && !credits() && !payments(), 'A won dispute alone neither credits nor posts the refused return');
+$outsideRefund($s, 're_after_win', 2000);
+$a = $status($i);
+check($a['state'] === 'refunded' && $a['refund_id'] === 're_after_win' && count($s->posts) === 1 && !credits()
+    && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0,
+    'After a won dispute, one Stripe refund of the whole receipt completes the refused return');
+
 // Reversal evidence ends only a caller allocation that has never been sent.
 foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
     foreach ([false, true] as $sent) {
