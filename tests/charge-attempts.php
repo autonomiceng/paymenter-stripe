@@ -2169,6 +2169,23 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $gateway->charge($invoice, 20, new BillingAgreement);
             check(count($stripe->charges) === 1 && $stripe->intents[$id]->status === 'canceled', 'The staff exit retires the held form before native Pay');
         });
+        $run('known-missing-idle', function ($invoice, $stripe) use ($gateway) {
+            $intent = legacyElementsIntent($gateway, $invoice);
+            $gateway->retryChargeAttempts();
+            check(!$stripe->confirms && $stripe->intents[$intent->id]->status === 'requires_payment_method'
+                && !checkoutCommand($invoice)['retry'], 'A reachable idle form remains unconfirmed and available');
+            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/' . $intent->id ? throw new RequestException(404) : null;
+            $before = checkoutCommand($invoice);
+            paymentStops(fn () => $gateway->pay($invoice, 20));
+            check(checkoutCommand($invoice) === $before && !Notification::$rows && !Audit::$rows, 'The missing idle form entry gate leaves recovery to the worker');
+            $gateway->retryChargeAttempts();
+            check(checkoutCommand($invoice)['state'] === 'reconcile' && count(Notification::$rows) === 1
+                && !$stripe->confirms && !$stripe->charges, 'Recovery holds a missing idle form and alerts staff without confirming it');
+            $stripe->failure = null;
+            $gateway->resolveChargeAttempt($invoice, null, 'Original account restored and checked');
+            check(checkoutCommand($invoice) === null && $stripe->intents[$intent->id]->status === 'canceled'
+                && !$stripe->confirms, 'Staff can release the held idle form by verified cancellation');
+        });
         $run('webhook-identity', function ($invoice, $stripe) use ($gateway) {
             $stripe->loseCreate = true; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $attempt = checkoutCommand($invoice);

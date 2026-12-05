@@ -88,8 +88,17 @@ trait ChargeRecovery
                     $attempt = $this->advanceRenewalRetry($invoice, $scan);
                     if (!$attempt) continue;
                 }
-                // Idle checkout forms need only a local balance check, never a new debit.
-                if (empty($attempt['retry']) && empty($attempt['agreement_id'])) continue;
+                // Inspect legacy idle forms for missing intents without resuming or cancelling a reachable form.
+                if (empty($attempt['retry']) && empty($attempt['agreement_id'])) {
+                    if (!empty($attempt['elements']) && !empty($attempt['intent']) && empty($attempt['renewal_only'])) {
+                        try { $this->request('get', '/payment_intents/' . $attempt['intent']); }
+                        catch (\Illuminate\Http\Client\RequestException $e) {
+                            if ($e->response->status() !== 404) throw $e;
+                            $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
+                        }
+                    }
+                    continue;
+                }
                 $this->sendAttemptReview($invoice);
                 if (!empty($attempt['failure_reason']) && empty($attempt['failure_notified'])) {
                     $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'], $attempt, storedRefusal: true);
