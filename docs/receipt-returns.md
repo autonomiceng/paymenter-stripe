@@ -45,8 +45,25 @@ until known). `credit_id` identifies the fallback credit when completed. States:
 
 A void means AE Stripe never sent the return key and a recorded reversal blocked it.
 It does not prove Stripe has no other reversal; the caller is responsible for recovery
-when later reversals are recorded. Remote-only reversal evidence without a matching
-ledger observation keeps an allocation in review and due for retry.
+when later reversals are recorded. For a void, a disputed charge needs any recorded dispute
+on that receipt (the flag stays set after closure). Without one, the allocation stays in review
+and due for retry. A complete refund list records each foreign refund it shows, through the
+same writer and terminal-failure rule as its webhook, and commits it in its own pass before the
+retry decides or skips the allocation. A skipped decision or a rolled back settlement keeps it.
+
+An allocation that cannot void and covers the whole receipt completes without a send
+when Stripe shows exactly one refund outside this ledger, on the same charge and currency,
+for the whole receipt, with the charge fully refunded and every recorded dispute won or
+closed (the disputed flag then needs a recorded dispute). The ledger must record that
+refund, and no other foreign refund, as succeeded. Our own refund must be absent or have
+failed; a known own refund ID is replaced only when the list shows that refund failed.
+That refund becomes `refund_id`, the state becomes `refunded` and the native adjustment
+posts. A recorded failure of that refund refuses the match; a failure recorded after the
+match returns the allocation to review and due in the same commit, keeping the posted
+adjustment. Both run under the payment lock, so either order ends in review and due. A
+recorded outside refund bars our send, even after it fails. Any other refund
+outside this ledger, a partial one included, keeps the allocation in review and due; its
+reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
 
 To reserve inside a native money operation, start the transaction with
 `withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any
@@ -122,7 +139,9 @@ on a connection or authentication failure. Refund read/write access is required.
 
 Each immutable allocation has a payment/allocation/amount-bound idempotency key.
 Recovery verifies customer, currency, dispute status and complete refund history
-before sending. A first-send marker commits before HTTP. Matching refund metadata
+before sending. A first-send marker commits before HTTP. The send then repeats the
+locked decision and holds the payment lock for that one bounded refund request; a lock
+conflict after the request starts never resends it. Matching refund metadata
 recovers a lost response; unknown sends are not replayed after our 23-hour boundary
 because Stripe may expire keys after 24 hours. Pending refunds remain reserved.
 Only a proved failed/canceled refund on an undisputed receipt becomes account
@@ -153,7 +172,7 @@ and return the whole receipt once. Changed binding or unrelated payment membersh
 must stop without a refund or credit. Retiring the checkout property must preserve
 the return allocation and its recovery markers.
 
-External refunds, disputes, incomplete history and expired unknown sends surface
+Unmatched external refunds, disputes, incomplete history and expired unknown sends surface
 an invoice-linked problem and resolution path. Access problems keep retrying;
 neither unknown refunds nor a 409 allows another refund or independent credit.
 Customer/currency conflicts still use payment review because ownership cannot be
@@ -197,8 +216,9 @@ An additive nullable-column migration runs on upgrade or before a writer needs i
 the reader installs nothing and tolerates the old schema. Display the provider
 date when present; otherwise use `recorded_at`, labelled “Recorded.” The latter is
 the last ledger observation time, not Stripe's creation date.
-Owned refund allocations with a Stripe refund ID are included, deduplicated against
-observations; an allocation that fell back to credit shows a failed cash refund.
+Owned allocations with a Stripe refund ID or completed account credit are included,
+deduplicated against observations. A credited allocation shows `credited`, with a refund ID
+only when Stripe created one; no observation replaces it.
 Count only refund rows with `status=refunded` in the amount refunded. Disputes and
 pending/failed refunds do not belong in that total. This history is never proof
 that Stripe has no other reversal. Keep its internal IDs off customer displays.

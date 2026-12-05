@@ -21,8 +21,8 @@ trait ReceiptReversals
             if (!$id && $row->state !== 'credited') continue;
             $key = $id ? $kind . ':' . $id : 'credit:' . $row->return_key;
             $existing = $result[$key] ?? null;
-            // An owned account credit describes the completed return even if the refund itself failed.
-            if ((!$observation && $row->state !== 'credited' || $row->state === 'failed' && ($existing['status'] ?? null) === 'credited') && $existing) {
+            // An owned account credit describes the completed return, even against a later or failed observation.
+            if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
                 $result[$key]['provider_created_at'] ??= $row->provider_created_at;
                 continue;
             }
@@ -95,12 +95,17 @@ trait ReceiptReversals
             $receipt = $this->readReceipt($user, $paymentIntentId);
             abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
             $result = [];
-            $entries = $this->receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']);
-            foreach (ExtensionLocks::currentRead($entries)->get() as $row) {
+            foreach ($this->receiptObservations($paymentIntentId) as $row) {
                 $result[] = $this->receiptReversalDetails($user, $current, $receipt, $row, $credit) + ['next_step' => $row->reason];
             }
             return $result;
         }, withCredit: true);
+    }
+
+    /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
+    private function receiptObservations(string $paymentIntentId)
+    {
+        return ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']))->get();
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
@@ -179,57 +184,69 @@ trait ReceiptReversals
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
                 && ($receipt['closed_invoice'] || $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor']), 409);
-            abort_unless(($latest->id ?? null) === $id && $latestPayment === $paymentId
-                && strtolower($latest->currency ?? '') === $receipt['currency'] && is_int($latest->amount ?? null)
-                && $latest->amount > 0 && $latest->amount <= $receipt['received_minor'], 409);
-            $state = $kind === 'refund'
-                ? match ($latest->status ?? '') { 'succeeded' => 'refunded', 'failed', 'canceled' => 'failed', default => 'open' }
-                : match ($latest->status ?? '') { 'won' => 'won', 'lost' => 'lost', 'warning_closed' => 'cleared',
-                    'warning_needs_response', 'warning_under_review' => 'inquiry', default => 'open' };
-            $key = 'stripe:' . $kind . ':' . $id;
-            $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
-            $previous = ExtensionLocks::currentRead($entry)->first();
-            $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : $this->providerCreatedAt($latest);
-            if ($previous) {
-                abort_unless((int) $previous->amount_minor === $latest->amount, 409);
-                if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
-                if ($kind === 'dispute' && $previous->state === 'open' && $state === 'inquiry') return;
-                if ($kind === 'dispute' && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return;
-                // A succeeded refund can later fail; neither outcome can become pending again.
-                if ($kind === 'refund' && ($previous->state === 'failed'
-                    || $previous->state === 'refunded' && $state === 'open')) return;
-                if ($previous->state === $state) return;
-            }
-            $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
-                'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
-                'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
-            $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null, 'recheck' => false]), $credit);
-            $money = fn ($amount) => $this->fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
-            // A pooled balance cannot prove which credit was spent or what can be debited.
-            $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
-                . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
-                . '; receipt credit ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
-                . (!$details['needs_review'] ? 'Finance work cleared; check any earlier manual adjustment against Stripe.'
-                    : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
-                        : 'Reconcile this reversal in Stripe with the invoice and customer credit history; ')
-                    . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
-            $values['reason'] = $auditStep;
-            $amount = $current->formattedTotal->format($this->fromMinorUnits($latest->amount, $receipt['currency']));
-            $bellText = ($kind === 'refund' ? match ($state) {
-                'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
-                default => $amount . ' refund pending on invoice ',
-            } : match ($state) {
-                'won' => 'Dispute won on invoice ', 'cleared' => 'Inquiry closed on invoice ',
-                'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
-                default => $amount . ' disputed on invoice ',
-            }) . $this->invoiceLabel($current) . '.';
-            $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-            $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
-                'old_values' => $previous ? ['status' => $previous->state] : [],
-                'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
-            $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
-                'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
-                'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
+            abort_unless(($latest->id ?? null) === $id, 409);
+            $this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment);
         }, withCredit: true);
+    }
+
+    /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
+    private function recordReceiptReversal($user, $current, ?Credit $credit, array $receipt, object $latest, string $kind, $latestPayment): void
+    {
+        $id = $latest->id ?? ''; $paymentId = $receipt['payment_intent_id'];
+        abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
+            && strtolower($latest->currency ?? '') === $receipt['currency'] && is_int($latest->amount ?? null)
+            && $latest->amount > 0 && $latest->amount <= $receipt['received_minor'], 409);
+        $state = $kind === 'refund'
+            ? match ($latest->status ?? '') { 'succeeded' => 'refunded', 'failed', 'canceled' => 'failed', default => 'open' }
+            : match ($latest->status ?? '') { 'won' => 'won', 'lost' => 'lost', 'warning_closed' => 'cleared',
+                'warning_needs_response', 'warning_under_review' => 'inquiry', default => 'open' };
+        $key = 'stripe:' . $kind . ':' . $id;
+        $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
+        $previous = ExtensionLocks::currentRead($entry)->first();
+        $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : $this->providerCreatedAt($latest);
+        if ($previous) {
+            abort_unless((int) $previous->amount_minor === $latest->amount, 409);
+            if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
+            if ($kind === 'dispute' && $previous->state === 'open' && $state === 'inquiry') return;
+            if ($kind === 'dispute' && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return;
+            // A succeeded refund can later fail; neither outcome can become pending again.
+            if ($kind === 'refund' && ($previous->state === 'failed'
+                || $previous->state === 'refunded' && $state === 'open')) return;
+            if ($previous->state === $state) return;
+        }
+        $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
+            'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
+            'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
+        $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null, 'recheck' => false]), $credit);
+        $money = fn ($amount) => $this->fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
+        // A pooled balance cannot prove which credit was spent or what can be debited.
+        $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
+            . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
+            . '; receipt credit ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
+            . (!$details['needs_review'] ? 'Finance work cleared; check any earlier manual adjustment against Stripe.'
+                : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
+                    : 'Reconcile this reversal in Stripe with the invoice and customer credit history; ')
+                . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
+        $values['reason'] = $auditStep;
+        $amount = $current->formattedTotal->format($this->fromMinorUnits($latest->amount, $receipt['currency']));
+        $bellText = ($kind === 'refund' ? match ($state) {
+            'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
+            default => $amount . ' refund pending on invoice ',
+        } : match ($state) {
+            'won' => 'Dispute won on invoice ', 'cleared' => 'Inquiry closed on invoice ',
+            'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
+            default => $amount . ' disputed on invoice ',
+        }) . $this->invoiceLabel($current) . '.';
+        $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
+        // A return settled by this refund is rechecked under this lock, even if its match committed after the event arrived.
+        // Its failure returns it to review in this commit, keeping the posted adjustment.
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && $a['refund_id'] === $id) $this->recheckReceiptReturn($user, $current, $receipt, $return,
+            $state === 'failed' ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
+        $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+            'old_values' => $previous ? ['status' => $previous->state] : [],
+            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
+        $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
+            'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
+            'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
     }
 }

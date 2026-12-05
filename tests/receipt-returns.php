@@ -39,11 +39,11 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
             }
             if ($path === '/refunds' && $verb === 'get') return (object) ['data' => array_values($this->refunds), 'has_more' => false];
             if ($path !== '/refunds' || $verb !== 'post') throw new RuntimeException('Unexpected return fixture request: ' . $path);
-            check(DB::transactionLevel() === 0, 'Refund HTTP runs outside every transaction');
+            check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Refund HTTP never runs in a caller transaction');
             $key = idempotencyKey($request);
-            $stored = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
-            check(!empty($stored[array_key_last($stored)]['sent_at']), 'First-send marker survives outside the external-write transaction');
-            $this->marker = $stored[array_key_last($stored)]['sent_at'];
+            $stored = DB::table('ae_stripe_receipt_entries')->where('return_key', $key)->first();
+            check(!empty($stored->sent_at), 'First-send marker survives outside the external-write transaction');
+            $this->marker = $stored->sent_at;
             $this->posts[] = [$key, $data];
             if ($this->drop) throw new ConnectionException('Not sent');
             $this->refunds[$key] ??= (object) ['id' => 're_' . count($this->refunds), 'payment_intent' => $data['payment_intent'],
@@ -201,6 +201,133 @@ check($status($i)['state'] === 'review' && !$s->posts && !credits() && count(not
 [$i, $s] = $setup(); $s->refunds['external'] = (object) ['id' => 're_external', 'amount' => 1000]; $deliver($s);
 check($status($i)['state'] === 'review' && !$s->posts && !credits(), 'Unallocated external returns cannot cause duplicate reimbursement');
 
+// Staff refund a closed-invoice receipt in Stripe while its return waits for a retry.
+$heldClosedReturn = function () use ($setup, $deliver) {
+    [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $normal = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $path === '/refunds'
+        ? throw new StripeFixtureError(503) : $normal($verb, $path, $data, $request);
+    $deliver($s); $GLOBALS['stripeHandler'] = $normal;
+    return [$i, $s];
+};
+$outsideRefund = function ($s, $id, $amount) use ($gateway) {
+    $s->refunds[$id] = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+        'amount' => $amount, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
+    $s->intent->latest_charge->amount_refunded = $amount;
+    $gateway->webhook(eventRequest($s->refunds[$id], type: 'refund.created'));
+    $gateway->retryReceiptReturns();
+};
+[$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_whole', 2000);
+$a = $status($i);
+check($a['state'] === 'refunded' && $a['refund_id'] === 're_whole' && $a['sent_at'] === null && !$s->posts && !credits()
+    && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0 && $i->refresh()->status === 'cancelled'
+    && $returns()['pi_return:excess']['due_at'] === null && !$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'],
+    'One Stripe refund of the whole closed receipt completes its return and native pair without a send');
+$s->refunds['re_whole']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
+$gateway->webhook(eventRequest($s->refunds['re_whole'], type: 'refund.failed'));
+check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
+    'A later failure of that refund reopens the return without a send or credit');
+// That refund fails while a retry matches it: the failure is recorded before (by a webhook, or by another retry that
+// lists it), or after, the retry settles (by a webhook, or by a retry that listed it before that settlement, with the
+// return's generation unchanged or newer). Last, the failure stays unseen while a second refund is recorded.
+foreach (['before', 'listed', 'after', 'listed after', 'listed after a newer generation', 'second'] as $order) {
+    [$i, $s] = $heldClosedReturn(); $normal = $GLOBALS['stripeHandler']; $interleaved = false;
+    $s->refunds['re_late'] = (object) ['id' => 're_late', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+        'amount' => 2000, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
+    $s->intent->latest_charge->amount_refunded = 2000;
+    $fail = function () use ($s) { $s->refunds['re_late']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0; };
+    $listedAfter = str_starts_with($order, 'listed after');
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $order, $fail, $listedAfter, $setReturn, &$interleaved) {
+        $answer = $normal($verb, $path, $data, $request);
+        if (!$interleaved && $listedAfter && $verb === 'get' && $path === '/refunds') {
+            // Another retry that read the refund as succeeded settles first; this retry's list shows the failure.
+            $interleaved = true; $gateway->retryReceiptReturns(); $fail();
+            if ($order !== 'listed after') $setReturn('pi_return:excess', ['recheck_generation' => 9]);
+            // As above, defer the failure's processor to see what the observation commit itself changed.
+            beforeWrite('ae_stripe_receipt_entries', function ($values) {
+                if (empty($values['recheck'])) return;
+                beforeWrite('ae_stripe_receipt_entries', null);
+                beforeLock('invoices', fn () => throw new RuntimeException('Failure processor deferred'));
+            });
+        } elseif (!$interleaved && $order !== 'after' && $verb === 'get' && $path === '/refunds') {
+            // The retry has read the refund as succeeded; the failure commits before its settlement lock.
+            $interleaved = true; $answer = unserialize(serialize($answer)); $fail();
+            if ($order === 'listed') $gateway->retryReceiptReturns();
+            elseif ($order === 'before') $gateway->webhook(eventRequest($s->refunds['re_late'], type: 'refund.failed'));
+            else {
+                $s->refunds['re_second'] = (object) (['id' => 're_second', 'status' => 'succeeded'] + (array) $s->refunds['re_late']);
+                $s->intent->latest_charge->amount_refunded = 2000;
+                $gateway->webhook(eventRequest($s->refunds['re_second'], type: 'refund.created'));
+            }
+        } elseif (!$interleaved && $order === 'after' && $path === '/refunds/re_late') {
+            // The failure event has missed the unmatched ID; the retry settles before the failure is recorded.
+            $interleaved = true; $gateway->retryReceiptReturns(); $fail(); $answer = $s->refunds['re_late'];
+        }
+        return $answer;
+    };
+    if ($order !== 'after') $gateway->retryReceiptReturns();
+    else $gateway->webhook(eventRequest((object) (['status' => 'failed'] + (array) $s->refunds['re_late']), type: 'refund.failed'));
+    $GLOBALS['stripeHandler'] = $normal;
+    check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits()
+        && count(payments()) === (in_array($order, ['before', 'listed', 'second'], true) ? 0 : 2)
+        && (!$listedAfter || $returns()['pi_return:stripe:refund:re_late']['state'] === 'failed'),
+        'A matched refund that fails ' . ([
+            'listed' => 'before the retry settles, seen only in a refund list,', 'listed after' => 'after the retry settles, seen only in a refund list,',
+            'listed after a newer generation' => 'after the retry settles and the return changes, seen only in a refund list,',
+            'second' => 'unseen while a second refund is recorded',
+        ][$order] ?? $order . ' the retry settles') . ' leaves the return due and in review without a send or credit');
+}
+// A retry commits its send reservation; before it sends, a whole Stripe refund is matched and then fails, or has failed
+// and only another retry's refund list shows it, or another retry lists it, rolls back its settlement and it then fails.
+foreach (['matched', 'listed', 'interrupted'] as $seen) {
+    [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $interleaved = false;
+    beforeWrite('ae_stripe_receipt_entries', function ($a) use ($gateway, $s, $outsideRefund, $seen, &$interleaved) {
+        if ($interleaved || empty($a['sent_at'])) return;
+        $interleaved = true;
+        afterNextCommit(function () use ($gateway, $s, $outsideRefund, $seen) {
+            if ($seen === 'matched') $outsideRefund($s, 're_stale', 2000);
+            else $s->refunds['re_stale'] = (object) ['id' => 're_stale', 'payment_intent' => 'pi_return', 'charge' => 'ch_return',
+                'currency' => 'usd', 'amount' => 2000, 'metadata' => (object) [], 'status' => 'succeeded'];
+            if ($seen === 'interrupted') {
+                $s->intent->latest_charge->amount_refunded = 2000;
+                // The one-shot settlement write fault above, on the allocation only.
+                beforeWrite('ae_stripe_receipt_entries', function ($a) {
+                    if (($a['kind'] ?? null) !== 'allocation' || ($a['state'] ?? null) !== 'refunded') return;
+                    beforeWrite('ae_stripe_receipt_entries', null);
+                    throw new RuntimeException('Commit interrupted after remote refund');
+                });
+                $gateway->retryReceiptReturns();
+            }
+            $s->refunds['re_stale']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
+            if ($seen === 'matched') $gateway->webhook(eventRequest($s->refunds['re_stale'], type: 'refund.failed'));
+            elseif ($seen === 'listed') $gateway->retryReceiptReturns();
+        });
+    });
+    $deliver($s); beforeWrite('ae_stripe_receipt_entries', null);
+    check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits()
+        && isset($returns()['pi_return:stripe:refund:re_stale']) && count(payments()) === ($seen === 'matched' ? 2 : 0),
+        'A send reserved before an outside refund is ' . ($seen === 'interrupted' ? 'listed by a retry whose settlement rolls back' : $seen)
+        . ' is never sent, even after that refund fails');
+}
+
+[$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_partial', 500);
+$a = $status($i);
+check($a['state'] === 'review' && str_contains($a['reason'], 're_partial') && $returns()['pi_return:excess']['due_at'] !== null
+    && !$s->posts && !credits() && !payments(), 'A partial Stripe refund holds the whole return with its refund ID, without a send, credit or posting');
+
+// The pending return fails on a dispute that is later won; staff then refund the receipt in Stripe.
+[$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
+current($s->refunds)->status = 'failed'; current($s->refunds)->failure_reason = 'charge_for_pending_refund_disputed';
+$s->intent->latest_charge->disputed = true;
+$s->dispute = (object) ['id' => 'dp_won', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'won'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
+check($status($i)['state'] === 'review' && !credits() && !payments(), 'A won dispute alone neither credits nor posts the refused return');
+$outsideRefund($s, 're_after_win', 2000);
+$a = $status($i);
+check($a['state'] === 'refunded' && $a['refund_id'] === 're_after_win' && count($s->posts) === 1 && !credits()
+    && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0,
+    'After a won dispute, one Stripe refund of the whole receipt completes the refused return');
+
 // Reversal evidence ends only a caller allocation that has never been sent.
 foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
     foreach ([false, true] as $sent) {
@@ -222,9 +349,9 @@ foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
             $event = eventRequest($s->dispute, type: 'charge.dispute.updated');
         }
         $a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
-        check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null
-            && !$gateway->receiptReversals($i, 'pi_return') && count($s->posts) === (int) $sent && !credits(),
-            'Remote-only ' . $reversal . ' retains the reservation until its webhook records the reversal');
+        check($a['state'] === ($reversal === 'foreign' && !$sent ? 'void' : 'review') && ($returns()['pi_return:' . $key]['due_at'] === null) === ($a['state'] === 'void')
+            && count($gateway->receiptReversals($i, 'pi_return')) === (int) ($reversal === 'foreign') && count($s->posts) === (int) $sent && !credits(),
+            'Remote-only ' . $reversal . ' holds the reservation until it is recorded; a refund list records a foreign refund like its webhook');
         $gateway->webhook($event);
         if (in_array($reversal, ['lost', 'open'], true)) $s->intent->latest_charge->disputed = false;
         $gateway->retryReceiptReturns();
@@ -250,16 +377,12 @@ foreach (['first', 'second'] as $suffix) {
     $s->refunds[$suffix] = (object) ['id' => 're_' . $suffix, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'succeeded'];
 }
 $gateway->webhook(eventRequest($s->refunds['first'], type: 'refund.created'));
-$key = 'domains:multiple-reversals';
-$a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
-check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits(),
-    'A recorded foreign refund cannot stand in for another unrecorded refund');
-$gateway->webhook(eventRequest($s->refunds['second'], type: 'refund.created'));
 $s->intent->latest_charge->disputed = true;
 $s->dispute = (object) ['id' => 'dp_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'needs_response'];
-$gateway->retryReceiptReturns();
-check($status($i, $key)['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits(),
-    'Recorded refunds cannot stand in for an unrecorded dispute');
+$key = 'domains:multiple-reversals';
+$a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
+check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits()
+    && count($gateway->receiptReversals($i, 'pi_return')) === 2, 'Recorded refunds, one recorded from the refund list, cannot stand in for an unrecorded dispute');
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $gateway->retryReceiptReturns();
 check($status($i, $key)['state'] === 'void' && count($gateway->receiptReversals($i, 'pi_return')) === 3 && !$s->posts && !credits(),
@@ -426,7 +549,7 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt yet.
 $handler = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = function (...$args) use ($handler) {
-    check(DB::transactionLevel() === 0, 'Every return request runs outside the caller transaction');
+    check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Every return request runs outside the caller transaction');
     return $handler(...$args);
 };
 $underCallerLocks = fn (callable $work) => $gateway->withReceiptScope((int) $i->user_id, function () use ($i, $work) {
