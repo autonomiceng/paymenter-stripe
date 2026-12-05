@@ -1,6 +1,10 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 (function () {
+    // CI runs php -n, which leaves a shared tokenizer extension unloaded.
+    if (!extension_loaded('tokenizer') && !dl('tokenizer.' . PHP_SHLIB_SUFFIX)) {
+        throw new RuntimeException('The Domains boundary check needs the tokenizer extension.');
+    }
     // Inspect PHP tokens, not comments or the shared domains-* skin classes.
     $peer = static function (array $tokens): bool {
         foreach ($tokens as $token) {
