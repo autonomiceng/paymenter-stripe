@@ -1591,14 +1591,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending') && !ExtensionHelper::$payments,
                 'A stale 402 body cannot override a fresh processing status or send a failure notice');
         });
-        $run('adopted-no-redebit', function ($invoice, $stripe) use ($gateway) {
-            $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920]];
-            ExtensionHelper::$payments['920:pi_old'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            $stripe->intents['pi_old']->status = 'requires_payment_method';
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            check(!$stripe->confirms && !$stripe->charges, 'An adopted old debit that fails without a webhook is never debited again by recovery');
-        });
         $run('return-outage', function ($invoice, $stripe) use ($gateway) {
             legacyElementsIntent($gateway, $invoice); $stripe->failure = fn () => throw new ConnectionException('Outage');
             $result = $gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'invoice' => 920]));
@@ -1787,12 +1779,11 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920]];
             ExtensionHelper::$payments['920:pi_old'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(count($stripe->intents) === 1 && !$stripe->charges, 'Pre-upgrade processing debit blocks another debit without an attempt property');
-            $stripe->intents['pi_old']->status = 'requires_payment_method';
+            $stripe->intents['pi_old']->status = 'requires_payment_method'; $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+            check(count($stripe->intents) === 1 && !$stripe->confirms && !$stripe->charges, 'A processing row without a command holds Pay and is not debited again by recovery');
             invoke($gateway, 'recordIntentPayment', $stripe->intents['pi_old'], 'failed');
-            $gateway->charge($invoice, 20, new BillingAgreement);
-            check(count($stripe->charges) === 1, 'A pre-upgrade debit holds Pay until its failure settles, which permits payment');
+            check($gateway->charge($invoice, 20, new BillingAgreement) && count($stripe->charges) === 1, 'A pre-upgrade debit holds Pay until its failure settles, which permits payment');
         });
         $run('refusal', function ($invoice, $stripe) use ($gateway) {
             $stripe->failure = function ($verb, $path) { if ($path === '/payment_intents') throw new RequestException(400, ['error' => ['message' => 'The currency provided is not supported']]); };
