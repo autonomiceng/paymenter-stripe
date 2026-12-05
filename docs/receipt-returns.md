@@ -45,8 +45,19 @@ until known). `credit_id` identifies the fallback credit when completed. States:
 
 A void means AE Stripe never sent the return key and a recorded reversal blocked it.
 It does not prove Stripe has no other reversal; the caller is responsible for recovery
-when later reversals are recorded. Remote-only reversal evidence without a matching
-ledger observation keeps an allocation in review and due for retry.
+when later reversals are recorded. For a void, a disputed charge needs any recorded dispute
+on that receipt (the flag stays set after closure), and each foreign refund needs its ID and
+amount recorded. Without those observations, the allocation stays in review and due for retry.
+
+An allocation that cannot void and covers the whole receipt completes without a send
+when Stripe shows exactly one refund outside this ledger: succeeded, on the same charge
+and currency, for the whole receipt, with the charge fully refunded and every recorded
+dispute won or closed (the disputed flag then needs a recorded dispute). Our own refund
+must be absent or have failed. That refund becomes `refund_id`, the state becomes
+`refunded` and the native adjustment posts. A later failure of that refund rechecks the
+allocation and returns it to review. Any other refund outside this ledger, a partial one
+included, keeps the allocation in review and due; its reason lists the Stripe refunds and
+disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
 
 To reserve inside a native money operation, start the transaction with
 `withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any
@@ -153,7 +164,7 @@ and return the whole receipt once. Changed binding or unrelated payment membersh
 must stop without a refund or credit. Retiring the checkout property must preserve
 the return allocation and its recovery markers.
 
-External refunds, disputes, incomplete history and expired unknown sends surface
+Unmatched external refunds, disputes, incomplete history and expired unknown sends surface
 an invoice-linked problem and resolution path. Access problems keep retrying;
 neither unknown refunds nor a 409 allows another refund or independent credit.
 Customer/currency conflicts still use payment review because ownership cannot be
@@ -197,8 +208,9 @@ An additive nullable-column migration runs on upgrade or before a writer needs i
 the reader installs nothing and tolerates the old schema. Display the provider
 date when present; otherwise use `recorded_at`, labelled “Recorded.” The latter is
 the last ledger observation time, not Stripe's creation date.
-Owned refund allocations with a Stripe refund ID are included, deduplicated against
-observations; an allocation that fell back to credit shows a failed cash refund.
+Owned allocations with a Stripe refund ID or completed account credit are included,
+deduplicated against observations. A credited allocation shows `credited`, with a refund ID
+only when Stripe created one; no observation replaces it.
 Count only refund rows with `status=refunded` in the amount refunded. Disputes and
 pending/failed refunds do not belong in that total. This history is never proof
 that Stripe has no other reversal. Keep its internal IDs off customer displays.
