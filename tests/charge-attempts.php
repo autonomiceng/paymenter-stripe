@@ -1797,6 +1797,17 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         $run('refusal', function ($invoice, $stripe) use ($gateway) {
             $stripe->failure = function ($verb, $path) { if ($path === '/payment_intents') throw new RequestException(400, ['error' => ['message' => 'The currency provided is not supported']]); };
             check(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)) === "This card can't be charged in usd. Use another payment method.", 'Currency refusal retains the base message');
+            $GLOBALS['fakeConsole'] = true;
+            try { $result = $gateway->charge($invoice, 20, new BillingAgreement); }
+            catch (\App\Exceptions\DisplayException $e) { $result = $e; }
+            $notices = Notification::$rows;
+            $audit = array_values(array_filter(Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_payment_refused'));
+            check($result === false && count($notices) === 1 && $notices[0]['user_id'] === $invoice->user_id
+                && $notices[0]['url'] === route('invoices.show', $invoice) && count($audit) === 1
+                && $audit[0]['auditable_id'] === $invoice->id && !checkoutCommand($invoice)
+                && !$stripe->intents && !$stripe->confirms,
+                'A definite console Create refusal returns false with one linked notice and no live command');
+            $GLOBALS['fakeConsole'] = false;
             $stripe->failure = null;
             check($gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])) === true, 'Definite refusal cannot wedge another card or a repaired setup');
         });

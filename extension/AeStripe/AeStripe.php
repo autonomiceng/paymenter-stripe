@@ -60,6 +60,7 @@ require_once __DIR__ . '/Concerns/CheckoutIntent.php';
 require_once __DIR__ . '/Concerns/PaymentActions.php';
 require_once __DIR__ . '/PaymentPendingException.php';
 require_once __DIR__ . '/PaymentDeclinedException.php';
+require_once __DIR__ . '/PaymentRefusalNotifiedException.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/PaymentNotices.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
@@ -1082,6 +1083,7 @@ class AeStripe extends Gateway
             if (app()->runningInConsole()) return true;
             throw $e;
         } catch (DisplayException $e) {
+            if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
             if (app()->runningInConsole() && isset($command) && $this->withPaymentLock($invoice, function ($user, $current) use ($command) {
                 $attempt = $this->readPaymentAttempt($user, $current);
                 return ($attempt['key'] ?? null) === $command['key'] && !empty($attempt['failure_notified']) && !empty($attempt['failure_reason'])
