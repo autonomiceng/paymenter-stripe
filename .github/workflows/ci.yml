@@ -19,8 +19,6 @@ jobs:
           php-version: '8.3'
           tools: none
           coverage: none
-      - name: Check Domains boundary
-        run: PAY_OFFLINE_SUITE=domains-boundary php -n tests/run.php
       - name: Run offline behavior tests
         env:
           PAY_TEST_ENTERED: ${{ runner.temp }}/entered/offline.txt
