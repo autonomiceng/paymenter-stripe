@@ -7,7 +7,11 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 use App\Exceptions\DisplayException;
 use App\Models\Extension;
+use Filament\Notifications\Notification;
+use Filament\Resources\Events\RecordUpdated;
+use Filament\Support\Exceptions\Halt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 
 trait WebhookContinuity
@@ -169,17 +173,17 @@ trait WebhookContinuity
                 $url = route('extensions.gateways.ae-stripe.webhook');
                 $endpoint = null; $after = null;
                 do {
-                    $page = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
-                    foreach ($page->data as $candidate) {
+                    $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
+                    foreach ($listing->data as $candidate) {
                         if ($candidate->id === ($state['endpoint'] ?? null)
                             || $candidate->url === $url) {
                             if ($endpoint && $endpoint->id !== $candidate->id) throw new DisplayException('More than one Stripe webhook matches this gateway. Keep one delivery endpoint and save its signing secret.');
                             $endpoint = $candidate;
                         }
                     }
-                    $last = end($page->data); $after = $last->id ?? null;
-                    if (($page->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
-                } while ($page->has_more ?? false);
+                    $last = end($listing->data); $after = $last->id ?? null;
+                    if (($listing->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
+                } while ($listing->has_more ?? false);
                 if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
                     throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
                         . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
@@ -246,7 +250,19 @@ trait WebhookContinuity
             }
             $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
         });
-        if ($failure !== null) throw new DisplayException($failure);
+        if ($failure !== null) {
+            if ($page instanceof \App\Admin\Resources\GatewayResource\Pages\EditGateway && $page->getRecord()->id === $gateway->id) {
+                // Paymenter catches the hook exception. Filament dispatches RecordUpdated before reporting success.
+                $editor = \WeakReference::create($page);
+                Event::listen(RecordUpdated::class, static function ($record, $data, $savedPage) use ($editor, &$failure) {
+                    if ($editor->get() !== $savedPage || $failure === null) return;
+                    Notification::make()->title($failure)->danger()->send();
+                    $failure = null;
+                    throw new Halt;
+                });
+            }
+            throw new DisplayException($failure);
+        }
     }
 
     private function stripeKeyMode(string $key): string
