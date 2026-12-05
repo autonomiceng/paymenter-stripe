@@ -114,6 +114,16 @@ $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:failed:1', 1000);
 check($r['state'] === 'refunded' && count($s->refunds) === 2, 'Domains and excess share one receipt budget and immutable allocations');
 rejects(fn () => $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:failed:2', 1), 'HTTP 409');
 rejects(fn () => $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:failed:1', 900), 'HTTP 409');
+$gateway->withReceiptScope((int) $i->user_id, fn () => DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id'=>'pi_return','kind'=>'dispute','allocation_key'=>'stripe:dispute:synthetic_loss','state'=>'lost','amount_minor'=>1000,'updated_at'=>1]));
+check(method_exists($gateway, 'receiptLedgerProjection') && method_exists($gateway, 'receiptReversalProjection'), 'Gateway offers plain receipt reads');
+$lockedAt = count(lockLog());
+$ledger = DB::transaction(fn () => $gateway->receiptLedger($i));
+$reversals = $gateway->receiptReversals($i, 'pi_return');
+check(in_array('ae_stripe_receipt_entries', array_slice(lockLog(), $lockedAt), true) && in_array('ae_stripe_locks', array_slice(lockLog(), $lockedAt), true), 'Locked reads retain receipt and payment locks');
+$plainAt = count(lockLog());
+check([DB::transaction(fn () => $gateway->receiptLedgerProjection($i)), $gateway->receiptReversalProjection($i, 'pi_return')] === [$ledger, $reversals]
+    && count(lockLog()) === $plainAt, 'Projection preserves the ledger and reversal review without locks inside a transaction');
+
 
 [$i, $s] = $setup(); $s->lose = true; $deliver($s);
 check($status($i)['state'] === 'review' && count($s->refunds) === 1 && !credits(), 'A lost refund response cannot create spendable credit');
