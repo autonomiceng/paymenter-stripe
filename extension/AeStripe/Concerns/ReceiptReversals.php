@@ -95,12 +95,17 @@ trait ReceiptReversals
             $receipt = $this->readReceipt($user, $paymentIntentId);
             abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
             $result = [];
-            $entries = $this->receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']);
-            foreach (ExtensionLocks::currentRead($entries)->get() as $row) {
+            foreach ($this->receiptObservations($paymentIntentId) as $row) {
                 $result[] = $this->receiptReversalDetails($user, $current, $receipt, $row, $credit) + ['next_step' => $row->reason];
             }
             return $result;
         }, withCredit: true);
+    }
+
+    /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
+    private function receiptObservations(string $paymentIntentId)
+    {
+        return ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']))->get();
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
@@ -234,7 +239,9 @@ trait ReceiptReversals
         }) . $this->invoiceLabel($current) . '.';
         $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         // A return settled by this refund is rechecked under this lock, even if its match committed after the event arrived.
-        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && $a['refund_id'] === $id) $this->recheckReceiptReturn($user, $current, $receipt, $return);
+        // Its failure returns it to review in this commit, keeping the posted adjustment.
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && $a['refund_id'] === $id) $this->recheckReceiptReturn($user, $current, $receipt, $return,
+            $state === 'failed' ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);

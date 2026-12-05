@@ -48,16 +48,19 @@ It does not prove Stripe has no other reversal; the caller is responsible for re
 when later reversals are recorded. For a void, a disputed charge needs any recorded dispute
 on that receipt (the flag stays set after closure). Without one, the allocation stays in review
 and due for retry. A complete refund list records each foreign refund it shows, through the
-same writer and terminal-failure rule as its webhook, before any void, match or send decision.
+same writer and terminal-failure rule as its webhook, and commits it in its own pass before the
+retry decides or skips the allocation. A skipped decision or a rolled back settlement keeps it.
 
 An allocation that cannot void and covers the whole receipt completes without a send
-when Stripe shows exactly one refund outside this ledger: succeeded, on the same charge
-and currency, for the whole receipt, with the charge fully refunded and every recorded
-dispute won or closed (the disputed flag then needs a recorded dispute). Our own refund
-must be absent or have failed. That refund becomes `refund_id`, the state becomes
-`refunded` and the native adjustment posts. A recorded failure of that refund refuses the
-match; a failure recorded after the match rechecks the allocation and returns it to review.
-Both run under the payment lock, so either order ends in review and due. A matched or
+when Stripe shows exactly one refund outside this ledger, on the same charge and currency,
+for the whole receipt, with the charge fully refunded and every recorded dispute won or
+closed (the disputed flag then needs a recorded dispute). The ledger must record that
+refund, and no other foreign refund, as succeeded. Our own refund must be absent or have
+failed; a known own refund ID is replaced only when the list shows that refund failed.
+That refund becomes `refund_id`, the state becomes `refunded` and the native adjustment
+posts. A recorded failure of that refund refuses the match; a failure recorded after the
+match returns the allocation to review and due in the same commit, keeping the posted
+adjustment. Both run under the payment lock, so either order ends in review and due. A
 recorded outside refund bars our send, even after it fails. Any other refund
 outside this ledger, a partial one included, keeps the allocation in review and due; its
 reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
