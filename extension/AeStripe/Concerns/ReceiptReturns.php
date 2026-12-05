@@ -186,7 +186,7 @@ trait ReceiptReturns
             'refund_id' => $a['refund_id'], 'credit_id' => $a['credit_id'] ?? null, 'sent_at' => $a['sent_at'],
             'provider_created_at' => $a['provider_created_at'] ?? null, 'reason' => $a['reason'] ?? null,
             'recheck' => $a['recheck'] ?? false, 'recheck_generation' => $a['recheck_generation'] ?? 0,
-            'due_at' => !in_array($a['state'], ['refunded', 'credited'], true) || !empty($a['recheck']) ? time() : null,
+            'due_at' => $a['state'] !== 'void' && (!in_array($a['state'], ['refunded', 'credited'], true) || !empty($a['recheck'])) ? time() : null,
             'updated_at' => time(),
         ], ['payment_intent_id', 'kind', 'allocation_key']);
     }
@@ -197,7 +197,7 @@ trait ReceiptReturns
             abort_unless($receipt['allocations'][$key]['amount_minor'] === $amount, 409);
             return;
         }
-        $allocated = array_sum(array_column($receipt['allocations'], 'amount_minor'));
+        $allocated = array_sum(array_column(array_filter($receipt['allocations'], fn ($a) => $a['state'] !== 'void'), 'amount_minor'));
         abort_unless($amount > 0 && $amount <= $receipt['received_minor'] - $allocated, 409);
         $receipt['allocations'][$key] = ['amount_minor' => $amount, 'state' => 'reserved', 'refund_id' => null,
             'key' => 'ae-return-' . hash('sha256', $receipt['payment_intent_id'] . ':' . $key . ':' . $amount), 'sent_at' => null];
@@ -255,7 +255,7 @@ trait ReceiptReturns
         $this->withPaymentLock($invoice, function ($user, $current) use ($row) {
             $receipt = $this->readReceipt($user, $row->payment_intent_id);
             $a = &$receipt['allocations'][$row->allocation_key];
-            if ($a['state'] === 'credited') return;
+            if (in_array($a['state'], ['credited', 'void'], true)) return;
             // Commit due work before HTTP, so an outage or worker crash cannot lose this event.
             $a['recheck'] = true;
             $a['recheck_generation'] = ($a['recheck_generation'] ?? 0) + 1;
@@ -282,18 +282,19 @@ trait ReceiptReturns
                 });
                 try {
                     $allocation = $snapshot['allocations'][$key];
-                    if ($allocation['state'] === 'credited' || $allocation['state'] === 'refunded' && empty($allocation['recheck'])) {
+                    if (in_array($allocation['state'], ['credited', 'void'], true) || $allocation['state'] === 'refunded' && empty($allocation['recheck'])) {
                         continue;
                     }
                     $intent = $this->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
                     $invoiceMatches = $this->receiptInvoiceMatches($snapshot, $intent);
-                    $refund = $this->findReceiptRefund($snapshot, $allocation);
-                    $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund) {
+                    $otherRefunds = [];
+                    $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
+                    $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $invoiceMatches, &$refund, $otherRefunds) {
                         $receipt = $this->readReceipt($user, $id);
                         $a = &$receipt['allocations'][$key];
                         // An event committed after the read owns the next observation, even if recheck was already true.
                         if (($a['recheck_generation'] ?? 0) !== ($snapshot['allocations'][$key]['recheck_generation'] ?? 0)) return false;
-                        if ($a['state'] === 'credited' || $a['state'] === 'refunded' && empty($a['recheck'])) return;
+                        if (in_array($a['state'], ['credited', 'void'], true) || $a['state'] === 'refunded' && empty($a['recheck'])) return;
                         $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded')[0] ?? null;
                         abort_unless(strtolower($current->currency_code) === $receipt['currency'] && ($receipt['closed_invoice'] || ($payment
                             && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
@@ -307,11 +308,26 @@ trait ReceiptReturns
                             && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
                             && ($intent->amount_received ?? null) === $receipt['received_minor']
                             && $invoiceMatches, 409);
+                        $reversals = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->whereIn('kind', ['refund', 'dispute']))->get();
+                        $hasDispute = $hold = false; $recordedRefunds = [];
+                        foreach ($reversals as $row) {
+                            $hasDispute = $hasDispute || $row->kind === 'dispute';
+                            $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
+                            if ($row->kind === 'refund') $recordedRefunds[$row->refund_id][] = $row->amount_minor;
+                        }
+                        $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund && empty($a['recheck']);
+                        foreach ($otherRefunds as $otherRefund) {
+                            $known = array_filter($receipt['allocations'], fn ($a) => $a['key'] === ($otherRefund->metadata->ae_stripe_return ?? null) && $a['amount_minor'] === ($otherRefund->amount ?? null));
+                            if (count($known) === 1) continue;
+                            abort_unless(!$known && $canVoid && !empty($otherRefund->id)
+                                && in_array($otherRefund->amount ?? null, $recordedRefunds[$otherRefund->id] ?? []), 409);
+                        }
                         $charge = $intent->latest_charge ?? null;
                         if (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
                             || $receipt['charge_id'] !== null && $receipt['charge_id'] !== ($charge->id ?? null)
-                            || $this->receiptHasReversalHold($id)) {
-                            $a['state'] = 'review'; $a['reason'] = 'Check the original payment and any dispute in Stripe before returning money.';
+                            || $hold) {
+                            $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
+                            $a['reason'] = $a['state'] === 'void' ? null : 'Check the original payment and any dispute in Stripe before returning money.';
                         } else {
                             if (!$refund && $a['sent_at'] === null) {
                                 // Commit a send reservation only after reads prove a refund can run.
@@ -364,7 +380,7 @@ trait ReceiptReturns
                     $this->withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
                         $receipt = $this->readReceipt($user, $id);
                         // A lost commit acknowledgement can follow a successful local commit.
-                        if (in_array($receipt['allocations'][$key]['state'], ['refunded', 'credited'], true) && empty($receipt['allocations'][$key]['recheck'])) return;
+                        if (in_array($receipt['allocations'][$key]['state'], ['refunded', 'credited', 'void'], true) && empty($receipt['allocations'][$key]['recheck'])) return;
                         $receipt['allocations'][$key]['state'] = 'review';
                         $receipt['allocations'][$key]['reason'] = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks will continue; do not issue another refund or credit.';
                         $this->writeReceipt($user, $id, $receipt, $key);
@@ -417,20 +433,16 @@ trait ReceiptReturns
         else $post();
     }
 
-    private function findReceiptRefund(array $receipt, array $allocation): ?object
+    private function findReceiptRefund(array $receipt, array $allocation, array &$otherRefunds): ?object
     {
         $cursor = null; $found = null;
         for ($page = 0; $page < 10; $page++) {
             $list = $this->request('get', '/refunds', array_filter(['payment_intent' => $receipt['payment_intent_id'], 'limit' => 100, 'starting_after' => $cursor]));
             abort_unless(is_array($list->data ?? null) && is_bool($list->has_more ?? null), 409);
             foreach ($list->data as $refund) {
-                // Foreign returns need finance reconciliation, never an extra credit.
-                $known = array_filter($receipt['allocations'], fn ($a) => $a['key'] === ($refund->metadata->ae_stripe_return ?? null)
-                    && $a['amount_minor'] === ($refund->amount ?? null));
-                abort_unless(count($known) === 1, 409);
                 if (($refund->metadata->ae_stripe_return ?? null) === $allocation['key']) {
-                    abort_unless($found === null, 409); $found = $refund;
-                }
+                    abort_unless($found === null && $allocation['amount_minor'] === ($refund->amount ?? null), 409); $found = $refund;
+                } else $otherRefunds[] = $refund; // Attribute against the current ledger under the payment lock.
             }
             if (!$list->has_more) return $found;
             $next = end($list->data)->id ?? null;
@@ -449,7 +461,7 @@ trait ReceiptReturns
             $audit = Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => [], 'new_values' => $outcome + $a]);
             $notices = [];
-            if (!$this->receiptStripeUnavailable) $notices[] = ['user_id' => $user->id, 'title' => 'Payment return', 'url' => route('invoices.show', $current),
+            if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'title' => 'Payment return', 'url' => route('invoices.show', $current),
                 'body' => match ($a['state']) {
                     'refunded' => 'A payment of ' . number_format($this->fromMinorUnits($a['amount_minor'], $receipt['currency']), $this->currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']) . ' has been returned to your original payment method.',
                     'credited' => 'Stripe could not refund your original payment method. The returned amount is now account credit. Open the invoice or contact support for help.',

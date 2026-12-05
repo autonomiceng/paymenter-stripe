@@ -33,7 +33,7 @@ check($returns()[$storedKey]['provider_created_at'] === 1793400000
     && count(audits()) === 1 && count(notices()) === 1,
     'Same-state replay fills an old row date without moving recorded time or repeating audit/notice');
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:foreign', 500);
-check($return['state'] === 'review' && !$s->posts && !credits(),
+check($return['state'] === 'void' && !$s->posts && !credits(),
     'A foreign refund observation cannot become an allocation or permit another return');
 $s->refunds['foreign']->status = 'failed';
 $s->refunds['foreign']->created = 1793489520;
@@ -142,7 +142,7 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     $inquiryRow = $gateway->receiptReversals($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
-    check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'review' && !$s->posts,
+    check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');
     $normal = $GLOBALS['stripeHandler']; $interleaved = false; $committed = null; $counts = null;
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $returns, &$interleaved, &$committed, &$counts) {
@@ -173,7 +173,7 @@ $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_i
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:disputed', 500);
-check($return['state'] === 'review' && !$s->posts && !credits(),
+check($return['state'] === 'void' && !$s->posts && !credits(),
     'An observed dispute prevents a return even if the charge snapshot has not caught up');
 $s->dispute->status = 'won';
 $auditCount = count(audits()); $noticeCount = count(notices());

@@ -88,16 +88,6 @@ trait ReceiptReversals
         return str_starts_with($key, 'stripe:');
     }
 
-    private function receiptHasReversalHold(string $id): bool
-    {
-        // Inquiries take no money, but retain the existing hold while the outcome is unresolved.
-        $entries = $this->receiptEntries()->where('payment_intent_id', $id);
-        foreach (ExtensionLocks::currentRead($entries)->get() as $entry) {
-            if ($entry->kind === 'refund' || $entry->kind === 'dispute' && !in_array($entry->state, ['won', 'cleared'], true)) return true;
-        }
-        return false;
-    }
-
     /** Internal read interface for invoice owners such as Domains. No money writes. */
     public function receiptReversals(Invoice $invoice, string $paymentIntentId): array
     {
