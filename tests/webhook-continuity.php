@@ -295,9 +295,25 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                 $extension->settingValues->values = array_replace($extension->settingValues->values, $page->data['settings']);
                 $gateway->updated($extension);
             };
-            $failure = $failedFirstSave ? 'get' : null;
+            // A refusal after the endpoint list read still reaches the editor.
+            if ($failedFirstSave) $endpoints[] = (object) ['id' => 'we_duplicate', 'url' => route('extensions.gateways.ae-stripe.webhook')];
             if ($failedFirstSave) {
-                rejects($saveForm, 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.');
+                $event = \Filament\Resources\Events\RecordUpdated::class;
+                $notifications = \Filament\Notifications\Notification::$sent;
+                $refusal = null;
+                // ExtensionHelper::call(mayFail: true) reports Exceptions and continues.
+                try { $saveForm(); } catch (\Exception $e) { $refusal = $e->getMessage(); }
+                $halted = false;
+                try {
+                    if ($listener = \Illuminate\Support\Facades\Event::$listeners[$event] ?? null) {
+                        $listener($extension, $page->data, $page);
+                    }
+                } catch (\Filament\Support\Exceptions\Halt $e) { $halted = true; }
+                check($halted && $refusal !== null
+                    && array_slice(\Filament\Notifications\Notification::$sent, count($notifications)) === [$refusal],
+                    'Native editor stops before its success notification and shows the actual refusal');
+                unset(\Illuminate\Support\Facades\Event::$listeners[$event]);
+                \Filament\Notifications\Notification::$sent = $notifications; array_pop($endpoints);
                 check($extension->settingValues->values['stripe_webhook_secret'] === $workingSecret, 'A failed same-form save restores the working secret');
             } else {
                 $saveForm(); $workingSecret = $page->data['settings']['stripe_webhook_secret'];

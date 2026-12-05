@@ -28,11 +28,6 @@ if (getenv('PAY_NATIVE_SUITE') === 'receipt-storage') {
     require __DIR__ . '/native-receipt-returns.php';
     return;
 }
-if (getenv('PAY_NATIVE_SUITE') === 'conversion-bootstrap') {
-    $argv[1] = getenv('PAYMENTER_TEST_APP');
-    require __DIR__ . '/conversion-bootstrap.php';
-    return;
-}
 if (getenv('PAY_NATIVE_SUITE')) {
     // A separate process: the native suite declares its own helpers on real Paymenter classes. It inherits the
     // descriptors: passing STDOUT rewinds a file log, so the child would overwrite output written before it started.
@@ -115,7 +110,6 @@ if ($suite = getenv('PAY_OFFLINE_SUITE')) {
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
-        'conversion' => ['gateway-lifecycle', 'adoption', 'adoption-store', 'conversion'],
         'ci-coverage' => ['native-ci-selection'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
@@ -329,7 +323,6 @@ require __DIR__ . '/webhook-continuity.php';
 require __DIR__ . '/subscription-listeners.php';
 require __DIR__ . '/adoption.php';
 require __DIR__ . '/adoption-store.php';
-require __DIR__ . '/conversion.php';
 require __DIR__ . '/converted-metadata.php';
 require __DIR__ . '/settings.php';
 require __DIR__ . '/views.php';
@@ -354,7 +347,6 @@ require __DIR__ . '/native-upgrade.php';
 require __DIR__ . '/agreement-persistence.php';
 require __DIR__ . '/saved-method-dedupe.php';
 require __DIR__ . '/card-expiry.php';
-require __DIR__ . '/converted-card-dedupe.php';
 foreach (['pending', 'removed-replay', 'version', 'cleanup-replay', 'cleanup-removal', 'missing', 'warning', 'index', 'cleanup-lock', 'cleanup-setup', 'cleanup-checkout', 'cache', 'link', 'terms', 'notices'] as $followupCase) {
     (function () use ($followupCase) { require __DIR__ . '/saved-method-followups.php'; })();
 }

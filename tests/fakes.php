@@ -922,6 +922,7 @@ namespace Illuminate\Support\Facades {
     }
 }
 
+namespace Filament\Support\Exceptions { class Halt extends \Exception {} }
 namespace Filament\Notifications {
     class Notification {
         public static $sent = [];
@@ -930,6 +931,7 @@ namespace Filament\Notifications {
         public function title($value) { $this->title = $value; return $this; }
         public function body($value) { return $this; }
         public function success() { return $this; }
+        public function danger() { return $this; }
         public function send() { self::$sent[] = $this->title; }
     }
 }

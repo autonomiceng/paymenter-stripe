@@ -149,13 +149,11 @@ class AeStripe extends Gateway
             require_once __DIR__ . '/BackfillOutboxCommand.php';
             require_once __DIR__ . '/DeduplicateCardsCommand.php';
             require_once __DIR__ . '/AdoptBundledCommand.php';
-            require_once __DIR__ . '/ConvertFromStripeSavedCommand.php';
             \Illuminate\Console\Application::starting(function ($artisan) {
                 $artisan->resolve(ResolveChargeCommand::class);
                 $artisan->resolve(BackfillOutboxCommand::class);
                 $artisan->resolve(DeduplicateCardsCommand::class);
                 $artisan->resolve(AdoptBundledCommand::class);
-                $artisan->resolve(ConvertFromStripeSavedCommand::class);
             });
         }
         if (function_exists('Livewire\\on')) {
