@@ -20,3 +20,16 @@
     check(array_values(array_diff($found, array_keys($lock['files']), $owned)) === [], 'Nothing but the copy and State lives in the panel folders');
     check(array_diff($owned, $found) === [], 'AE Stripe owns its State');
 })();
+
+(function () {
+    $previous = $GLOBALS['fakeConfig'] ?? [];
+    try {
+        $GLOBALS['fakeConfig'] = ['domains.time_zone' => 'America/Los_Angeles', 'app.timezone' => 'UTC'];
+        require_once __DIR__ . '/../extension/AeStripe/Panel/Presentation/StaffTime.php';
+        $at = strtotime('2026-12-05T00:30:00Z');
+        check(\Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\StaffTime::local($at)->format('Y-m-d') === '2026-12-04',
+            'Staff date uses the configured staff zone rather than the app zone');
+    } finally {
+        $GLOBALS['fakeConfig'] = $previous;
+    }
+})();
