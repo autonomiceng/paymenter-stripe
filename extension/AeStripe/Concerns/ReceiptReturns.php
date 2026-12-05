@@ -360,6 +360,7 @@ trait ReceiptReturns
                                     $sending = true;
                                     $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
                                         'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
+                                    abort_unless(is_object($refund), 409);
                                     return true; // Apply the response under the locks it needs.
                                 }
                                 abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']

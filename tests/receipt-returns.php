@@ -125,6 +125,15 @@ check([DB::transaction(fn () => $gateway->receiptLedgerProjection($i)), $gateway
     && count(lockLog()) === $plainAt, 'Projection preserves the ledger and reversal review without locks inside a transaction');
 
 
+[$i, $s] = $setup(); $normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $s) {
+    $answer = $normal($verb, $path, $data, $request);
+    return $verb === 'post' && $path === '/refunds' && count($s->posts) === 1 ? null : $answer;
+};
+$deliver($s); $GLOBALS['stripeHandler'] = $normal;
+check($status($i)['state'] === 'review' && count($s->posts) === 1 && !credits() && count(payments()) === 1,
+    'A non-object refund response stops the send pass and leaves the receipt in review');
+
 [$i, $s] = $setup(); $s->lose = true; $deliver($s);
 check($status($i)['state'] === 'review' && count($s->refunds) === 1 && !credits(), 'A lost refund response cannot create spendable credit');
 $setReturn('pi_return:excess', ['sent_at' => time() - 3 * 86400]);
