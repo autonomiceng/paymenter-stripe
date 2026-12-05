@@ -2042,6 +2042,18 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'payment_intent_client_secret' => 'pi_test1_secret']));
             check(count($stripe->charges) === 1 && isset(ExtensionHelper::$payments['920:pi_test1']), 'Bank verification finishes through the observed return\'s own confirmation');
         });
+        $run('observed-customer-changed', function ($invoice, $stripe) use ($gateway) {
+            $stripe->status = 'requires_action'; submitElements($gateway, $invoice);
+            $before = checkoutCommand($invoice);
+            User::$row->props->customer = 'cus_new';
+            $handler = Http::$handler;
+            Http::$handler = fn ($verb, $path, $data) => $path === '/customers/cus_new' ? ['id' => 'cus_new'] : $handler($verb, $path, $data);
+            $calls = count(Http::$calls); $pending = false;
+            try { $gateway->pay($invoice, 20); } catch (PaymentPendingException $e) { $pending = true; }
+            check($pending && checkoutCommand($invoice) === $before
+                && !array_filter(array_slice(Http::$calls, $calls), fn ($call) => $call[1] === '/customer_sessions'),
+                'Pay refuses an observed intent for the earlier customer before creating a new customer session');
+        });
         $run('observed-native-new-tab', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             [$stripe->intents['pi_test1']->status, $stripe->status, $pending] = ['requires_confirmation', 'succeeded', false];
