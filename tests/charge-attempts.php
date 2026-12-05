@@ -1192,6 +1192,17 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 $invoice->id++; Invoice::$rows[$invoice->id] = $invoice;
             }
         });
+        $run('late-processing-after-cancel', function ($invoice, $stripe) use ($gateway) {
+            $intent = legacyElementsIntent($gateway, $invoice);
+            $stale = clone $intent; $stale->status = 'processing';
+            check($gateway->cancelInvoicePayments($invoice) && !checkoutCommand($invoice),
+                'Verified cancellation retires the command without a transaction');
+            $gateway->webhook(eventRequest($stale, type: 'payment_intent.processing'));
+            check(!ExtensionHelper::$payments && !$gateway->invoicePaymentOpen($invoice),
+                'Late Processing for a retired command cannot block credit or a new payment');
+            check(submitElements($gateway, $invoice)['data']['status'] === 'succeeded' && count($stripe->charges) === 1,
+                'The invoice can still be paid once');
+        });
         $run('no-redebit', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'processing';
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));

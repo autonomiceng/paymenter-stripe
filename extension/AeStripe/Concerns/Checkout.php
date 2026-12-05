@@ -282,6 +282,11 @@ trait Checkout
     {
         if ($status === 'processing' && $this->lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
         $this->bindWebhookAttempt($user, $invoice, $intent);
+        if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)) {
+            // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
+            $attempt = $this->readPaymentAttempt($user, $invoice);
+            if (($attempt['intent'] ?? null) !== $intent->id || !empty($attempt['renewal_only'])) return;
+        }
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             $this->schedulePaymentReviewAlert($invoice, $intent->id);

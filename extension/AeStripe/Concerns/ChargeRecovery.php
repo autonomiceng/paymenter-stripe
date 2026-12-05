@@ -292,7 +292,7 @@ trait ChargeRecovery
     {
         // Called under the settlement's user and invoice locks.
         $attempt = $this->readPaymentAttempt($user, $invoice);
-        if (!$attempt || isset($attempt['intent']) || ($intent->customer ?? null) !== $user->properties()->where('key', 'stripe_id')->first()?->value) return;
+        if (!$attempt || !empty($attempt['renewal_only']) || isset($attempt['intent']) || ($intent->customer ?? null) !== $user->properties()->where('key', 'stripe_id')->first()?->value) return;
         if (($intent->metadata->ae_stripe_attempt ?? null) !== $attempt['key'] && $requestKey !== $attempt['key']) return;
         $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['intent' => $intent->id, 'state' => null, 'retry' => true]));
     }
