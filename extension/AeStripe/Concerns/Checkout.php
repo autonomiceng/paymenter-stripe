@@ -29,15 +29,6 @@ trait Checkout
     {
         abort_unless($this->gatewayEnabled(), 409);
         abort_unless(Auth::id() == $invoice->user_id, 403);
-        // Do not fall back to an anonymous intent: saved methods require this customer.
-        try {
-            $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->config('stripe_create_customers'));
-        } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
-                'invoice_id' => $invoice->id, 'error' => get_class($e),
-            ]);
-            throw new DisplayException('Could not prepare your payment. Try again.');
-        }
         try {
             [$attempt, $quote, $status] = $this->withPaymentLock($invoice, fn ($user, $current) => [
                 $this->readPaymentAttempt($user, $current),
@@ -68,6 +59,15 @@ trait Checkout
             $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
         }
         $intent = $phase === 'observed' && $intent?->status === 'requires_action' ? $intent : null;
+        // Do not fall back to an anonymous intent: saved methods require this customer.
+        try {
+            $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->config('stripe_create_customers'));
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
+                'invoice_id' => $invoice->id, 'error' => get_class($e),
+            ]);
+            throw new DisplayException('Could not prepare your payment. Try again.');
+        }
         // API assumptions must be verified against the pinned API version in a sandbox.
         // https://docs.stripe.com/api/customer_sessions/create
         // Removal is disabled: native agreements may still reference a removed method.
@@ -282,6 +282,11 @@ trait Checkout
     {
         if ($status === 'processing' && $this->lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
         $this->bindWebhookAttempt($user, $invoice, $intent);
+        if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)) {
+            // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
+            $attempt = $this->readPaymentAttempt($user, $invoice);
+            if (($attempt['intent'] ?? null) !== $intent->id || !empty($attempt['renewal_only'])) return;
+        }
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             $this->schedulePaymentReviewAlert($invoice, $intent->id);

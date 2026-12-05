@@ -9,7 +9,7 @@ use App\Models\{BillingAgreement, Credit, Invoice, InvoiceTransaction, Order, Se
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException};
+use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
 
 trait CheckoutIntent
 {
@@ -47,10 +47,14 @@ trait CheckoutIntent
                 $refused = $e instanceof RequestException && $this->definitePaymentRefusal($e);
                 if ($refused && $creating && !in_array($e->response->status(), [401, 403], true)) {
                     $reason = $this->paymentRefusalReason($e, $invoice);
-                    $this->replacePaymentAttempt($invoice, $attempt, notice: $automated ? $reason : null);
-                    throw new DisplayException($reason);
+                    $notified = $this->replacePaymentAttempt($invoice, $attempt, notice: $automated ? $reason : null);
+                    throw $notified ? new PaymentRefusalNotifiedException($reason) : new DisplayException($reason);
                 }
-                if ($refused && $e->response->status() === 404) $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
+                if (!$creating && $refused && $e->response->status() === 404) {
+                    // Entry gates refuse without changing the earlier command. Recovery owns its hold and alert.
+                    if ($resume === null) $this->paymentReconcileMessage();
+                    $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
+                }
                 $this->paymentStripeUnavailable = true;
                 $this->storePaymentAttempt($invoice, $attempt, ['retry' => true]);
                 if ($refused && ($attempt['checks'] ?? 0) >= 2) $this->notifyPaymentAccessRefusal();
@@ -392,14 +396,16 @@ trait CheckoutIntent
         $user->properties()->updateOrCreate(['key' => 'ae_stripe_checkout_' . $invoice->id], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
     }
 
-    /** $notice: an automatic caller's refusal, sent once with a link while the invoice still has a balance. */
-    private function replacePaymentAttempt($invoice, array $attempt, bool $retiredWithoutFunds = false, ?string $notice = null): void
+    /** Retire this command, returning whether its linked refusal notice was queued under the same lock. */
+    private function replacePaymentAttempt($invoice, array $attempt, bool $retiredWithoutFunds = false, ?string $notice = null): bool
     {
-        $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $retiredWithoutFunds, $notice) {
+        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $retiredWithoutFunds, $notice) {
             $stored = $this->readPaymentAttempt($user, $current);
-            if (!$this->samePaymentCommand($stored, $attempt)) return;
-            if ($notice !== null && $current->status === 'pending' && $this->paymentBalance($current) > 0) $this->queueRefusalNotice($current, $notice, $stored['key']);
+            if (!$this->samePaymentCommand($stored, $attempt) || !empty($stored['renewal_only'])) return false;
+            $notified = $notice !== null && $current->status === 'pending' && $this->paymentBalance($current) > 0;
+            if ($notified) $this->queueRefusalNotice($current, $notice, $stored['key']);
             $this->endPaymentAttempt($user, $current, $stored, $retiredWithoutFunds);
+            return $notified;
         });
     }
 

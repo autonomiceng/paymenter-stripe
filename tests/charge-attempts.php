@@ -1007,6 +1007,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             check(($attempt['confirmation']['key'] ?? null) === end($stripe->confirms)[0], 'Authentication preserves the sent confirm key for a later missing-payment check');
             $stripe->failure = fn () => throw new RequestException(404);
             check(submitElements($gateway, $invoice)['status'] === 409, 'Submit keeps the missing intent pending');
+            $gateway->retryChargeAttempts(); // The entry gate is read-only; recovery records the hold.
             $stripe->failure = null;
             $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence for this payment');
             check(checkoutCommand($invoice) === null && $stripe->intents[$attempt['intent']]->status === 'canceled',
@@ -1192,6 +1193,17 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 $invoice->id++; Invoice::$rows[$invoice->id] = $invoice;
             }
         });
+        $run('late-processing-after-cancel', function ($invoice, $stripe) use ($gateway) {
+            $intent = legacyElementsIntent($gateway, $invoice);
+            $stale = clone $intent; $stale->status = 'processing';
+            check($gateway->cancelInvoicePayments($invoice) && !checkoutCommand($invoice),
+                'Verified cancellation retires the command without a transaction');
+            $gateway->webhook(eventRequest($stale, type: 'payment_intent.processing'));
+            check(!ExtensionHelper::$payments && !$gateway->invoicePaymentOpen($invoice),
+                'Late Processing for a retired command cannot block credit or a new payment');
+            check(submitElements($gateway, $invoice)['data']['status'] === 'succeeded' && count($stripe->charges) === 1,
+                'The invoice can still be paid once');
+        });
         $run('no-redebit', function ($invoice, $stripe) use ($gateway) {
             $stripe->status = 'processing';
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
@@ -1267,6 +1279,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->status = 'processing'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+            $gateway->retryChargeAttempts(); // The entry gate is read-only; recovery records the hold.
             rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Support case in the original account says no charge'),
                 'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
             check(checkoutCommand($invoice) !== null, 'A missing ID cannot release an observed debit that may still hold money');
@@ -1681,6 +1694,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->loseConfirm = true; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
             check(submitElements($gateway, $invoice)['status'] === 409, 'Submit keeps the missing intent pending');
+            $gateway->retryChargeAttempts(); // The entry gate is read-only; recovery records the hold.
             paymentStops(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Support says no charge'));
             check(checkoutCommand($invoice) !== null, 'Free text plus 404 cannot release an unknown sent debit');
             paymentStops(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Old account request log checked', '', 'confirm_wrong'));
@@ -1691,6 +1705,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
             check(submitElements($gateway, $invoice)['status'] === 409, 'Submit keeps the missing intent pending');
+            $gateway->retryChargeAttempts(); // The entry gate is read-only; recovery records the hold.
             $attempt = checkoutCommand($invoice);
             $proof = 'Original account request log confirms this key never reached Stripe';
             paymentStops(fn () => $gateway->resolveChargeAttempt($invoice, null, $proof, '', $attempt['confirmation']['key']));
@@ -1782,6 +1797,17 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         $run('refusal', function ($invoice, $stripe) use ($gateway) {
             $stripe->failure = function ($verb, $path) { if ($path === '/payment_intents') throw new RequestException(400, ['error' => ['message' => 'The currency provided is not supported']]); };
             check(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)) === "This card can't be charged in usd. Use another payment method.", 'Currency refusal retains the base message');
+            $GLOBALS['fakeConsole'] = true;
+            try { $result = $gateway->charge($invoice, 20, new BillingAgreement); }
+            catch (\App\Exceptions\DisplayException $e) { $result = $e; }
+            $notices = Notification::$rows;
+            $audit = array_values(array_filter(Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_payment_refused'));
+            check($result === false && count($notices) === 1 && $notices[0]['user_id'] === $invoice->user_id
+                && $notices[0]['url'] === route('invoices.show', $invoice) && count($audit) === 1
+                && $audit[0]['auditable_id'] === $invoice->id && !checkoutCommand($invoice)
+                && !$stripe->intents && !$stripe->confirms,
+                'A definite console Create refusal returns false with one linked notice and no live command');
+            $GLOBALS['fakeConsole'] = false;
             $stripe->failure = null;
             check($gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])) === true, 'Definite refusal cannot wedge another card or a repaired setup');
         });
@@ -2114,15 +2140,51 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 'A card removed between creation and confirmation cannot be charged');
         });
         $run('known-missing', function ($invoice, $stripe) use ($gateway) {
-            legacyElementsIntent($gateway, $invoice);
-            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
+            $stripe->status = 'requires_action';
+            $id = submitElements($gateway, $invoice)['data']['intent'];
+            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/' . $id ? throw new RequestException(404) : null;
+            $handler = Http::$handler;
+            $customerCalls = 0;
+            Http::$handler = function ($verb, $path, $data) use ($handler, &$customerCalls) {
+                if (str_starts_with($path, '/customers')) {
+                    ++$customerCalls;
+                    return $verb === 'get' ? ['id' => 'cus_owner', 'deleted' => true] : ['id' => 'cus_replacement'];
+                }
+                return $handler($verb, $path, $data);
+            };
+            $snapshot = fn () => [$invoice->user->props->customer, $invoice->user->props->values, Audit::$rows, Notification::$rows, DB::$tables['ae_stripe_outbox']];
+            $before = $snapshot();
+            paymentStops(fn () => $gateway->pay($invoice, 20));
+            $openUnchanged = $snapshot() === $before && $customerCalls === 0;
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(count(Notification::$rows) === 1, 'Known-ID 404 alerts staff to restore the original Stripe account');
+            check($openUnchanged && $snapshot() === $before && $customerCalls === 0,
+                'Elements open and known-ID lookup refusal leave the customer, command and notices untouched');
+            Http::$handler = $handler;
+            $gateway->retryChargeAttempts();
+            check(count(Notification::$rows) === 1, 'Recovery of a known-ID 404 alerts staff to restore the original Stripe account');
             $stripe->failure = null; $gateway->retryChargeAttempts();
             check(!$stripe->charges && checkoutCommand($invoice)['state'] === 'reconcile', 'Restored access keeps the known-ID hold for its verified staff exit');
             $gateway->resolveChargeAttempt($invoice, null, 'Original account restored and checked');
+            $stripe->status = 'succeeded';
             $gateway->charge($invoice, 20, new BillingAgreement);
-            check(count($stripe->charges) === 1 && $stripe->intents['pi_test1']->status === 'canceled', 'The staff exit retires the held form before native Pay');
+            check(count($stripe->charges) === 1 && $stripe->intents[$id]->status === 'canceled', 'The staff exit retires the held form before native Pay');
+        });
+        $run('known-missing-idle', function ($invoice, $stripe) use ($gateway) {
+            $intent = legacyElementsIntent($gateway, $invoice);
+            $gateway->retryChargeAttempts();
+            check(!$stripe->confirms && $stripe->intents[$intent->id]->status === 'requires_payment_method'
+                && !checkoutCommand($invoice)['retry'], 'A reachable idle form remains unconfirmed and available');
+            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/' . $intent->id ? throw new RequestException(404) : null;
+            $before = checkoutCommand($invoice);
+            paymentStops(fn () => $gateway->pay($invoice, 20));
+            check(checkoutCommand($invoice) === $before && !Notification::$rows && !Audit::$rows, 'The missing idle form entry gate leaves recovery to the worker');
+            $gateway->retryChargeAttempts();
+            check(checkoutCommand($invoice)['state'] === 'reconcile' && count(Notification::$rows) === 1
+                && !$stripe->confirms && !$stripe->charges, 'Recovery holds a missing idle form and alerts staff without confirming it');
+            $stripe->failure = null;
+            $gateway->resolveChargeAttempt($invoice, null, 'Original account restored and checked');
+            check(checkoutCommand($invoice) === null && $stripe->intents[$intent->id]->status === 'canceled'
+                && !$stripe->confirms, 'Staff can release the held idle form by verified cancellation');
         });
         $run('webhook-identity', function ($invoice, $stripe) use ($gateway) {
             $stripe->loseCreate = true; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
