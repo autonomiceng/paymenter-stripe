@@ -238,10 +238,9 @@ trait ReceiptReversals
             default => $amount . ' disputed on invoice ',
         }) . $this->invoiceLabel($current) . '.';
         $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        // A return settled by this refund is rechecked under this lock, even if its match committed after the event arrived.
-        // Its failure returns it to review in this commit, keeping the posted adjustment.
-        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && $a['refund_id'] === $id) $this->recheckReceiptReturn($user, $current, $receipt, $return,
-            $state === 'failed' ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
+        // A completed return must be rechecked for a failed or different outside refund, keeping the posted adjustment.
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id || $a['state'] === 'refunded')) $this->recheckReceiptReturn($user, $current, $receipt, $return,
+            $state === 'failed' || $a['refund_id'] !== $id ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
