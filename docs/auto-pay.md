@@ -170,15 +170,11 @@ Artisan command. Neither path is proved live by offline tests.
 
 ## Retained Domains renewals
 
-Call `cancelInvoicePayments($invoice)` before opening the close or replacement transaction.
-Take `withReceiptScope($invoice->user_id, ...)` before native money locks and call
-`invoicePaymentOpen($invoice)` inside that scope. It returns true while retirement cannot
-prove that the invoice is clear of an AE Stripe debit. A scheduled retry, webhook or staff
-`resolve-charge` can finish open work. Read payment outcomes from native transactions and
-`receiptLedger`.
+Retire or check open payment attempts and read receipt outcomes using the
+[caller contract](receipt-returns.md#caller-contract).
 
 The Domains switch installs `Paymenter\Extensions\Servers\Domains\Renewal\AutoPayAuthorization`
-and moves first dispatch to `chargeDomainsRenewal($invoice)` after invoice issuance commits.
+and moves first dispatch to the retained-renewal debit in the caller contract.
 Remove the old Domains scheduler's saved-method dispatch in the same switch. The new entry
 point has no effect on collection before the published class exists. After the switch,
 existing Stripe attempts still use shared recovery, and native renewal billing continues.
@@ -190,7 +186,7 @@ same identity and cutoff for existing attempts when switching. AE Stripe reads c
 outside the payment transaction. It calls `renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool`
 under the payment locks before reserving the first debit and before each confirmation.
 Domains supplies the cutoff from its renewal calendar and revalidates authority using current
-reads without taking a conflicting lock. First dispatch returns the result of `invoicePaymentOpen`.
+reads without taking a conflicting lock.
 The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services

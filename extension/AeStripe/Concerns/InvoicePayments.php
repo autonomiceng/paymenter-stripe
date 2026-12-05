@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, PaymentPendingException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
 
 trait InvoicePayments
 {
@@ -18,7 +18,7 @@ trait InvoicePayments
     {
         $attempt = $this->readPaymentAttempt($user, $invoice);
         if ($attempt && empty($attempt['renewal_only'])) return true;
-        if ($includeScheduledRenewal && isset($attempt['renewal']['domains']) && ($attempt['renewal']['state'] ?? null) === 'waiting'
+        if ($includeScheduledRenewal && isset($attempt['renewal'][DomainsRenewal::CONTEXT]) && ($attempt['renewal']['state'] ?? null) === 'waiting'
             && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
         foreach ($this->lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;

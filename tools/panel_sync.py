@@ -36,6 +36,7 @@ PLACES = [
     ('Domains/Support/', 'Panel/Support/'),
     ('Domains/resources/views/components/panel/', 'resources/views/panel/'),
     ('Domains/resources/views/partials/', 'resources/views/panel/'),
+    ('Domains/resources/views/admin/', 'resources/views/panel/'),
 ]
 FILES = [
     *(f'Domains/Admin/Support/Panel/{name}.php' for name in ('Head', 'Value', 'Row', 'SettingsRow', 'Trace')),
@@ -44,19 +45,20 @@ FILES = [
         'ResourceSettingsPage', 'ListPage', 'QueryListPage', 'RecordListPage')),
     *(f'Domains/Admin/Support/Panel/Page/Concerns/{name}.php' for name in (
         'RendersType', 'DetailType', 'SettingsType', 'ListType', 'BuildsList', 'RecordListType', 'ForRecord')),
-    *(f'Domains/Admin/Support/{name}.php' for name in ('Sheet', 'HelpHint', 'EmptyTable', 'TableColumns', 'OneLine', 'DemoTag')),
+    *(f'Domains/Admin/Support/{name}.php' for name in ('Sheet', 'HelpHint', 'EmptyTable', 'TableColumns', 'OneLine')),
     'Domains/Support/DemoData.php',
     *(f'Domains/Presentation/{name}.php' for name in (
         'Tone', 'Reader', 'Entry', 'Plain', 'Fact', 'StaffTime', 'TldNames', 'DomainName', 'Availability', 'Read')),
     'Domains/Presentation/Codes/Coded.php',
     *(f'Domains/resources/views/components/panel/{name}.blade.php' for name in (
         'fact', 'head-line', 'head-title', 'page-head', 'row', 'switch', 'trace', 'value')),
-    'Domains/resources/views/partials/moment.blade.php',
+    *(f'Domains/resources/views/partials/{name}.blade.php' for name in ('moment', 'demo-tag', 'demo-tag-colors')),
+    'Domains/resources/views/admin/trace-step.blade.php',
 ]
 # Written by each extension, never copied.
 OWNED = {'Panel\\Presentation\\State'}
 # Named by copied code only on paths an extension never calls: the History types' table, the old trace and
-# Missing helpers in Sheet, Demo banners and seeded Domains records. They stay Domains-only until Domains drops them.
+# Missing helpers in Sheet. They stay Domains-only until Domains drops them.
 NOT_COPIED = {
     'Panel\\Support\\StatusMark', 'Panel\\Presentation\\Missing', 'Panel\\Page\\HistoryPage',
     'Panel\\Page\\RecordHistoryPage', 'Panel\\Support\\HistoryTable',
@@ -85,7 +87,27 @@ def rewrite(text, namespace, views):
         old = DOMAINS + prefix[len('Domains/'):].replace('/', '\\')
         text = text.replace(old.rstrip('\\'), (namespace + target.replace('/', '\\')).rstrip('\\'))
     text = text.replace('domains::components.panel.', views + '::panel.')
-    return text.replace('domains::partials.moment', views + '::panel.moment')
+    for name in ('partials.moment', 'partials.demo-tag', 'admin.trace-step'):
+        text = text.replace('domains::' + name, views + '::panel.' + name.split('.')[1])
+    return text
+
+
+def local_panel(path, text):
+    # Keep the presentation of explicit demo/test flags, not the registrar's record detection or hooks.
+    if path.endswith('/DemoData.php'):
+        text = re.sub(r'^use .*Servers\\Domains\\Models.*;\n', '', text, flags=re.M)
+        start = text.index('    public const BANNER')
+        end = text.index('    public static function tag(', start)
+        text = text[:start] + text[end:]
+        text = text.replace('Decides whether a record is seeded demo data. Demo records keep their real status, Missing values and actions;\n * they only gain the Demo tag after their name. Markers are the ones the offline demo seed writes.', 'Presents explicit demo and test flags.')
+    if path.endswith('/Page/Column.php'):
+        text = text.replace('{DemoTag, OneLine}', 'OneLine')
+        text = text.replace('DemoTag::apply(OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME))',
+                            'OneLine::apply($column->fontFamily(FontFamily::Mono), OneLine::NAME)')
+    if path.endswith('/StaffTime.php'):
+        text = text.replace("config('domains.time_zone')?:config('app.timezone')", "config('app.timezone')")
+        text = text.replace("The zone is domains.time_zone: the site's default in its Domains config, which the host app may set to the staff\n * member's own. Without one it is the app zone.", "The zone is the app zone.")
+    return text
 
 
 def header(path, rev, text):
@@ -103,15 +125,15 @@ def build(checkout, rev, root):
     copied = {class_of(path) for path in FILES if path.endswith('.php') and not path.endswith('.blade.php')}
     out = {}
     for path in FILES:
-        text = rewrite(source(checkout, rev, path), namespace, views)
+        text = local_panel(path, rewrite(source(checkout, rev, path), namespace, views))
         # Every class the copy names in our namespace is copied, owned here, or on a path we never call.
         for name in re.findall(re.escape(namespace) + r'(Panel\\[A-Za-z\\]+)', text.replace('{', '')):
             name = name.rstrip('\\')
             if name in copied or name in OWNED or name in NOT_COPIED or any(f'{name}\\' in c for c in copied):
                 continue
             raise ValueError(f'{path} names {name}, which is not copied')
-        if 'domains::' in text and not path.endswith('/Sheet.php') and not path.endswith('/DemoData.php'):
-            raise ValueError(f'{path} renders a Domains-only view')
+        if re.search(r"Servers\\+Domains|domains::|config\(['\"]domains\.", text, re.I):
+            raise ValueError(f'{path} reads Domains')
         out[f'{root}/{place(path)}'] = header(path, rev, text)
     return out
 

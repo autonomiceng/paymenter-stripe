@@ -10,6 +10,7 @@ Keep Paymenter application files, native schema and root Composer dependencies u
 Preserve invoice ownership, customer binding, explicit saving consent, idempotency
 and settled-payment status. Changes to those guarantees require meaningful regression tests.
 Use synthetic fixtures and placeholder credentials; keep operational data private.
+Keep Domains references in `extension/AeStripe/DomainsRenewal.php`; `tests/domains-boundary.php` enforces this.
 
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.
