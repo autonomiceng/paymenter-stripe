@@ -50,7 +50,11 @@ trait CheckoutIntent
                     $this->replacePaymentAttempt($invoice, $attempt, notice: $automated ? $reason : null);
                     throw new DisplayException($reason);
                 }
-                if ($refused && $e->response->status() === 404) $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
+                if (!$creating && $refused && $e->response->status() === 404) {
+                    // Entry gates refuse without changing the earlier command. Recovery owns its hold and alert.
+                    if ($resume === null) $this->paymentReconcileMessage();
+                    $this->holdPaymentAttempt($invoice, $attempt, $this->missingPaymentReason());
+                }
                 $this->paymentStripeUnavailable = true;
                 $this->storePaymentAttempt($invoice, $attempt, ['retry' => true]);
                 if ($refused && ($attempt['checks'] ?? 0) >= 2) $this->notifyPaymentAccessRefusal();
