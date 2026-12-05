@@ -29,6 +29,9 @@
         $at = strtotime('2026-12-05T00:30:00Z');
         check(\Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\StaffTime::local($at)->format('Y-m-d') === '2026-12-04',
             'Staff date uses the configured staff zone rather than the app zone');
+        $GLOBALS['fakeConfig'] = ['app.timezone' => 'America/Los_Angeles'];
+        check(\Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\StaffTime::local($at)->format('Y-m-d') === '2026-12-04',
+            'Without a Domains zone the staff date uses the app zone');
     } finally {
         $GLOBALS['fakeConfig'] = $previous;
     }
