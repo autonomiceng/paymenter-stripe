@@ -113,7 +113,25 @@ trait ReceiptReversals
         }, withCredit: true);
     }
 
-    private function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit): array
+    /** Advisory reversal details from the local ledger, without entering the payment lock. */
+    public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
+    {
+        if (!Schema::hasTable('ae_stripe_receipts')) return [];
+        $rows = $this->receiptRows()->where('intent_id', $paymentIntentId)->get();
+        if ($rows->isEmpty()) return [];
+        $receipt = (array) $rows->first();
+        abort_unless((int) $receipt['invoice_id'] === (int) $invoice->id && (int) $receipt['user_id'] === (int) $invoice->user_id
+            && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $receipt['allocations'] = $rows->where('kind', 'allocation')->map(fn ($row) => (array) $row)->all();
+        $credit = Credit::where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->first();
+        $result = [];
+        foreach ($rows->whereIn('kind', ['refund', 'dispute']) as $row) {
+            $result[] = $this->receiptReversalDetails($invoice->user, $invoice, $receipt, $row, $credit, false) + ['next_step' => $row->reason];
+        }
+        return $result;
+    }
+
+    private function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, bool $locked = true): array
     {
         [, $kind, $id] = explode(':', $row->allocation_key, 3);
         return ['kind' => $kind, 'id' => $id, 'status' => $row->state,
@@ -122,7 +140,7 @@ trait ReceiptReversals
             'amount_minor' => (int) $row->amount_minor,
             'credited_minor' => array_sum(array_map(fn ($a) => $a['state'] === 'credited' ? $a['amount_minor'] : 0, $receipt['allocations'])),
             'credit_balance_minor' => $credit ? $this->toMinorUnits($credit->amount, $receipt['currency']) : 0]
-            + $this->reversalReview($invoice, $row, $receipt);
+            + $this->reversalReview($invoice, $row, $receipt, $locked);
     }
 
     private function recordReceiptReversalEvent($object, string $kind): void

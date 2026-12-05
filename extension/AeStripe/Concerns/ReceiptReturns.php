@@ -49,6 +49,14 @@ trait ReceiptReturns
         return $ledger;
     }
 
+    /** Advisory joined ledger read, including inside an enclosing transaction. */
+    public function receiptLedgerProjection(Invoice $invoice): array
+    {
+        if (!Schema::hasTable('ae_stripe_receipts')) return [];
+        return $this->receiptRows()->where('invoice_id', $invoice->id)->orderBy('intent_id')->orderBy('allocation_key')
+            ->get()->map(fn ($row) => (array) $row)->all();
+    }
+
     /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
     public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
     {
