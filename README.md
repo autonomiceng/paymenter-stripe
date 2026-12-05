@@ -21,7 +21,6 @@ default, lets customers save a card during invoice payment; saving never enables
 sandbox checks are pending. Complete them before accepting live payments.
 
 - [Installation](docs/install.md) and reproducible native ZIP packaging.
-- [Convert an existing StripeSaved install](docs/convert-stripe-saved.md) without a second gateway.
   Update the Stripe webhook URL before resuming delivery.
   The command recommends updating the existing endpoint to `/extensions/ae-stripe/webhook`.
 - [Settings and consent](docs/settings.md), including legacy redisplay limits.
