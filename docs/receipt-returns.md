@@ -54,10 +54,11 @@ when Stripe shows exactly one refund outside this ledger: succeeded, on the same
 and currency, for the whole receipt, with the charge fully refunded and every recorded
 dispute won or closed (the disputed flag then needs a recorded dispute). Our own refund
 must be absent or have failed. That refund becomes `refund_id`, the state becomes
-`refunded` and the native adjustment posts. A later failure of that refund rechecks the
-allocation and returns it to review. Any other refund outside this ledger, a partial one
-included, keeps the allocation in review and due; its reason lists the Stripe refunds and
-disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
+`refunded` and the native adjustment posts. A recorded failure of that refund refuses the
+match; a failure recorded after the match rechecks the allocation and returns it to review.
+Both run under the payment lock, so either order ends in review and due. Any other refund
+outside this ledger, a partial one included, keeps the allocation in review and due; its
+reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
 
 To reserve inside a native money operation, start the transaction with
 `withReceiptScope($ownerId, $work)`. Inside the callback, lock the owner and any

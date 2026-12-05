@@ -224,6 +224,8 @@ trait ReceiptReversals
                 default => $amount . ' disputed on invoice ',
             }) . $this->invoiceLabel($current) . '.';
             $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
+            // A return settled by this refund is rechecked under this lock, even if its match committed after the event arrived.
+            foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && $a['refund_id'] === $id) $this->recheckReceiptReturn($user, $current, $receipt, $return);
             $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => $previous ? ['status' => $previous->state] : [],
                 'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);

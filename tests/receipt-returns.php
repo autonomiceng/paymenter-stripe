@@ -226,6 +226,31 @@ $s->refunds['re_whole']->status = 'failed'; $s->intent->latest_charge->amount_re
 $gateway->webhook(eventRequest($s->refunds['re_whole'], type: 'refund.failed'));
 check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
     'A later failure of that refund reopens the return without a send or credit');
+// That refund fails while a retry matches it: the failure is recorded before, or after, the retry settles.
+foreach (['before', 'after'] as $order) {
+    [$i, $s] = $heldClosedReturn(); $normal = $GLOBALS['stripeHandler']; $interleaved = false;
+    $s->refunds['re_late'] = (object) ['id' => 're_late', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+        'amount' => 2000, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
+    $s->intent->latest_charge->amount_refunded = 2000;
+    $fail = function () use ($s) { $s->refunds['re_late']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0; };
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $order, $fail, &$interleaved) {
+        $answer = $normal($verb, $path, $data, $request);
+        if (!$interleaved && $order === 'before' && $verb === 'get' && $path === '/refunds') {
+            // The retry has read the refund as succeeded; the failure commits before its settlement lock.
+            $interleaved = true; $answer = unserialize(serialize($answer)); $fail();
+            $gateway->webhook(eventRequest($s->refunds['re_late'], type: 'refund.failed'));
+        } elseif (!$interleaved && $order === 'after' && $path === '/refunds/re_late') {
+            // The failure event has missed the unmatched ID; the retry settles before the failure is recorded.
+            $interleaved = true; $gateway->retryReceiptReturns(); $fail(); $answer = $s->refunds['re_late'];
+        }
+        return $answer;
+    };
+    if ($order === 'before') $gateway->retryReceiptReturns();
+    else $gateway->webhook(eventRequest((object) (['status' => 'failed'] + (array) $s->refunds['re_late']), type: 'refund.failed'));
+    $GLOBALS['stripeHandler'] = $normal;
+    check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits(),
+        'A matched refund that fails ' . $order . ' the retry settles leaves the return due and in review without a send or credit');
+}
 
 [$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_partial', 500);
 $a = $status($i);

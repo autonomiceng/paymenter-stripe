@@ -248,24 +248,24 @@ trait ReceiptReturns
     private function recordReceiptRefundEvent($refund): bool
     {
         $row = $this->receiptRows()->where('return_key', $refund->metadata->ae_stripe_return ?? '')->first();
-        $owned = $row && ($refund->payment_intent ?? null) === $row->payment_intent_id && ($refund->amount ?? null) === (int) $row->amount_minor
-            && strtolower($refund->currency ?? '') === $row->currency && !empty($refund->id)
-            && ($row->refund_id === null || $row->refund_id === $refund->id);
-        // A Stripe refund recorded as a whole return is rechecked too, and still recorded as an observation.
-        if (!$owned) $row = empty($refund->id) ? null : $this->receiptRows()->where('kind', 'allocation')->where('refund_id', $refund->id)->first();
-        if (!$row) return false;
+        if (!$row || ($refund->payment_intent ?? null) !== $row->payment_intent_id || ($refund->amount ?? null) !== (int) $row->amount_minor
+            || strtolower($refund->currency ?? '') !== $row->currency || empty($refund->id)
+            || $row->refund_id !== null && $row->refund_id !== $refund->id) return false;
         $invoice = Invoice::findOrFail($row->invoice_id);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($row) {
-            $receipt = $this->readReceipt($user, $row->payment_intent_id);
-            $a = &$receipt['allocations'][$row->allocation_key];
-            if (in_array($a['state'], ['credited', 'void'], true)) return;
-            // Commit due work before HTTP, so an outage or worker crash cannot lose this event.
-            $a['recheck'] = true;
-            $a['recheck_generation'] = ($a['recheck_generation'] ?? 0) + 1;
-            $this->writeReceipt($user, $row->payment_intent_id, $receipt, $row->allocation_key);
-            DB::afterCommit(fn () => $this->processReceiptReturns($current, $row->payment_intent_id, $row->allocation_key));
-        });
-        return $owned;
+        $this->withPaymentLock($invoice, fn ($user, $current) => $this->recheckReceiptReturn($user, $current,
+            $this->readReceipt($user, $row->payment_intent_id), $row->allocation_key));
+        return true;
+    }
+
+    /** Commit due work before HTTP, so an outage or worker crash cannot lose this event. */
+    private function recheckReceiptReturn($user, $current, array $receipt, string $key): void
+    {
+        $a = &$receipt['allocations'][$key];
+        if (in_array($a['state'], ['credited', 'void'], true)) return;
+        $a['recheck'] = true;
+        $a['recheck_generation'] = ($a['recheck_generation'] ?? 0) + 1;
+        $this->writeReceipt($user, $receipt['payment_intent_id'], $receipt, $key);
+        DB::afterCommit(fn () => $this->processReceiptReturns($current, $receipt['payment_intent_id'], $key));
     }
 
     private function processReceiptReturns($invoice, string $id, ?string $onlyKey = null): void
@@ -312,18 +312,20 @@ trait ReceiptReturns
                             && ($intent->amount_received ?? null) === $receipt['received_minor']
                             && $invoiceMatches, 409);
                         $reversals = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->whereIn('kind', ['refund', 'dispute']))->get();
-                        $hasDispute = $hold = $openDispute = false; $recordedRefunds = [];
+                        $hasDispute = $hold = $openDispute = false; $recordedRefunds = $failedRefunds = [];
                         foreach ($reversals as $row) {
                             $hasDispute = $hasDispute || $row->kind === 'dispute';
                             $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
                             $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
                             if ($row->kind === 'refund') $recordedRefunds[$row->refund_id][] = $row->amount_minor;
+                            if ($row->kind === 'refund' && $row->state === 'failed') $failedRefunds[] = $row->refund_id;
                         }
                         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund && empty($a['recheck']);
                         $charge = $intent->latest_charge ?? null;
                         // D15 voids keep priority. Otherwise only recorded disputes that ended in our favor allow a match.
+                        // A failure recorded after the Stripe read is newer than it and refuses the match.
                         $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
-                            ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds) : null;
+                            ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds, $failedRefunds) : null;
                         $blocking = [];
                         foreach ($otherRefunds as $otherRefund) {
                             $known = array_filter($receipt['allocations'], fn ($a) => $a['key'] === ($otherRefund->metadata->ae_stripe_return ?? null) && $a['amount_minor'] === ($otherRefund->amount ?? null));
@@ -403,10 +405,11 @@ trait ReceiptReturns
     }
 
     /** One Stripe refund outside this ledger that returned the whole charge is this whole-receipt allocation's return. */
-    private function externalReceiptReturn(array $receipt, array $a, object $charge, ?object $own, array $others): ?object
+    private function externalReceiptReturn(array $receipt, array $a, object $charge, ?object $own, array $others, array $failed): ?object
     {
         $refund = count($others) === 1 ? $others[0] : null;
         return $refund && !empty($refund->id) && ($refund->status ?? null) === 'succeeded' && empty($refund->metadata->ae_stripe_return)
+            && !in_array($refund->id, $failed, true)
             && ($refund->payment_intent ?? null) === $receipt['payment_intent_id'] && strtolower($refund->currency ?? '') === $receipt['currency']
             && $a['amount_minor'] === $receipt['received_minor'] && ($refund->amount ?? null) === $receipt['received_minor']
             && ($charge->amount_refunded ?? null) === $receipt['received_minor'] && !empty($charge->id)
