@@ -235,7 +235,7 @@ trait AutoPay
     /**
      * On with the chosen card: links every recurring service to it, stores the consent record and queues the
      * "Auto Pay is on" email. The same card already on is the same enrollment: services are linked again, the record
-     * and the count stay, and no second email goes out. The caller holds the user row lock.
+     * stays and no second email goes out. Every On stops old renewal work. The caller holds the user row lock.
      */
     private function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, string $version = self::AUTO_PAY_CONSENT,
         array $extra = [], bool $cardChange = false): int
@@ -247,8 +247,8 @@ trait AutoPay
         $this->assertSavedMethodBindable($user, $agreement);
         $this->stopWaitingRenewals($user);
         $this->rememberAutoPayCard($user, (int) $agreement->id);
+        $generation = $this->nextAutoPayGeneration($user);
         if (($this->autoPayDefault($user, lock: true)['agreement_id'] ?? null) !== (int) $agreement->id) {
-            $generation = $this->nextAutoPayGeneration($user);
             $record = ['version' => $version, 'user_id' => (int) $user->id,
                 'accepted_at' => $acceptedAt ?? time(), 'agreement_id' => (int) $agreement->id] + $extra;
             $user->properties()->updateOrCreate(['key' => self::AUTO_PAY_PROPERTY], ['value' => json_encode($record, JSON_THROW_ON_ERROR)]);
@@ -661,8 +661,11 @@ trait AutoPay
         $user = $invoice->user;
         if (!$user || !$this->autoPayOn($user)) return null;
         $value = $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->first()?->value;
-        $attempt = $value ? json_decode((string) $value, true) : null;
-        return in_array($attempt['renewal']['state'] ?? null, ['active', 'waiting'], true);
+        $renewal = ($value ? json_decode((string) $value, true) : null)['renewal'] ?? [];
+        if (!in_array($renewal['state'] ?? null, ['active', 'waiting'], true)) return false;
+        // A native renewal collects only under the consent it was reserved with (renewalAuthority).
+        return isset($renewal[DomainsRenewal::CONTEXT])
+            || (empty($renewal['revoked']) && ($renewal['generation'] ?? null) === $this->autoPayGeneration($user));
     }
 
     public function invoiceAutoPayDates(Invoice $invoice): array
