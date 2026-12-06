@@ -66,6 +66,27 @@ foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
         }
     });
 }
+$run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gateway, $renewalFixture) {
+    $service = $renewalFixture($invoice, $stripe);
+    // The model fake does not dispatch updating events; call the production pre-update handler.
+    $serviceChange = new class extends Service {
+        public function getOriginal($field) { return $this->$field; }
+    };
+    $serviceChange->dirty = ['billing_agreement_id'];
+    $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
+    $gateway->charge($invoice, 20, new BillingAgreement);
+    check((checkoutCommand($invoice)['confirmation']['phase'] ?? null) === 'sending', 'The native reservation has an interrupted send');
+    invoke($gateway, 'invalidatePendingAutoPay', $serviceChange);
+    $service->billing_agreement_id = null;
+    invoke($gateway, 'invalidatePendingAutoPay', $serviceChange);
+    $service->billing_agreement_id = 4;
+    $stripe->beforeConfirm = null;
+    $stripe->status = 'succeeded';
+    $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+    check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled'
+        && $invoice->status === 'pending' && !$gateway->invoicePaymentOpen($invoice),
+        'Clearing and selecting the same service card cancels the old send and leaves the invoice payable');
+});
 $dueRetry = function () {
     $invoice = \App\Models\Invoice::$rows[920];
     $attempt = checkoutCommand($invoice);

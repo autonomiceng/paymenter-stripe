@@ -116,7 +116,7 @@ trait RenewalRetry
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
             catch (\Throwable $e) { report($e); return null; }
         }
-        if (($renewal['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
+        if (!empty($renewal['revoked']) || ($renewal['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal['services']) return false;
