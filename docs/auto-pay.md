@@ -101,19 +101,18 @@ All dates are Y-m-d in the billing calendar. The array contains `service_id`,
 
 - `scheduled`: show both dates, e.g. “Invoice Nov 24. Auto Pay Nov 24.” Hosting uses
   native `settings.cronjob_invoice` (default seven days); Domains uses its owner-scoped
-  NativePresenter/DomainSummary `renewalIssueAt`, never the due date or hosting offset.
+  `AutoPayAuthorization::calendar()`, never the due date or hosting offset.
 - `next_billing_run`: `invoice_on` is the overdue calendar date and `charge_on` is null.
   Say “Invoice and Auto Pay at the next billing run.” A scheduler's future run time
   cannot be promised from a date-only calendar.
 - `existing_invoice`: `invoice_id` and `invoice_on` identify an existing native unpaid
-  invoice; a retained Domains invoice provides `invoice_url` instead (its public
-  DTO has no issue date). `charge_on` is null. Say “Pay the open invoice. Auto Pay applies to future
+  invoice; a retained Domains invoice provides `invoice_url` instead. `charge_on` is null. Say “Pay the open invoice. Auto Pay applies to future
   renewals.” Turning on Auto Pay does not submit a debit for that invoice.
 - `not_scheduled`: no renewal charge is scheduled (inactive, free, cancelled or renewal
   stopped). Newly ordered services can acquire a default before their calendar exists.
 - `missing`: the service should have a calendar but does not. Show “Missing” with a
-  link to the service/support so it can be fixed; never invent a charge date. An older
-  Domains DTO without `renewalIssueAt` also yields Missing.
+  link to the service/support so it can be fixed; never invent a charge date. Missing
+  published Domains authorization also yields Missing.
 
 These methods read local models only and do not create invoices or charge. Retained
 Domains renewal lines have no native service reference and are deliberately absent
@@ -175,20 +174,22 @@ Artisan command. Neither path is proved live by offline tests.
 Follow the close and replacement decision requirements and read receipt outcomes using the
 [caller contract](receipt-returns.md#caller-contract).
 
-The Domains switch installs `Paymenter\Extensions\Servers\Domains\Renewal\AutoPayAuthorization`
-and moves first dispatch to the retained-renewal debit in the caller contract.
-Remove the old Domains scheduler's saved-method dispatch in the same switch. The new entry
-point has no effect on collection before the published class exists. After the switch,
-existing Stripe attempts still use shared recovery, and native renewal billing continues.
+Install the Domains release publishing `Paymenter\Extensions\Servers\Domains\Renewal\AutoPayAuthorization`
+before this AE Stripe release. Only `chargeDomainsRenewal` starts retained renewal collection.
+Missing published authority refuses collection; the old console dispatch is refused.
+Native scheduled renewals and explicit invoice Pay are unchanged.
 
 The published `renewalAutoPayContext(int $invoiceId): ?array` returns `service_id`,
 `agreement_id`, `operation_id`, `operation_key`, `generation` and a Unix timestamp `cutoff`,
-using integer IDs and generation, or null when collection is unavailable. Preserve the
-same identity and cutoff for existing attempts when switching. AE Stripe reads context
+using integer IDs and generation, or null when collection is unavailable. AE Stripe reads context
 outside the payment transaction. It calls `renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool`
 under the payment locks before reserving the first debit and before each confirmation.
 Domains supplies the cutoff from its renewal calendar and revalidates authority using current
-reads without taking a conflicting lock.
+reads without taking a conflicting lock. Domains freezes issue-time permission using
+`autoPayGeneration(User $user, bool $lock = false): int`, the account Auto Pay
+choice count (zero before the first choice). Pass `true` under the issuing owner locks,
+and use a plain read in the final authority check. Turning Auto Pay off and back on
+changes the count even on the same card; it does not authorize old retained debt.
 The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services

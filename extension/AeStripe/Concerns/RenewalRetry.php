@@ -16,12 +16,12 @@ trait RenewalRetry
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (DomainsRenewal::published() && $this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
+        if ($this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
             && ($domains = DomainsRenewal::context($invoice))) {
             $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
-                $renewal = $this->renewalEnrollment($user, $current, $agreementId, $domains, null);
+                $renewal = $this->renewalEnrollment($agreementId, $domains);
                 if (!$renewal || !$this->retainedRenewalInvoice($current)) return null;
                 $services = $this->lockPaymentServices([$domains['service_id']]);
                 if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || $this->readPaymentAttempt($user, $current)) return null;
@@ -61,10 +61,9 @@ trait RenewalRetry
         return count($rows) === 1 && $rows[0]->reference_type === null && $rows[0]->reference_id === null;
     }
 
-    private function renewalEnrollment(User $user, $invoice, int $agreementId, ?array $domains, ?array $services): ?array
+    private function renewalEnrollment(int $agreementId, array $domains): ?array
     {
-        if ($services !== null) return $this->nativeRenewal($user, $invoice, $agreementId, $services);
-        if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
+        if (($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
         return [DomainsRenewal::CONTEXT => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
             'retries' => 0, 'state' => 'active'];

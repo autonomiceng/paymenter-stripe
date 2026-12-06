@@ -1030,8 +1030,8 @@ class AeStripe extends Gateway
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
     {
         $renewalStart = app()->runningInConsole();
-        if ($renewalStart && DomainsRenewal::published() && $this->retainedRenewalInvoice($invoice)) {
-            if ($acceptedAmount === null) $this->paymentPending(); // Domains owns first dispatch after cutover.
+        if ($renewalStart && $this->retainedRenewalInvoice($invoice)) {
+            if ($acceptedAmount === null) $this->paymentPending(); // Domains owns first dispatch.
             $renewalStart = false;
         }
         $this->paymentRetryReserved = false;

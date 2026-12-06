@@ -524,16 +524,35 @@ try {
         check($gateway->charge($invoice, 20, new BillingAgreement) && count($stripe->charges) === 1,
             'An explicit customer Pay can pay immediately while the automatic renewal retry is waiting');
     });
-    $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
+    $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
         require_once __DIR__ . '/fixtures/domains-autopay.php';
         $service = $renewalFixture($invoice, $stripe);
         $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
         TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2,
-            'cutoff' => $invoice->due_at->getTimestamp()];
+            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2, 'cutoff' => time() + 7 * 86400];
+    };
+    $run('renewal-domains-missing-authorization', function ($invoice, $stripe) use ($gateway, $domainsFixture) {
+        $domainsFixture($invoice, $stripe);
+        class_alias(TestDomainsAutoPay::class, 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay');
+        try {
+            check(!$gateway->chargeDomainsRenewal($invoice), 'Missing published authority cannot start dispatch');
+            try { $gateway->charge($invoice, 20, new BillingAgreement); }
+            catch (\App\Exceptions\DisplayException) {}
+            check(!$stripe->intents && !checkoutCommand($invoice)
+                && \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null,
+                'Missing published authority refuses legacy dispatch and its fallback before reserving or contacting Stripe');
+        } finally { TestDomainsAutoPay::$context = null; }
+    });
+    $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
+        $domainsFixture($invoice, $stripe);
+        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+        if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
+    };
+    $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
         TestDomainsAutoPay::$ownerOn = true; TestDomainsAutoPay::$checks = 0;
         try {
-            $initialRefusal($invoice);
+            $gateway->chargeDomainsRenewal($invoice);
             $attempt = checkoutCommand($invoice);
             check(($attempt['renewal']['domains'] ?? null) === TestDomainsAutoPay::$context
                 && $attempt['renewal']['state'] === 'waiting', 'A Domains decline freezes retained authority and schedules the shared retry');
@@ -545,15 +564,11 @@ try {
                 && !empty($attempt['renewal']), 'Owner Auto-renew Off after the frozen context blocks retry confirmation and retains the attempt');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
     });
-    $run('renewal-domains-agreement-cleared', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
-        require_once __DIR__ . '/fixtures/domains-autopay.php';
-        $service = $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2,
-            'cutoff' => $invoice->due_at->getTimestamp()];
+    $run('renewal-domains-agreement-cleared', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
+        $service = Service::$row;
         try {
-            $initialRefusal($invoice); $dueRetry();
+            $gateway->chargeDomainsRenewal($invoice); $dueRetry();
             $stripe->beforeCreate = function () use ($service) {
                 $service->billing_agreement_id = null; // Customer clears Auto Pay after the context was frozen.
                 DB::$modelLocks = [];
@@ -563,15 +578,10 @@ try {
                 'A locking current service read refuses a cleared Domains agreement before retry confirm');
         } finally { TestDomainsAutoPay::$context = null; }
     });
-    $run('renewal-domains-context-unavailable', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
-        require_once __DIR__ . '/fixtures/domains-autopay.php';
-        $service = $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2,
-            'cutoff' => $invoice->due_at->getTimestamp()];
+    $run('renewal-domains-context-unavailable', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
         try {
-            $initialRefusal($invoice); $dueRetry();
+            $gateway->chargeDomainsRenewal($invoice); $dueRetry();
             $waiting = checkoutCommand($invoice)['renewal'];
             $context = TestDomainsAutoPay::$context; TestDomainsAutoPay::$context = null;
             $gateway->retryChargeAttempts();
@@ -593,15 +603,11 @@ try {
                 'A deferred Domains retry resumes when current consent becomes readable');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$unavailable = false; }
     });
-    $run('renewal-domains-confirm-db-failure', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
-        require_once __DIR__ . '/fixtures/domains-autopay.php';
-        $service = $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2, 'cutoff' => time() + 7 * 86400];
+    $run('renewal-domains-confirm-db-failure', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
         $errors = count($GLOBALS['reportedErrors'] ?? []);
         try {
-            $initialRefusal($invoice); $dueRetry();
+            $gateway->chargeDomainsRenewal($invoice); $dueRetry();
             $notices = count(Notification::$rows);
             $stripe->beforeCreate = function () {
                 DB::$beforeServiceLock = fn () => throw new \Illuminate\Database\QueryException('Temporary service read failure');
@@ -613,28 +619,16 @@ try {
                 'A failed Domains service read defers confirmation, reports the error and sends no consent refusal notice');
         } finally { DB::$beforeServiceLock = null; TestDomainsAutoPay::$context = null; }
     });
-    $run('renewal-domains-confirm-cutoff', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
-        require_once __DIR__ . '/fixtures/domains-autopay.php';
-        $service = $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2, 'cutoff' => time() + 7 * 86400];
+    $run('renewal-domains-confirm-cutoff', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+        $cutoverFixture($invoice, $stripe);
         try {
-            $initialRefusal($invoice); $dueRetry();
+            $gateway->chargeDomainsRenewal($invoice); $dueRetry();
             $stripe->beforeCreate = function () { $GLOBALS['fakeStripeTime'] = TestDomainsAutoPay::$context['cutoff'] + 1; };
             $gateway->retryChargeAttempts();
             $attempt = checkoutCommand($invoice);
             check(count($stripe->confirms) === 1 && !$stripe->charges && !empty($attempt['renewal']['domains']),
                 'A Domains retry reserved before cutoff cannot confirm after time passes its frozen cutoff');
         } finally { unset($GLOBALS['fakeStripeTime']); TestDomainsAutoPay::$context = null; }
-    });
-    $run('renewal-domains-boundary', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal) {
-        $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        $initialRefusal($invoice);
-        $gateway->retryChargeAttempts();
-        check(!checkoutCommand($invoice) && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled',
-            'Retained automatic renewal invoices cannot debit without Domains authority');
     });
     $run('renewal-processing-uncertain', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal) {
         $renewalFixture($invoice, $stripe); $stripe->status = 'processing'; $stripe->beforeConfirm = null;
@@ -645,25 +639,6 @@ try {
         check(count($stripe->confirms) === 1 && $attempt['renewal']['state'] === 'active' && $attempt['funds_pending'],
             'Processing money and unreadable results stay in existing recovery, without arming a new debit');
     });
-    $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
-        require_once __DIR__ . '/fixtures/domains-autopay.php';
-        $service = $renewalFixture($invoice, $stripe);
-        $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
-        TestDomainsAutoPay::$context = ['service_id' => $service->id, 'agreement_id' => 4,
-            'operation_id' => 81, 'operation_key' => 'renewal-fixture', 'generation' => 2, 'cutoff' => time() + 7 * 86400];
-    };
-    $run('renewal-domains-before-cutover', function ($invoice, $stripe) use ($gateway, $domainsFixture) {
-        $domainsFixture($invoice, $stripe);
-        try {
-            check(!$gateway->chargeDomainsRenewal($invoice) && !$stripe->intents,
-                'The new entry point is inert when only the old Domains authorization service is installed');
-        } finally { TestDomainsAutoPay::$context = null; }
-    });
-    $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
-        $domainsFixture($invoice, $stripe);
-        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
-        if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
-    };
     $run('renewal-domains-after-cutover', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
         $cutoverFixture($invoice, $stripe);
         try {

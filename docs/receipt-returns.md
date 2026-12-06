@@ -19,7 +19,7 @@ native invoice and line entitlement decisions remain with the caller.
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
-| `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, once the published renewal class is installed. Returns whether payment work remains open. Until cutover, the native saved-agreement charge remains the entry point. |
+| `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, requiring published Domains authority. Returns whether payment work remains open. The legacy console dispatch is refused. |
 
 Amounts are positive integer Stripe minor units in the receipt's currency. The
 caller chooses a stable allocation key for each proved receipt share, such as

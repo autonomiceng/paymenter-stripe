@@ -6,7 +6,7 @@
         throw new RuntimeException('The Domains boundary check needs the tokenizer extension.');
     }
     // Inspect PHP tokens, not comments or the shared domains-* skin classes.
-    $peer = static function (array $tokens): bool {
+    $peer = static function (array $tokens, bool $adapter = false): bool {
         foreach ($tokens as $token) {
             if (!is_array($token) || !in_array($token[0], [
                 T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE,
@@ -14,6 +14,9 @@
             ], true)) continue;
             $name = str_replace('\\\\', '\\', trim($token[1], "'\""));
             $name = str_replace(["\\'", '\\"'], ["'", '"'], $name);
+            if ($adapter && in_array(strtolower(ltrim($name, '\\')), [
+                'domains', 'domains.time_zone', 'paymenter\\extensions\\servers\\domains\\renewal\\autopayauthorization',
+            ], true)) continue;
             if (preg_match('~(?:^|\\\\)domains(?:\\\\|$)|\bdomains_|^domains(?:\\.|::)~i', $name)) return true;
         }
         return false;
@@ -79,6 +82,9 @@ CODE,
     ];
     foreach ($fixtures as $form => $source) {
         if (!$violates($source, !str_starts_with($source, '<?php'))) throw new RuntimeException("Missed Domains reference: $form");
+        if (str_starts_with($source, '<?php') && $peer(token_get_all($source), true) === in_array($form, [
+            'fully qualified class', 'extension identity', 'configuration',
+        ], true)) throw new RuntimeException("Incorrect adapter allowance: $form");
     }
     if ($violates('<?php /* Servers\\Domains */ $class = "domains-panel-row";')
         || $violates('{{-- @include("domains::example") --}} <div class="domains-panel-row"></div>', true)) {
@@ -88,12 +94,14 @@ CODE,
     $violations = [];
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
         $path = $file->getPathname();
-        if (!str_ends_with($path, '.php') || $path === $root . '/DomainsRenewal.php') continue;
-        if ($violates(file_get_contents($path), str_ends_with($path, '.blade.php'))) {
+        if (!str_ends_with($path, '.php')) continue;
+        $source = file_get_contents($path);
+        if ($path === $root . '/DomainsRenewal.php' ? $peer(token_get_all($source), true)
+            : $violates($source, str_ends_with($path, '.blade.php'))) {
             $violations[] = substr($path, strlen($root) + 1);
         }
     }
     sort($violations);
-    if ($violations) throw new RuntimeException('Domains references outside DomainsRenewal.php: ' . implode(', ', $violations));
+    if ($violations) throw new RuntimeException('Unapproved Domains references: ' . implode(', ', $violations));
     echo "PASS: Domains boundary (" . count($fixtures) . " rejected forms)\n";
 })();
