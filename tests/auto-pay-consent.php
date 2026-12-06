@@ -502,7 +502,7 @@ check($result['enabled'] === true && $result['message'] === null
 // The invoice page says when Auto Pay will not pay an open invoice.
 $open = new Invoice($user); $open->id = 33;
 check($payer->autoPayCoversInvoice($open) === false, 'With Auto Pay on, an open invoice with no planned renewal charge is not covered');
-seedCheckoutCommand($open, ['renewal' => ['state' => 'waiting']]);
+seedCheckoutCommand($open, ['renewal' => ['state' => 'waiting', 'generation' => $payer->autoPayGeneration($user)]]);
 check($payer->autoPayCoversInvoice($open) === true, 'A renewal retry still planned covers the invoice');
 unset($user->props->values[checkoutCommandKey($open->id)]);
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));

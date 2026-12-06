@@ -661,8 +661,11 @@ trait AutoPay
         $user = $invoice->user;
         if (!$user || !$this->autoPayOn($user)) return null;
         $value = $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->first()?->value;
-        $attempt = $value ? json_decode((string) $value, true) : null;
-        return in_array($attempt['renewal']['state'] ?? null, ['active', 'waiting'], true);
+        $renewal = ($value ? json_decode((string) $value, true) : null)['renewal'] ?? [];
+        if (!in_array($renewal['state'] ?? null, ['active', 'waiting'], true)) return false;
+        // A native renewal collects only under the consent it was reserved with (renewalAuthority).
+        return isset($renewal[DomainsRenewal::CONTEXT])
+            || (empty($renewal['revoked']) && ($renewal['generation'] ?? null) === $this->autoPayGeneration($user));
     }
 
     public function invoiceAutoPayDates(Invoice $invoice): array

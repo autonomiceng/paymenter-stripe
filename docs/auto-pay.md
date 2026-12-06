@@ -162,7 +162,9 @@ cron consumes only a renewal refusal whose linked notice has already been delive
 other failures keep the native notification path.
 Processing, authentication and uncertain outcomes use existing recovery and review,
 never the refusal timer. Paid/cancelled invoices, opt-out and the original cutoff
-stop new automatic debits; recovery can still account for money already sent.
+stop new automatic debits; recovery can still account for money already sent. A claimed send is the
+commitment point: a switch change that commits while its confirmation is already sending can lose that race,
+and normal refunds apply. Recovery cancels a revoked claim that never reached Stripe.
 Keep Paymenter's scheduler running: native `app:cron-job` creates/charges renewals;
 `ae-stripe:charge-attempts` is the scheduled five-minute callback that recovers
 outstanding payments and starts eligible bounded retries. It is not a standalone

@@ -54,6 +54,7 @@ foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
         if ($mode === 'off-on') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request(['enabled' => false]));
         if ($mode !== 'unchanged') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
         check($service->billing_agreement_id === 4, 'The same saved card is linked when recovery resumes');
+        check($gateway->autoPayCoversInvoice($invoice) === ($mode === 'unchanged'), 'Auto Pay coverage follows the reserved consent: ' . $mode);
         $stripe->beforeConfirm = null;
         $stripe->status = 'succeeded';
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
