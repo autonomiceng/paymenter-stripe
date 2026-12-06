@@ -545,7 +545,7 @@ try {
     });
     $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
         $domainsFixture($invoice, $stripe);
-        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization';
         if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
     };
     $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {

@@ -211,7 +211,7 @@ $service->pendingInvoices = [];
 $service->product->server = (object) ['extension' => 'Domains'];
 $service->expires_at = new \DateTimeImmutable('2026-12-15');
 require_once __DIR__ . '/fixtures/domains-autopay.php';
-$authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+$authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization';
 if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
 TestDomainsAutoPay::$calendar = [[], '2026-11-24'];
 $dates = $gateway->autoPayDates($service);

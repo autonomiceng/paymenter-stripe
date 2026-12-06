@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 
 final class DomainsRenewal
 {
-    private const AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+    private const AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization';
 
     // Keep the persisted identity of existing renewal attempts.
     public const CONTEXT = 'domains';
