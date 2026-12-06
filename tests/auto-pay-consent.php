@@ -1,20 +1,11 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-namespace Paymenter\Extensions\Servers\Domains\Services {
-    // The real owner-scoped adapter supplies the domain calendar, not Stripe guesses.
-    class NativePresenter {
-        public static $domain = null, $summary = null, $summaryCalls = 0;
-        public function service($owner, $id) { return self::$domain; }
-        public function domainSummaries($owner, $ids) { self::$summaryCalls++; return [$ids[0] => self::$summary]; }
-    }
-}
 namespace {
 use App\Helpers\ExtensionHelper;
 use App\Models\{BillingAgreement, Gateway, Invoice, Service};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth, DB, Event, Http, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
-use Paymenter\Extensions\Servers\Domains\Services\NativePresenter;
 
 (function () use ($user, $gateway) {
 $oldAgreements = ExtensionHelper::$agreements;
@@ -219,30 +210,25 @@ check($dates['state'] === 'existing_invoice' && $dates['invoice_on'] === '2026-1
 $service->pendingInvoices = [];
 $service->product->server = (object) ['extension' => 'Domains'];
 $service->expires_at = new \DateTimeImmutable('2026-12-15');
-NativePresenter::$domain = (object) ['renewal' => 'On'];
-NativePresenter::$summary = (object) ['renewalIssueAt' => '2026-11-24'];
+require_once __DIR__ . '/fixtures/domains-autopay.php';
+$authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization';
+if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
+TestDomainsAutoPay::$calendar = [[], '2026-11-24'];
 $dates = $gateway->autoPayDates($service);
 check($dates['invoice_on'] === '2026-11-24' && $dates['charge_on'] === '2026-11-24', 'Domain opt-ins use actual Domains issue calendar, never hosting offset or due date');
-NativePresenter::$domain->renewalSchedule = ['expiry' => '2026-12-15', 'issue' => '2026-11-26', 'due' => '2026-12-08'];
-$calls = NativePresenter::$summaryCalls;
+TestDomainsAutoPay::$calendar = [[], '2026-10-25'];
 $dates = $gateway->autoPayDates($service);
-check($dates['invoice_on'] === '2026-11-26' && $dates['state'] === 'scheduled' && NativePresenter::$summaryCalls === $calls,
-    'A domain whose owner record has its saved calendar skips the slow full summary');
-NativePresenter::$domain->renewalSchedule = [];
-check($gateway->autoPayDates($service)['invoice_on'] === '2026-11-24' && NativePresenter::$summaryCalls === $calls + 1,
-    'An empty saved calendar still reads the summary, which keeps a past issue date');
-unset(NativePresenter::$domain->renewalSchedule);
-NativePresenter::$domain->renewNow = ['invoice' => 'https://paymenter.example.com/invoices/retained'];
+check($dates['state'] === 'next_billing_run' && $dates['invoice_on'] === '2026-10-25' && $dates['charge_on'] === null,
+    'A past Domains issue date does not promise a past charge');
+TestDomainsAutoPay::$calendar = [['state' => 'existing_invoice', 'invoice_url' => 'https://paymenter.example.com/invoices/retained'], null];
 $dates = $gateway->autoPayDates($service);
-check($dates['state'] === 'existing_invoice' && $dates['invoice_url'] === NativePresenter::$domain->renewNow['invoice']
+check($dates['state'] === 'existing_invoice' && $dates['invoice_url'] === TestDomainsAutoPay::$calendar[0]['invoice_url']
     && $dates['charge_on'] === null, 'Retained domain invoice stays payable from its exact link without a new debit promise');
-NativePresenter::$domain->renewNow = [];
-NativePresenter::$summary = null;
+TestDomainsAutoPay::$calendar = [[], null];
 check($gateway->autoPayDates($service)['state'] === 'missing', 'Missing domain calendar does not fall back to hosting');
-NativePresenter::$domain = null;
-check($gateway->autoPayDates($service)['state'] === 'missing', 'An active domain with no owner DTO keeps a visible missing calendar');
-NativePresenter::$domain = (object) ['renewal' => 'Off'];
+TestDomainsAutoPay::$calendar = [['state' => 'not_scheduled'], null];
 check($gateway->autoPayDates($service)['state'] === 'not_scheduled', 'Stopped domain renewal has no promised charge');
+TestDomainsAutoPay::$calendar = [[], null];
 $service->product->server = null;
 $service->cancellation = (object) ['id' => 1];
 check($gateway->autoPayDates($service)['state'] === 'not_scheduled', 'Cancellation removes future charge promise');

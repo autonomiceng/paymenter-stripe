@@ -153,7 +153,7 @@ trait ChargeRecovery
     /** Recovery sends an unsent native command's first Confirm, or replays a claimed send. Authentication is the customer's. */
     private function recoverChargeAttempt($invoice, array $attempt, ?array $scan = null): void
     {
-        $domains = !empty($attempt['automatic_renewal']) && DomainsRenewal::published()
+        $domains = !empty($attempt['automatic_renewal'])
             ? ($attempt['renewal'][DomainsRenewal::CONTEXT] ?? null) : null;
         [$attempt, $intent] = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, resume: $attempt, scan: $scan);
         if ($intent->status === 'succeeded') { $this->recordIntentPayment($intent, 'succeeded'); return; }

@@ -6,6 +6,11 @@ class TestDomainsAutoPay
     public static bool $ownerOn = true;
     public static int $checks = 0;
     public static bool $unavailable = false;
+    public static array $calendar = [[], null];
+    public function calendar(\App\Models\Service $service, array $dates): array
+    {
+        return [array_replace($dates, self::$calendar[0]), self::$calendar[1]];
+    }
     public function renewalAutoPayContext(int $invoiceId): ?array
     {
         check(\Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Domains enrollment runs outside payment transactions');
@@ -19,4 +24,3 @@ class TestDomainsAutoPay
         return self::$ownerOn && self::$context !== null && self::$context === $expected;
     }
 }
-class_alias(TestDomainsAutoPay::class, 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay');

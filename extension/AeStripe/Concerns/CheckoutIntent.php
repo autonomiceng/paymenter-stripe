@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Credit, Invoice, InvoiceTransaction, Order, Service, User};
@@ -126,9 +126,7 @@ trait CheckoutIntent
     private function reservePaymentAttempt($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?array $resume = null, bool $paused = false): array
     {
         $this->paymentRetryReserved = false;
-        $domains = !empty($data['renewal_start']) && $this->retainedRenewalInvoice($invoice)
-            ? DomainsRenewal::context($invoice) : null;
-        [$command, $earlier] = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $domains, $expectedRenewalKey, $resume, $paused) {
+        [$command, $earlier] = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
             // Lock the native renewal's orders and services before reading any payment rows.
             $renewalServices = null;
             if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
@@ -172,9 +170,9 @@ trait CheckoutIntent
                 if (isset($command['renewal'])) $command['renewal'] = $this->stopRenewal($command['renewal']);
                 $command['customer_payment'] = true; // Only an explicit customer takeover removes automatic authority.
             } elseif (!empty($data['renewal_start']) && empty($command['customer_payment'])
-                && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
+                && $renewalServices !== null) {
                 $command['automatic_renewal'] = true;
-                $command['renewal'] ??= $this->renewalEnrollment($user, $current, (int) $data['agreement_id'], $domains, $renewalServices);
+                $command['renewal'] ??= $this->nativeRenewal($user, $current, (int) $data['agreement_id'], $renewalServices);
                 if ($command['renewal'] === null) unset($command['renewal']);
             }
             $this->writePaymentAttempt($user, $current, $command);
