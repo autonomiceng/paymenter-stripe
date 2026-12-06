@@ -543,7 +543,8 @@ $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_metho
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
 seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'checkout_renewal381', 'created' => time(), 'intent' => $intent->id, 'retry' => true,
     'automatic_renewal' => true, 'agreement_id' => $agreement->id, 'params' => ['amount' => 2000, 'payment_method' => 'pm_renewal381'],
-    'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'cutoff' => $due, 'retries' => 0]]);
+    'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'generation' => 0,
+        'cutoff' => $due, 'retries' => 0]]);
 $claimed = checkoutCommand($invoice);
 $earlierRefusal = function () use ($invoice, $intent) {
     $row = App\Helpers\ExtensionHelper::addFailedPayment($invoice, 'AeStripe', 20, null, 'pi_previous381'); // The previous intent's refusal.
