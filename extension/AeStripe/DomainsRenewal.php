@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 
 final class DomainsRenewal
 {
-    private const DOMAINS_RENEWAL_AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
+    private const AUTHORIZATION = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\AutoPayAuthorization';
 
     // Keep the persisted identity of existing renewal attempts.
     public const CONTEXT = 'domains';
@@ -24,7 +24,7 @@ final class DomainsRenewal
 
     private static function authorization(): ?object
     {
-        return class_exists(self::DOMAINS_RENEWAL_AUTHORIZATION) ? app(self::DOMAINS_RENEWAL_AUTHORIZATION) : null;
+        return class_exists(self::AUTHORIZATION) ? app(self::AUTHORIZATION) : null;
     }
 
     /** The Domains locking context is only acquired before entering payment transactions. */

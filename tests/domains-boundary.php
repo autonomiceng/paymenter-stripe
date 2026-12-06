@@ -15,7 +15,7 @@
             $name = str_replace('\\\\', '\\', trim($token[1], "'\""));
             $name = str_replace(["\\'", '\\"'], ["'", '"'], $name);
             if ($adapter && (strtolower(ltrim($name, '\\')) === 'paymenter\\extensions\\servers\\domains\\renewal\\autopayauthorization'
-                || $token[0] === T_CONSTANT_ENCAPSED_STRING && in_array($name, ['Domains', 'domains.time_zone'], true))) continue;
+                || $token[0] === T_CONSTANT_ENCAPSED_STRING && in_array($name, ['Domains', 'domains', 'domains.time_zone'], true))) continue;
             if (preg_match('~(?:^|\\\\)domains(?:\\\\|$)|\bdomains_|^domains(?:\\.|::)~i', $name)) return true;
         }
         return false;
