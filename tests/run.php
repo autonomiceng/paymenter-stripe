@@ -32,6 +32,10 @@ if (getenv('PAY_NATIVE_SUITE') === 'receipt-storage') {
     require __DIR__ . '/native-receipt-returns.php';
     return;
 }
+if (getenv('PAY_NATIVE_SUITE') === 'auto-pay-consent') {
+    require __DIR__ . '/native-auto-pay-consent.php';
+    return;
+}
 if (getenv('PAY_NATIVE_SUITE')) {
     // A separate process: the native suite declares its own helpers on real Paymenter classes. It inherits the
     // descriptors: passing STDOUT rewinds a file log, so the child would overwrite output written before it started.

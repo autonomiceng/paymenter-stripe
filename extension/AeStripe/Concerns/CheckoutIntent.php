@@ -174,7 +174,7 @@ trait CheckoutIntent
             } elseif (!empty($data['renewal_start']) && empty($command['customer_payment'])
                 && ($renewalServices !== null || $this->retainedRenewalInvoice($current))) {
                 $command['automatic_renewal'] = true;
-                $command['renewal'] ??= $this->renewalEnrollment($current, (int) $data['agreement_id'], $domains, $renewalServices);
+                $command['renewal'] ??= $this->renewalEnrollment($user, $current, (int) $data['agreement_id'], $domains, $renewalServices);
                 if ($command['renewal'] === null) unset($command['renewal']);
             }
             $this->writePaymentAttempt($user, $current, $command);
@@ -473,7 +473,7 @@ trait CheckoutIntent
                 // canceled, not replayed. If it reached Stripe, the cancel fails and its own outcome settles.
                 $revoked = null;
                 if (!empty($stored['automatic_renewal'])) {
-                    $authority = ($stored['renewal']['state'] ?? null) === 'active' ? $this->renewalAuthority($current, $stored['renewal']) : false;
+                    $authority = ($stored['renewal']['state'] ?? null) === 'active' ? $this->renewalAuthority($user, $current, $stored['renewal']) : false;
                     if ($authority === null) $this->paymentPending();
                     if (!$authority) $revoked = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
                     if (!$authority && $phase !== 'sending' && isset($stored['renewal'])) $this->writePaymentAttempt($user, $current, array_replace($stored, ['renewal' => $this->stopRenewal($stored['renewal'])]));

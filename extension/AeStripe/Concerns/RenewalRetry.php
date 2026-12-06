@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Invoice, Service};
+use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingException};
 
@@ -21,14 +21,14 @@ trait RenewalRetry
             $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
-                $renewal = $this->renewalEnrollment($current, $agreementId, $domains, null);
+                $renewal = $this->renewalEnrollment($user, $current, $agreementId, $domains, null);
                 if (!$renewal || !$this->retainedRenewalInvoice($current)) return null;
                 $services = $this->lockPaymentServices([$domains['service_id']]);
                 if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || $this->readPaymentAttempt($user, $current)) return null;
                 foreach ($this->lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
-                if (!$this->renewalAuthority($current, $renewal, $services)) return null;
+                if (!$this->renewalAuthority($user, $current, $renewal, $services)) return null;
                 $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
                 $amount = $this->paymentBalance($current);
@@ -61,9 +61,9 @@ trait RenewalRetry
         return count($rows) === 1 && $rows[0]->reference_type === null && $rows[0]->reference_id === null;
     }
 
-    private function renewalEnrollment($invoice, int $agreementId, ?array $domains, ?array $services): ?array
+    private function renewalEnrollment(User $user, $invoice, int $agreementId, ?array $domains, ?array $services): ?array
     {
-        if ($services !== null) return $this->nativeRenewal($invoice, $agreementId, $services);
+        if ($services !== null) return $this->nativeRenewal($user, $invoice, $agreementId, $services);
         if (!$domains || ($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
         return [DomainsRenewal::CONTEXT => $domains, 'agreement_id' => $agreementId, 'cutoff' => date('Y-m-d', $domains['cutoff']),
@@ -71,17 +71,17 @@ trait RenewalRetry
     }
 
     /** Only native scheduled renewals. Account defaults never authorize an existing invoice. */
-    private function nativeRenewal($invoice, int $agreementId, array $services): ?array
+    private function nativeRenewal(User $user, $invoice, int $agreementId, array $services): ?array
     {
         $cutoff = $invoice->due_at?->format('Y-m-d');
         if (!$cutoff) return null;
         $overdue = $cutoff <= now()->format('Y-m-d');
         $ids = $this->nativeRenewalServices($invoice);
         if (!$ids) return null;
-        $renewal = ['services' => $ids, 'agreement_id' => $agreementId,
+        $renewal = ['services' => $ids, 'agreement_id' => $agreementId, 'generation' => $this->autoPayGeneration($user, lock: true),
             'cutoff' => $cutoff, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'state' => 'active'];
         if ($overdue) $renewal['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
-        return $this->renewalAuthority($invoice, $renewal, $services) ? $renewal : null;
+        return $this->renewalAuthority($user, $invoice, $renewal, $services) ? $renewal : null;
     }
 
     private function nativeRenewalServices($invoice): ?array
@@ -96,7 +96,7 @@ trait RenewalRetry
     }
 
     /** Check consent, calendar and balance. Initial native reservations already hold the order and service locks. */
-    private function renewalAuthority($invoice, array $renewal, ?array $services = null): ?bool
+    private function renewalAuthority(User $user, $invoice, array $renewal, ?array $services = null): ?bool
     {
         if ($invoice->status !== 'pending') return false;
         if (isset($renewal[DomainsRenewal::CONTEXT])) {
@@ -116,6 +116,7 @@ trait RenewalRetry
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
             catch (\Throwable $e) { report($e); return null; }
         }
+        if (($renewal['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal['services']) return false;
@@ -182,7 +183,7 @@ trait RenewalRetry
             if ($renewal['state'] === 'stopped') return null;
             if ($renewal['retries'] >= self::RENEWAL_RETRIES
                 || (isset($renewal[DomainsRenewal::CONTEXT]) ? $renewal[DomainsRenewal::CONTEXT]['cutoff'] <= time()
-                    : !$this->renewalAuthority($current, $renewal))) {
+                    : !$this->renewalAuthority($user, $current, $renewal))) {
                 $attempt['renewal']['state'] = 'stopped';
                 $this->writePaymentAttempt($user, $current, $attempt);
                 return null;
@@ -190,7 +191,7 @@ trait RenewalRetry
             if ($renewal['next_at'] > time()) return null;
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
             if (isset($renewal[DomainsRenewal::CONTEXT]) && ($domains !== $renewal[DomainsRenewal::CONTEXT]
-                || !$this->renewalAuthority($current, $renewal))) return null;
+                || !$this->renewalAuthority($user, $current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;
             if (empty($attempt['renewal_only']) || $this->lockedPaymentOpen($user, $current)) return null;

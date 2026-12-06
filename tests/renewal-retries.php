@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Notification, Service, User};
+use App\Models\{BillingAgreement, Gateway, Notification, Service, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
 use function Paymenter\Extensions\Gateways\AeStripe\Concerns\time;
@@ -41,6 +41,31 @@ $run('renewal-sending-opt-out', function ($invoice, $stripe) use ($gateway, $ren
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
     check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled', 'Recovery cancels a claimed renewal debit after opt-out');
 });
+foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
+    $run('renewal-sending-consent-' . $mode, function ($invoice, $stripe) use ($gateway, $renewalFixture, $mode) {
+        $service = $renewalFixture($invoice, $stripe);
+        foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+        unset($row);
+        $choice = ['enabled' => true, 'agreement_id' => 4, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT];
+        $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
+        $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
+        $gateway->charge($invoice, 20, new BillingAgreement);
+        check((checkoutCommand($invoice)['confirmation']['phase'] ?? null) === 'sending', 'The native reservation has an interrupted send');
+        if ($mode === 'off-on') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request(['enabled' => false]));
+        if ($mode !== 'unchanged') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
+        check($service->billing_agreement_id === 4, 'The same saved card is linked when recovery resumes');
+        $stripe->beforeConfirm = null;
+        $stripe->status = 'succeeded';
+        $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+        if ($mode === 'unchanged') {
+            check(count($stripe->charges) === 1 && count($stripe->confirms) === 1, 'Unchanged consent permits one renewal debit');
+        } else {
+            check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled'
+                && $invoice->status === 'pending' && !$gateway->invoicePaymentOpen($invoice),
+                'A new Auto Pay consent cancels the old send and leaves the invoice payable: ' . $mode);
+        }
+    });
+}
 $dueRetry = function () {
     $invoice = \App\Models\Invoice::$rows[920];
     $attempt = checkoutCommand($invoice);
