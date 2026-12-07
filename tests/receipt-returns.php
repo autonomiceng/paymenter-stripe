@@ -590,7 +590,9 @@ check($interleaved && $a['state'] === 'refunded' && count($s->posts) === 2 && !c
     && !$gateway->receiptReversals($i, 'pi_return'), 'Locked current ownership permits both legitimate sibling returns');
 
 [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
-$i->update(['currency_code' => 'EUR']); current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
+// Deliberately corrupt the binding outside Eloquent, whose update guard now refuses this.
+DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'EUR']); $i->refresh();
+current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1,
     'A changed native currency cannot credit or adjust the wrong currency');
 
@@ -851,7 +853,10 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
             else DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
         }
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
-        $i->update(['user_id' => 99]); $inboxUp();
+        // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.
+        if ($case === 'return') DB::table('invoices')->where('id', $i->id)->update(['user_id' => 99]);
+        else $i->update(['user_id' => 99]);
+        $i->refresh(); $inboxUp();
         invoke($gateway, 'retryPaymentNotices'); $drainReturnMail(); invoke($gateway, 'retryPaymentNotices');
         check(!notices() && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->isEmpty()
             && DB::table('email_logs')->count() === 0 && !DB::table('ae_stripe_outbox')->where('state', 'sent')->exists(),

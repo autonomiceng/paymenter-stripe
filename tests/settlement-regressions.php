@@ -304,12 +304,13 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     }
     $stripeInvoice->metadata->ae_stripe_invoice_id = $invoice->id;
     $records = count(audits());
-    $invoice->forceFill(['user_id' => 99])->save();
+    // Bypass the native update guard to retain the subscription binding's independent check.
+    DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 99]); $invoice->refresh();
     rejects($deliver, 'HTTP 409');
     check($applications === $before && count(audits()) === $records,
         'Subscription binding cannot apply money or write audits to another owner');
 
-    $invoice->forceFill(['user_id' => 7])->save();
+    DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 7]); $invoice->refresh();
     $serviceRow = (array) DB::table('services')->where('id', $service->id)->first();
     $removeService = fn () => DB::table('services')->where('id', $service->id)->delete();
     foreach (['empty', 'split', 'amount', 'service', 'subscription', 'service race', 'invoice race'] as $case) {
@@ -327,7 +328,13 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         if ($case === 'service') $removeService();
         // Another process removes the row after the unlocked read and commits before this transaction locks it.
         if ($case === 'service race') beforeLock('users', $removeService);
-        if ($case === 'invoice race') beforeLock('invoices', fn () => DB::table('invoices')->where('id', $invoice->id)->delete());
+        if ($case === 'invoice race') {
+            // An invoice can disappear before its first receipt claim, not after one.
+            $unclaimed = nativeInvoice(114, 12.5);
+            $unclaimed->items()->update(['reference_type' => App\Models\Service::class, 'reference_id' => $service->id]);
+            $stripeInvoice->metadata->ae_stripe_invoice_id = $unclaimed->id;
+            beforeLock('invoices', fn () => DB::table('invoices')->where('id', $unclaimed->id)->delete());
+        }
         if ($case === 'subscription') $stripeInvoice->parent->subscription_details->subscription = null;
         $deliver();
         check(count(audits()) === $records + 1, 'First unresolved subscription delivery persists review: ' . $case);

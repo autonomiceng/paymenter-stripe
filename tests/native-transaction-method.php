@@ -28,7 +28,7 @@ Facade::setFacadeApplication($container);
 $schema = $capsule->getConnection()->getSchemaBuilder();
 $schema->create('extensions', function ($table) { $table->id(); $table->string('extension'); });
 $schema->create('users', fn ($table) => $table->id());
-$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->constrained()->cascadeOnDelete(); });
+$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); });
 DB::table('users')->insert(['id' => 7]);
 DB::table('invoices')->insert([['id' => 12, 'user_id' => 7], ['id' => 13, 'user_id' => 7]]);
 // Upgrade also backfills legacy notices through Paymenter's models and the application facade.
