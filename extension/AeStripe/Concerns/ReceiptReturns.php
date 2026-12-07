@@ -454,7 +454,8 @@ trait ReceiptReturns
                             }
                         }
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
-                        if (in_array($a['state'], ['void', 'refunded', 'credited'], true)) {
+                        // Match the closed-receipt settlement suppression used for native postings.
+                        if (!$receipt['closed_invoice'] && in_array($a['state'], ['void', 'refunded', 'credited'], true)) {
                             NativeMoneyGuard::settleReleasedFunding($this, $current);
                         }
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
