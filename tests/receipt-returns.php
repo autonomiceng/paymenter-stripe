@@ -82,7 +82,7 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'message-invoice-delete', 'message-user-delete', 'message-currency-delete', 'message-currency-bulk',
     'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
     'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
-    'gate-outside', 'gate-closed', 'gate-paid-capture'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
+    'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;
@@ -403,6 +403,55 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         check($interleaved && $i->fresh()->status === 'paid' && $activations === $before,
             'Native Edit takes the locked status preimage and does not process the same Paid transition twice');
         auth()->login($owner);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-credit-action'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 3000);
+        ExtensionHelper::addPayment($i, null, 60);
+        $credit = App\Models\Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 5]);
+        $page = new App\Livewire\Invoices\Show;
+        $page->invoice = $i->fresh(); $page->selectedMethod = 'credit';
+        try { $page->processPayment(); } catch (App\Exceptions\DisplayException) {}
+        check((float) $credit->fresh()->amount === 5.0 && $i->fresh()->status === 'pending'
+            && $i->transactions()->count() === 2, 'A held payment cannot increase spendable account credit');
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-stale'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        auth()->login($staff->fresh());
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+        $before = $activations;
+        ExtensionHelper::addPayment($i, null, 40);
+        $page->set('data.due_at', now()->addDays(9)->toDateString())->call('save');
+        check($i->fresh()->status === 'paid' && $activations === $before + 1, 'An unrelated stale Edit cannot undo Paid');
+        auth()->login($owner);
+    }
+    foreach (['duplicate', 'return-key'] as $case) {
+        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
+        $before = $activations;
+        $key = $case === 'duplicate' ? $s->intent->id : $status($i, 'share')['key'];
+        $i->transactions()->create(['amount' => $case === 'duplicate' ? 60 : 40, 'transaction_id' => $key, 'status' => 'succeeded']);
+        check($i->fresh()->status === 'pending' && $activations === $before, 'Inconsistent receipt evidence cannot settle the invoice: ' . $case);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-checkout'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $refund = (object) ['id' => 're_open', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'pending', 'created' => 1793400000];
+        $s->refunds['outside'] = $refund;
+        $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
+        $reserve = new ReflectionMethod($gateway, 'reservePaymentAttempt');
+        try { $reserve->invoke($gateway, $i, ['accepted_amount' => 4000, 'accepted_currency' => 'usd'], true); }
+        catch (App\Exceptions\DisplayException) {}
+        check(checkoutCommand($i) === null, 'No new payment command quotes the smaller native due while an outside refund is pending');
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-incoming'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
+        $before = $activations;
+        $s->intent->id = 'pi_second'; $deliver($s);
+        check(count($returns()) === 1 && $i->fresh()->status === 'paid' && $activations === $before + 1,
+            'A received payment covering available debt is retained, not returned as native excess');
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-outside'], true)) {
         [$i, $s] = $setup(6000, 100); $deliver($s);

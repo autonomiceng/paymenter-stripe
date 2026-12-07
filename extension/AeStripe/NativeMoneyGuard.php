@@ -80,6 +80,11 @@ final class NativeMoneyGuard
             return null;
         });
         $writeGuard = function (InvoiceTransaction $transaction) {
+            // Native credit payment debits the account before recording its payment in the same transaction.
+            if (!$transaction->exists && !$transaction->gateway_id && !$transaction->transaction_id
+                && $transaction->is_credit_transaction && $transaction->amount <= 0) {
+                throw new \App\Exceptions\DisplayException('There is no positive amount to pay with credit. Refresh the invoice or contact support to check its payment history.');
+            }
             if (!self::owns($transaction)) return;
             abort_if($transaction->isDirty('refunded_amount') && ($transaction->exists || (float) $transaction->refunded_amount !== 0.0), 403, self::TRANSACTION);
             abort_unless($transaction->invoice && ExtensionLocks::holds('user:' . $transaction->invoice->user_id), 403, self::TRANSACTION);
