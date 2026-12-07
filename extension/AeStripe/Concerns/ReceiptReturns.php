@@ -67,46 +67,15 @@ trait ReceiptReturns
             if (!$payment || $header->currency !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
                 $invalid = true; continue;
             }
-            $refunded = $this->toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code);
-            $room = $gross - $refunded;
-            $pending = []; $confirmed = []; $failed = []; $amounts = []; $losses = [];
-            foreach ($entries as $row) {
-                $kind = $row->kind; $state = $row->state; $minor = (int) $row->amount_minor;
-                $key = $row->refund_id ? 'refund:' . $row->refund_id : $kind . ':' . $row->allocation_key;
-                $invalid = $invalid || ($amounts[$key] ?? $minor) !== $minor;
-                $amounts[$key] = $minor;
-                if ($kind === 'allocation') {
-                    $credit = isset($payments[$row->return_key]) ? $this->receiptMovement($invoice, $row->return_key, true, $native) : null;
-                    $posted = $state === 'credited' && $row->credit_id && $credit
-                        && $this->toMinorUnits($credit->amount, $invoice->currency_code) === -$minor;
-                    $invalid = $invalid || ($credit !== null || $state === 'credited') && !$posted;
-                    if ($posted) $room -= $minor;
-                    if ($row->cash_status === 'confirmed') $confirmed[$key] = $minor;
-                    if ($state !== 'void' && !$posted) $pending[$key] = $minor;
-                    $hold = $hold || (bool) $row->recheck;
-                } elseif ($kind === 'refund') {
-                    if ($state === 'refunded') $confirmed[$key] = $minor;
-                    elseif ($state === 'failed') $failed[$key] = true;
-                    else $pending[$key] = $minor;
-                } else {
-                    $lossKey = 'ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key);
-                    $loss = isset($payments[$lossKey]) ? $this->receiptMovement($invoice, $lossKey, false, $native) : null;
-                    $losses[] = [$state, $minor, $loss];
-                    if (in_array($state, ['open', 'inquiry'], true)) $pending[$key] = $minor;
-                }
+            $plan = $this->receiptPostingPlan($id, $gross, $entries);
+            $invalid = $invalid || $plan['invalid'] || $this->toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
+            foreach ($plan['movements'] as $key => [$minor, $credit]) {
+                $row = isset($payments[$key]) ? $this->receiptMovement($invoice, $key, $credit, $native) : null;
+                $invalid = $invalid || $row === false || ($minor === null ? $row !== null
+                    : $this->toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
             }
-            $confirmed = array_diff_key($confirmed, $failed);
-            $invalid = $invalid || $refunded !== min($gross, array_sum($confirmed));
-            $lossRoom = $gross - $refunded;
-            foreach ($losses as [$state, $minor, $loss]) {
-                $expected = $state === 'lost' ? min($lossRoom, $minor) : 0;
-                $invalid = $invalid || $loss === false || $this->toMinorUnits($loss->amount ?? 0, $invoice->currency_code) !== -$expected;
-                $lossRoom -= $expected;
-                $room -= $expected;
-            }
-            $pending = array_diff_key($pending, $confirmed);
-            $hold = $hold || (bool) $pending;
-            $held += min(max(0, $room), array_sum($pending));
+            $held += max(0, $plan['worst'] - $plan['actual']);
+            $hold = $hold || $plan['hold'];
         }
         $remaining = $invoice->remaining + $this->fromMinorUnits($held, $invoice->currency_code);
         return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $hold || $invalid, 'invalid' => $invalid];
@@ -545,6 +514,54 @@ trait ReceiptReturns
             && $this->toMinorUnits($payment->amount, $invoice->currency_code) === $gross ? $payment : null;
     }
 
+    /** Actual native debits and worst additional exposure from the same receipt evidence. */
+    private function receiptPostingPlan(string $id, int $gross, iterable $entries): array
+    {
+        $confirmed = $failed = $amounts = $pendingAllocations = $pendingCash = $disputes = $movements = [];
+        $credit = 0; $hold = $invalid = false;
+        foreach ($entries as $row) {
+            $kind = $row->kind; $state = $row->state; $minor = (int) $row->amount_minor;
+            $key = $row->refund_id ? 'refund:' . $row->refund_id : $kind . ':' . $row->allocation_key;
+            $invalid = $invalid || $minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor;
+            $amounts[$key] = $minor;
+            if ($kind === 'allocation') {
+                $credited = $state === 'credited';
+                $movements[$row->return_key] = [$credited ? -$minor : null, true];
+                $invalid = $invalid || !$row->return_key || $credited && !$row->credit_id;
+                if ($credited) $credit += $minor;
+                if ($row->cash_status === 'confirmed') {
+                    $invalid = $invalid || !$row->refund_id;
+                    if ($row->refund_id) $confirmed[$key] = $minor;
+                }
+                if ($state !== 'void' && !$credited) $pendingAllocations[$key] = $minor;
+                $hold = $hold || (bool) $row->recheck;
+            } elseif ($kind === 'refund') {
+                if ($state === 'refunded') $confirmed[$key] = $minor;
+                elseif ($state === 'failed') $failed[$key] = true;
+                else $pendingCash[$key] = $minor;
+            } else {
+                $disputes[] = $row;
+                if (in_array($state, ['open', 'inquiry'], true)) $pendingCash[$key] = $minor;
+            }
+        }
+        // Canonical failures supersede allocations with the same refund ID.
+        $confirmed = array_diff_key($confirmed, $failed);
+        $refunded = min($gross, array_sum($confirmed));
+        $remaining = $gross - $refunded;
+        foreach ($disputes as $row) {
+            $loss = $row->state === 'lost' ? min($remaining, (int) $row->amount_minor) : 0;
+            $remaining -= $loss;
+            $movements['ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key)] = [-$loss, false];
+        }
+        $pendingAllocations = array_diff_key($pendingAllocations, $confirmed);
+        $pendingCash = array_diff_key($pendingCash, $confirmed, $pendingAllocations);
+        // Credit is independent of the cash ceiling. An unresolved allocation can become cash OR credit, not both.
+        $cash = $gross - $remaining;
+        return ['refunded' => $refunded, 'movements' => $movements, 'actual' => $cash + $credit,
+            'worst' => min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations),
+            'hold' => $hold || (bool) $pendingCash || (bool) $pendingAllocations, 'invalid' => $invalid];
+    }
+
     /** Native record of one receipt. Allocation workflow state is not proof of cash movement. */
     private function projectReceipt(Invoice $invoice, array $receipt): void
     {
@@ -554,39 +571,16 @@ trait ReceiptReturns
         $payment = $this->receiptPayment($invoice, $id, $receipt['received_minor']);
         abort_unless($payment, 409);
         $entries = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
-        $confirmed = []; $observations = []; $amounts = [];
-        foreach ($entries as $entry) {
-            if ($entry->kind === 'allocation') {
-                if ($entry->refund_id) {
-                    $amount = (int) $entry->amount_minor;
-                    abort_unless(($amounts[$entry->refund_id] ?? $amount) === $amount, 409);
-                    $amounts[$entry->refund_id] = $amount;
-                    if (($entry->cash_status ?? null) === 'confirmed') $confirmed[$entry->refund_id] = $amount;
-                }
-                if ($entry->state === 'credited') $this->postReceiptMovement($invoice, $receipt, $entry->return_key, -(int) $entry->amount_minor, true);
-            } elseif ($entry->kind === 'refund') $observations[$entry->refund_id] = $entry;
-        }
-        // Canonical outside observations supersede an allocation with the same refund ID.
-        foreach ($observations as $refundId => $entry) {
-            $amount = (int) $entry->amount_minor;
-            abort_unless(($amounts[$refundId] ?? $amount) === $amount, 409);
-            if ($entry->state === 'refunded') $confirmed[$refundId] = $amount;
-            elseif ($entry->state === 'failed') unset($confirmed[$refundId]);
-        }
-        // Inconsistent/overlapping observations stay in review; one receipt cannot return more than its gross amount.
-        $refunded = min($receipt['received_minor'], array_sum($confirmed));
+        $plan = $this->receiptPostingPlan($id, $receipt['received_minor'], $entries);
+        abort_if($plan['invalid'], 409, 'Payment records do not agree. Check the invoice return history before recording another return.');
+        $refunded = $plan['refunded'];
         if ($this->toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([
                 'refunded_amount' => $this->fromMinorUnits($refunded, $receipt['currency']),
             ]);
         }
-        $remaining = $receipt['received_minor'] - $refunded;
-        foreach ($entries as $entry) {
-            if ($entry->kind !== 'dispute') continue;
-            $loss = $entry->state === 'lost' ? min($remaining, (int) $entry->amount_minor) : 0;
-            $remaining -= $loss;
-            $key = 'ae-loss-' . hash('sha256', $id . ':' . $entry->allocation_key);
-            $this->postReceiptMovement($invoice, $receipt, $key, -$loss, false);
+        foreach ($plan['movements'] as $key => [$minor, $credit]) {
+            if ($minor !== null) $this->postReceiptMovement($invoice, $receipt, $key, $minor, $credit);
         }
     }
 

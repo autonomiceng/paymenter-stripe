@@ -82,7 +82,8 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'message-invoice-delete', 'message-user-delete', 'message-currency-delete', 'message-currency-bulk',
     'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
     'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
-    'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
+    'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming',
+    'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;
@@ -465,6 +466,35 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside']->status = 'succeeded';
         $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
         check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0, 'Outside return records real cash and leaves debt pending');
+    }
+    foreach (['credit-dispute', 'credit-dispute-excess'] as $case) {
+        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
+        [$i, $s] = $setup(6000, 100);
+        $i->update(['status' => 'cancelled']); $s->status = 'failed'; $deliver($s);
+        check($status($i)['state'] === 'credited' && $net() === 0.0 && credits()['7:usd'] === 60.0,
+            'The late receipt has been returned in account credit, not cash');
+        $i->adjustmentNotes()->sole()->update(['status' => 'voided']);
+        DB::transaction(fn () => $i->fresh()->update(['status' => 'pending']));
+        $s->dispute = (object) ['id' => 'du_after_credit', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 6000, 'status' => 'needs_response'];
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+        $before = $activations;
+        if ($case === 'credit-dispute-excess') {
+            $s->intent->id = 'pi_second'; $s->intent->amount = $s->intent->amount_received = 12000;
+            $deliver($s);
+            check(count($returns()) === 2 && count($s->posts) === 1 && $net() === 120.0,
+                'An in-flight capture uses available debt and does not return unproved excess after credit');
+            check($i->fresh()->status === 'pending' && $activations === $before, 'The captured funds cannot cover a possible independent loss');
+        } else {
+            ExtensionHelper::addPayment($i, null, 100);
+            check($i->fresh()->status === 'pending' && $net() === 100.0 && $activations === $before,
+                'Independent cash exposure after posted credit holds native Paid');
+            $s->dispute->status = 'lost';
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+            check($net() === 40.0 && $i->fresh()->status === 'pending', 'The loss posts independently of credit');
+            ExtensionHelper::addPayment($i, null, 60);
+            check($i->fresh()->status === 'paid' && $activations === $before + 1, 'Covering the resolved loss settles once');
+        }
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-closed'], true)) {
         foreach (['pending', 'succeeded'] as $returnState) {
