@@ -203,9 +203,9 @@ $cases = [
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('last_error') === 'Notification delivery failed'
         && DB::table('ae_stripe_outbox')->where('id', 2)->value('state') === 'sent'
         && DB::table('invoice_transactions')->count() === 0],
-    'outbox-backfill-repeat' => ['seed' => function () {
+    'outbox-backfill-repeat' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 963); customerInvoice(8, 964); invoiceStaff();
-        App\Helpers\ExtensionHelper::addPayment(963, 'AeStripe', 20, null, 'pi_963');
+        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(963, 'AeStripe', 20, null, 'pi_963'));
         pendingNotice('ae_stripe_attempt_review');
         if (Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox')) DB::table('ae_stripe_outbox')->truncate();
     }, 'pause' => '/^insert ignore into `ae_stripe_outbox`/',
@@ -221,9 +221,9 @@ $cases = [
             $gateway->backfillPaymentNotices(); return 'copied';
         }, 'check' => fn () => DB::table('ae_stripe_outbox')->count() === 1
             && DB::table('notifications')->count() === 0 && $rows(963) === [[20.0, 'succeeded', false]]],
-    'outbox-allocation-http' => ['seed' => function () {
+    'outbox-allocation-http' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 954);
-        App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 20, null, 'pi_954');
+        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 20, null, 'pi_954'));
     }, 'pause' => '#^GET /payment_intents/pi_954$#', 'a' => function ($gateway) {
         $handler = $GLOBALS['stripeHandler'];
         $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
@@ -939,8 +939,8 @@ $cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocati
             return [$e->getStatusCode(), count($GLOBALS['stripeCalls'])];
         }
     },
-    'b' => function () {
-        App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 19, null, 'pi_954');
+    'b' => function ($gateway) {
+        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 19, null, 'pi_954'));
         return 'updated';
     },
     'check' => fn ($r) => $r['a']['ok'] === [409, 1] && $r['b']['ok'] === 'updated'

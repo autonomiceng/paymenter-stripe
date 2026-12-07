@@ -409,7 +409,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         throw new RuntimeException('Unexpected adopted attempt request: ' . $verb . ' ' . $path);
     };
     // The bank debit was recorded as processing; Pay adopts it into the invoice's attempt.
-    App\Helpers\ExtensionHelper::addProcessingPayment($invoice, 'AeStripe', 20, null, $intent->id);
+    $gateway->withReceiptScope((int) $invoice->user_id, fn () => App\Helpers\ExtensionHelper::addProcessingPayment($invoice, 'AeStripe', 20, null, $intent->id));
     $first = null; $tracing = true; $concurrent = false;
     DB::connection()->beforeExecuting(function ($sql) use (&$first, &$tracing, &$concurrent) {
         if ($tracing && !$concurrent && $first === null && DB::transactionLevel() > 0) $first = $sql;

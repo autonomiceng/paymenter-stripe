@@ -194,13 +194,16 @@ if (in_array('--setup-intents', $argv, true)) {
 
 \Illuminate\Console\Application::$callbacks = [];
 $gateway->boot();
-check(count(Event::$listeners) === 2, 'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
+check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
+    && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
+    'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
     '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/disable-core', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
-check(count(Event::$listeners) === 4, 'Standalone fork registers legacy subscription callbacks');
+check(isset(Event::$listeners[App\Events\Service\Updated::class], Event::$listeners[App\Events\ServiceCancellation\Created::class]),
+    'Standalone fork registers legacy subscription callbacks');
 Gateway::$bundled = true;
 if ($suite === 'boot-routes') { echo "PASS: $count boot-route assertions\n"; return; }
 $view = $gateway->pay($invoice, 20);

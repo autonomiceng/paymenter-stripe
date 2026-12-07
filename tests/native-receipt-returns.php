@@ -31,6 +31,10 @@ $capsule->getConnection()->setTransactionManager(new DatabaseTransactionsManager
 Facade::setFacadeApplication($container);
 $historyInvoice = new Invoice;
 $historyInvoice->forceFill(['id' => 54, 'user_id' => 1, 'currency_code' => 'USD']); $historyInvoice->exists = true;
+Schema::create('users', fn ($t) => $t->id());
+Schema::create('invoices', function ($t) { $t->id(); $t->foreignId('user_id')->constrained()->cascadeOnDelete(); $t->string('currency_code'); $t->string('status'); $t->timestamps(); });
+DB::table('users')->insert([['id' => 1], ['id' => 2]]);
+foreach ([1, 2, 3, 54, 55, 60] as $id) DB::table('invoices')->insert(['id' => $id, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'cancelled']);
 foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php') as $migration) (require $migration)->up();
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
@@ -64,13 +68,11 @@ verifyReturn((bool) array_filter(Schema::getIndexes('ae_stripe_receipt_entries')
 
 // Native settlement does not reopen cancelled invoices.
 Schema::create('extensions', function ($t) { $t->id(); $t->string('extension'); $t->string('type'); $t->softDeletes(); });
-Schema::create('invoices', function ($t) { $t->id(); $t->unsignedBigInteger('user_id'); $t->string('currency_code'); $t->string('status'); $t->timestamps(); });
 Schema::create('invoice_items', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->decimal('price', 12, 2); $t->unsignedInteger('quantity'); });
 Schema::create('adjustment_notes', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->string('type'); $t->decimal('amount', 12, 2); $t->string('status'); });
 Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('refunded_amount', 12, 2)->default(0); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
 DB::table('extensions')->insert(['id' => 1, 'extension' => 'AeStripe', 'type' => 'gateway']);
 foreach ([1, 2, 3] as $id) {
-    DB::table('invoices')->insert(['id' => $id, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'cancelled']);
     DB::table('invoice_items')->insert(['invoice_id' => $id, 'price' => 10, 'quantity' => 1]);
 }
 $activation = new class { public $calls = 0; public function handle(Invoice $invoice): void { ++$this->calls; } };
@@ -127,9 +129,8 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() 
 // Legacy signed cash returns must not silently coexist with native refund fields.
 InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -2, null, 'ae-return-legacy'));
 $legacyBefore = DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first();
-$migrations = glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php');
 try {
-    (require end($migrations))->up();
+    (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000001_add_receipt_cash_status.php')->up();
     throw new LogicException('Legacy cash return accepted');
 } catch (RuntimeException $e) {
     verifyReturn(str_contains($e->getMessage(), 'rebuild or accounting conversion') && (array) DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first() === (array) $legacyBefore,

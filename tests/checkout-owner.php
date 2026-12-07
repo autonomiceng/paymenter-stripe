@@ -20,7 +20,10 @@ foreach (['enabled', 'disabled', 'absent', 'deleted'] as $forkState) {
             'Unmarked webhook ownership requires bundled retirement: ' . $bundledState);
         Event::$listeners = [];
         $gateway->boot();
-        check(count(Event::$listeners) === (in_array($bundledState, ['absent', 'deleted']) ? 4 : 2),
+        $ownsSubscriptions = in_array($bundledState, ['absent', 'deleted']);
+        check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
+            && isset(Event::$listeners[App\Events\Service\Updated::class]) === $ownsSubscriptions
+            && isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]) === $ownsSubscriptions,
             'Disabled bundled still owns listeners; retired/absent transfers them: ' . $bundledState);
     }
 }

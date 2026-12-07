@@ -41,5 +41,14 @@ returns), refund or dispute observation, signed posting or native refund must
 rebuild or complete an accounting conversion before upgrading to the native
 refund record. The migration refuses these states; it does not convert or delete them.
 
+While AE Stripe is installed, including when disabled, Paymenter's native Refund
+action can record verified refunds of other gateways locally but cannot send
+refunds through any gateway. Send those refunds in the provider's dashboard,
+then record them locally. AE Stripe refunds follow the receipt return engine or
+Stripe dashboard observations; a cash refund does not itself waive the bill.
+Native adjustment notes remain available. Invoices with AE Stripe receipts and
+their owners cannot be deleted; receipt-bound invoices retain their owner and
+currency.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
 for private vulnerability reporting.
