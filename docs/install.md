@@ -8,7 +8,7 @@ before accepting live payments; see [verification](verification.md).
 2. Verify: `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
 3. Before replacing an existing installation, pause collection, back up its
    database and extension files, and verify the upgrade preflight conditions in
-   [receipt returns](receipt-returns.md). Paymenter's uploader can report success
+   [README](../README.md). Paymenter's uploader can report success
    even if migration was refused. If that happens, keep collection paused, restore
    the previous files and database and rebuild or convert the incompatible test
    receipt history before retrying. Do not resume on a partial upgrade.

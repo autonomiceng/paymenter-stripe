@@ -67,7 +67,7 @@ final class NativeMoneyGuard
                 $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
                 && !self::funded($gateway, $current)) {
-                $message = 'Available payments do not cover this invoice. Check returns, then record the remaining payment or a credit note.';
+                $message = 'Available payments could not be verified to cover this invoice. Resolve its payment return history, then record any remaining payment or credit note.';
             }
             if ($message) self::refuseStatus($message);
         });

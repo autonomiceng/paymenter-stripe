@@ -28,6 +28,7 @@ return new class extends Migration
         if (!Schema::hasIndex('invoices', 'ae_stripe_invoice_binding')) {
             Schema::table('invoices', fn (Blueprint $table) => $table->unique(['id', 'user_id', 'currency_code'], 'ae_stripe_invoice_binding'));
         }
+        if (!Schema::hasIndex('invoice_transactions', 'ae_stripe_receipt_identity')) Schema::table('invoice_transactions', fn (Blueprint $table) => $table->index('transaction_id', 'ae_stripe_receipt_identity'));
         $keys = [
             [['invoice_id', 'user_id', 'currency_code'], ['id', 'user_id', 'currency_code'], 'invoices'],
             [['user_id'], ['id'], 'users'],
@@ -50,5 +51,6 @@ return new class extends Migration
         });
         Schema::table('ae_stripe_receipts', fn (Blueprint $table) => $table->dropColumn('currency_code'));
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
+        Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));
     }
 };

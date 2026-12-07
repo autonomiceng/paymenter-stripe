@@ -364,8 +364,8 @@ trait CheckoutIntent
     /**
      * Discover payments after the invoice lock, then lock existing rows by primary key in id order. An enclosing
      * transaction needs locking discovery because its earlier read view can omit newly committed payments. Fresh
-     * transactions avoid range locks: invoice_transactions has no transaction_id index, and even invoice_id locks
-     * share an index gap with the next invoice, so two settlements that subsequently insert could deadlock.
+     * transactions avoid range locks: even indexed transaction_id and invoice_id reads may share gaps under
+     * repeatable read. The receipt identity index confines the native gate's current reads to the requested key.
      */
     private function lockedTransactions($query, ?string $status = null, bool $current = false): array
     {

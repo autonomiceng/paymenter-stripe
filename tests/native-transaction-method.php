@@ -108,6 +108,7 @@ $upgrade = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12
 $upgrade->down();
 $retention = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000002_retain_receipt_invoices.php';
 $retention->down();
+verifyNative(!Schema::hasIndex('invoice_transactions', 'ae_stripe_receipt_identity'));
 $refuseUpgrade = function (string $case) use ($upgrade) {
     $before = array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']);
     try { $upgrade->up(); throw new LogicException('Legacy ' . $case . ' accepted'); }
@@ -142,6 +143,7 @@ catch (RuntimeException $e) {
 }
 DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->update(['currency' => 'usd']);
 $retention->up();
+verifyNative(Schema::hasIndex('invoice_transactions', 'ae_stripe_receipt_identity'));
 verifyNative(Schema::hasColumn('ae_stripe_receipts', 'currency_code')
     && DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->value('currency_code') === 'USD');
 try {
