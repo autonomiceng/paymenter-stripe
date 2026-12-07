@@ -210,6 +210,8 @@ trait ReceiptReturns
             $this->projectReceipt($invoice, $receipt);
         }
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        if (!isset($receipt['allocations'][$key])) abort_if($this->invoiceFunding($invoice)['invalid'], 409,
+            'Payment records do not agree. Check the invoice return history before reserving another return.');
         $this->reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));

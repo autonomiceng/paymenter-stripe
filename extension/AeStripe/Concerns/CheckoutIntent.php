@@ -13,6 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPen
 
 trait CheckoutIntent
 {
+    private const RETURN_HOLD = 'A payment return is unresolved. Check the invoice payment history or contact support before paying again.';
     private const LOCK_WITHOUT_WAIT = ' nowait';
 
     private bool $paymentStripeUnavailable = false;
@@ -132,9 +133,10 @@ trait CheckoutIntent
             if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
                 $renewalServices = $this->lockPaymentServices($ids);
             }
-            $amount = $this->paymentBalance($current);
-            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
+            $amount = $this->paymentBalance($current, $held);
             $attempt = $this->readPaymentAttempt($user, $current);
+            if ($held && empty($attempt['intent'])) $this->paymentPending(self::RETURN_HOLD);
+            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $this->requireDomainsRenewalAttempt($attempt, $expectedRenewalKey);
             $live = $attempt && empty($attempt['renewal_only']);
             if ($resume !== null) {
@@ -150,6 +152,7 @@ trait CheckoutIntent
                 if (($attempt['version'] ?? null) !== 3 && empty($attempt['elements'])) $this->paymentPending();
                 return [$attempt, true];
             }
+            if ($held) $this->paymentPending(self::RETURN_HOLD);
             // A legacy row without an intent never confirmed: confirmation needed its recorded intent.
             foreach ($this->lockedTransactions($current->transactions(), 'processing') as $transaction) {
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') $this->paymentPending();
@@ -329,10 +332,11 @@ trait CheckoutIntent
             && preg_match('/SQLSTATE\[40001\]|Deadlock found when trying to get lock|Lock wait timeout exceeded/', $e->getMessage());
     }
 
-    private function paymentBalance($invoice): int
+    private function paymentBalance($invoice, ?bool &$held = null): int
     {
-        $invoice->setRelation('transactions', collect($this->lockedTransactions($invoice->transactions(), 'succeeded')));
-        return $this->toMinorUnits($invoice->remaining, $invoice->currency_code);
+        $funding = $this->invoiceFunding($invoice);
+        $held = $funding['hold'];
+        return $this->toMinorUnits($funding['remaining'], $invoice->currency_code);
     }
 
     private function readPaymentAttempt($user, $invoice): ?array
@@ -489,7 +493,8 @@ trait CheckoutIntent
                     $params = ['payment_method' => $card] + $params;
                 }
                 if ($revoked !== null) return new DisplayException($revoked);
-                $amount = $this->paymentBalance($current);
+                $amount = $this->paymentBalance($current, $held);
+                if ($held) $this->paymentPending(self::RETURN_HOLD);
                 // Currency before any replay: equal minor units in another currency are another debit.
                 $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || $stored['params']['amount'] !== $amount;
                 if ($phase === 'sending') return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;

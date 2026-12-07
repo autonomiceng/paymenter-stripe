@@ -59,6 +59,8 @@ trait ReversalReview
             $evidence[$key] = array_intersect_key((array) $sibling, array_flip([
                 'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'recheck', 'updated_at',
             ]));
+            $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
+            $evidence[$key]['recheck'] = (bool) $sibling->recheck;
             // Allocation retry/notification touches are not new financial evidence.
             if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
             ksort($evidence[$key]);

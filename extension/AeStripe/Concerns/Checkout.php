@@ -32,8 +32,9 @@ trait Checkout
         try {
             [$attempt, $quote, $status] = $this->withPaymentLock($invoice, fn ($user, $current) => [
                 $this->readPaymentAttempt($user, $current),
-                (object) ['amount' => $this->paymentBalance($current), 'currency' => strtolower($current->currency_code)], $current->status,
+                (object) ['amount' => $this->paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
+            if ($quote->hold && empty($attempt['intent'])) $this->paymentPending(self::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $intent = isset($attempt['intent']) ? $this->request('get', '/payment_intents/' . $attempt['intent']) : null;
         } catch (RequestException | ConnectionException $e) {
@@ -59,6 +60,7 @@ trait Checkout
             $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
         }
         $intent = $phase === 'observed' && $intent?->status === 'requires_action' ? $intent : null;
+        if ($quote->hold && !$intent) $this->paymentPending(self::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
             $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->config('stripe_create_customers'));
@@ -312,6 +314,7 @@ trait Checkout
             return;
         }
         $closed = !in_array($invoice->status, ['pending', 'paid'], true);
+        $funding = $status === 'succeeded' && $invoice->status === 'pending' ? $this->invoiceFunding($invoice) : null;
         if ($status === 'succeeded' && !($receipt = $this->claimReceipt($invoice, $intent, $closed, $subscriptionInvoiceId))) {
             if ($this->invoicePaymentSucceeded($invoice, $intent->id)) {
                 $this->endSettledAttempt($user, $invoice, $intent->id);
@@ -330,11 +333,14 @@ trait Checkout
             $this->endSettledAttempt($user, $invoice, $intent->id);
             return;
         }
-        if ($status === 'succeeded' && ($invoice->status === 'paid' || $intent->amount_received > $this->paymentBalance($invoice))) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
+        if ($status === 'succeeded') {
+            if ($funding['invalid'] ?? false) $this->recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
+            else {
+                $excess = max(0, $intent->amount_received - max(0, $this->toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
+                if ($invoice->status === 'paid' || $excess > 0) \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
+                $this->reserveCapturedExcess($invoice, $receipt, $excess);
+            }
         }
-        if ($status === 'succeeded') $this->reserveCapturedExcess($invoice, $receipt,
-            max(0, $intent->amount_received - ($invoice->status === 'paid' ? 0 : max(0, $this->paymentBalance($invoice)))));
         $helper = match ($status) {
             'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',
         };

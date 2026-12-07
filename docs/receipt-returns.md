@@ -14,6 +14,7 @@ native invoice and line entitlement decisions remain with the caller.
 | `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, prepare, reserve and send itself. |
 | `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
+| `invoiceFunding($invoice)` | Under the invoice, item and note locks, current available native net and remaining debt in invoice currency, with `hold` and `invalid` flags. Available money excludes only obligations still included in native net. Invalid evidence is not usable; a hold pauses new checkout even if debt is positive. |
 | `receiptReversals($invoice, $paymentIntentId)` | Current recorded observations, including cleared items, under the payment lock. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
