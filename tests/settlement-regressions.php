@@ -305,7 +305,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $stripeInvoice->metadata->ae_stripe_invoice_id = $invoice->id;
     $records = count(audits());
     // Bypass the native update guard to retain the subscription binding's independent check.
-    DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 99]); $invoice->refresh();
+    Illuminate\Support\Facades\Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 99])); $invoice->refresh();
     rejects($deliver, 'HTTP 409');
     check($applications === $before && count(audits()) === $records,
         'Subscription binding cannot apply money or write audits to another owner');

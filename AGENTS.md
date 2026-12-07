@@ -6,7 +6,8 @@ Before gateway lifecycle changes, read
 [docs/migrating-from-bundled.md](docs/migrating-from-bundled.md).
 Use [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and archive validation.
 
-Keep Paymenter application files, native schema and root Composer dependencies upstream.
+Keep Paymenter application files and root Composer dependencies upstream.
+AE may add indexes and keys on native tables; never alter or drop native columns or data.
 Preserve invoice ownership, customer binding, explicit saving consent, idempotency
 and settled-payment status. Changes to those guarantees require meaningful regression tests.
 Use synthetic fixtures and placeholder credentials; keep operational data private.

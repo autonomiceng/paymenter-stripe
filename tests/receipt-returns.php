@@ -149,9 +149,9 @@ if (!$guardCase || $guardCase === 'owned') {
     $nativeGateway->restore();
     check($i->fresh()->remaining === 0.0 && $i->adjustmentNotes()->count() === 0, 'Native edits cannot replace owned money evidence');
 }
-if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention-user'], true)) {
+if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention-user', 'binding-owner', 'binding-currency', 'binding-delete'], true)) {
     foreach (['succeeded', 'failed'] as $outcome) {
-        [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
+        [$i, $s] = $setup(currency: 'eur'); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
         $permissions = $staffRole->permissions;
         $staffRole->update(['permissions' => [...$permissions, 'admin.invoices.delete', 'admin.users.delete']]);
         $gate = Illuminate\Support\Facades\Gate::forUser($staff->fresh());
@@ -165,8 +165,18 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
                 throw new LogicException('Receipt-bound ' . $table . ' deletion accepted');
             } catch (Illuminate\Database\QueryException) { check(true, 'Database refuses receipt-bound deletion'); }
         }
-        rejects(fn () => $i->fresh()->update(['user_id' => $staff->id]), 'HTTP 403');
-        rejects(fn () => $i->fresh()->update(['currency_code' => 'EUR']), 'HTTP 403');
+        $writes = [
+            'binding-owner' => fn () => DB::table('invoices')->where('id', $i->id)->update(['user_id' => $staff->id]),
+            'binding-currency' => fn () => DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'USD']),
+            'binding-delete' => fn () => DB::table('currencies')->where('code', 'EUR')->delete(),
+        ];
+        foreach ($writes as $case => $write) {
+            if (str_starts_with((string) $guardCase, 'binding-') && $guardCase !== $case) continue;
+            try { $write(); throw new LogicException('Receipt-bound ' . $case . ' accepted'); }
+            catch (Illuminate\Database\QueryException) { check(true, 'Database refuses ' . $case); }
+        }
+        $i->fresh()->update(['due_at' => '2030-01-01']);
+        check($i->fresh()->due_at->format('Y-m-d') === '2030-01-01', 'Unrelated invoice edit saves');
         $staffRole->update(['permissions' => $permissions]);
         current($s->refunds)->status = $outcome; $gateway->retryReceiptReturns();
         if ($outcome === 'failed') {
@@ -175,7 +185,7 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
         }
         check($status($i)['state'] === ($outcome === 'failed' ? 'credited' : 'refunded')
             && $net() === 0.0 && count($s->posts) === 1 && $i->fresh()->user_id === $owner->id
-            && ($outcome === 'failed' ? credits()['7:usd'] === 20.0 : !credits()),
+            && ($outcome === 'failed' ? credits()['7:eur'] === 20.0 && Credit::sole()->currency_code === 'EUR' : !credits()),
             'Refused parent deletes retain the reserved return through refund or credit');
     }
 }
@@ -591,8 +601,8 @@ check($interleaved && $a['state'] === 'refunded' && count($s->posts) === 2 && !c
     && !$gateway->receiptReversals($i, 'pi_return'), 'Locked current ownership permits both legitimate sibling returns');
 
 [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
-// Deliberately corrupt the binding outside Eloquent, whose update guard now refuses this.
-DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'EUR']); $i->refresh();
+// Deliberately corrupt the binding outside database constraints to exercise recovery.
+Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'EUR'])); $i->refresh();
 current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1,
     'A changed native currency cannot credit or adjust the wrong currency');
@@ -855,7 +865,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
         }
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
         // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.
-        if ($case === 'return') DB::table('invoices')->where('id', $i->id)->update(['user_id' => 99]);
+        if ($case === 'return') Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $i->id)->update(['user_id' => 99]));
         else $i->update(['user_id' => 99]);
         $i->refresh(); $inboxUp();
         invoke($gateway, 'retryPaymentNotices'); $drainReturnMail(); invoke($gateway, 'retryPaymentNotices');

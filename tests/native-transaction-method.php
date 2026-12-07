@@ -28,9 +28,11 @@ Facade::setFacadeApplication($container);
 $schema = $capsule->getConnection()->getSchemaBuilder();
 $schema->create('extensions', function ($table) { $table->id(); $table->string('extension'); });
 $schema->create('users', fn ($table) => $table->id());
-$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); });
+$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); $table->string('currency_code', 3); });
+$schema->create('currencies', fn ($table) => $table->string('code', 3)->primary());
+DB::table('currencies')->insert(['code' => 'USD']);
 DB::table('users')->insert(['id' => 7]);
-DB::table('invoices')->insert([['id' => 12, 'user_id' => 7], ['id' => 13, 'user_id' => 7]]);
+DB::table('invoices')->insert([['id' => 12, 'user_id' => 7, 'currency_code' => 'USD'], ['id' => 13, 'user_id' => 7, 'currency_code' => 'USD']]);
 // Upgrade also backfills legacy notices through Paymenter's models and the application facade.
 $schema->create('audits', function ($table) {
     $table->id(); $table->string('auditable_type'); $table->unsignedBigInteger('auditable_id');
@@ -134,9 +136,13 @@ DB::table('invoice_transactions')->where('id', 2)->update(['amount' => 10, 'refu
 $upgrade->up();
 verifyNative(Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status'));
 $retention->up();
-verifyNative(DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->exists());
-foreach ([['invoices', 12], ['users', 7]] as [$parent, $id]) {
-    try { DB::table($parent)->where('id', $id)->delete(); throw new LogicException('Retained parent deletion accepted'); }
+verifyNative(DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->value('currency_code') === 'USD');
+foreach ([['invoices', 'id', 12], ['users', 'id', 7], ['currencies', 'code', 'USD']] as [$parent, $column, $id]) {
+    try { DB::table($parent)->where($column, $id)->delete(); throw new LogicException('Retained parent deletion accepted'); }
     catch (Illuminate\Database\QueryException) { verifyNative(true); }
 }
+$retention->down();
+verifyNative(!Schema::hasIndex('invoices', 'ae_stripe_invoice_binding')
+    && !Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code'])
+    && !Schema::hasColumn('ae_stripe_receipts', 'currency_code'));
 echo "PASS: $count native migration and storage assertions\n";

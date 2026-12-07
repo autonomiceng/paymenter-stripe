@@ -30,8 +30,6 @@ final class NativeMoneyGuard
         Event::listen('eloquent.creating: ' . InvoiceTransaction::class, $writeGuard);
         Event::listen('eloquent.deleting: ' . InvoiceTransaction::class,
             fn (InvoiceTransaction $transaction) => abort_if(self::owns($transaction), 403));
-        Event::listen('eloquent.updating: ' . Invoice::class, fn (Invoice $invoice) =>
-            abort_if($invoice->isDirty(['user_id', 'currency_code']) && self::hasReceipt($invoice->id), 403));
 
         // Filament sets validated action data before dispatching ActionCalling, before the native gateway send.
         Event::listen(ActionCalling::class, function (Action $action) {

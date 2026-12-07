@@ -158,7 +158,7 @@ trait ReceiptReturns
         if (!$row) return null;
         abort_unless((int) $row->user_id === $ownerId, 409);
         $receipt = ['user_id' => (int) $row->user_id, 'invoice_id' => (int) $row->invoice_id, 'payment_intent_id' => $row->intent_id,
-            'customer' => $row->customer, 'charge_id' => $row->charge_id, 'currency' => $row->currency,
+            'customer' => $row->customer, 'charge_id' => $row->charge_id, 'currency' => $row->currency, 'currency_code' => $row->currency_code,
             'received_minor' => (int) $row->received_minor, 'closed_invoice' => (bool) $row->closed_invoice,
             'subscription_invoice_id' => $row->subscription_invoice_id, 'allocations' => []];
         $entries = $this->receiptEntries()->where('payment_intent_id', $row->intent_id)
@@ -208,7 +208,7 @@ trait ReceiptReturns
         $charge = $intent->latest_charge ?? null;
         $header = ['intent_id' => $intent->id, 'invoice_id' => (int) $invoice->id, 'user_id' => (int) $invoice->user_id,
             'charge_id' => is_string($charge) ? $charge : ($charge->id ?? null),
-            'customer' => $intent->customer ?? null, 'currency' => strtolower($intent->currency),
+            'customer' => $intent->customer ?? null, 'currency' => strtolower($intent->currency), 'currency_code' => $invoice->currency_code,
             'received_minor' => $intent->amount_received, 'closed_invoice' => $closed, 'subscription_invoice_id' => $subscriptionInvoiceId];
         if ($this->receiptHeaders()->insertOrIgnore($header) !== 1) return null;
         return ['payment_intent_id' => $intent->id, 'allocations' => []] + $header;
@@ -302,7 +302,7 @@ trait ReceiptReturns
                             && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
                             && !$payment->is_credit_transaction
                             && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
-                        foreach (['customer', 'currency', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
+                        foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
                             abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                         }
                         abort_unless(($intent->id ?? null) === $id && ($intent->status ?? null) === 'succeeded'
@@ -384,7 +384,7 @@ trait ReceiptReturns
                                 };
                                 if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
                                 if ($a['state'] === 'credited') {
-                                    if (!$credit) $credit = Credit::create(['user_id' => $user->id, 'currency_code' => $current->currency_code, 'amount' => 0]);
+                                    if (!$credit) $credit = Credit::create(['user_id' => $user->id, 'currency_code' => $receipt['currency_code'], 'amount' => 0]);
                                     $a['credit_id'] = $credit->id;
                                     $credit->update(['amount' => $this->fromMinorUnits($this->toMinorUnits($credit->amount, $receipt['currency']) + $a['amount_minor'], $receipt['currency'])]);
                                 }

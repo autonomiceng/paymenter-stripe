@@ -32,6 +32,8 @@ Facade::setFacadeApplication($container);
 $historyInvoice = new Invoice;
 $historyInvoice->forceFill(['id' => 54, 'user_id' => 1, 'currency_code' => 'USD']); $historyInvoice->exists = true;
 Schema::create('users', fn ($t) => $t->id());
+Schema::create('currencies', fn ($t) => $t->string('code', 3)->primary());
+DB::table('currencies')->insert([['code' => 'USD'], ['code' => 'JPY']]);
 Schema::create('invoices', function ($t) { $t->id(); $t->foreignId('user_id')->constrained()->cascadeOnDelete(); $t->string('currency_code'); $t->string('status'); $t->timestamps(); });
 DB::table('users')->insert([['id' => 1], ['id' => 2]]);
 foreach ([1, 2, 3, 54, 55, 60] as $id) DB::table('invoices')->insert(['id' => $id, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'cancelled']);
@@ -41,7 +43,7 @@ function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok
 $gateway = new AeStripe([]);
 $read = new ReflectionMethod($gateway, 'readReceipt'); $write = new ReflectionMethod($gateway, 'writeReceipt');
 $user = (object) ['id' => 1];
-$receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd',
+$receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd', 'currency_code' => 'USD',
     'received_minor' => 20000, 'closed_invoice' => false, 'subscription_invoice_id' => 'in_storage', 'allocations' => []];
 DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_storage'] + array_diff_key($receipt, ['payment_intent_id' => true, 'allocations' => true]));
 for ($n = 0; $n < 167; ++$n) {
@@ -144,7 +146,7 @@ $historyRow = function (string $key, array $changes = []) use ($sample) {
     $header = $changes + ['invoice_id' => 54, 'user_id' => 1, 'currency' => 'usd', 'received_minor' => 1200];
     $binding = array_intersect_key($header, array_flip(['invoice_id', 'user_id', 'currency', 'received_minor']));
     $intent = $changes['payment_intent_id'] ?? 'pi_visible_' . implode('_', $binding);
-    DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $intent] + $binding);
+    DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $intent, 'currency_code' => 'USD'] + $binding);
     $kind = str_starts_with($key, 'stripe:') ? explode(':', $key)[1] : 'allocation';
     DB::table('ae_stripe_receipt_entries')->insert(array_replace($sample, [
         'payment_intent_id' => $intent, 'kind' => $kind, 'allocation_key' => $key, 'return_key' => hash('sha256', $key.serialize($changes)),

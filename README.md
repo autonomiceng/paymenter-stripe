@@ -47,8 +47,8 @@ refunds through any gateway. Send those refunds in the provider's dashboard,
 then record them locally. AE Stripe refunds follow the receipt return engine or
 Stripe dashboard observations; a cash refund does not itself waive the bill.
 Native adjustment notes remain available. Invoices with AE Stripe receipts and
-their owners cannot be deleted; receipt-bound invoices retain their owner and
-currency.
+their owners and currencies cannot be deleted; receipt-bound invoices retain
+their owner and currency. Deleting the AE Stripe gateway is not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
 for private vulnerability reporting.
