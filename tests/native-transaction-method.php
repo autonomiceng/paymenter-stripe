@@ -40,7 +40,7 @@ DB::table('audits')->insert(['auditable_type' => App\Models\Invoice::class, 'aud
         'notices' => [['user_id' => 7, 'title' => 'Fixture', 'body' => 'Fixture', 'url' => '/invoices/12']]])]);
 $schema->create('invoice_transactions', function ($table) {
     $table->id(); $table->unsignedBigInteger('gateway_id'); $table->unsignedBigInteger('invoice_id');
-    $table->string('status'); $table->string('transaction_id'); $table->decimal('amount', 12, 2)->default(0); $table->boolean('is_credit_transaction')->default(false);
+    $table->string('status'); $table->string('transaction_id'); $table->decimal('amount', 12, 2)->default(0); $table->decimal('refunded_amount', 12, 2)->default(0); $table->boolean('is_credit_transaction')->default(false);
 });
 DB::table('extensions')->insert([['id' => 1, 'extension' => 'AeStripe'], ['id' => 2, 'extension' => 'Other']]);
 DB::table('invoice_transactions')->insert([
@@ -97,4 +97,35 @@ verifyNative(!DB::table('migrations')->where('migration', '2026_10_26_000001_cre
 Schema::drop('ae_stripe_transaction_methods');
 $gateway->upgraded('0.1.0');
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
+// Exercise the migration on the old schema, with each incompatible state in isolation.
+$migrations = glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php');
+$upgrade = require end($migrations);
+$upgrade->down();
+$refuseUpgrade = function (string $case) use ($upgrade) {
+    $before = array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']);
+    try { $upgrade->up(); throw new LogicException('Legacy ' . $case . ' accepted'); }
+    catch (RuntimeException $e) {
+        verifyNative(str_contains($e->getMessage(), 'rebuild or accounting conversion') && !Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status')
+            && $before === array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']));
+    }
+};
+DB::table('ae_stripe_receipts')->insert(['intent_id' => 'legacy', 'invoice_id' => 12, 'user_id' => 7, 'currency' => 'usd', 'received_minor' => 1000, 'closed_invoice' => true]);
+foreach (['allocation' => 'pending', 'refund' => 'refunded', 'dispute' => 'lost'] as $kind => $state) {
+    DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => 'legacy', 'kind' => $kind, 'allocation_key' => 'legacy',
+        'state' => $state, 'amount_minor' => 1000, 'updated_at' => 1]);
+    $refuseUpgrade($kind);
+    DB::table('ae_stripe_receipt_entries')->delete();
+}
+DB::table('ae_stripe_receipts')->delete();
+foreach ([['ae-return-legacy', -2, 0, false], ['ae-return-credit', -2, 0, true], ['ae-loss-legacy', -2, 0, false], ['native_refund', 10, 2, false]] as [$key, $amount, $refund, $credit]) {
+    DB::table('invoice_transactions')->insert(['gateway_id' => 1, 'invoice_id' => 12, 'status' => 'succeeded', 'transaction_id' => $key,
+        'amount' => $amount, 'refunded_amount' => $refund, 'is_credit_transaction' => $credit]);
+    $refuseUpgrade($key);
+    DB::table('invoice_transactions')->where('transaction_id', $key)->delete();
+}
+// An ordinary receipt header and foreign gateway refund alone are compatible.
+DB::table('ae_stripe_receipts')->insert(['intent_id' => 'ordinary', 'invoice_id' => 12, 'user_id' => 7, 'currency' => 'usd', 'received_minor' => 1000]);
+DB::table('invoice_transactions')->where('id', 2)->update(['amount' => 10, 'refunded_amount' => 2]);
+$upgrade->up();
+verifyNative(Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status'));
 echo "PASS: $count native migration and storage assertions\n";

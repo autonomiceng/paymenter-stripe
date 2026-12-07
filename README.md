@@ -36,9 +36,10 @@ Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload i
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 
-Earlier AE Stripe installations with recorded refunds must rebuild or complete an
-accounting conversion before upgrading to the native refund record. The migration
-refuses legacy signed cash refund rows; it does not convert or delete them.
+Earlier AE Stripe installations with any return allocation (including pending
+returns), refund or dispute observation, signed posting or native refund must
+rebuild or complete an accounting conversion before upgrading to the native
+refund record. The migration refuses these states; it does not convert or delete them.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
 for private vulnerability reporting.
