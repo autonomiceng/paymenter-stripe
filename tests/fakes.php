@@ -940,6 +940,10 @@ namespace Illuminate\Support\Facades {
     }
 }
 
+namespace Filament\Actions { class DeleteAction { public static function configureUsing($callback) {} } }
+namespace Filament\Tables\Columns { class TextColumn { public static function configureUsing($callback) {} } }
+namespace Livewire { function on($event, $callback) {} }
+
 namespace Filament\Support\Exceptions { class Halt extends \Exception {} }
 namespace Filament\Notifications {
     class Notification {

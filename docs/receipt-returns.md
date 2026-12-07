@@ -106,16 +106,9 @@ state is independent of the last confirmed cash outcome. A failed owned refund
 becomes account credit plus one keyed negative native credit transaction
 (`is_credit_transaction = true`), atomically with the ledger update. An invoice
 owner, not AE Stripe, writes any credit note needed to waive a live charge.
-Only AE Stripe writes AE Stripe transaction rows, including when their gateway
-has been soft deleted; these rows cannot be deleted. Native adjustment notes
-remain available, including waivers and whole-invoice cancellation. While AE
-Stripe boots, the native Refund action only records verified refunds of other
-gateways locally. Send those refunds in the provider's dashboard first. Native
-gateway-send submissions are refused before the provider call.
-
-Receipt headers retain their native invoice and user through restrictive foreign
-keys. Receipt-bound invoices keep their owner and currency; staff cannot delete
-these invoices or users. Unrelated invoices and users retain native permissions.
+Native transaction and receipt binding restrictions, including staff recovery,
+are described in the [README](../README.md). They apply even when the AE Stripe
+gateway is disabled or soft deleted. Unrelated invoices and users retain native permissions.
 
 A successful checkout or exactly bound subscription payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt

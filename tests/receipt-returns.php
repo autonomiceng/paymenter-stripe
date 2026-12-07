@@ -123,12 +123,14 @@ if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
             $action = $actionFor($mixed);
             check($action->isEnabled(), 'Native refund is available when staff opens the foreign refund form');
             if ($settleAfterMount) $deliver($s);
+            $mailbox = app(Filament\Notifications\NotificationMailbox::class); $mailbox->flush(); $mailbox->pull();
             $refused = false;
             try { $submit($action, true); } catch (Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
                 $refused = $e->getStatusCode() === 403;
             } catch (Filament\Support\Exceptions\Halt) { $refused = true; }
             check($refused && $provider::$refunds === 0 && (float) $mixed->fresh()->refunded_amount === 0.0
-                && $i->adjustmentNotes()->count() === 0, 'Native send never reaches the provider, even across first AE settlement');
+                && $i->adjustmentNotes()->count() === 0 && $mailbox->hasPendingNotifications(),
+                'Native send never reaches the provider and shows staff a refusal, even across first AE settlement');
         }
     }
     auth()->login($owner);
@@ -189,6 +191,84 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
             'Refused parent deletes retain the reserved return through refund or credit');
     }
 }
+
+// Staff pages use the same native actions and database keys, with a visible reason on refusal.
+if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
+    [$i, $s] = $setup(2000, 20, 'eur'); $deliver($s);
+    $permissions = $staffRole->permissions;
+    $staffRole->update(['permissions' => [...$permissions, 'admin.invoices.delete', 'admin.users.viewAny',
+        'admin.users.view', 'admin.users.update', 'admin.users.delete', 'admin.currencies.viewAny', 'admin.currencies.view',
+        'admin.currencies.update', 'admin.currencies.delete', 'admin.currencies.deleteAny', 'admin.invoice_transactions.viewAny',
+        'admin.invoice_transactions.view', 'admin.invoice_transactions.update', 'admin.invoice_transactions.delete',
+        'admin.invoice_transactions.deleteAny', 'admin.invoice_transactions.create']]);
+    auth()->login($staff->fresh());
+    $panel = Filament\Facades\Filament::getCurrentPanel();
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    $mailbox = app(Filament\Notifications\NotificationMailbox::class);
+    $notified = function () use ($mailbox) {
+        $mailbox->flush();
+        return (bool) array_filter($mailbox->pull(), fn ($notice) => filled($notice['body'] ?? null) && ($notice['status'] ?? null) === 'danger');
+    };
+    $invoicePage = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+    foreach (['message-owner' => ['user_id', $staff->id], 'message-currency' => ['currency_code', 'USD']] as $case => [$field, $value]) {
+        if ($guardCase && $guardCase !== $case) continue;
+        $notified();
+        $page = $invoicePage()->set('data.' . $field, $value)->call('save');
+        check($i->fresh()->$field === $i->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
+    }
+    if (!$guardCase || $guardCase === 'message-invoice-delete') {
+        $action = $invoicePage()->instance()->getAction('delete');
+        check($action->isDisabled() && !$action->isHidden() && filled($action->getTooltip()), 'Receipt invoice Delete is refused with a reason');
+    }
+    if (!$guardCase || $guardCase === 'message-user-delete') {
+        $page = Livewire\Livewire::test(App\Admin\Resources\UserResource\Pages\EditUser::class, ['record' => $owner->id]);
+        $action = $page->instance()->getAction('delete');
+        check($action->isDisabled() && !$action->isHidden() && filled($action->getTooltip()), 'Receipt customer Delete is refused with a reason');
+    }
+    if (!$guardCase || $guardCase === 'message-currency-delete') {
+        $notified();
+        $page = Livewire\Livewire::test(App\Admin\Resources\CurrencyResource\Pages\EditCurrency::class, ['record' => 'EUR']);
+        $page->callAction('delete');
+        check(App\Models\Currency::find('EUR') && $notified(), 'Currency Delete retains the currency and shows a refusal');
+    }
+    if (!$guardCase || $guardCase === 'message-currency-bulk') {
+        $notified();
+        $page = Livewire\Livewire::test(App\Admin\Resources\CurrencyResource\Pages\ListCurrencies::class);
+        $page->callTableBulkAction('delete', ['EUR']);
+        check(App\Models\Currency::find('EUR') && $notified(), 'Bulk Delete retains receipt currency and shows a refusal');
+    }
+    if (!$guardCase || $guardCase === 'message-owned') {
+        $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
+        $manager = new App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager;
+        $manager->ownerRecord = $i;
+        $table = $manager->table(Filament\Tables\Table::make($manager));
+        [$refund, $delete] = $table->getRecordActions();
+        $refund->record($payment)->livewire($manager); $delete->record($payment)->livewire($manager);
+        check($refund->isHidden() && filled($table->getColumn('transaction_id')->record($payment)->getDescriptionBelow()),
+            'Owned Refund is refused with a reason on its row');
+        check($delete->isDisabled() && !$delete->isHidden() && filled($delete->getTooltip()),
+            'Owned Delete is refused with a reason');
+    }
+    if (!$guardCase || in_array($guardCase, ['message-owned-bulk', 'message-owned-create'], true)) {
+        $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
+        $manager = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager::class,
+            ['ownerRecord' => $i, 'pageClass' => App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class]);
+        if (!$guardCase || $guardCase === 'message-owned-bulk') {
+            $notified();
+            $manager()->callTableBulkAction('delete', [$payment]);
+            check($payment->fresh() && $notified(), 'Bulk Delete retains owned payment and shows a refusal');
+        }
+        if (!$guardCase || $guardCase === 'message-owned-create') {
+            $notified();
+            $createdPage = $manager()->callTableAction('create', null, ['gateway' => ['name' => $nativeGateway->id], 'transaction_id' => 'manual_staff', 'amount' => 1, 'fee' => 0]);
+            check($createdPage->instance() && !InvoiceTransaction::where('transaction_id', 'manual_staff')->exists() && $notified(), 'Native Create refuses an AE Stripe payment with a staff message');
+        }
+    }
+    auth()->login($owner);
+    Filament\Facades\Filament::setCurrentPanel($panel);
+    $staffRole->update(['permissions' => $permissions]);
+}
+
 if ($guardCase) return;
 
 

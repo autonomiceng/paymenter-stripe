@@ -44,11 +44,16 @@ refund record. The migration refuses these states; it does not convert or delete
 While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
 action can record verified refunds of other gateways locally but cannot send
 refunds through any gateway. Send those refunds in the provider's dashboard,
-then record them locally. AE Stripe refunds follow the receipt return engine or
-Stripe dashboard observations; a cash refund does not itself waive the bill.
-Native adjustment notes remain available. Invoices with AE Stripe receipts and
-their owners and currencies cannot be deleted; receipt-bound invoices retain
-their owner and currency. Deleting the AE Stripe gateway is not supported.
+then record them locally. AE Stripe payment records cannot be created, edited,
+deleted or refunded through native actions. Record manual payments without AE Stripe;
+use the receipt return engine or Stripe dashboard for AE Stripe refunds. Use native
+adjustment notes to correct or waive a bill; a cash refund does not itself waive it.
+
+Keep invoices with AE Stripe receipts, their customers and their currencies for
+payment history and returns. Keep the original owner and currency on the invoice:
+return payment if needed, waive the bill with a credit note and issue a corrected
+invoice. Use a different currency for new invoices rather than deleting a retained
+currency. Deleting the AE Stripe gateway is not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
 for private vulnerability reporting.
