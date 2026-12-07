@@ -374,12 +374,13 @@ rejects(fn () => ExtensionHelper::refundLocally($payment, 1), 'HTTP 403');
 try { ExtensionHelper::refund($payment, 1); throw new LogicException('Gateway refund accepted'); }
 catch (RuntimeException) { check($refunded() === 30.0 && count($s->posts) === 1, 'Native gateway refund fails without changing the receipt'); }
 $permissions = $staffRole->permissions;
-$staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
+$staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update', 'admin.invoice_transactions.delete']]);
 $panel = Filament\Facades\Filament::getCurrentPanel();
 Filament\Facades\Filament::setCurrentPanel('admin');
 $other = ExtensionHelper::addPayment(nativeInvoice(812, 1), null, 1, null, 'manual');
 $gate = Illuminate\Support\Facades\Gate::forUser($staff->fresh());
-check($gate->allows('update', $other) && $gate->denies('update', $payment), 'Native transaction update authorization excludes AE receipts only');
+check($gate->allows('update', $other) && $gate->allows('delete', $other)
+    && $gate->denies('update', $payment), 'Unmanaged invoices retain native transaction authorization');
 Filament\Facades\Filament::setCurrentPanel($panel);
 $staffRole->update(['permissions' => $permissions]);
 $note = ['type' => 'credit', 'amount' => -30];
@@ -392,6 +393,29 @@ rejects(fn () => $waiver->update(['status' => 'voided']), 'HTTP 403');
 rejects(fn () => $waiver->delete(), 'HTTP 403');
 check($i->fresh()->total === 70.0 && $i->fresh()->remaining === 0.0 && $refunded() === 30.0 && $i->adjustmentNotes()->count() === 1,
     'One owner waiver and one confirmed refund close the live share without duplicating debt or cash');
+
+// A native refund on the other gateway would send money before its note is refused.
+[$i, $s] = $setup(4000, 100); $deliver($s);
+$foreign = Gateway::create(['name' => 'PayPal', 'extension' => 'PayPal', 'type' => 'gateway', 'enabled' => true]);
+$mixed = ExtensionHelper::addPayment($i, 'PayPal', 60, null, 'foreign_payment');
+$payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
+$staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update', 'admin.invoice_transactions.delete']]);
+Filament\Facades\Filament::setCurrentPanel('admin');
+auth()->login($staff->fresh());
+$gate = Illuminate\Support\Facades\Gate::forUser($staff->fresh());
+$manager = new App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager;
+$refundAction = $manager->table(Filament\Tables\Table::make($manager))->getRecordActions()[0];
+$refundAction->record(ExtensionHelper::addPayment(nativeInvoice(812, 1), null, 1, null, 'manual'));
+check($refundAction->isEnabled(), 'Native refund action remains enabled on an unmanaged invoice');
+$refundAction->record($mixed);
+check($refundAction->isDisabled() && $gate->denies('update', $mixed) && $gate->denies('delete', $mixed)
+    && $gate->denies('delete', $payment), 'Native actions cannot change or refund any transaction on a mixed managed invoice');
+rejects(fn () => ExtensionHelper::refundLocally($mixed, 1), 'HTTP 403');
+rejects(fn () => $mixed->delete(), 'HTTP 403');
+check($net() === 101.0 && $i->fresh()->adjustmentNotes()->count() === 0 && !$s->posts, 'Mixed invoice retains both payments without a refund or waiver');
+auth()->login($owner);
+Filament\Facades\Filament::setCurrentPanel($panel);
+$staffRole->update(['permissions' => $permissions]);
 
 [$i, $s] = $setup(4000, 100); $deliver($s); $outsideRefund($s, 're_partial', 1000);
 invoke($gateway, 'withPaymentLock', $i, fn ($user, $current) => $current->adjustmentNotes()->create(['type' => 'credit', 'amount' => -15]));
@@ -566,6 +590,16 @@ current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns(); $de
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count(payments()) === 1
     && $net() === 0.0 && $i->refresh()->status === 'pending'
     && $activations === $before, 'A reopened invoice retains one whole return without paid processing');
+
+// A late receipt must remain bound until its pending whole return can finish.
+[$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
+$payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
+rejects(fn () => $payment->delete(), 'HTTP 403');
+current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
+$posting = InvoiceTransaction::where('is_credit_transaction', true)->sole();
+rejects(fn () => $posting->delete(), 'HTTP 403');
+check($status($i)['state'] === 'credited' && $net() === 0.0 && count(payments()) === 2
+    && credits()['7:usd'] === 20.0 && count($s->posts) === 1, 'Refused deletes leave the late receipt and credit posting intact through return');
 
 foreach (['succeeded', 'failed'] as $outcome) {
     [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending';

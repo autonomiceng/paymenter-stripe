@@ -12,16 +12,22 @@ final class NativeMoneyGuard
     {
         Gate::before(function ($user, string $ability, array $arguments) {
             $record = $arguments[0] ?? null;
-            if ($ability === 'update' && $record instanceof InvoiceTransaction && self::owns($record)) return false;
-            if (in_array($ability, ['update', 'delete'], true) && $record instanceof AdjustmentNote && self::hasReceipt($record->invoice_id)) return false;
+            // Native refund uses the update policy before calling the gateway.
+            if (in_array($ability, ['update', 'delete'], true) && $record instanceof InvoiceTransaction && self::managed($record)) return false;
+            if (in_array($ability, ['update', 'delete'], true) && $record instanceof AdjustmentNote && self::hasManagedMoney($record->invoice_id)) return false;
             return null;
         });
         $refundGuard = function (InvoiceTransaction $transaction) {
-            abort_if($transaction->isDirty('refunded_amount') && self::owns($transaction), 403);
+            abort_if($transaction->isDirty('refunded_amount') && self::managed($transaction), 403);
         };
         Event::listen('eloquent.updating: ' . InvoiceTransaction::class, $refundGuard);
         Event::listen('eloquent.creating: ' . InvoiceTransaction::class,
-            fn (InvoiceTransaction $transaction) => abort_if((float) $transaction->refunded_amount !== 0.0 && self::owns($transaction), 403));
+            fn (InvoiceTransaction $transaction) => abort_if((float) $transaction->refunded_amount !== 0.0 && self::managed($transaction), 403));
+        Event::listen('eloquent.deleting: ' . InvoiceTransaction::class, function (InvoiceTransaction $transaction) {
+            if (self::owns($transaction) && $transaction->invoice
+                && ExtensionLocks::holds('user:' . $transaction->invoice->user_id)) return;
+            abort_if(self::managed($transaction), 403);
+        });
 
         // Native whole cancellation writes its credit note inside InvoiceObserver::updated.
         // The exact model transition, not the note description or cancelled status alone, authorizes it.
@@ -35,7 +41,7 @@ final class NativeMoneyGuard
             unset($cancelling[$event->invoice->id]);
         });
         Event::listen('eloquent.creating: ' . AdjustmentNote::class, function (AdjustmentNote $note) use (&$cancelling) {
-            if (!self::hasReceipt($note->invoice_id)) return;
+            if (!self::hasManagedMoney($note->invoice_id)) return;
             $invoice = $note->invoice;
             // An invoice owner may write its proved waiver inside the shared receipt scope.
             if ($invoice && ExtensionLocks::holds('user:' . $invoice->user_id)) return;
@@ -45,8 +51,8 @@ final class NativeMoneyGuard
                 && (float) $note->amount === -abs($transition->total), 403);
         });
         foreach (['updating', 'deleting'] as $event) Event::listen('eloquent.' . $event . ': ' . AdjustmentNote::class,
-            fn (AdjustmentNote $note) => abort_if(self::hasReceipt($note->invoice_id)
-                || self::hasReceipt($note->getRawOriginal('invoice_id')), 403));
+            fn (AdjustmentNote $note) => abort_if(self::hasManagedMoney($note->invoice_id)
+                || self::hasManagedMoney($note->getRawOriginal('invoice_id')), 403));
     }
 
     private static function owns(InvoiceTransaction $transaction): bool
@@ -55,9 +61,15 @@ final class NativeMoneyGuard
             ->where('extension', 'AeStripe')->exists();
     }
 
-    private static function hasReceipt(int $invoiceId): bool
+    private static function managed(InvoiceTransaction $transaction): bool
     {
-        return InvoiceTransaction::where('invoice_id', $invoiceId)->where('status', 'succeeded')->where('amount', '>', 0)
-            ->where('is_credit_transaction', false)->whereHas('gateway', fn ($query) => $query->withTrashed()->where('extension', 'AeStripe'))->exists();
+        return self::owns($transaction) || self::hasManagedMoney($transaction->invoice_id)
+            || self::hasManagedMoney($transaction->getRawOriginal('invoice_id'));
+    }
+
+    private static function hasManagedMoney(?int $invoiceId): bool
+    {
+        return $invoiceId !== null && InvoiceTransaction::where('invoice_id', $invoiceId)->where('status', 'succeeded')
+            ->whereHas('gateway', fn ($query) => $query->withTrashed()->where('extension', 'AeStripe'))->exists();
     }
 }
