@@ -14,6 +14,7 @@ native invoice and line entitlement decisions remain with the caller.
 | `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, prepare, reserve and send itself. |
 | `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
+| `receiptPostingFacts($invoice, locked: true)` | Verified native posting facts per recorded receipt under the caller's invoice lock. Omit the flag for a local advisory read. |
 | `invoiceFunding($invoice)` | Under the invoice, item and note locks, current available native net and remaining debt in invoice currency, with `hold` and `invalid` flags. Available money excludes only obligations still included in native net. Invalid evidence is not usable; a hold pauses new checkout even if debt is positive. |
 | `receiptReversals($invoice, $paymentIntentId)` | Current recorded observations, including cleared items, under the payment lock. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
@@ -32,6 +33,40 @@ allocation key and amount. The result's `key` is this AE return key, not the cal
 allocation key. `excess` is reserved for automatic overpayment returns and
 `stripe:` keys for gateway observations. AE owns return status; the caller reads it
 by allocation key rather than storing a second state machine.
+
+### Native posting facts
+
+Pass a current invoice with its invoice lock held inside a transaction and
+`locked: true` to `receiptPostingFacts(Invoice $invoice, bool $locked = false)`.
+This takes the same transaction and ledger reads used by `invoiceFunding` and the
+native Paid gate, without acquiring a gateway scope or calling Stripe. A locked
+read refreshes the invoice's succeeded transactions relation. The default is an
+unlocked advisory read, even inside a transaction; its result is not authority
+to reserve or spend money.
+
+The result contains `authoritative` (true only for the caller-declared locked
+read), `invalid`, `hold` and `receipts`, keyed by PaymentIntent ID. Any invalid
+receipt invalidates the result and sets the invoice hold. A valid hold identifies
+outstanding exposure, not necessarily inadequate funding. Each bound receipt has:
+
+| Field | Meaning |
+| --- | --- |
+| `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
+| `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
+| `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
+| `confirmed_refunds` | Confirmed, deduplicated refund evidence by `refund:<Stripe refund ID>`, before the receipt cap. Native cash refunds have only one aggregate posting on the original receipt; do not sum these as separate native postings. |
+| `credit_allocations` | Credited allocations by caller allocation key, with native return `key`, `credit_id` and `amount_minor`. |
+| `dispute_losses` | Attribution by `stripe:dispute:<Stripe dispute ID>`, with native loss `key` and `amount_minor` (zero for no posted loss). |
+| `actual`, `worst`, `reservation` | Total posted deduction, worst deduction including unresolved exposure, and outstanding reservation (worst less actual, floored at zero), in minor units. |
+| `invalid`, `hold`, `reason` | Evidence mismatch, unresolved exposure or invalidity, and reconciliation advice when held or invalid. |
+
+A receipt whose binding cannot be proved has only a null `receipt_id`, set
+`invalid` and `hold`, and a `reason`. Do not use amounts from an invalid result.
+Do not infer zero exposure from a missing entry (for example, a historical native
+payment not yet adopted into the receipt ledger); obtain historical proof through
+`prepareReceiptReturn` before allocating a historical receipt. These are local
+facts, not proof of absence of further Stripe reversals. Caller entitlement,
+non-AE adjustments and pooled credit spend still need caller-owned evidence.
 
 ### Payment lock order
 
