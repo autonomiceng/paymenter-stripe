@@ -502,7 +502,8 @@ if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund
 }
 if (getenv('PAY_PR95_CASE')) return;
 
-[$i, $s] = $setup(); $deliver($s); $deliver($s); $gateway->retryReceiptReturns();
+[$i, $s] = $setup(); $before = $activations; $deliver($s); $deliver($s); $gateway->retryReceiptReturns();
+check($i->fresh()->status === 'paid' && $activations === $before + 1, 'A funded excess settles the invoice exactly once');
 $a = $status($i);
 check($a['provider_created_at'] === 1793400000, 'Owned refund response supplies its provider creation date');
 check($a['state'] === 'refunded' && $a['amount_minor'] === 1000 && count($s->refunds) === 1 && count($s->posts) === 1,
