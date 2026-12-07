@@ -137,6 +137,55 @@ check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('d
     && count(payments()) === 3 && $net() === 0.0 && !credits(),
     'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
 
+// Equal gross receipts have different spendable shares after one loss.
+[$i, $s] = $setup(10000, 200); $deliver($s);
+$s->intent->id = 'pi_second'; $deliver($s);
+$s->dispute = (object) ['id' => 'du_share', 'payment_intent' => 'pi_second',
+    'currency' => 'usd', 'amount' => 7000, 'status' => 'lost'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$readFacts = fn ($i) => DB::transaction(fn () => $gateway->receiptPostingFacts(
+    \Paymenter\Extensions\Gateways\AeStripe\NativeMoneyGuard::lockedInvoice($i->id), locked: true));
+$facts = $readFacts($i);
+$first = $facts['receipts']['pi_return']; $second = $facts['receipts']['pi_second'];
+$key = 'ae-loss-' . hash('sha256', 'pi_second:stripe:dispute:du_share');
+check($facts['authoritative'] && !$facts['invalid'] && !$facts['hold'] && $net() === 130.0
+    && $first['receipt_id'] === InvoiceTransaction::where('transaction_id', 'pi_return')->sole()->id
+    && $second['receipt_id'] === InvoiceTransaction::where('transaction_id', 'pi_second')->sole()->id
+    && $first['gross'] === 10000 && $first['actual'] === 0 && $second['gross'] === 10000
+    && $second['refunded'] === 0 && $second['credit'] === 0 && $second['loss'] === 7000
+    && $second['actual'] === 7000 && $second['reservation'] === 0
+    && $second['movements'][$key] === [-7000, false]
+    && $second['dispute_losses']['stripe:dispute:du_share'] === ['key' => $key, 'amount_minor' => 7000],
+    'Verified native receipt facts attribute the posted loss only to its original receipt');
+$advisory = $gateway->receiptPostingFacts($i);
+check(!$advisory['authoritative'] && $advisory['receipts'] === $facts['receipts'],
+    'An unlocked read exposes the same local facts but does not authorize money');
+DB::table('invoice_transactions')->where('transaction_id', $key)->update(['amount' => -60]);
+$broken = $readFacts($i);
+check($broken['invalid'] && $broken['hold'] && !$broken['receipts']['pi_return']['invalid']
+    && $broken['receipts']['pi_second']['invalid'], 'A mismatched native loss invalidates its receipt and invoice authority');
+
+DB::table('invoice_transactions')->where('transaction_id', $key)->update(['amount' => -70]);
+$s->intent->id = 'pi_return';
+$s->refunds['outside'] = (object) ['id' => 're_share', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 2000, 'status' => 'pending'];
+$gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+$pending = $readFacts($i);
+check(!$pending['invalid'] && $pending['hold'] && $pending['receipts']['pi_return']['reservation'] === 2000
+    && $pending['receipts']['pi_second']['reservation'] === 0, 'Pending cash reserves only its original receipt');
+$s->refunds['outside']->status = 'succeeded';
+$gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+$completed = $readFacts($i)['receipts']['pi_return'];
+check(!$completed['invalid'] && $completed['refunded'] === 2000 && $completed['reservation'] === 0
+    && $completed['confirmed_refunds'] === ['refund:re_share' => 2000], 'Confirmed cash replaces its reservation');
+
+[$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
+$credited = $readFacts($i)['receipts']['pi_return']; $return = $status($i);
+check(!$credited['invalid'] && $credited['credit'] === 1000 && $credited['refunded'] === 0
+    && $credited['movements'][$return['key']] === [-1000, true]
+    && $credited['credit_allocations']['excess'] === ['key' => $return['key'], 'credit_id' => $return['credit_id'], 'amount_minor' => 1000],
+    'Posted credit retains its original receipt, allocation and native movement identity');
+
 // Captured invoice 49: 1164 USD cents, canonical won before old open deliveries.
 [$i, $s] = $setup(1164, 11.64); $deliver($s);
 $s->dispute = (object) ['id' => 'du_234567890123456789012345', 'object' => 'dispute', 'livemode' => false,

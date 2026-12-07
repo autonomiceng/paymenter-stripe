@@ -39,46 +39,66 @@ trait ReceiptReturns
     public function receiptLedger(Invoice $invoice): array
     {
         $ledger = [];
-        foreach ($this->lockedReceiptGroups($invoice) as [$header, $entries]) {
+        foreach ($this->receiptGroups($invoice, true) as [$header, $entries]) {
             foreach ($entries as $entry) $ledger[] = (array) $entry + (array) $header;
         }
         return $ledger;
     }
 
-    private function lockedReceiptGroups(Invoice $invoice): iterable
+    private function receiptGroups(Invoice $invoice, bool $locked): iterable
     {
-        abort_unless(DB::transactionLevel() > 0, 409);
-        foreach ($this->receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id')->lockForUpdate()->get() as $header) {
-            yield [$header, $this->receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key')->lockForUpdate()->get()];
+        abort_if($locked && DB::transactionLevel() === 0, 409,
+            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        $headers = $this->receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id');
+        foreach (($locked ? $headers->lockForUpdate() : $headers)->get() as $header) {
+            $entries = $this->receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key');
+            yield [$header, ($locked ? $entries->lockForUpdate() : $entries)->get()];
         }
+    }
+
+    /** Verified local posting facts. Pass locked: true only with the caller's invoice lock held. */
+    public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
+    {
+        abort_if($locked && DB::transactionLevel() === 0, 409,
+            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        $native = !ExtensionLocks::holds('user:' . $invoice->user_id);
+        $transactions = $this->receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
+        if ($locked) $invoice->setRelation('transactions', collect($transactions));
+        $payments = [];
+        foreach ($transactions as $payment) $payments[$payment->transaction_id] = true;
+        $receipts = []; $hold = false; $invalid = false;
+        foreach ($this->receiptGroups($invoice, $locked) as [$header, $entries]) {
+            $id = $header->intent_id; $gross = (int) $header->received_minor;
+            $payment = $this->receiptPayment($invoice, $id, $gross, $native, $locked);
+            if (!$payment || $header->currency !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
+                $receipts[$id] = ['receipt_id' => null, 'invalid' => true, 'hold' => true,
+                    'reason' => 'Receipt identity or amount does not match the invoice. Reconcile the original payment before using these facts.'];
+                $invalid = true; continue;
+            }
+            $plan = $this->receiptPostingPlan($id, $gross, $entries);
+            $plan['invalid'] = $plan['invalid'] || $this->toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
+            foreach ($plan['movements'] as $key => [$minor, $credit]) {
+                $row = isset($payments[$key]) ? $this->receiptMovement($invoice, $key, $credit, $native, $locked) : null;
+                $plan['invalid'] = $plan['invalid'] || $row === false || ($minor === null ? $row !== null
+                    : $this->toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
+            }
+            $plan['hold'] = $plan['hold'] || $plan['invalid'];
+            $reason = $plan['invalid'] ? 'Payment records do not agree. Check the invoice return history before using these facts.'
+                : ($plan['hold'] ? 'A return or reversal remains unresolved. Check the invoice return history and reconcile the outstanding amount.' : null);
+            $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'reason' => $reason] + $plan;
+            $invalid = $invalid || $plan['invalid'];
+            $hold = $hold || $plan['hold'];
+        }
+        return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
     }
 
     /** Available funding in invoice currency, under the current invoice lock. Invalid evidence is never spendable. */
     public function invoiceFunding(Invoice $invoice): array
     {
-        $native = !ExtensionLocks::holds('user:' . $invoice->user_id);
-        $invoice->setRelation('transactions', collect($this->lockedTransactions($invoice->transactions(), 'succeeded', $native)));
-        $payments = [];
-        foreach ($invoice->transactions as $payment) $payments[$payment->transaction_id] = true;
-        $held = 0; $hold = false; $invalid = false;
-        foreach ($this->lockedReceiptGroups($invoice) as [$header, $entries]) {
-            $id = $header->intent_id; $gross = (int) $header->received_minor;
-            $payment = $this->receiptPayment($invoice, $id, $gross, $native);
-            if (!$payment || $header->currency !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
-                $invalid = true; continue;
-            }
-            $plan = $this->receiptPostingPlan($id, $gross, $entries);
-            $invalid = $invalid || $plan['invalid'] || $this->toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
-            foreach ($plan['movements'] as $key => [$minor, $credit]) {
-                $row = isset($payments[$key]) ? $this->receiptMovement($invoice, $key, $credit, $native) : null;
-                $invalid = $invalid || $row === false || ($minor === null ? $row !== null
-                    : $this->toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
-            }
-            $held += max(0, $plan['worst'] - $plan['actual']);
-            $hold = $hold || $plan['hold'];
-        }
+        $facts = $this->receiptPostingFacts($invoice, locked: true);
+        $held = array_sum(array_column($facts['receipts'], 'reservation'));
         $remaining = $invoice->remaining + $this->fromMinorUnits($held, $invoice->currency_code);
-        return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $hold || $invalid, 'invalid' => $invalid];
+        return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $facts['hold'], 'invalid' => $facts['invalid']];
     }
 
     /** Advisory joined ledger read, including inside an enclosing transaction. */
@@ -505,9 +525,15 @@ trait ReceiptReturns
             && ($paid[0]->payment->payment_intent ?? null) === $receipt['payment_intent_id'];
     }
 
-    private function receiptPayment(Invoice $invoice, string $id, int $gross, bool $native = false)
+    private function receiptTransactions($query, ?string $status, bool $native, bool $locked): array
     {
-        $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded', $native);
+        if ($locked) return $this->lockedTransactions($query, $status, $native);
+        return ($status === null ? $query : $query->where('status', $status))->orderBy('id')->get()->all();
+    }
+
+    private function receiptPayment(Invoice $invoice, string $id, int $gross, bool $native = false, bool $locked = true)
+    {
+        $payments = $this->receiptTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded', $native, $locked);
         $payment = $payments[0] ?? null;
         return count($payments) === 1 && $payment->transaction_id === $id && $payment->invoice->id === $invoice->id
             && ($payment->gateway->extension ?? null) === 'AeStripe' && !$payment->is_credit_transaction
@@ -518,6 +544,7 @@ trait ReceiptReturns
     private function receiptPostingPlan(string $id, int $gross, iterable $entries): array
     {
         $confirmed = $failed = $amounts = $pendingAllocations = $pendingCash = $disputes = $movements = [];
+        $creditAllocations = $disputeLosses = [];
         $credit = 0; $hold = $invalid = false;
         foreach ($entries as $row) {
             $kind = $row->kind; $state = $row->state; $minor = (int) $row->amount_minor;
@@ -528,7 +555,10 @@ trait ReceiptReturns
                 $credited = $state === 'credited';
                 $movements[$row->return_key] = [$credited ? -$minor : null, true];
                 $invalid = $invalid || !$row->return_key || $credited && !$row->credit_id;
-                if ($credited) $credit += $minor;
+                if ($credited) {
+                    $credit += $minor;
+                    $creditAllocations[$row->allocation_key] = ['key' => $row->return_key, 'credit_id' => $row->credit_id, 'amount_minor' => $minor];
+                }
                 if ($row->cash_status === 'confirmed') {
                     $invalid = $invalid || !$row->refund_id;
                     if ($row->refund_id) $confirmed[$key] = $minor;
@@ -552,14 +582,19 @@ trait ReceiptReturns
         foreach ($disputes as $row) {
             $loss = $row->state === 'lost' ? min($remaining, (int) $row->amount_minor) : 0;
             $remaining -= $loss;
-            $movements['ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key)] = [-$loss, false];
+            $key = 'ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key);
+            $movements[$key] = [-$loss, false];
+            $disputeLosses[$row->allocation_key] = ['key' => $key, 'amount_minor' => $loss];
         }
         $pendingAllocations = array_diff_key($pendingAllocations, $confirmed);
         $pendingCash = array_diff_key($pendingCash, $confirmed, $pendingAllocations);
         // Credit is independent of the cash ceiling. An unresolved allocation can become cash OR credit, not both.
         $cash = $gross - $remaining;
-        return ['refunded' => $refunded, 'movements' => $movements, 'actual' => $cash + $credit,
-            'worst' => min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations),
+        $actual = $cash + $credit;
+        $worst = min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations);
+        return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
+            'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
+            'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
             'hold' => $hold || (bool) $pendingCash || (bool) $pendingAllocations, 'invalid' => $invalid];
     }
 
@@ -586,9 +621,9 @@ trait ReceiptReturns
     }
 
     /** A missing movement differs from a conflicting identity. */
-    private function receiptMovement(Invoice $invoice, string $key, bool $credit, bool $native = false)
+    private function receiptMovement(Invoice $invoice, string $key, bool $credit, bool $native = false, bool $locked = true)
     {
-        $rows = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $key), current: $native);
+        $rows = $this->receiptTransactions(InvoiceTransaction::where('transaction_id', $key), null, $native, $locked);
         if (!$rows) return null;
         $row = $rows[0];
         return count($rows) === 1 && $row->transaction_id === $key && $row->invoice->id === $invoice->id && ($row->gateway->extension ?? null) === 'AeStripe'
