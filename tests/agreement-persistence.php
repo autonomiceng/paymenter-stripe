@@ -193,7 +193,7 @@ if ($scenario === 'all') {
     }
     $tablesBefore['ae_stripe_receipts']['pi_duplicate'] = [
         'intent_id' => 'pi_duplicate', 'invoice_id' => 12, 'user_id' => 7, 'charge_id' => null, 'customer' => 'cus_owner',
-        'currency' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false, 'subscription_invoice_id' => null,
+        'currency' => 'usd', 'currency_code' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false, 'subscription_invoice_id' => null,
     ];
     check(serialize($service) === $serviceBefore && DB::$tables === $tablesBefore,
         'All agreement entry points preserve service assignments, Auto Pay and other tables');

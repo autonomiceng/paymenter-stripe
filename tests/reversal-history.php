@@ -4,7 +4,7 @@ use Illuminate\Support\Facades\DB;
 
 // A failed owned refund has already been returned as credit. Foreign failures are still failures.
 $binding = ['payment_intent_id' => 'pi_history', 'invoice_id' => $invoice->id, 'user_id' => $user->id,
-    'currency' => 'usd', 'received_minor' => 2000, 'customer' => 'cus_owner', 'closed_invoice' => false,
+    'currency' => 'usd', 'currency_code' => 'usd', 'received_minor' => 2000, 'customer' => 'cus_owner', 'closed_invoice' => false,
     'subscription_invoice_id' => null];
 foreach ([
     ['partial', 'refund', 'refunded', 're_partial', 500],
