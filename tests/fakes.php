@@ -575,13 +575,13 @@ namespace Illuminate\Support\Facades {
         public static function push($job) { self::$jobs[] = $job; }
     }
     class Route {
-        public static $routes = [], $definitions = [], $names = [];
+        public static $routes = [], $definitions = [], $names = [], $indexNames = true;
         public static function has($name) { return isset(self::$names[$name]); }
         public static function post($path, $action) { self::$routes[] = $path; self::$definitions[$path] = ['method' => 'POST', 'action' => $action]; return new self; }
         public static function get($path, $action) { self::$routes[] = $path; self::$definitions[$path] = ['method' => 'GET', 'action' => $action]; return new self; }
         public function withoutMiddleware($value) { self::$definitions[end(self::$routes)]['withoutMiddleware'] = $value; return $this; }
         public function middleware($value) { self::$definitions[end(self::$routes)]['middleware'] = $value; return $this; }
-        public function name($value) { self::$names[$value] = end(self::$routes); return $this; }
+        public function name($value) { if (self::$indexNames) self::$names[$value] = end(self::$routes); return $this; }
     }
     class Schedule {
         public static $callbacks = [], $events = [];
@@ -823,8 +823,8 @@ namespace {
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
     function __($key, $values = []) { return $key; }
     function view($name, $data) { return compact('name', 'data'); }
-    function url($path) { return 'https://paymenter.example.com' . $path; }
-    function route($name, $model = null) { return url(\Illuminate\Support\Facades\Route::$names[$name] ?? '/invoices/' . ($model->id ?? '')); }
+    function url($path) { return ($GLOBALS['fakeAppUrl'] ?? 'https://paymenter.example.com') . $path; }
+    function route($name, $model = null) { if (!\Illuminate\Support\Facades\Route::$indexNames && !\Illuminate\Support\Facades\Route::has($name)) throw new \RuntimeException('Named route not indexed: ' . $name); return url(\Illuminate\Support\Facades\Route::$names[$name] ?? '/invoices/' . ($model->id ?? '')); }
     function redirect() { return new class { public function to($url) { return $url; } public function route($name) { return $this; } public function with($key, $value) { return $value; } }; }
     function response() { return new class { public function json($data, $status = 200) { return compact('data', 'status'); } }; }
 }

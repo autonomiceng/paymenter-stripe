@@ -89,6 +89,7 @@ class AeStripe extends Gateway
 {
     use Concerns\PaymentActions, Concerns\PaymentNotices, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, Concerns\WebhookContinuity, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Signature, Checkout, Amounts, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, StripeMetadata, TransactionMethod;
 
+    public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     private const API_VERSION = StripeRequest::API_VERSION;
     private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
     private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;

@@ -12,7 +12,6 @@ use Filament\Resources\Events\RecordUpdated;
 use Filament\Support\Exceptions\Halt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Route;
 
 trait WebhookContinuity
 {
@@ -169,8 +168,7 @@ trait WebhookContinuity
                 $account = $this->continuityRequest($key, 'get', '/account')->id ?? null;
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
                 if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
-                if (!Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../routes.php';
-                $url = route('extensions.gateways.ae-stripe.webhook');
+                $url = url(self::WEBHOOK_PATH);
                 $endpoint = null; $after = null;
                 do {
                     $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
