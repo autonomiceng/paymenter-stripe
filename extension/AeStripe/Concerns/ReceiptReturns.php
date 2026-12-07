@@ -454,7 +454,9 @@ trait ReceiptReturns
                             }
                         }
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
-                        if ($a['state'] === 'void') NativeMoneyGuard::settleReleasedFunding($this, $current);
+                        if (in_array($a['state'], ['void', 'refunded', 'credited'], true)) {
+                            NativeMoneyGuard::settleReleasedFunding($this, $current);
+                        }
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;
                     };
