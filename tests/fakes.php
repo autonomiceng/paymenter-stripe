@@ -603,7 +603,7 @@ namespace Illuminate\Support\Facades {
         public function withoutOverlapping($minutes = 1440) { $this->overlapMinutes = $minutes; return $this; }
     }
     class View { public static function addNamespace($name, $path) {} }
-    class Event { public static $listeners = []; public static function listen($type, $callback) { self::$listeners[$type] = $callback; } }
+    class Event { public static $listeners = []; public static function listen($type, $callback) { foreach ((array) $type as $event) self::$listeners[$event] = $callback; } }
     class Gate { public static function before($callback) {} }
     class Auth { public static $id = 7; public static function id() { return self::$id; } public static function user() { return self::$id ? \App\Models\User::$row : null; } }
     class Session {
@@ -940,9 +940,8 @@ namespace Illuminate\Support\Facades {
     }
 }
 
-namespace Filament\Actions { class DeleteAction { public static function configureUsing($callback) {} } }
 namespace Filament\Tables\Columns { class TextColumn { public static function configureUsing($callback) {} } }
-namespace Livewire { function on($event, $callback) {} }
+namespace Livewire { class EventBus { public function on($event, $callback) {} } }
 
 namespace Filament\Support\Exceptions { class Halt extends \Exception {} }
 namespace Filament\Notifications {
@@ -970,7 +969,7 @@ namespace Filament\Support\Facades {
         public static function registerRenderHook($name, $callback) { self::$hooks[$name] = $callback; }
     }
 }
-namespace Filament\View { class PanelsRenderHook { const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
+namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
 
 namespace {
     class ReceiptReturnQuery {

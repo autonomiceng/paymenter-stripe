@@ -217,13 +217,16 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         check($i->fresh()->$field === $i->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
     }
     if (!$guardCase || $guardCase === 'message-invoice-delete') {
-        $action = $invoicePage()->instance()->getAction('delete');
-        check($action->isDisabled() && !$action->isHidden() && filled($action->getTooltip()), 'Receipt invoice Delete is refused with a reason');
+        $page = $invoicePage();
+        $reason = Illuminate\Support\Facades\Gate::inspect('delete', $i)->message();
+        check($page->instance()->getAction('delete')->isDisabled() && filled($reason) && str_contains($page->html(), e($reason)),
+            'Receipt invoice Delete is refused with a reason on its page');
     }
     if (!$guardCase || $guardCase === 'message-user-delete') {
         $page = Livewire\Livewire::test(App\Admin\Resources\UserResource\Pages\EditUser::class, ['record' => $owner->id]);
-        $action = $page->instance()->getAction('delete');
-        check($action->isDisabled() && !$action->isHidden() && filled($action->getTooltip()), 'Receipt customer Delete is refused with a reason');
+        $reason = Illuminate\Support\Facades\Gate::inspect('delete', $owner)->message();
+        check($page->instance()->getAction('delete')->isDisabled() && filled($reason) && str_contains($page->html(), e($reason)),
+            'Receipt customer Delete is refused with a reason on its page');
     }
     if (!$guardCase || $guardCase === 'message-currency-delete') {
         $notified();
@@ -246,8 +249,17 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $refund->record($payment)->livewire($manager); $delete->record($payment)->livewire($manager);
         check($refund->isHidden() && filled($table->getColumn('transaction_id')->record($payment)->getDescriptionBelow()),
             'Owned Refund is refused with a reason on its row');
-        check($delete->isDisabled() && !$delete->isHidden() && filled($delete->getTooltip()),
-            'Owned Delete is refused with a reason');
+        check($delete->isDisabled() && filled($table->getColumn('transaction_id')->record($payment)->getDescriptionBelow()),
+            'Owned Delete is refused with a reason on its row');
+    }
+    if (!$guardCase || $guardCase === 'message-owned-list') {
+        $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceTransactions\Pages\ListInvoiceTransactions::class);
+        $table = $page->instance()->getTable();
+        $delete = $table->getRecordActions()[0]->record($payment)->livewire($page->instance());
+        $reason = $table->getColumn('transaction_id')->record($payment)->getDescriptionBelow();
+        check($delete->isDisabled() && filled($reason) && str_contains($page->html(), e($reason)),
+            'Owned Delete is refused with a reason on the Transactions list');
     }
     if (!$guardCase || in_array($guardCase, ['message-owned-bulk', 'message-owned-create'], true)) {
         $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
@@ -261,7 +273,9 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         if (!$guardCase || $guardCase === 'message-owned-create') {
             $notified();
             $createdPage = $manager()->callTableAction('create', null, ['gateway' => ['name' => $nativeGateway->id], 'transaction_id' => 'manual_staff', 'amount' => 1, 'fee' => 0]);
-            check($createdPage->instance() && !InvoiceTransaction::where('transaction_id', 'manual_staff')->exists() && $notified(), 'Native Create refuses an AE Stripe payment with a staff message');
+            // Paymenter saves the manual row before saving its gateway relationship. The guard must still prevent AE ownership.
+            check($createdPage->instance() && !InvoiceTransaction::where('transaction_id', 'manual_staff')->where('gateway_id', $nativeGateway->id)->exists()
+                && $notified(), 'Native Create refuses AE Stripe ownership with a staff message');
         }
     }
     auth()->login($owner);

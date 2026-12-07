@@ -107,8 +107,8 @@ becomes account credit plus one keyed negative native credit transaction
 (`is_credit_transaction = true`), atomically with the ledger update. An invoice
 owner, not AE Stripe, writes any credit note needed to waive a live charge.
 Native transaction and receipt binding restrictions, including staff recovery,
-are described in the [README](../README.md). They apply even when the AE Stripe
-gateway is disabled or soft deleted. Unrelated invoices and users retain native permissions.
+are described in the [README](../README.md). While AE Stripe boots, transaction
+restrictions also recognize its soft-deleted gateway row. Unrelated invoices and users retain native permissions.
 
 A successful checkout or exactly bound subscription payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt

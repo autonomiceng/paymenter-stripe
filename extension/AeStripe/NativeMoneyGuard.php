@@ -7,7 +7,7 @@ use App\Admin\Resources\InvoiceResource\Pages\EditInvoice;
 use App\Admin\Resources\CurrencyResource\Pages\EditCurrency;
 use App\Admin\Resources\UserResource\Pages\EditUser;
 use App\Models\{Currency, Gateway, Invoice, InvoiceTransaction, User};
-use Filament\Actions\{Action, DeleteAction, DeleteBulkAction};
+use Filament\Actions\{Action, DeleteBulkAction};
 use Filament\Actions\Events\ActionCalling;
 use Filament\Notifications\Notification;
 use Filament\Tables\Columns\TextColumn;
@@ -17,19 +17,19 @@ use Illuminate\Support\Facades\{DB, Event, Gate};
 
 final class NativeMoneyGuard
 {
-    private const INVOICE = 'This invoice has AE Stripe receipts. Its customer and currency cannot change and it cannot be deleted. Return payment if needed, waive the bill with a credit note and issue a corrected invoice.';
+    private const INVOICE = 'This invoice has AE Stripe receipts. Its customer and currency cannot change and it cannot be deleted. To correct the bill, return payment if needed, use a credit note to waive it and issue a new invoice.';
     private const USER = 'This customer has AE Stripe receipts and cannot be deleted. Keep the account for payment history.';
-    private const CURRENCY = 'AE Stripe receipts use this currency. Keep it for payment history and returns; use another currency for new invoices.';
-    private const TRANSACTION = 'AE Stripe payments cannot be entered, edited, deleted or refunded here. Record manual payments without AE Stripe. Use the receipt return engine or Stripe dashboard for refunds and adjustment notes to correct the bill.';
+    private const CURRENCY = 'This currency cannot be deleted because AE Stripe receipts use it. Keep it for payment history and returns; use another currency for new invoices.';
+    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Refund in the Stripe dashboard or through AE Stripe returns; correct bills with adjustment notes.';
 
     public static function boot(): void
     {
         Gate::before(function ($user, string $ability, array $arguments) {
             $record = $arguments[0] ?? null;
             // Native Refund uses the update policy.
-            if (in_array($ability, ['update', 'delete'], true) && $record instanceof InvoiceTransaction && self::owns($record)) return $user->hasPermission('admin.invoice_transactions.' . $ability) ? Response::deny(self::TRANSACTION, 'ae-stripe') : false;
-            if ($ability === 'delete' && $record instanceof Invoice && self::hasReceipt($record->id)) return $user->hasPermission('admin.invoices.delete') ? Response::deny(self::INVOICE, 'ae-stripe') : false;
-            if ($ability === 'delete' && $record instanceof User && self::hasReceipt($record->id, 'user_id')) return $user->hasPermission('admin.users.delete') ? Response::deny(self::USER, 'ae-stripe') : false;
+            if (in_array($ability, ['update', 'delete'], true) && $record instanceof InvoiceTransaction && self::owns($record)) return $user->hasPermission('admin.invoice_transactions.' . $ability) ? Response::deny(self::TRANSACTION) : false;
+            if ($ability === 'delete' && $record instanceof Invoice && self::hasReceipt($record->id)) return $user->hasPermission('admin.invoices.delete') ? Response::deny(self::INVOICE) : false;
+            if ($ability === 'delete' && $record instanceof User && self::hasReceipt($record->id, 'user_id')) return $user->hasPermission('admin.users.delete') ? Response::deny(self::USER) : false;
             return null;
         });
         $writeGuard = function (InvoiceTransaction $transaction) {
@@ -37,8 +37,7 @@ final class NativeMoneyGuard
             abort_if($transaction->isDirty('refunded_amount') && ($transaction->exists || (float) $transaction->refunded_amount !== 0.0), 403, self::TRANSACTION);
             abort_unless($transaction->invoice && ExtensionLocks::holds('user:' . $transaction->invoice->user_id), 403, self::TRANSACTION);
         };
-        Event::listen('eloquent.updating: ' . InvoiceTransaction::class, $writeGuard);
-        Event::listen('eloquent.creating: ' . InvoiceTransaction::class, $writeGuard);
+        Event::listen(['eloquent.updating: ' . InvoiceTransaction::class, 'eloquent.creating: ' . InvoiceTransaction::class], $writeGuard);
         Event::listen('eloquent.deleting: ' . InvoiceTransaction::class,
             fn (InvoiceTransaction $transaction) => abort_if(self::owns($transaction), 403, self::TRANSACTION));
 
@@ -51,27 +50,28 @@ final class NativeMoneyGuard
             }
             if ($action instanceof DeleteBulkAction && in_array($model = $action->getModel(), [Currency::class, InvoiceTransaction::class], true)) {
                 $records = $action->getLivewire()->getSelectedTableRecords();
-                $action->failureNotificationBody(fn () => $records->contains(
+                $action->failureNotification(fn (Notification $notification) => $records->contains(
                     fn ($record) => $model === Currency::class ? self::hasReceipt($record->code, 'currency_code') : self::owns($record)
-                ) ? ($model === Currency::class ? self::CURRENCY : self::TRANSACTION) . ' For other failed deletions, contact an administrator.' : null);
+                ) ? $notification->body($notification->getBody() . '<p>' . e($model === Currency::class ? self::CURRENCY : self::TRANSACTION) . '</p>') : $notification);
             }
         });
-        DeleteAction::configureUsing(fn ($action) => $action->authorizationTooltip(fn () => ($action->getRecord() instanceof Invoice || $action->getRecord() instanceof User || $action->getRecord() instanceof InvoiceTransaction) && $action->getAuthorizationResponse()->code() === 'ae-stripe'));
-        TextColumn::configureUsing(function ($column) {
-            if ($column->getName() === 'transaction_id') $column->description(fn ($record) => $record instanceof InvoiceTransaction && self::owns($record) ? self::TRANSACTION : null);
+        \Filament\Support\Facades\FilamentView::registerRenderHook(\Filament\View\PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function () {
+            $page = \Livewire\Livewire::current();
+            $reason = ($page instanceof EditInvoice || $page instanceof EditUser) ? Gate::inspect('delete', $page->getRecord())->message() : null;
+            return in_array($reason, [self::INVOICE, self::USER], true) ? '<p class="text-sm">' . e($reason) . '</p>' : '';
         });
+        TextColumn::configureUsing(fn ($column) => $column->getName() === 'transaction_id' ? $column->description(fn ($record) => $record instanceof InvoiceTransaction && self::owns($record) ? self::TRANSACTION : null) : null);
         // Filament has rolled back the failed native save/delete before Livewire sees its exception.
-        \Livewire\on('exception', function ($page, $error, $stop) {
+        app(\Livewire\EventBus::class)->on('exception', function ($page, $error, $stop) {
             if ($page instanceof TransactionsRelationManager && $error instanceof \Symfony\Component\HttpKernel\Exception\HttpException
                 && $error->getStatusCode() === 403 && $error->getMessage() === self::TRANSACTION) {
-                $message = self::TRANSACTION;
+                $message = $page->getMountedAction()?->getName() === 'create' ? 'AE Stripe cannot be assigned to manual payments. Check Transactions for a payment already saved before trying again without AE Stripe.' : self::TRANSACTION;
             } elseif ($error instanceof QueryException && ($error->errorInfo[0] ?? null) === '23000'
                 && ($page instanceof EditInvoice || $page instanceof EditUser || $page instanceof EditCurrency)) {
-                $record = $page->getRecord();
-                $detail = $error->errorInfo[2] ?? '';
-                $retained = $record instanceof Invoice ? self::hasReceipt($record->id) && (str_starts_with($error->getSql(), 'delete from "invoices"') || str_starts_with($error->getSql(), 'update "invoices"') && $record->isDirty(['user_id', 'currency_code']))
-                    : str_starts_with($error->getSql(), 'delete from "' . $record->getTable() . '"') && self::hasReceipt($record->getKey(), $record instanceof User ? 'user_id' : 'currency_code');
-                if (!((int) ($error->errorInfo[1] ?? 0) === 1451 && str_contains($detail, 'CONSTRAINT `ae_stripe_receipts_')) && !($detail === 'FOREIGN KEY constraint failed' && $retained)) return;
+                $record = $page->getRecord(); $detail = $error->errorInfo[2] ?? '';
+                $retained = $detail === 'FOREIGN KEY constraint failed' && ($record instanceof Invoice ? self::hasReceipt($record->id) && (str_starts_with($error->getSql(), 'delete from "invoices"') || str_starts_with($error->getSql(), 'update "invoices"') && $record->isDirty(['user_id', 'currency_code']))
+                    : str_starts_with($error->getSql(), 'delete from "' . $record->getTable() . '"') && self::hasReceipt($record->getKey(), $record instanceof User ? 'user_id' : 'currency_code'));
+                if (!((int) ($error->errorInfo[1] ?? 0) === 1451 && str_contains($detail, 'CONSTRAINT `ae_stripe_receipts_')) && !$retained) return;
                 $record->refresh();
                 $message = $record instanceof Invoice ? self::INVOICE : ($record instanceof User ? self::USER : self::CURRENCY);
             } else return;

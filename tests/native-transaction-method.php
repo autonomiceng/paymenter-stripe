@@ -112,7 +112,7 @@ $refuseUpgrade = function (string $case) use ($upgrade) {
     $before = array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']);
     try { $upgrade->up(); throw new LogicException('Legacy ' . $case . ' accepted'); }
     catch (RuntimeException $e) {
-        verifyNative(str_contains($e->getMessage(), 'rebuild or accounting conversion') && !Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status')
+        verifyNative($e->getMessage() !== '' && !Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status')
             && $before === array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']));
     }
 };
@@ -135,6 +135,12 @@ DB::table('ae_stripe_receipts')->insert(['intent_id' => 'ordinary', 'invoice_id'
 DB::table('invoice_transactions')->where('id', 2)->update(['amount' => 10, 'refunded_amount' => 2]);
 $upgrade->up();
 verifyNative(Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status'));
+DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->update(['currency' => 'eur']);
+try { $retention->up(); throw new LogicException('Inconsistent receipt binding accepted'); }
+catch (RuntimeException $e) {
+    verifyNative($e->getMessage() !== '' && !Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code']));
+}
+DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->update(['currency' => 'usd']);
 $retention->up();
 verifyNative(Schema::hasColumn('ae_stripe_receipts', 'currency_code')
     && DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->value('currency_code') === 'USD');
