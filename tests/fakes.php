@@ -182,9 +182,10 @@ namespace App\Models {
         public $currency_code = 'usd', $status = 'pending';
         public $total = 20;
         public $due_at = null;
-        public $items = [];
+        public $items = [], $adjustmentNotes = [], $transactions = [];
         public function __construct(public ?User $user = null) {}
         public function items() { return new NativeModelQuery($this->items); }
+        public function adjustmentNotes() { return new NativeModelQuery($this->adjustmentNotes); }
         public function setRelation($key, $value) { $this->$key = is_array($value) ? $value : iterator_to_array($value); return $this; }
         public function getMorphClass() { return self::class; }
         public function fresh() { return $this; }
@@ -207,6 +208,8 @@ namespace App\Models {
             public function exists() { return (\App\Helpers\ExtensionHelper::$payments[$this->invoiceId . ':' . $this->id]['status'] ?? null) === 'succeeded'; }
         }; }
         public function __get($key) {
+            if ($key === 'remaining') return $this->total + array_sum(array_column($this->adjustmentNotes, 'amount'))
+                - array_sum(array_map(fn ($row) => $row->amount - ($row->refunded_amount ?? 0), $this->transactions));
             if ($key === 'formattedTotal') return new class { public function format($amount) { return '$' . number_format($amount, 2, '.', ''); } };
             return null;
         }
@@ -549,8 +552,8 @@ namespace App\Helpers {
             ++self::$applications;
             self::$payments[$invoice->id . ':' . $id] = compact('gateway', 'amount', 'status') + ['is_credit_transaction' => $isCreditTransaction];
             if (self::$simulateNativeListeners && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
-                $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'];
-                if ($invoice->total - $net <= 0 && $invoice->status !== 'paid') $invoice->status = 'paid';
+                $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'] - ($row['refunded_amount'] ?? 0);
+                if ($invoice->total - $net <= 0 && !in_array($invoice->status, ['paid', 'cancelled'], true)) $invoice->status = 'paid';
             }
             return (object) ['id' => crc32($invoice->id . ':' . $id), 'invoice_id' => $invoice->id];
         }
@@ -601,6 +604,7 @@ namespace Illuminate\Support\Facades {
     }
     class View { public static function addNamespace($name, $path) {} }
     class Event { public static $listeners = []; public static function listen($type, $callback) { self::$listeners[$type] = $callback; } }
+    class Gate { public static function before($callback) {} }
     class Auth { public static $id = 7; public static function id() { return self::$id; } public static function user() { return self::$id ? \App\Models\User::$row : null; } }
     class Session {
         public static array $values = [], $flashes = [];
@@ -818,6 +822,7 @@ namespace {
             \Illuminate\Support\Facades\DB::$tables['ae_stripe_transaction_methods'][$row['invoice_transaction_id']] ??= $row;
         }
     }
+    function collect($values) { return $values; }
     function report($error) { $GLOBALS['reportedErrors'][] = $error; }
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
@@ -1000,7 +1005,7 @@ namespace {
             if (strlen($row['return_key'] ?? '') > 74) throw new \Illuminate\Database\QueryException('Data too long for column return_key');
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
             $key = $row['payment_intent_id'] . ':' . $row['allocation_key'];
-            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false]);
+            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false, 'cash_status' => null]);
         }
         public function update($values) {
             foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->payment_intent_id . ':' . $row->allocation_key] = array_replace((array) $row, $values);

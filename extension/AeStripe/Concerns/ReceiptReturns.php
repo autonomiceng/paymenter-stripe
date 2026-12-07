@@ -139,6 +139,7 @@ trait ReceiptReturns
                 'amount_received' => $prepared['received_minor'], 'latest_charge' => $prepared['charge_id'] ?? null];
             $receipt = $this->claimReceipt($invoice, $intent);
             abort_unless($receipt, 409);
+            $this->projectReceipt($invoice, $receipt);
         }
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
         $this->reserveReceiptReturn($receipt, $key, $amount);
@@ -165,6 +166,7 @@ trait ReceiptReturns
         foreach (($locked ? $entries->lockForUpdate() : ExtensionLocks::currentRead($entries))->get() as $entry) {
             $receipt['allocations'][$entry->allocation_key] = ['amount_minor' => (int) $entry->amount_minor,
                 'state' => $entry->state, 'refund_id' => $entry->refund_id, 'credit_id' => $entry->credit_id,
+                'cash_status' => $entry->cash_status ?? null,
                 'provider_created_at' => $entry->provider_created_at, 'key' => $entry->return_key,
                 'sent_at' => $entry->sent_at === null ? null : (int) $entry->sent_at, 'reason' => $entry->reason,
                 'recheck' => (bool) $entry->recheck, 'recheck_generation' => (int) $entry->recheck_generation];
@@ -172,19 +174,21 @@ trait ReceiptReturns
         return $receipt;
     }
 
-    private function writeReceipt($user, string $id, array $receipt, string $key): void
+    private function writeReceipt($user, string $id, array $receipt, string $key, ?Invoice $invoice = null): void
     {
         abort_unless((int) $user->id === (int) $receipt['user_id'], 409);
         $a = $receipt['allocations'][$key];
         $this->receiptEntries()->upsert([
             'payment_intent_id' => $id, 'kind' => 'allocation', 'allocation_key' => $key,
             'amount_minor' => $a['amount_minor'], 'return_key' => $a['key'], 'state' => $a['state'],
-            'refund_id' => $a['refund_id'], 'credit_id' => $a['credit_id'] ?? null, 'sent_at' => $a['sent_at'],
+            'refund_id' => $a['refund_id'], 'cash_status' => $a['cash_status'] ?? null, 'credit_id' => $a['credit_id'] ?? null, 'sent_at' => $a['sent_at'],
             'provider_created_at' => $a['provider_created_at'] ?? null, 'reason' => $a['reason'] ?? null,
             'recheck' => $a['recheck'] ?? false, 'recheck_generation' => $a['recheck_generation'] ?? 0,
             'due_at' => $a['state'] !== 'void' && (!in_array($a['state'], ['refunded', 'credited'], true) || !empty($a['recheck'])) ? time() : null,
             'updated_at' => time(),
         ], ['payment_intent_id', 'kind', 'allocation_key']);
+        // Reservation/review-only writes do not change cash evidence; an observed outcome projects in this commit.
+        if ($invoice) $this->projectReceipt($invoice, $receipt);
     }
 
     private function reserveReceiptReturn(array &$receipt, string $key, int $amount): void
@@ -292,10 +296,12 @@ trait ReceiptReturns
                     $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
                     // Remote observations belong to the immutable receipt checked before HTTP, not to the allocation's state.
                     $bound = function ($user, $current, array $receipt) use ($id, $snapshot, $intent, $invoiceMatches) {
-                        $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded')[0] ?? null;
-                        abort_unless(strtolower($current->currency_code) === $receipt['currency'] && ($receipt['closed_invoice'] || ($payment
+                        $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+                        $payment = $payments[0] ?? null;
+                        abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
                             && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
-                            && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'])), 409);
+                            && !$payment->is_credit_transaction
+                            && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
                         foreach (['customer', 'currency', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
                             abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                         }
@@ -334,6 +340,18 @@ trait ReceiptReturns
                         $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
                             ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds, $reversals) : null;
                         $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
+                        if ($found) {
+                            abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']
+                                && strtolower($found->currency ?? '') === $receipt['currency'] && !empty($found->id)
+                                && ($found === $external || ($found->metadata->ae_stripe_return ?? null) === $a['key']), 409);
+                            abort_unless($a['refund_id'] === null || $a['refund_id'] === $found->id || $found === $external, 409);
+                            if ($a['refund_id'] !== $found->id) $a['cash_status'] = null;
+                            $a['refund_id'] = $found->id;
+                            $a['provider_created_at'] ??= $this->providerCreatedAt($found);
+                            if ($found === $external || ($found->status ?? '') === 'succeeded') {
+                                if (($a['cash_status'] ?? null) !== 'failed') $a['cash_status'] = 'confirmed';
+                            } elseif (in_array($found->status ?? null, ['failed', 'canceled'], true)) $a['cash_status'] = 'failed';
+                        }
                         // A recorded or linked outside refund bars our send, even after it fails.
                         if (!$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
                             || $receipt['charge_id'] !== null && $receipt['charge_id'] !== ($charge->id ?? null)
@@ -359,17 +377,10 @@ trait ReceiptReturns
                                     abort_unless(is_object($refund), 409);
                                     return true; // Apply the response under the locks it needs.
                                 }
-                                abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']
-                                    && strtolower($found->currency ?? '') === $receipt['currency'] && !empty($found->id)
-                                    && ($found === $external || ($found->metadata->ae_stripe_return ?? null) === $a['key']), 409);
-                                // A matched whole refund replaces only our own definitively failed refund.
-                                abort_unless($a['refund_id'] === null || $a['refund_id'] === $found->id || $found === $external, 409);
-                                $a['refund_id'] = $found->id;
-                                $a['provider_created_at'] ??= $this->providerCreatedAt($found);
                                 $a['recheck'] = false;
                                 // A matched outside refund completes from its recorded state, never from the older list object.
                                 $a['state'] = $found === $external ? 'refunded' : match ($found->status ?? '') {
-                                    'succeeded' => 'refunded', 'failed', 'canceled' => 'credited', default => 'pending',
+                                    'succeeded' => $a['cash_status'] === 'confirmed' ? 'refunded' : 'review', 'failed', 'canceled' => 'credited', default => 'pending',
                                 };
                                 if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
                                 if ($a['state'] === 'credited') {
@@ -378,7 +389,6 @@ trait ReceiptReturns
                                     $credit->update(['amount' => $this->fromMinorUnits($this->toMinorUnits($credit->amount, $receipt['currency']) + $a['amount_minor'], $receipt['currency'])]);
                                 }
                                 if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                                    $this->postReceiptReturn($current, $receipt, $a);
                                     unset($a['reason']);
                                 } else {
                                     $a['reason'] = $a['state'] === 'review' ? $this->heldReturnReason($receipt, $reversals, [$found])
@@ -386,7 +396,7 @@ trait ReceiptReturns
                                 }
                             }
                         }
-                        $this->writeReceipt($user, $id, $receipt, $key);
+                        $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;
                     };
@@ -462,26 +472,71 @@ trait ReceiptReturns
             && ($paid[0]->payment->payment_intent ?? null) === $receipt['payment_intent_id'];
     }
 
-    private function postReceiptReturn($invoice, array $receipt, array $allocation): void
+    /** Native record of one receipt. Allocation workflow state is not proof of cash movement. */
+    private function projectReceipt(Invoice $invoice, array $receipt): void
     {
-        if ($allocation['state'] === 'credited') {
-            $return = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $allocation['key']))[0] ?? null;
-            if ($return) {
-                abort_unless($return->invoice->id === $invoice->id && ($return->gateway->extension ?? null) === 'AeStripe'
-                    && ($return->status->value ?? $return->status) === 'succeeded'
-                    && $this->toMinorUnits($return->amount, $receipt['currency']) === -$allocation['amount_minor'], 409);
-                // The ledger owns this exact reversal. Change only its classification; native
-                // financial guards reject general edits, and no paid-status event is needed.
-                DB::table('invoice_transactions')->where('id', $return->id)->update(['is_credit_transaction' => true]);
-                return;
-            }
+        abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
+            && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $id = $receipt['payment_intent_id'];
+        $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+        $payment = $payments[0] ?? null;
+        abort_unless(count($payments) === 1 && $payment->invoice->id === $invoice->id
+            && ($payment->gateway->extension ?? null) === 'AeStripe' && !$payment->is_credit_transaction
+            && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+        $entries = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
+        $confirmed = []; $observations = []; $amounts = [];
+        foreach ($entries as $entry) {
+            if ($entry->kind === 'allocation') {
+                if ($entry->refund_id) {
+                    $amount = (int) $entry->amount_minor;
+                    abort_unless(($amounts[$entry->refund_id] ?? $amount) === $amount, 409);
+                    $amounts[$entry->refund_id] = $amount;
+                    if (($entry->cash_status ?? null) === 'confirmed') $confirmed[$entry->refund_id] = $amount;
+                }
+                if ($entry->state === 'credited') $this->postReceiptMovement($invoice, $receipt, $entry->return_key, -(int) $entry->amount_minor, true);
+            } elseif ($entry->kind === 'refund') $observations[$entry->refund_id] = $entry;
         }
-        $post = function () use ($invoice, $receipt, $allocation) {
-            if ($receipt['closed_invoice']) ExtensionHelper::addPayment($invoice, 'AeStripe', $this->fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $receipt['payment_intent_id']);
-            ExtensionHelper::addPayment($invoice, 'AeStripe', -$this->fromMinorUnits($allocation['amount_minor'], $receipt['currency']), null, $allocation['key'], isCreditTransaction: $allocation['state'] === 'credited');
-        };
-        if ($receipt['closed_invoice'] || !in_array($invoice->status, ['pending', 'paid'], true)) InvoiceTransaction::withoutEvents($post);
-        else $post();
+        // Canonical outside observations supersede an allocation with the same refund ID.
+        foreach ($observations as $refundId => $entry) {
+            $amount = (int) $entry->amount_minor;
+            abort_unless(($amounts[$refundId] ?? $amount) === $amount, 409);
+            if ($entry->state === 'refunded') $confirmed[$refundId] = $amount;
+            elseif ($entry->state === 'failed') unset($confirmed[$refundId]);
+        }
+        // Inconsistent/overlapping observations stay in review; one receipt cannot return more than its gross amount.
+        $refunded = min($receipt['received_minor'], array_sum($confirmed));
+        if ($this->toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
+            DB::table('invoice_transactions')->where('id', $payment->id)->update([
+                'refunded_amount' => $this->fromMinorUnits($refunded, $receipt['currency']),
+            ]);
+        }
+        $remaining = $receipt['received_minor'] - $refunded;
+        foreach ($entries as $entry) {
+            if ($entry->kind !== 'dispute') continue;
+            $loss = $entry->state === 'lost' ? min($remaining, (int) $entry->amount_minor) : 0;
+            $remaining -= $loss;
+            $key = 'ae-loss-' . hash('sha256', $id . ':' . $entry->allocation_key);
+            $this->postReceiptMovement($invoice, $receipt, $key, -$loss, false);
+        }
+    }
+
+    private function postReceiptMovement(Invoice $invoice, array $receipt, string $key, int $minor, bool $credit): void
+    {
+        $rows = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $key));
+        if ($row = $rows[0] ?? null) {
+            abort_unless(count($rows) === 1 && $row->invoice->id === $invoice->id && ($row->gateway->extension ?? null) === 'AeStripe'
+                && ($row->status->value ?? $row->status) === 'succeeded' && (bool) $row->is_credit_transaction === $credit
+                && $row->amount <= 0 && (float) ($row->refunded_amount ?? 0) === 0.0, 409);
+            if ($this->toMinorUnits($row->amount, $receipt['currency']) !== $minor) {
+                abort_if($credit, 409); // Only a dispute's unreturned share may change.
+                DB::table('invoice_transactions')->where('id', $row->id)->update(['amount' => $this->fromMinorUnits($minor, $receipt['currency'])]);
+            }
+        } elseif ($minor !== 0) {
+            $post = fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
+                $this->fromMinorUnits($minor, $receipt['currency']), null, $key, isCreditTransaction: $credit);
+            if ($receipt['closed_invoice'] || !in_array($invoice->status, ['pending', 'paid'], true)) InvoiceTransaction::withoutEvents($post);
+            else $post();
+        }
     }
 
     private function findReceiptRefund(array $receipt, array $allocation, array &$otherRefunds): ?object

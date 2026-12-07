@@ -40,7 +40,7 @@ DB::table('audits')->insert(['auditable_type' => App\Models\Invoice::class, 'aud
         'notices' => [['user_id' => 7, 'title' => 'Fixture', 'body' => 'Fixture', 'url' => '/invoices/12']]])]);
 $schema->create('invoice_transactions', function ($table) {
     $table->id(); $table->unsignedBigInteger('gateway_id'); $table->unsignedBigInteger('invoice_id');
-    $table->string('status'); $table->string('transaction_id');
+    $table->string('status'); $table->string('transaction_id'); $table->decimal('amount', 12, 2)->default(0); $table->boolean('is_credit_transaction')->default(false);
 });
 DB::table('extensions')->insert([['id' => 1, 'extension' => 'AeStripe'], ['id' => 2, 'extension' => 'Other']]);
 DB::table('invoice_transactions')->insert([

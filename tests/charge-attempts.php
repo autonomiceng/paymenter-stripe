@@ -807,8 +807,8 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $calls = count(Http::$calls);
             $gateway->retryChargeAttempts();
             $return = $gateway->receiptReturnStatus($invoice, $intent->id, 'excess');
-            check($invoice->status === 'cancelled' && count(ExtensionHelper::$payments) === 2 && ExtensionHelper::$applications === $applications + 2
-                && array_sum(array_column(ExtensionHelper::$payments, 'amount')) === 0.0,
+            check($invoice->status === 'cancelled' && count(ExtensionHelper::$payments) === 1 && ExtensionHelper::$applications === $applications + 1
+                && ExtensionHelper::$payments['920:' . $intent->id]['refunded_amount'] === 20.0,
                 'Late 3DS receipt and return post atomically as zero native funding while the closed invoice stays closed');
             check($return['state'] === 'refunded' && $return['amount_minor'] === $intent->amount_received && count($stripe->refunds) === 1,
                 'Combined stale-form recovery returns the whole closed-invoice receipt once without a staff step');

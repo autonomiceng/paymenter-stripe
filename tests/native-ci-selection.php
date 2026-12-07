@@ -138,8 +138,8 @@ for ($run = 1; $run <= 2; ++$run) {
 }
 $ciCoverage = require __DIR__ . '/ci-coverage.php';
 $tests = array_map('basename', array_merge(glob(__DIR__ . '/*.php'), glob(__DIR__ . '/*.mjs')));
-$jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'native-suite.php', 'setup-modal.mjs'])),
-    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
+$jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'receipt-reversals.php', 'native-suite.php', 'setup-modal.mjs'])),
+    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php', 'receipt-reversals.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
     'mariadb' => ['entered.php', 'mariadb-locks.php', 'mariadb-app.php', 'temporary-root.php']];
 $coverage = function (array $jobs) use ($fixture, $ciCoverage) {
     $directory = $fixture . '/coverage-' . bin2hex(random_bytes(4));

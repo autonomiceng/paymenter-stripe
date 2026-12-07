@@ -33,9 +33,9 @@ not loaded by the offline, native or browser job. `tests/native-transaction-meth
 verifies migration, upgrade, unique key, foreign key and rollback on SQLite.
 `tests/native-receipt-returns.php` covers independent allocation rows beyond the old aggregate
 TEXT limit, due-work indexing, native closed-invoice event suppression and cash/credit
-classification. The matrix also runs every suite in `tests/native-suites.php`; the receipt
-return, reversal and review suite uses real Paymenter models, listeners and invoice transactions.
-Run it alone with `PAYMENTER_TEST_APP=/path/to/pristine-release php tests/run.php --receipt-returns`.
+classification. The matrix also runs every suite in `tests/native-suites.php`; the receipt return and reversal suites use real Paymenter models, listeners and invoice transactions.
+Run them with `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=receipt-returns php tests/run.php`
+and `PAY_NATIVE_SUITE=receipt-reversals` against the same release.
 These tests use disposable in-memory SQLite, never the installed application database.
 
 `tests/native-auto-pay-consent.php` verifies that the minimal `{"enabled":false}` request clears
@@ -194,7 +194,7 @@ capture. Verify differing intended and received amounts in the sandbox as well.
 Unresolved subscription successes retain one `ae_stripe_subscription_review`
 entry per Stripe invoice in System > Audits. This covers
 missing services or bindings and incomplete or split payments. Review the Stripe
-invoice before applying money. Refund events for owned receipt allocations are handled; other refund and dispute reconciliation remains outside this flow.
+invoice before applying money. Owned returns and observed outside refunds and disputes update the native receipt record; see [receipt returns](receipt-returns.md).
 Offline concurrency tests interleave deliveries before lock acquisition; validate
 real database exclusion, migration upgrades, scheduler discovery and staff inbox
 delivery in the Paymenter sandbox before release.
@@ -287,7 +287,7 @@ if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== tru
 `$gateway` is the native `App\Models\Gateway` row for `AeStripe`. This is a server
 integration call, not a customer route. Landing owns integrating it into Apply credit.
 Domains needs no Stripe dependency: normal Eloquent invoice status updates dispatch
-Paymenter 1.5.9's `App\Events\Invoice\Updated`, and the gateway retires forms after
+Paymenter's `App\Events\Invoice\Updated`, and the gateway retires forms after
 commit. Invoice closure is not gated on Stripe access: an outage can leave an old
 3DS tab able to complete before cancellation recovery. A late success must leave the
 invoice closed and reach the late-money handler. The integrated receipt-return

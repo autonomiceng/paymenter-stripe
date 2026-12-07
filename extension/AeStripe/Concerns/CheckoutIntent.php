@@ -274,6 +274,7 @@ trait CheckoutIntent
             abort_unless($current->user_id === $user->id, 403);
             abort_unless(!$withCredit || $current->currency_code === $invoice->currency_code, 409);
             $current->setRelation('items', $current->items()->orderBy('id')->lockForUpdate()->get());
+            $current->setRelation('adjustmentNotes', $current->adjustmentNotes()->orderBy('id')->lockForUpdate()->get());
             return $callback($user, $current, $credit);
         };
         for ($attempt = 1; ; ++$attempt) {
@@ -330,8 +331,8 @@ trait CheckoutIntent
 
     private function paymentBalance($invoice): int
     {
-        $paid = array_sum(array_map(fn ($row) => $row->amount, $this->lockedTransactions($invoice->transactions(), 'succeeded')));
-        return $this->toMinorUnits($invoice->total - $paid, $invoice->currency_code);
+        $invoice->setRelation('transactions', collect($this->lockedTransactions($invoice->transactions(), 'succeeded')));
+        return $this->toMinorUnits($invoice->remaining, $invoice->currency_code);
     }
 
     private function readPaymentAttempt($user, $invoice): ?array

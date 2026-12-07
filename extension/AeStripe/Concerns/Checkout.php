@@ -317,6 +317,9 @@ trait Checkout
             $this->receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
         if ($status === 'succeeded' && $closed) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
+            InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
+                $this->fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
+            $this->projectReceipt($invoice, $receipt);
             $this->reserveCapturedExcess($invoice, $receipt, $intent->amount_received);
             $this->endSettledAttempt($user, $invoice, $intent->id);
             return;
@@ -334,6 +337,7 @@ trait Checkout
         // One send per intent, so its one outcome row is keyed by the intent.
         $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $intent->id);
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
+        if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
         $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
         if ($status === 'succeeded') $this->endSettledAttempt($user, $invoice, $intent->id);
         elseif (($attempt['intent'] ?? null) !== $intent->id) return;

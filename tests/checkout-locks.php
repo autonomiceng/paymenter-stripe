@@ -281,14 +281,14 @@ check($firstView->id !== $secondView->id
 User::findOrFail(7)->credits()->create(['currency_code' => 'USD', 'amount' => 1]);
 $paymentLocks = []; $tracePaymentLocks = true;
 DB::connection()->beforeExecuting(function ($sql) use (&$paymentLocks, &$tracePaymentLocks) {
-    if ($tracePaymentLocks && preg_match('/^select .* from "(ae_stripe_locks|invoices|invoice_items|users|credits)" /', $sql, $table)) {
+    if ($tracePaymentLocks && preg_match('/^select .* from "(ae_stripe_locks|invoices|invoice_items|adjustment_notes|users|credits)" /', $sql, $table)) {
         $paymentLocks[] = [$table[1], str_ends_with($sql, '/* for update */')];
     }
 });
 try { invoke($gateway, 'withPaymentLock', $first, fn ($user, $current) => $current->id, null, true); }
 finally { $tracePaymentLocks = false; }
 check(array_values(array_filter($paymentLocks, fn ($read) => $read[1])) === [
-    ['ae_stripe_locks', true], ['users', true], ['credits', true], ['invoices', true], ['invoice_items', true],
+    ['ae_stripe_locks', true], ['users', true], ['credits', true], ['invoices', true], ['invoice_items', true], ['adjustment_notes', true],
 ], 'Credit-return locks follow the shared money order');
 User::findOrFail(7)->credits()->delete();
 

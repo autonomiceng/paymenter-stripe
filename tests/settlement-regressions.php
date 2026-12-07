@@ -12,7 +12,7 @@ InvoiceTransaction::saved(function () use (&$applications) { ++$applications; })
 $activations = 0;
 Invoice::updated(function ($invoice) use (&$activations) { if ($invoice->wasChanged('status') && $invoice->status === 'paid') ++$activations; });
 $reset = function () use ($owner) {
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
 };
 $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
@@ -84,8 +84,8 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $returnStatus = fn () => $gateway->receiptReturnStatus($invoice, $intent->id, 'excess');
     $activated = $activations;
     $deliver(); $deliver();
-    check($returnStatus() !== null && $returnStatus()['amount_minor'] === 1250 && !payments() && !$posts,
-        'Bound closed subscription reserves its whole receipt before interrupted recovery, without native funding');
+    check($returnStatus() !== null && $returnStatus()['amount_minor'] === 1250 && count(payments()) === 1 && payments()['113:' . $intent->id]['amount'] === 12.5 && !$posts,
+        'Bound closed subscription records its gross receipt and reserves the whole return before interrupted recovery');
     $available = true; $remote->metadata->ae_stripe_invoice_id = 999;
     $gateway->retryReceiptReturns();
     check($returnStatus()['state'] === 'review' && !$posts && !credits(),
@@ -96,7 +96,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $member = $intent->id; $gateway->retryReceiptReturns();
     $deliver(); $gateway->webhook(eventRequest($intent)); $gateway->retryReceiptReturns();
     check($returnStatus()['state'] === 'refunded' && $posts === 1 && count($refunds) === 1
-        && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0,
+        && count(payments()) === 1 && (float) DB::table('invoice_transactions')->where('invoice_id', 113)->value('refunded_amount') === 12.5,
         'Duplicate subscription and metadata-free intent deliveries plus sweep return the whole receipt once');
     check($invoice->fresh()->status === 'cancelled' && $activations === $activated
         && !credits() && !isset($intent->metadata->invoice_id),
@@ -176,7 +176,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(count($logged) === $warnings + 1 && end($logged) === [
         'AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]],
         'Late subscription payment logs only the invoice ID');
-    check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services'],
+    check(array_slice(lockLog(), $locks, 7) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'adjustment_notes', 'orders', 'services'],
         'Subscription settlement locks the invoice and items before the service');
     check(count(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] !== 'get')) === 0,
         'Late subscription success makes no remote changes');
@@ -205,7 +205,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
             && $record->new_values['currency'] === $intent->currency
             && $record->new_values['reason'] === (str_contains($reason, 'currency') ? 'currency mismatch' : 'customer mismatch'),
             'Subscription staff record preserves binding, received units and refusal reason: ' . $reason);
-        check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services']
+        check(array_slice(lockLog(), $locks, 7) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'adjustment_notes', 'orders', 'services']
             && count(array_filter(array_slice(lockLog(), $locks), fn ($table) => $table === 'ae_stripe_outbox')) === 1,
             'Subscription refusal locks the owner and invoice before its separate notice delivery: ' . $reason . ': ' . json_encode(array_slice(lockLog(), $locks)));
         check(!str_contains(json_encode($record->toArray()), 'cus_foreign') && !str_contains(json_encode($record->toArray()), $invoice->user->email),

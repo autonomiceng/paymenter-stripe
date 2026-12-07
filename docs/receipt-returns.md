@@ -36,7 +36,7 @@ by allocation key rather than storing a second state machine.
 
 1. At transaction level 0, take the gateway scope through `withReceiptScope`.
 2. Lock the owner's `users` row first among native rows. Then lock credit used,
-   invoices and items, orders, services and dependent rows in the caller's native
+   invoices, items and adjustment notes, orders, services and dependent rows in the caller's native
    order, with multiple rows within each group in key order. The owner row
    serializes differences in the dependent-row order between extensions.
 3. Lock AE receipt ledger rows last.
@@ -54,7 +54,7 @@ credit.
 
 All allocations share one immutable receipt budget. Combined allocations cannot
 exceed `received_minor`, including reserved and pending amounts but excluding
-`void`. AE Stripe owns refund requests, retry keys, recovery, return transactions and credit fallback.
+`void`. AE Stripe owns refund requests, retry keys, recovery, native refund records, loss rows and credit fallback.
 Callers must prove the failed invoice line and its return entitlement, net prior
 refunds/credits outside this ledger, allocate it across positive receipts, and
 retire/correct the failed obligation. Do not independently create credit or negative
@@ -88,10 +88,10 @@ for the whole receipt, with the charge fully refunded and every recorded dispute
 closed (the disputed flag then needs a recorded dispute). The ledger must record that
 refund, and no other foreign refund, as succeeded. Our own refund must be absent or have
 failed; a known own refund ID is replaced only when the list shows that refund failed.
-That refund becomes `refund_id`, the state becomes `refunded` and the native adjustment
-posts. A recorded failure of that refund refuses the match; a failure recorded after the
-match returns the allocation to review and due in the same commit, keeping the posted
-adjustment. Both run under the payment lock, so either order ends in review and due. A
+That refund becomes `refund_id`, the state becomes `refunded` and the refund contributes
+once to the original receipt. A recorded failure of that refund refuses the match; a failure
+recorded after the match returns the allocation to review and due in the same commit,
+withdrawing that refund's cash contribution. Both run under the payment lock, so either order ends in review and due. A
 recorded outside refund bars our send, even after it fails. Any other refund
 outside this ledger, a partial one included, keeps the allocation in review and due; its
 reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
@@ -100,23 +100,21 @@ The extension's install/upgrade hook creates `ae_stripe_receipts` and
 `ae_stripe_receipt_entries`. Each intent has one verified receipt. Typed entries
 are unique within the receipt and indexed by due time for workers. The shared lock order serializes reservations and completion. Keep
 completed rows permanently. Nothing is stored in the native profile properties.
-Ordinary receipts retain their positive transaction; each completed allocation
-adds one deterministic negative transaction. Credit and its adjustment commit
-together; the negative credit adjustment has `is_credit_transaction = true`,
-while a cash refund has `false`. Include both in net invoice funding.
-If an owned cash refund later fails, the existing return row is locked and checked
-against its invoice, gateway, succeeded status and exact allocation amount. Only
-its credit-classification flag changes, without model events or timestamp changes.
-Initial ordinary return posts retain native events and paid-status behavior.
+A confirmed card refund changes the original positive transaction's native
+`refunded_amount`, once per distinct confirmed refund ID. Allocation workflow
+state is independent of the last confirmed cash outcome. A failed owned refund
+becomes account credit plus one keyed negative native credit transaction
+(`is_credit_transaction = true`), atomically with the ledger update. An invoice
+owner, not AE Stripe, writes any credit note needed to waive a live charge.
+Native Refund and manual adjustment-note writes are blocked on AE receipts.
+Proved owner waivers may create notes under the shared receipt scope; native
+whole-invoice cancellation still writes its own note.
 
 A successful checkout or exactly bound subscription payment on a closed invoice
-reserves its whole receipt as `excess`.
-Core's normal `addPayment` can mark a cancelled invoice paid and activate it, so
-this receipt stays outside succeeded native funding until return completion. Then
-+receipt/-return post atomically with transaction events suppressed. The invoice
-stays closed. Domains sees no new settled funding while pending and zero net
-funding afterward; this automatic allocation owns the whole receipt, so Domains
-must not independently credit or refund it.
+reserves its whole receipt as `excess` and records the original gross receipt
+without transaction events before sending the refund. Completion projects the
+refund or credit without reopening the invoice. Domains must not use funds
+reserved for this return or independently credit or refund the receipt.
 
 Closed subscription receipts retain their Stripe subscription-invoice ID in the
 allocation row. Recovery re-reads that paid invoice, verifies its local binding,
@@ -132,8 +130,7 @@ remain intact; retiring the form cannot discard a pending closed-invoice return.
 
 Owned `refund.failed` and `refund.updated` events reconcile canonical Stripe
 history under the same locks. A refund can fail after a succeeded notice: proved
-failure becomes credit once, updating the existing adjustment identity and credit
-classification. Disputed outcomes are held for reconciliation. A completion notice
+failure withdraws the cash refund and becomes credit once, posting a keyed credit transfer. Disputed outcomes are held for reconciliation. A completion notice
 is due until `notified` matches the current state/reason, even after a prior pending
 notice. The five-minute sweep reads at most 100 indexed due allocations and stops
 its batch on a connection or authentication failure.
@@ -164,23 +161,22 @@ recovers a lost response; unknown sends are not replayed after our 23-hour bound
 because Stripe may expire keys after 24 hours. Pending refunds remain reserved.
 Only a proved failed/canceled refund on an undisputed receipt becomes account
 credit. `refund.failed`/`refund.updated` also recover a failure after a succeeded
-notice, keeping the same native adjustment identity. Saving gateway settings adds
+notice, withdrawing the confirmed cash refund and using the same return key for the credit transfer. Saving gateway settings adds
 these subscriptions to an existing endpoint in place; verify this on upgrade.
 
-Ordinary receipts retain their full positive native transaction. Completion adds
-one keyed negative transaction, marked as a credit transaction only for credit
-fallback. Credit, adjustment and completion commit atomically. Audit entries and
+Ordinary receipts retain their full positive native transaction. Cash completion
+updates its refunded amount; credit fallback posts one keyed negative credit
+transaction. The native record and completion commit atomically. Audit entries and
 customer notices show progress, completion or a problem. The outcome commits
 with its notices in the outbox, which retries failed deliveries. Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
 
 A successful checkout or exactly bound subscription payment on a closed invoice
 returns the whole receipt automatically.
-Until completion it has no new succeeded native funding. Completion posts the
-+receipt/-return pair atomically without native transaction events, preserving the
-closed invoice and preventing activation. Verify with native observers and the
-combined stale-form authentication/cancellation flow. Domains' late-money scan sees
-no new settled funding while pending and zero net funding afterward; AE Stripe's
+The gross receipt is recorded immediately, suppressing transaction events on
+the closed invoice and preventing activation. Verify with native observers and the
+combined stale-form authentication/cancellation flow. The pending return and closed
+invoice state veto funding decisions independently of the native balance; AE Stripe's
 `excess` allocation owns the receipt. Check both Domains scans before and after the
 return, with duplicate webhook, return-page and scheduler deliveries.
 For subscriptions, omit checkout metadata from the PaymentIntent. Interrupt the
@@ -217,8 +213,9 @@ before an expected local settlement return a retryable error. Unrelated gateway
 payments are ignored. A failed read, ledger write or staff notification rolls back
 and propagates a non-2xx response so Stripe can retry; the original payment stays
 recorded. Duplicate state creates no repeated audit or alert; stale open events
-cannot reopen a won, lost or cleared dispute, including stale inquiry events. No invoice status, service, transaction or
-credit changes are made by observation.
+cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt; lost disputes post a keyed negative
+cash transaction for the unreturned share, recomputed when overlap changes. No
+invoice status, service or account credit changes are made by observation.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe
@@ -226,7 +223,7 @@ calls, schema installation, payment lock or writes. It works when the gateway is
 disabled. Results are
 scoped to the stored invoice, owner and currency, with `kind`, `id`, `status`,
 `payment_intent_id`, `received_minor`, `amount_minor`, `amount` (major units),
-`currency`, `provider_created_at` and `recorded_at` (epoch seconds).
+`currency`, `cash_confirmed`, `provider_created_at` and `recorded_at` (epoch seconds).
 `provider_created_at` is Stripe's creation date, stored once from its refund/dispute
 response. Later status changes never move it. Same-state observations fill missing
 dates without another audit/notice. Owned refund responses also supply this date.
@@ -236,20 +233,20 @@ the last ledger observation time, not Stripe's creation date.
 Owned allocations with a Stripe refund ID or completed account credit are included,
 deduplicated against observations. A credited allocation shows `credited`, with a refund ID
 only when Stripe created one; no observation replaces it.
-Count only refund rows with `status=refunded` in the amount refunded. Disputes and
-pending/failed refunds do not belong in that total. This history is never proof
+For accounting, use native `refunded_amount`. The history field `cash_confirmed`
+identifies confirmed refunds even if the allocation is under review. This history is never proof
 that Stripe has no other reversal. Keep its internal IDs off customer displays.
 
 `invoiceReversalSummary($invoice)` returns that same history as `rows`, gross cash
 `totals` in major units and an `overlap` flag. It reads local succeeded, positive,
 non-credit AE Stripe PaymentIntent transactions, including payments without
 reversals, and uses the stored canonical `received_minor` for observed payments.
-For each payment independently it deducts completed refunds, then open disputes,
-then lost disputes, each bounded by the unreturned receipt remainder. Adding those
+For each payment independently it deducts confirmed refunds, then lost disputes,
+then open disputes, each bounded by the unreturned receipt remainder. Adding those
 per-payment results gives Refunded, Open disputes, Lost to disputes and Net received
 (before Stripe fees). Table rows retain their full observed amounts: a partial
 refund followed by a full lost dispute must not deduct the refunded part twice.
-An inquiry takes no money; won/cleared disputes and pending/failed/review rows
+An inquiry takes no money; won/cleared disputes and nonconfirmed refunds
 deduct zero. A refund plus any dispute other than won/cleared on the same payment
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting

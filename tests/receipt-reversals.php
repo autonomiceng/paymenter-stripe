@@ -13,6 +13,7 @@ $gateway->webhook($request); $gateway->webhook($request);
 $updated = eventRequest($foreign, type: 'refund.updated');
 $gateway->webhook($updated); $gateway->webhook($updated);
 $reversals = $gateway->receiptReversals($i, 'pi_return');
+check($refunded() === 1.0 && $i->fresh()->remaining === 1.0 && count(payments()) === 1, 'An outside refund changes native received cash without a debt note or signed refund');
 check(count($reversals) === 1 && $reversals[0]['id'] === $foreign->id && !$reversals[0]['needs_review']
     && $reversals[0]['amount_minor'] === 100 && count(audits()) === 1 && count(notices()) === 1,
     'Captured USD 1 refund created/updated replays persist one work item, audit and staff alert within the existing schema');
@@ -39,7 +40,7 @@ $s->refunds['foreign']->status = 'failed';
 $s->refunds['foreign']->created = 1793489520;
 $gateway->webhook(eventRequest($foreign, type: 'refund.failed'));
 $auditCount = count(audits()); $gateway->webhook($request); // Old succeeded delivery after canonical failure.
-check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'] && !credits() && count(audits()) === $auditCount,
+check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'] && !credits() && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
     'Canonical failed foreign refunds clear finance work and a stale success event cannot reopen it');
 check($returns()[$storedKey]['provider_created_at'] === 1793400000,
     'A later canonical status change never moves the original provider date');
@@ -69,6 +70,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
     $summary = $gateway->invoiceReversalSummary($i);
     check($interleaved && $response->getStatusCode() === 200
         && $returns()['pi_return:stripe:refund:re_delayed'] === $committed
+        && $refunded() === ($expected === 'refunded' ? 5.0 : 0.0)
         && $summary['totals'] === ['refunded' => $expected === 'refunded' ? 5.0 : 0.0,
             'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => $expected === 'refunded' ? 15.0 : 20.0]
         && count(audits()) === 1 && count(notices()) === 1 && !$s->posts
@@ -109,10 +111,30 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
 }
 check($gateway->receiptReversals($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0
     && count(audits()) === $before[0] + 2 && count(notices()) === $before[1] + 2
-    && count($s->posts) === $before[2] && payments() === $before[3] && $i->refresh()->status === $before[4] && moneyRows() === $before[5],
+    && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
 check($returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at'] === 1793400001,
     'Dispute provider creation date survives a later loss');
+
+// Confirmed refunds get priority over lost disputes; loss keys retain their rows when overlap changes.
+[$i, $s] = $setup(10000, 100); $deliver($s);
+$s->refunds['re_overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
+$gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.created'));
+foreach (['du_b' => 10000, 'du_a' => 4000] as $id => $amount) {
+    $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => $amount, 'status' => 'lost'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+}
+$loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
+check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float) $loss('du_b')->amount === -30.0
+    && $net() === 0.0 && $i->fresh()->remaining === 100.0 && $gateway->invoiceReversalSummary($i)['overlap'],
+    'Loss postings cap overlap and allocate in stable dispute-ID order, without waiving debt');
+$lossId = $loss('du_b')->id;
+$s->refunds['re_overlap']->status = 'failed';
+$gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
+$gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
+check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('du_b')->id === $lossId
+    && count(payments()) === 3 && $net() === 0.0 && !credits(),
+    'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
 
 // Captured invoice 49: 1164 USD cents, canonical won before old open deliveries.
 [$i, $s] = $setup(1164, 11.64); $deliver($s);

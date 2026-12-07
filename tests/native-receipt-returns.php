@@ -31,7 +31,7 @@ $capsule->getConnection()->setTransactionManager(new DatabaseTransactionsManager
 Facade::setFacadeApplication($container);
 $historyInvoice = new Invoice;
 $historyInvoice->forceFill(['id' => 54, 'user_id' => 1, 'currency_code' => 'USD']); $historyInvoice->exists = true;
-(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_11_15_000001_create_ae_stripe_receipts.php')->up();
+foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php') as $migration) (require $migration)->up();
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
 $gateway = new AeStripe([]);
@@ -81,60 +81,61 @@ $events->listen(Updated::class, fn ($event) => $listener->handle($event));
 ExtensionHelper::addPayment(Invoice::findOrFail(1), 'AeStripe', 20, null, 'pi_control');
 verifyReturn(Invoice::findOrFail(1)->status === 'cancelled' && $activation->calls === 0, 'Native settlement leaves a cancelled invoice closed');
 DB::table('invoice_transactions')->where('invoice_id', 1)->delete();
-$post = new ReflectionMethod($gateway, 'postReceiptReturn');
-$receipt['closed_invoice'] = true; $receipt['received_minor'] = 2000;
-foreach (['refunded', 'credited'] as $n => $state) {
-    $id = $n + 2; $receipt['payment_intent_id'] = 'pi_closed' . $id;
-    $allocation = ['amount_minor' => 2000, 'key' => 'ae-return-' . $id, 'state' => $state];
-    DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail($id), $receipt, $allocation));
-    DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail($id), $receipt, $allocation));
-    verifyReturn(Invoice::findOrFail($id)->status === 'cancelled' && $activation->calls === 0, 'Closed return suppresses actual native paid/activation observers');
-    verifyReturn(DB::table('invoice_transactions')->where('invoice_id', $id)->count() === 2 && (float) DB::table('invoice_transactions')->where('invoice_id', $id)->sum('amount') === 0.0, 'Closed receipt and return commit as one deduplicated zero-net native pair');
-    $cash = (float) DB::table('invoice_transactions')->where('invoice_id', $id)->where('status', 'succeeded')->where('is_credit_transaction', false)->sum('amount');
-    verifyReturn($cash === ($state === 'credited' ? 20.0 : 0.0), 'Native revenue distinguishes a credit reclassification from outgoing cash');
-}
-// Domains-shaped native guard: general writers cannot change financial classification.
-Schema::create('credits', function ($t) { $t->id(); $t->unsignedBigInteger('user_id'); $t->string('currency_code'); $t->decimal('amount', 12, 2); $t->timestamps(); });
+$receipt['received_minor'] = 2000;
+$receipt['closed_invoice'] = true;
+DB::table('invoice_items')->whereIn('invoice_id', [2, 3])->update(['price' => 0]);
+$create = function ($id, $intent, $closed) use (&$receipt) {
+    $receipt['invoice_id'] = $id; $receipt['payment_intent_id'] = $intent; $receipt['closed_invoice'] = $closed;
+    $receipt['allocations'] = [];
+    DB::table('ae_stripe_receipts')->insert(['intent_id' => $intent] + array_diff_key($receipt, ['payment_intent_id' => true, 'allocations' => true]));
+    InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail($id), 'AeStripe', 20, null, $intent));
+};
+$record = function (array $allocation) use (&$receipt, $write, $gateway, $user) {
+    $receipt['allocations']['test'] = $allocation + ['sent_at' => null];
+    DB::transaction(fn () => $write->invoke($gateway, $user, $receipt['payment_intent_id'], $receipt, 'test', Invoice::findOrFail($receipt['invoice_id'])));
+};
+$cash = fn ($id) => (float) DB::table('invoice_transactions')->where('invoice_id', $id)->where('status', 'succeeded')
+    ->where('is_credit_transaction', false)->selectRaw('SUM(amount - refunded_amount) as cash')->value('cash');
+$create(2, 'pi_closed2', true);
+$allocation = ['amount_minor' => 2000, 'key' => 'ae-return-2', 'refund_id' => 're_closed2', 'state' => 'refunded', 'cash_status' => 'confirmed'];
+$record($allocation); $record($allocation);
+verifyReturn(Invoice::findOrFail(2)->status === 'cancelled' && $activation->calls === 0, 'Closed refund retains native closed status');
+verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 2)->count() === 1
+    && (float) DB::table('invoice_transactions')->where('invoice_id', 2)->value('refunded_amount') === 20.0
+    && Invoice::findOrFail(2)->remaining === 0.0 && $cash(2) === 0.0, 'Closed refund projects once on its gross receipt and clears native balance and revenue');
+$create(3, 'pi_closed3', true);
+$allocation = ['amount_minor' => 2000, 'key' => 'ae-return-3', 'refund_id' => 're_closed3', 'state' => 'credited', 'cash_status' => 'failed'];
+$record($allocation); $record($allocation);
+verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 3)->count() === 2
+    && Invoice::findOrFail(3)->remaining === 0.0 && $cash(3) === 20.0, 'Credit transfer keeps retained cash and clears the closed balance once');
+// The same owned refund can fail later. A hold is not evidence that cash came back.
 DB::table('invoices')->insert(['id' => 4, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'paid']);
 DB::table('invoice_items')->insert(['invoice_id' => 4, 'price' => 10, 'quantity' => 1]);
-$guardRefusals = 0; $initialPosts = 0;
-InvoiceTransaction::updating(function (InvoiceTransaction $row) use (&$guardRefusals) {
-    if ($row->invoice_id === 4 && (int) $row->is_credit_transaction !== (int) $row->getRawOriginal('is_credit_transaction')) {
-        ++$guardRefusals;
-        throw new DomainException('Domain financial evidence is retained; append an audited adjustment.');
-    }
-});
-InvoiceTransaction::created(function (InvoiceTransaction $row) use (&$initialPosts) {
-    if ($row->invoice_id === 4 && $row->amount < 0) ++$initialPosts;
-});
-$receipt['invoice_id'] = 4; $receipt['closed_invoice'] = false; $receipt['payment_intent_id'] = 'pi_guarded';
-$allocation = ['amount_minor' => 1000, 'key' => 'ae-return-guarded', 'refund_id' => 're_guarded', 'state' => 'refunded'];
-ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', 20, null, $receipt['payment_intent_id']);
-DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail(4), $receipt, $allocation));
-$before = (array) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->first();
-$cash = fn () => (float) DB::table('invoice_transactions')->where('invoice_id', 4)->where('status', 'succeeded')->where('is_credit_transaction', false)->sum('amount');
-verifyReturn($initialPosts === 1 && $cash() === 10.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Ordinary initial return keeps native events, cash revenue and invoice totals');
+$create(4, 'pi_guarded', false);
+$allocation = ['amount_minor' => 1000, 'key' => 'ae-return-guarded', 'refund_id' => 're_guarded', 'state' => 'refunded', 'cash_status' => 'confirmed'];
+$record($allocation);
+$allocation['state'] = 'review';
+$record($allocation);
+verifyReturn($cash(4) === 10.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Review does not erase the confirmed cash refund');
+$allocation['state'] = 'credited'; $allocation['cash_status'] = 'failed';
+$record($allocation); $record($allocation);
+verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() === 2
+    && (float) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->value('amount') === -10.0
+    && (bool) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->value('is_credit_transaction')
+    && $cash(4) === 20.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Proved failure withdraws cash refund and posts one keyed credit transfer');
+
+// Legacy signed cash returns must not silently coexist with native refund fields.
+InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -2, null, 'ae-return-legacy'));
+$legacyBefore = DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first();
+$migrations = glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php');
 try {
-    ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -10, null, $allocation['key'], isCreditTransaction: true);
-    throw new RuntimeException('Native classification guard did not run');
-} catch (DomainException) {
-    verifyReturn($guardRefusals === 1 && $cash() === 10.0, 'Native guard rejects a general event-driven classification change');
+    (require end($migrations))->up();
+    throw new LogicException('Legacy cash return accepted');
+} catch (RuntimeException $e) {
+    verifyReturn(str_contains($e->getMessage(), 'rebuild or accounting conversion') && (array) DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first() === (array) $legacyBefore,
+        'Upgrade refuses legacy signed cash rows without changing them');
 }
-$allocation['state'] = 'credited';
-DB::transaction(function () use ($post, $gateway, $receipt, $allocation) {
-    Credit::create(['user_id' => 1, 'currency_code' => 'USD', 'amount' => 10]);
-    $post->invoke($gateway, Invoice::findOrFail(4), $receipt, $allocation);
-});
-$after = (array) DB::table('invoice_transactions')->where('id', $before['id'])->first();
-verifyReturn((bool) $after['is_credit_transaction'] && array_replace($after, ['is_credit_transaction' => $before['is_credit_transaction']]) === $before,
-    'Owned reclassification changes only its flag, preserving invoice, key, amount, gateway, status and timestamps');
-verifyReturn($guardRefusals === 1 && $initialPosts === 1 && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 10.0,
-    'Later failed-refund credit and owned reclassification commit without triggering the native classification guard');
-verifyReturn($cash() === 20.0 && Invoice::findOrFail(4)->remaining === 0.0 && Invoice::findOrFail(4)->status === 'paid',
-    'Event-free flip restores cash revenue without changing native invoice funding or paid status');
-DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail(4), $receipt, $allocation));
-verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() === 2 && $guardRefusals === 1,
-    'Repeated owned reclassification retains one native return and leaves the guard active for other writers');
+DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->delete();
 
 // Display reads use the real SQL builder: no locks, transactions, migrations, provider calls or writes.
 $sample = (array) DB::table('ae_stripe_receipt_entries')->first();
@@ -148,6 +149,7 @@ $historyRow = function (string $key, array $changes = []) use ($sample) {
         'payment_intent_id' => $intent, 'kind' => $kind, 'allocation_key' => $key, 'return_key' => hash('sha256', $key.serialize($changes)),
         'amount_minor' => 100, 'state' => 'refunded', 'updated_at' => 1793489520, 'provider_created_at' => null,
         'refund_id' => $kind === 'refund' ? substr($key, strlen('stripe:refund:')) : null,
+        'cash_status' => $kind === 'allocation' ? 'confirmed' : null,
     ], array_diff_key($changes, $binding)));
 };
 $historyRow('stripe:refund:re_first'); $historyRow('stripe:refund:re_second');

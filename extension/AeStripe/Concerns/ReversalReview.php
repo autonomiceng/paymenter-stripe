@@ -57,7 +57,7 @@ trait ReversalReview
         $evidence = []; $refunds = [];
         foreach ($rows as $key => $sibling) {
             $evidence[$key] = array_intersect_key((array) $sibling, array_flip([
-                'kind', 'amount_minor', 'state', 'refund_id', 'credit_id', 'recheck', 'updated_at',
+                'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'recheck', 'updated_at',
             ]));
             // Allocation retry/notification touches are not new financial evidence.
             if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
