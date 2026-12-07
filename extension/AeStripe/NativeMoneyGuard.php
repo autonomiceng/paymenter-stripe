@@ -121,6 +121,13 @@ final class NativeMoneyGuard
         app(\Livewire\EventBus::class)->on('dehydrate', function ($page, $context) use ($openedStatus) {
             if ($page instanceof EditInvoice) $context->addMemo('aeStripeEditStatus', $openedStatus[$page] ?? $page->getRecord()->status);
         });
+        // RecordSaved is emitted before Filament commits the edit transaction.
+        Event::listen(\Filament\Resources\Events\RecordSaved::class, function ($record, $data = [], $page = null) use ($openedStatus) {
+            if ($page instanceof EditInvoice && $record->wasChanged('status') && ($data['status'] ?? null) === $record->status) {
+                $status = $record->status;
+                DB::afterCommit(function () use ($openedStatus, $page, $status) { $openedStatus[$page] = $status; });
+            }
+        });
         // Take the invoice lock before relationship writes, while EditRecord owns the transaction.
         Select::configureUsing(function (Select $field) use ($openedStatus) {
             if ($field->getName() !== 'status') return;
@@ -130,6 +137,11 @@ final class NativeMoneyGuard
                 $current = Invoice::whereKey($record->id)->lockForUpdate()->firstOrFail();
                 if (($openedStatus[$livewire] ?? '') !== $current->status && $field->getState() !== $current->status) {
                     self::refuseStatus(self::STALE);
+                }
+                if (((int) ($livewire->data['user_id'] ?? $current->user_id) !== (int) $current->user_id
+                    || ($livewire->data['currency_code'] ?? $current->currency_code) !== $current->currency_code)
+                    && DB::table('ae_stripe_receipts')->where('invoice_id', $current->id)->lockForUpdate()->first()) {
+                    self::refuseStatus(self::INVOICE);
                 }
                 // The form's intended status is applied later, against the real current status.
                 $record->status = $current->status;

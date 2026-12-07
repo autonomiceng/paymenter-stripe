@@ -81,7 +81,7 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'retention-user', 'binding-owner', 'binding-currency', 'binding-delete', 'message-owner', 'message-currency',
     'message-invoice-delete', 'message-user-delete', 'message-currency-delete', 'message-currency-bulk',
     'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
-    'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
+    'gate-all', 'gate-edit-memo', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
     'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming',
     'gate-dispute-release', 'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
@@ -225,8 +225,12 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $balance = $before->remaining;
         $page = $invoicePage();
         $itemKey = array_key_first($page->get('data.items'));
+        $itemWrites = 0;
+        beforeWrite('invoice_items', function () use (&$itemWrites) { ++$itemWrites; });
         $page->set('data.' . $field, $value)->set('data.items.' . $itemKey . '.price', 50)
             ->set('data.due_at', '2030-01-01')->call('save');
+        beforeWrite('invoice_items', null);
+        check($itemWrites === 0, 'Receipt-bound change refused before item writes: ' . $field);
         $after = $i->fresh();
         check($after->$field === $before->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
         check($after->items()->get()->toArray() === $items && $after->remaining === $balance
@@ -386,6 +390,17 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         } else $pay(20);
         beforeWrite('invoices', null);
         check($i->fresh()->status === 'paid' && $writes === 1 && $activations === $before + 1, 'Funded native settlement completes once: ' . $path);
+        auth()->login($owner);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-edit-memo'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 40));
+        auth()->login($staff->fresh());
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+        $page->set('data.status', 'paid')->call('save', false);
+        check($i->fresh()->status === 'paid', 'Funded form save commits Paid');
+        $page->set('data.status', 'cancelled')->call('save', false);
+        check($i->fresh()->status === 'cancelled', 'Same form can deliberately change its committed status again');
         auth()->login($owner);
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-current'], true)) {
