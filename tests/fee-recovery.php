@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     $enabled = Gateway::$enabled;
     $tables = DB::$tables;
     unset(DB::$tables['ae_stripe_payment_fees']);
-    \Illuminate\Database\Migrations\Migrator::$ran = array_filter(\Illuminate\Database\Migrations\Migrator::$ran, fn ($file) => str_contains($file, 'transaction_methods'), ARRAY_FILTER_USE_KEY);
+    \Illuminate\Database\Migrations\Migrator::$ran = array_filter(\Illuminate\Database\Migrations\Migrator::$ran, fn ($file) => !str_contains($file, 'create_ae_stripe_payment_fees'), ARRAY_FILTER_USE_KEY);
     \Illuminate\Database\Schema\Blueprint::$primary = [];
     $gateway->boot();
     Gateway::$enabled = true;

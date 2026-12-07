@@ -123,10 +123,11 @@ if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
             $action = $actionFor($mixed);
             check($action->isEnabled(), 'Native refund is available when staff opens the foreign refund form');
             if ($settleAfterMount) $deliver($s);
+            $refused = false;
             try { $submit($action, true); } catch (Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
-                check($e->getStatusCode() === 403, 'Gateway send is refused at validated submit');
-            } catch (Filament\Support\Exceptions\Halt) {}
-            check($provider::$refunds === 0 && (float) $mixed->fresh()->refunded_amount === 0.0
+                $refused = $e->getStatusCode() === 403;
+            } catch (Filament\Support\Exceptions\Halt) { $refused = true; }
+            check($refused && $provider::$refunds === 0 && (float) $mixed->fresh()->refunded_amount === 0.0
                 && $i->adjustmentNotes()->count() === 0, 'Native send never reaches the provider, even across first AE settlement');
         }
     }
