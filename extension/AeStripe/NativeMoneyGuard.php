@@ -9,6 +9,7 @@ use App\Admin\Resources\UserResource\Pages\EditUser;
 use App\Models\{Currency, Gateway, Invoice, InvoiceTransaction, User};
 use Filament\Actions\{Action, DeleteBulkAction};
 use Filament\Actions\Events\ActionCalling;
+use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
 use Filament\Tables\Columns\TextColumn;
 use Illuminate\Auth\Access\Response;
@@ -61,7 +62,17 @@ final class NativeMoneyGuard
             return in_array($reason, [self::INVOICE, self::USER], true) ? '<p class="text-sm">' . e($reason) . '</p>' : '';
         });
         TextColumn::configureUsing(fn ($column) => $column->getName() === 'transaction_id' ? $column->description(fn ($record) => $record instanceof InvoiceTransaction && self::owns($record) ? self::TRANSACTION : null) : null);
-        // Filament has rolled back the failed native save/delete before Livewire sees its exception.
+        // Present the receipt restriction during form dehydration, before Filament saves any relationships.
+        if (class_exists(Select::class)) Select::configureUsing(function (Select $field) {
+            if (!in_array($field->getName(), ['user_id', 'currency_code'], true)) return;
+            $field->beforeStateDehydrated(function (Select $component, $livewire, $state) {
+                if (!$livewire instanceof EditInvoice || (string) $state === (string) ($record = $livewire->getRecord())->getAttribute($component->getName())
+                    || !self::hasReceipt($record->id)) return;
+                Notification::make()->title('Change refused')->body(self::INVOICE)->danger()->send();
+                throw (new \Filament\Support\Exceptions\Halt)->rollBackDatabaseTransaction();
+            });
+        });
+        // A native save can fail after earlier writes if the panel does not use database transactions.
         app(\Livewire\EventBus::class)->on('exception', function ($page, $error, $stop) {
             if ($page instanceof TransactionsRelationManager && $error instanceof \Symfony\Component\HttpKernel\Exception\HttpException
                 && $error->getStatusCode() === 403 && $error->getMessage() === self::TRANSACTION) {
@@ -74,6 +85,7 @@ final class NativeMoneyGuard
                 if (!((int) ($error->errorInfo[1] ?? 0) === 1451 && str_contains($detail, 'CONSTRAINT `ae_stripe_receipts_')) && !$retained) return;
                 $record->refresh();
                 $message = $record instanceof Invoice ? self::INVOICE : ($record instanceof User ? self::USER : self::CURRENCY);
+                if ($record instanceof Invoice && str_starts_with($error->getSql(), 'update ')) $message .= ' Check invoice items and the balance before trying again; other changes may already have been saved.';
             } else return;
             Notification::make()->title('Change refused')->body($message)->danger()->send();
             $stop();

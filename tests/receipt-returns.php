@@ -194,7 +194,7 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
 
 // Staff pages use the same native actions and database keys, with a visible reason on refusal.
 if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
-    [$i, $s] = $setup(2000, 20, 'eur'); $deliver($s);
+    [$i, $s] = $setup(2000, 40, 'eur'); $deliver($s);
     $permissions = $staffRole->permissions;
     $staffRole->update(['permissions' => [...$permissions, 'admin.invoices.delete', 'admin.users.viewAny',
         'admin.users.view', 'admin.users.update', 'admin.users.delete', 'admin.currencies.viewAny', 'admin.currencies.view',
@@ -213,8 +213,17 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
     foreach (['message-owner' => ['user_id', $staff->id], 'message-currency' => ['currency_code', 'USD']] as $case => [$field, $value]) {
         if ($guardCase && $guardCase !== $case) continue;
         $notified();
-        $page = $invoicePage()->set('data.' . $field, $value)->call('save');
-        check($i->fresh()->$field === $i->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
+        $before = $i->fresh();
+        $items = $before->items()->get()->toArray();
+        $balance = $before->remaining;
+        $page = $invoicePage();
+        $itemKey = array_key_first($page->get('data.items'));
+        $page->set('data.' . $field, $value)->set('data.items.' . $itemKey . '.price', 50)
+            ->set('data.due_at', '2030-01-01')->call('save');
+        $after = $i->fresh();
+        check($after->$field === $before->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
+        check($after->items()->get()->toArray() === $items && $after->remaining === $balance
+            && $after->due_at->equalTo($before->due_at), 'Refused invoice edit leaves items, balance and due date unchanged: ' . $field);
     }
     if (!$guardCase || $guardCase === 'message-invoice-delete') {
         $page = $invoicePage();
