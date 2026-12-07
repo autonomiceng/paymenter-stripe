@@ -107,7 +107,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 };
 
 // Select the existing behavior fragments without running the full offline suite.
-if ($suite = getenv('PAY_OFFLINE_SUITE')) {
+if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
         'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
         'receipt-claim', 'reversal-history' => [$suite],
@@ -202,7 +202,7 @@ $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
 check(count(Event::$listeners) === 4, 'Standalone fork registers legacy subscription callbacks');
 Gateway::$bundled = true;
-
+if ($suite === 'boot-routes') { echo "PASS: $count boot-route assertions\n"; return; }
 $view = $gateway->pay($invoice, 20);
 check($view['data']['customerSessionSecret'] === 'cuss_test_secret', 'Session secret passed to Elements');
 $calls = Http::$calls;
