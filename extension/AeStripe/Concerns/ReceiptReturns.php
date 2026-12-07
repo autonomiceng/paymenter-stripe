@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
@@ -369,8 +369,12 @@ trait ReceiptReturns
                     if ($otherRefunds) $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $bound, $otherRefunds) {
                         $receipt = $this->readReceipt($user, $id);
                         $bound($user, $current, $receipt);
+                        $released = false;
                         foreach ($otherRefunds as $r) if (count(array_filter($receipt['allocations'], fn ($o) => $o['key'] === ($r->metadata->ae_stripe_return ?? null)
-                            && $o['amount_minor'] === ($r->amount ?? null))) !== 1) $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null);
+                            && $o['amount_minor'] === ($r->amount ?? null))) !== 1) {
+                            $released = $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null) || $released;
+                        }
+                        if ($released) NativeMoneyGuard::settleReleasedFunding($this, $current);
                     }, withCredit: true);
                     $sending = false;
                     $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $bound, &$refund, $otherRefunds, &$sending) {
@@ -450,6 +454,7 @@ trait ReceiptReturns
                             }
                         }
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
+                        if ($a['state'] === 'void') NativeMoneyGuard::settleReleasedFunding($this, $current);
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;
                     };

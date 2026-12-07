@@ -83,7 +83,7 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
     'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
     'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming',
-    'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
+    'gate-dispute-release', 'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;
@@ -466,6 +466,24 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside']->status = 'succeeded';
         $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
         check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0, 'Outside return records real cash and leaves debt pending');
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-dispute-release'], true)) {
+        foreach (['won', 'lost'] as $outcome) {
+            [$i, $s] = $setup(6000, 100); $deliver($s);
+            $s->dispute = (object) ['id' => 'du_release', 'payment_intent' => $s->intent->id,
+                'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+            $before = $activations;
+            ExtensionHelper::addPayment($i, null, 40);
+            check($i->fresh()->status === 'pending' && $activations === $before, 'Open dispute holds otherwise funded invoice');
+            $s->dispute->status = $outcome;
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+            check($i->fresh()->status === ($outcome === 'won' ? 'paid' : 'pending')
+                && $activations === $before + ($outcome === 'won' ? 1 : 0)
+                && $i->fresh()->remaining === ($outcome === 'won' ? 0.0 : 20.0),
+                'Dispute closure settles only verified funding, once: ' . $outcome);
+        }
     }
     foreach (['credit-dispute', 'credit-dispute-excess'] as $case) {
         if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;

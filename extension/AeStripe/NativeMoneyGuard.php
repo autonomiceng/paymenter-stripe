@@ -164,6 +164,16 @@ final class NativeMoneyGuard
         abort(409, $message);
     }
 
+    /** Recheck under the invoice lock after a ledger update frees previously reserved money. */
+    public static function settleReleasedFunding(AeStripe $gateway, Invoice $invoice): void
+    {
+        $current = self::lockedInvoice($invoice->id);
+        if ($current->status === Invoice::STATUS_PENDING && self::funded($gateway, $current)) {
+            // Use the native Paid transition, including its observer and after-commit processing.
+            $current->update(['status' => Invoice::STATUS_PAID]);
+        }
+    }
+
     public static function funded(AeStripe $gateway, Invoice $current): bool
     {
         if ($current->remaining > 0) return false;
