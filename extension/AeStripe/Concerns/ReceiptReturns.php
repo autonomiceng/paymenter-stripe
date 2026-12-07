@@ -573,7 +573,7 @@ trait ReceiptReturns
         abort_unless($payment, 409);
         $entries = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
         $plan = $this->receiptPostingPlan($id, $receipt['received_minor'], $entries);
-        abort_if($plan['invalid'], 409, 'Payment records do not agree. Check the invoice return history before recording another return.');
+        if ($plan['invalid']) abort(409, 'Payment records do not agree. Check the invoice return history before recording another return.');
         $refunded = $plan['refunded'];
         if ($this->toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([
