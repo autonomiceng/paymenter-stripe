@@ -12,7 +12,7 @@ InvoiceTransaction::saved(function () use (&$applications) { ++$applications; })
 $activations = 0;
 Invoice::updated(function ($invoice) use (&$activations) { if ($invoice->wasChanged('status') && $invoice->status === 'paid') ++$activations; });
 $reset = function () use ($owner) {
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
 };
 $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
@@ -84,8 +84,8 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $returnStatus = fn () => $gateway->receiptReturnStatus($invoice, $intent->id, 'excess');
     $activated = $activations;
     $deliver(); $deliver();
-    check($returnStatus() !== null && $returnStatus()['amount_minor'] === 1250 && !payments() && !$posts,
-        'Bound closed subscription reserves its whole receipt before interrupted recovery, without native funding');
+    check($returnStatus() !== null && $returnStatus()['amount_minor'] === 1250 && count(payments()) === 1 && payments()['113:' . $intent->id]['amount'] === 12.5 && !$posts,
+        'Bound closed subscription records its gross receipt and reserves the whole return before interrupted recovery');
     $available = true; $remote->metadata->ae_stripe_invoice_id = 999;
     $gateway->retryReceiptReturns();
     check($returnStatus()['state'] === 'review' && !$posts && !credits(),
@@ -96,7 +96,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $member = $intent->id; $gateway->retryReceiptReturns();
     $deliver(); $gateway->webhook(eventRequest($intent)); $gateway->retryReceiptReturns();
     check($returnStatus()['state'] === 'refunded' && $posts === 1 && count($refunds) === 1
-        && count(payments()) === 2 && array_sum(array_column(payments(), 'amount')) === 0.0,
+        && count(payments()) === 1 && (float) DB::table('invoice_transactions')->where('invoice_id', 113)->value('refunded_amount') === 12.5,
         'Duplicate subscription and metadata-free intent deliveries plus sweep return the whole receipt once');
     check($invoice->fresh()->status === 'cancelled' && $activations === $activated
         && !credits() && !isset($intent->metadata->invoice_id),
@@ -156,7 +156,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $setStatus('paid');
     $intent->id = 'pi_subscription_paid';
     $intent->metadata->invoice_id = 12;
-    $before = $applications;
+    $expectedPayments = moneyRows()['payments'] + ['112:' . $intent->id => 1];
     $warnings = count(warnings());
     $locks = count(lockLog());
     $calls = count($GLOBALS['stripeCalls']);
@@ -165,18 +165,18 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(count(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] === 'get'
         && $call[1] === '/payment_intents/pi_subscription_paid')) === 3,
         'Subscription deliveries fetch the settled intent, and the first delivery also attempts return verification');
-    check($applications === $before + 1 && $invoice->fresh()->status === 'paid'
+    check(moneyRows()['payments'] === $expectedPayments && $invoice->fresh()->status === 'paid'
         && payments()['112:pi_subscription_paid']['amount'] === 12.5,
         'Paid bound subscription invoice retains one successful charge with received units');
     $intent->metadata->invoice_id = $invoice->id;
     $gateway->webhook(eventRequest($intent));
-    check($applications === $before + 1,
+    check(moneyRows()['payments'] === $expectedPayments,
         'Subscription then PaymentIntent success cannot duplicate the late charge');
     $logged = warnings();
     check(count($logged) === $warnings + 1 && end($logged) === [
         'AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]],
         'Late subscription payment logs only the invoice ID');
-    check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services'],
+    check(array_slice(lockLog(), $locks, 7) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'adjustment_notes', 'orders', 'services'],
         'Subscription settlement locks the invoice and items before the service');
     check(count(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] !== 'get')) === 0,
         'Late subscription success makes no remote changes');
@@ -205,7 +205,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
             && $record->new_values['currency'] === $intent->currency
             && $record->new_values['reason'] === (str_contains($reason, 'currency') ? 'currency mismatch' : 'customer mismatch'),
             'Subscription staff record preserves binding, received units and refusal reason: ' . $reason);
-        check(array_slice(lockLog(), $locks, 6) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'orders', 'services']
+        check(array_slice(lockLog(), $locks, 7) === ['ae_stripe_locks', 'users', 'invoices', 'invoice_items', 'adjustment_notes', 'orders', 'services']
             && count(array_filter(array_slice(lockLog(), $locks), fn ($table) => $table === 'ae_stripe_outbox')) === 1,
             'Subscription refusal locks the owner and invoice before its separate notice delivery: ' . $reason . ': ' . json_encode(array_slice(lockLog(), $locks)));
         check(!str_contains(json_encode($record->toArray()), 'cus_foreign') && !str_contains(json_encode($record->toArray()), $invoice->user->email),
@@ -304,12 +304,13 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     }
     $stripeInvoice->metadata->ae_stripe_invoice_id = $invoice->id;
     $records = count(audits());
-    $invoice->forceFill(['user_id' => 99])->save();
+    // Bypass the native update guard to retain the subscription binding's independent check.
+    Illuminate\Support\Facades\Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 99])); $invoice->refresh();
     rejects($deliver, 'HTTP 409');
     check($applications === $before && count(audits()) === $records,
         'Subscription binding cannot apply money or write audits to another owner');
 
-    $invoice->forceFill(['user_id' => 7])->save();
+    DB::table('invoices')->where('id', $invoice->id)->update(['user_id' => 7]); $invoice->refresh();
     $serviceRow = (array) DB::table('services')->where('id', $service->id)->first();
     $removeService = fn () => DB::table('services')->where('id', $service->id)->delete();
     foreach (['empty', 'split', 'amount', 'service', 'subscription', 'service race', 'invoice race'] as $case) {
@@ -327,7 +328,13 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         if ($case === 'service') $removeService();
         // Another process removes the row after the unlocked read and commits before this transaction locks it.
         if ($case === 'service race') beforeLock('users', $removeService);
-        if ($case === 'invoice race') beforeLock('invoices', fn () => DB::table('invoices')->where('id', $invoice->id)->delete());
+        if ($case === 'invoice race') {
+            // An invoice can disappear before its first receipt claim, not after one.
+            $unclaimed = nativeInvoice(114, 12.5);
+            $unclaimed->items()->update(['reference_type' => App\Models\Service::class, 'reference_id' => $service->id]);
+            $stripeInvoice->metadata->ae_stripe_invoice_id = $unclaimed->id;
+            beforeLock('invoices', fn () => DB::table('invoices')->where('id', $unclaimed->id)->delete());
+        }
         if ($case === 'subscription') $stripeInvoice->parent->subscription_details->subscription = null;
         $deliver();
         check(count(audits()) === $records + 1, 'First unresolved subscription delivery persists review: ' . $case);
@@ -367,10 +374,10 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         foreach (['pending', 'paid'] as $invoiceStatus) {
             $invoice->forceFill(['status' => $invoiceStatus])->save();
             $intent->id = 'pi_bound_query_' . $invoiceStatus;
-            $before = $applications;
+            $expectedPayments = moneyRows()['payments'] + ['412:' . $intent->id => 1];
             invoke($gateway, 'recordSubscriptionPayment', $stripeInvoice);
             invoke($gateway, 'recordSubscriptionPayment', $stripeInvoice);
-            check($applications === $before + 1
+            check(moneyRows()['payments'] === $expectedPayments
                 && payments()['412:' . $intent->id]['amount'] === 20.0,
                 'Bound settlement loads only the requested related invoice: ' . $invoiceStatus);
         }
@@ -409,7 +416,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         throw new RuntimeException('Unexpected adopted attempt request: ' . $verb . ' ' . $path);
     };
     // The bank debit was recorded as processing; Pay adopts it into the invoice's attempt.
-    App\Helpers\ExtensionHelper::addProcessingPayment($invoice, 'AeStripe', 20, null, $intent->id);
+    $gateway->withReceiptScope((int) $invoice->user_id, fn () => App\Helpers\ExtensionHelper::addProcessingPayment($invoice, 'AeStripe', 20, null, $intent->id));
     $first = null; $tracing = true; $concurrent = false;
     DB::connection()->beforeExecuting(function ($sql) use (&$first, &$tracing, &$concurrent) {
         if ($tracing && !$concurrent && $first === null && DB::transactionLevel() > 0) $first = $sql;
@@ -513,3 +520,44 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(!$rangeLocks && payments()['481:pi_owned']['amount'] === 20.0,
         'Owned subscription settlement records its payment using only exact payment-row locks');
 })();
+
+// Native settlement listens to fee-only transaction updates as well as gross receipts.
+$settlementEvents = 0;
+foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {
+    if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
+    app('events')->listen($event, function () use (&$settlementEvents) { ++$settlementEvents; });
+}
+foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
+    $reset();
+    $invoice = nativeInvoice(490, 10);
+    $invoice->update(['status' => $closedStatus]);
+    $intent = (object) ['id' => 'pi_fee_' . $closedStatus, 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
+        'currency' => 'usd', 'customer' => 'cus_owner', 'latest_charge' => (object) ['id' => 'ch_fee', 'disputed' => false],
+        'metadata' => (object) ['invoice_id' => 490, 'ae_stripe_gateway' => '1']];
+    $refund = null; $posts = 0;
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$refund, &$posts) {
+        if ($path === '/payment_intents/' . $intent->id) return $intent;
+        if ($path === '/charges/ch_fee') return ['id' => 'ch_fee', 'payment_intent' => $intent->id, 'customer' => 'cus_owner', 'currency' => 'usd'];
+        if ($path === '/balance_transactions/bt_fee') return ['fee' => 60, 'currency' => 'usd'];
+        if ($path === '/refunds' && $verb === 'get') return ['data' => $refund ? [$refund] : [], 'has_more' => false];
+        if ($path === '/refunds' && $verb === 'post') {
+            ++$posts;
+            return $refund = (object) ['id' => 're_fee', 'payment_intent' => $intent->id, 'amount' => $data['amount'],
+                'currency' => 'usd', 'metadata' => (object) $data['metadata'], 'status' => 'pending'];
+        }
+        throw new RuntimeException('Unexpected fee fixture request');
+    };
+    $before = $activations; $events = $settlementEvents;
+    $gateway->webhook(eventRequest($intent));
+    $return = fn () => $gateway->receiptReturnStatus($invoice, $intent->id, 'excess');
+    check($return()['state'] === 'pending' && $invoice->fresh()->status === $closedStatus && $settlementEvents === $events,
+        'Late gross payment cannot fire settlement on a nonpending invoice');
+    $gateway->webhook(eventRequest((object) ['payment_intent' => $intent->id, 'id' => 'ch_fee', 'balance_transaction' => 'bt_fee'], type: 'charge.updated'));
+    check((float) InvoiceTransaction::where('transaction_id', $intent->id)->sole()->fee === 0.60
+        && $invoice->fresh()->status === $closedStatus && $activations === $before && $settlementEvents === $events,
+        'Fee-only update cannot settle a nonpending invoice with a held return');
+    $refund->status = 'succeeded';
+    $gateway->retryReceiptReturns();
+    check($return()['state'] === 'refunded' && $posts === 1 && $invoice->fresh()->status === $closedStatus
+        && $activations === $before && $settlementEvents === $events, 'Whole return completes without triggering native settlement');
+}

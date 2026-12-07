@@ -182,12 +182,14 @@ namespace App\Models {
         public $currency_code = 'usd', $status = 'pending';
         public $total = 20;
         public $due_at = null;
-        public $items = [];
+        public $items = [], $adjustmentNotes = [], $transactions = [];
         public function __construct(public ?User $user = null) {}
         public function items() { return new NativeModelQuery($this->items); }
+        public function adjustmentNotes() { return new NativeModelQuery($this->adjustmentNotes); }
         public function setRelation($key, $value) { $this->$key = is_array($value) ? $value : iterator_to_array($value); return $this; }
         public function getMorphClass() { return self::class; }
         public function fresh() { return $this; }
+        public static function updating($callback) {}
         public static function where($key, $id) { return new Query(self::$rows[$id] ?? (self::$row && self::$row->id == $id ? self::$row : null), Invoice::class); }
         public function transactions() { return new class($this->id) {
             private $id, $status, $currentRead = false;
@@ -207,6 +209,8 @@ namespace App\Models {
             public function exists() { return (\App\Helpers\ExtensionHelper::$payments[$this->invoiceId . ':' . $this->id]['status'] ?? null) === 'succeeded'; }
         }; }
         public function __get($key) {
+            if ($key === 'remaining') return $this->total + array_sum(array_column($this->adjustmentNotes, 'amount'))
+                - array_sum(array_map(fn ($row) => $row->amount - ($row->refunded_amount ?? 0), $this->transactions));
             if ($key === 'formattedTotal') return new class { public function format($amount) { return '$' . number_format($amount, 2, '.', ''); } };
             return null;
         }
@@ -549,8 +553,8 @@ namespace App\Helpers {
             ++self::$applications;
             self::$payments[$invoice->id . ':' . $id] = compact('gateway', 'amount', 'status') + ['is_credit_transaction' => $isCreditTransaction];
             if (self::$simulateNativeListeners && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
-                $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'];
-                if ($invoice->total - $net <= 0 && $invoice->status !== 'paid') $invoice->status = 'paid';
+                $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'] - ($row['refunded_amount'] ?? 0);
+                if ($invoice->total - $net <= 0 && !in_array($invoice->status, ['paid', 'cancelled'], true)) $invoice->status = 'paid';
             }
             return (object) ['id' => crc32($invoice->id . ':' . $id), 'invoice_id' => $invoice->id];
         }
@@ -600,7 +604,8 @@ namespace Illuminate\Support\Facades {
         public function withoutOverlapping($minutes = 1440) { $this->overlapMinutes = $minutes; return $this; }
     }
     class View { public static function addNamespace($name, $path) {} }
-    class Event { public static $listeners = []; public static function listen($type, $callback) { self::$listeners[$type] = $callback; } }
+    class Event { public static $listeners = []; public static function listen($type, $callback) { foreach ((array) $type as $event) self::$listeners[$event] = $callback; } }
+    class Gate { public static function before($callback) {} }
     class Auth { public static $id = 7; public static function id() { return self::$id; } public static function user() { return self::$id ? \App\Models\User::$row : null; } }
     class Session {
         public static array $values = [], $flashes = [];
@@ -818,12 +823,13 @@ namespace {
             \Illuminate\Support\Facades\DB::$tables['ae_stripe_transaction_methods'][$row['invoice_transaction_id']] ??= $row;
         }
     }
+    function collect($values) { return $values; }
     function report($error) { $GLOBALS['reportedErrors'][] = $error; }
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
     function storage_path($path) { return $GLOBALS['adoptionStorage'] . '/' . $path; }
-    function app($class = null) { if ($class) return new $class; return new class { public function bound($class) { return class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
+    function app($class = null) { if ($class) return new $class; return new class { public function bind($class, $callback) {} public function bound($class) { return class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
     function __($key, $values = []) { return $key; }
@@ -893,7 +899,11 @@ namespace Illuminate\Database\Schema {
         public function __call($method, $args) {
             if ($method === 'primary') self::$primary[] = $GLOBALS['feeColumn']; else $GLOBALS['feeColumn'] = $args[0] ?? null;
             if ($this->table && $method === 'unsignedBigInteger') \Illuminate\Support\Facades\Schema::$columns[$this->table][] = $args[0];
-            if ($this->table && $method === 'index' && isset($args[0])) \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = (array) $args[0];
+            if ($this->table && in_array($method, ['index', 'unique'], true) && isset($args[0])) {
+                \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = (array) $args[0];
+                if (isset($args[1])) \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = $args[1];
+            }
+            if ($this->table && $method === 'foreign') \Illuminate\Support\Facades\Schema::$foreignKeys[$this->table][] = (array) $args[0];
             return $this;
         }
     }
@@ -906,7 +916,8 @@ namespace Illuminate\Support\Facades {
             public function __construct(private $table) { parent::__construct($table); }
             public function renameColumn($from, $to) { foreach (DB::$tables[$this->table] as &$row) { $row[$to] = $row[$from]; unset($row[$from]); } if ($hook = Schema::$afterColumnRename) $hook(); }
         }); }
-        public static $foreignTables = [], $inspectedTables = [], $columns = [], $indexes = [];
+        public static $foreignTables = [], $inspectedTables = [], $columns = [], $indexes = [], $foreignKeys = [];
+        public static function hasForeignKey($table, $columns) { return in_array($columns, self::$foreignKeys[$table] ?? [], true); }
         public static function hasIndex($table, $columns) { return in_array($columns, self::$indexes[$table] ?? [], true); }
         public static function hasColumn($table, $column) { return in_array($column, self::$columns[$table] ?? []) || in_array($column, self::getColumnListing($table)); }
         public static function getTableListing($schema = null, $schemaQualified = true) {
@@ -926,9 +937,13 @@ namespace Illuminate\Support\Facades {
         }
         public static function hasTable($name) { ++self::$checks; if ($hook = self::$beforeCheck) $hook(); return isset(DB::$tables[$name]); }
         public static function create($name, $callback) { if ($hook = self::$beforeCreate) $hook(); if (isset(DB::$tables[$name])) throw new \RuntimeException('Table exists'); DB::$tables[$name] = []; $callback(new \Illuminate\Database\Schema\Blueprint($name)); }
-        public static function dropIfExists($name) { unset(DB::$tables[$name], self::$columns[$name]); }
+        public static function dropIfExists($name) { unset(DB::$tables[$name], self::$columns[$name], self::$foreignKeys[$name]); }
     }
 }
+
+namespace Filament\Forms\Components { class Select { public static function configureUsing($callback) {} } }
+namespace Filament\Tables\Columns { class TextColumn { public static function configureUsing($callback) {} } }
+namespace Livewire { class EventBus { public function on($event, $callback) {} } }
 
 namespace Filament\Support\Exceptions { class Halt extends \Exception {} }
 namespace Filament\Notifications {
@@ -947,6 +962,7 @@ namespace Filament\Notifications {
 namespace Filament\Facades {
     class Filament {
         public static $panel = 'admin';
+        public static function getPanel($id) { return null; }
         public static function getCurrentPanel() { return new class { public function getId() { return Filament::$panel; } }; }
     }
 }
@@ -956,7 +972,7 @@ namespace Filament\Support\Facades {
         public static function registerRenderHook($name, $callback) { self::$hooks[$name] = $callback; }
     }
 }
-namespace Filament\View { class PanelsRenderHook { const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
+namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
 
 namespace {
     class ReceiptReturnQuery {
@@ -1000,7 +1016,7 @@ namespace {
             if (strlen($row['return_key'] ?? '') > 74) throw new \Illuminate\Database\QueryException('Data too long for column return_key');
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
             $key = $row['payment_intent_id'] . ':' . $row['allocation_key'];
-            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false]);
+            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false, 'cash_status' => null]);
         }
         public function update($values) {
             foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->payment_intent_id . ':' . $row->allocation_key] = array_replace((array) $row, $values);

@@ -162,7 +162,8 @@ trait PaymentFees
                 'attempts' => $row->attempts + 1, 'last_error' => $fee === null ? $error : null,
             ];
             if ($fee !== null) {
-                ExtensionHelper::addPaymentFee($paymentId, $fee);
+                // Fees do not change the balance, including a reopened invoice with a held receipt.
+                $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPaymentFee($paymentId, $fee), true);
                 $values['state'] = 'completed';
             }
             $this->feeRows()->where('payment_intent_id', $paymentId)->update($values);

@@ -100,9 +100,9 @@ $connection->beforeExecuting(function ($sql, $bindings) {
         if (!holdsOwnerScope($owner)) throw new RuntimeException('Settlement guard needs the owner lock');
     }
     if (preg_match('/^select .* from "ae_stripe_receipt_entries"/', $sql) && $locked && $level === 0) throw new RuntimeException('Return read needs transaction');
-    if (str_starts_with($sql, 'update "invoice_transactions" set "is_credit_transaction" = ? where "id" = ?') && !holdsOwnerScope(DB::table('invoice_transactions')->join('invoices', 'invoices.id', '=', 'invoice_transactions.invoice_id')
+    if (preg_match('/^update "invoice_transactions" set "(?:refunded_amount|amount)" = \? where "id" = \?$/', $sql) && !holdsOwnerScope(DB::table('invoice_transactions')->join('invoices', 'invoices.id', '=', 'invoice_transactions.invoice_id')
             ->where('invoice_transactions.id', $bindings[1])->value('invoices.user_id'))) {
-        throw new RuntimeException('Classification requires payment locks');
+        throw new RuntimeException('Receipt projection requires payment locks');
     }
     if (!$write = nativeWrite($sql, $bindings)) return;
     [$table, $values] = $write;

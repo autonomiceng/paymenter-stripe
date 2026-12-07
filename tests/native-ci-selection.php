@@ -110,8 +110,8 @@ foreach (['native-pending', 'browser'] as $job) {
     preg_match('/^          curl [^\n]+\n(.*?)^          mkdir /ms', $jobMatch[1] ?? '', $verification);
     $command = preg_replace('/^          /m', '', $verification[1] ?? '');
     check($command !== '' && preg_match('/[a-f0-9]{64}/', $command, $digest), $job . ' has an explicit source digest before extraction');
-    check($digest[0] === '1bcb9f30a6061cc15aae187c7a269f5ee109bae4a5fe705a6923723995c6e3d7'
-        && str_contains($jobMatch[1], 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/ee729f7d99ac18942625b79f3f93d8d8b21255e8')
+    check($digest[0] === '3fd64e0b318bfa3d29032bb718a80c403a0528a1ab3c4113bd055d4d9848ce30'
+        && str_contains($jobMatch[1], 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/50f196006b4d89327164c99fd055beb3669d1cb2')
         && str_contains($jobMatch[1], 'tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"'), $job . ' keeps the exact public source pin and extracts the verified tar');
     // Only substitute the trusted digest and archive location; execute the workflow's verification unchanged.
     $command = str_replace($digest[0], hash('sha256', $tar), $command);
@@ -138,8 +138,8 @@ for ($run = 1; $run <= 2; ++$run) {
 }
 $ciCoverage = require __DIR__ . '/ci-coverage.php';
 $tests = array_map('basename', array_merge(glob(__DIR__ . '/*.php'), glob(__DIR__ . '/*.mjs')));
-$jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'native-suite.php', 'setup-modal.mjs'])),
-    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
+$jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'receipt-reversals.php', 'native-suite.php', 'setup-modal.mjs', 'entered.mjs'])),
+    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php', 'receipt-reversals.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
     'mariadb' => ['entered.php', 'mariadb-locks.php', 'mariadb-app.php', 'temporary-root.php']];
 $coverage = function (array $jobs) use ($fixture, $ciCoverage) {
     $directory = $fixture . '/coverage-' . bin2hex(random_bytes(4));
@@ -152,8 +152,9 @@ check($problems === [] && $support === 11 && $suites + $support === count($tests
 $without = fn ($job, $file) => array_replace($jobs, [$job => array_values(array_diff($jobs[$job], [$file]))]);
 check($coverage($without('native', 'receipt-returns.php'))[0] === ['No CI job loaded these suites: receipt-returns.php'], 'A suite the native registry names but no job loaded fails coverage');
 check($coverage($without('browser', 'setup-modal.mjs'))[0] === ['No CI job loaded these suites: setup-modal.mjs'], 'A browser check the matrix names but no job loaded fails coverage');
+check($coverage($without('browser', 'entered.mjs'))[0] === ['No CI job loaded these support files: entered.mjs'], 'Missing browser recorder evidence fails coverage');
 check($coverage($without('native', 'native-suite.php'))[0] === ['No CI job loaded these support files: native-suite.php'], 'A support file no job loaded fails coverage');
-check($coverage(array_replace($jobs, ['browser' => []]))[0] === ['The browser job recorded no loaded test files', 'No CI job loaded these suites: setup-modal.mjs'],
+check($coverage(array_replace($jobs, ['browser' => []]))[0] === ['The browser job recorded no loaded test files', 'No CI job loaded these suites: setup-modal.mjs', 'No CI job loaded these support files: entered.mjs'],
     'A job without evidence fails coverage');
 check($coverage(array_replace($jobs, ['mariadb' => []]))[0] === ['The mariadb job recorded no loaded test files'], 'A MariaDB job without evidence fails coverage');
 // Successful children record their command and selections, in both modes, with stale selectors inherited.

@@ -22,6 +22,7 @@ if (!function_exists('check')) {
 $user = User::$row = new User(new Properties('cus_owner'));
 $invoice = Invoice::$row = new Invoice($user);
 ExtensionHelper::$payments = []; // This fixture exercises agreement persistence on an unfunded invoice.
+DB::$tables['ae_stripe_receipts'] = DB::$tables['ae_stripe_receipt_entries'] = [];
 Invoice::$rows = [];
 Gateway::$rows = null;
 Gateway::$enabled = Gateway::$present = true;
@@ -193,7 +194,7 @@ if ($scenario === 'all') {
     }
     $tablesBefore['ae_stripe_receipts']['pi_duplicate'] = [
         'intent_id' => 'pi_duplicate', 'invoice_id' => 12, 'user_id' => 7, 'charge_id' => null, 'customer' => 'cus_owner',
-        'currency' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false, 'subscription_invoice_id' => null,
+        'currency' => 'usd', 'currency_code' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false, 'subscription_invoice_id' => null,
     ];
     check(serialize($service) === $serviceBefore && DB::$tables === $tablesBefore,
         'All agreement entry points preserve service assignments, Auto Pay and other tables');

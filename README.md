@@ -32,9 +32,29 @@ sandbox checks are pending. Complete them before accepting live payments.
 Run `php -n tests/run.php`; no downloads or network are required. Build with
 `python3 tools/build_release.py --output dist/AeStripe.zip`.
 
-Requires Paymenter 1.5.9 and PHP 8.3+. Build the native ZIP above, then upload it
+Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload it
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
+
+Earlier AE Stripe installations with any return allocation (including pending
+returns), refund or dispute observation, signed posting or native refund must
+rebuild or complete an accounting conversion before upgrading to the native
+refund record. The migration refuses these states; it does not convert or delete them.
+
+While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
+action can record verified refunds of other gateways locally but cannot send
+refunds through any gateway. Send those refunds in the provider's dashboard,
+then record them locally. AE Stripe payment records cannot be created, edited,
+deleted or refunded through native actions. Record manual payments without AE Stripe;
+if assigning AE Stripe was refused, check Transactions for a payment already saved
+before trying again. Use the receipt return engine or Stripe dashboard for AE Stripe
+refunds. Use native adjustment notes to correct or waive a bill; a cash refund does not itself waive it.
+
+Keep invoices with AE Stripe receipts, their customers and their currencies for
+payment history and returns. Keep the original owner and currency on the invoice:
+to correct a bill, return payment if needed, waive it with a credit note and issue
+a new invoice. Use a different currency for new invoices rather than deleting a retained
+currency. Deleting the AE Stripe gateway is not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
 for private vulnerability reporting.

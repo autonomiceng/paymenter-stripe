@@ -11,7 +11,7 @@ trait ReceiptReversals
     public function invoiceReversalHistory(Invoice $invoice): array
     {
         if (!$invoice->exists) return [];
-        $result = [];
+        $result = []; $confirmed = []; $failed = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency', strtolower($invoice->currency_code))->orderBy('updated_at')->get() as $row) {
             $observation = $row->kind !== 'allocation';
@@ -20,6 +20,10 @@ trait ReceiptReversals
             if (!$id && $row->state !== 'credited') continue;
             $key = $id ? $kind . ':' . $id : 'credit:' . $row->return_key;
             $existing = $result[$key] ?? null;
+            if ($kind === 'refund' && $id) {
+                if ($observation && $row->state === 'failed') $failed[$key] = true;
+                if ($observation ? $row->state === 'refunded' : ($row->cash_status ?? null) === 'confirmed') $confirmed[$key] = true;
+            }
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
                 $result[$key]['provider_created_at'] ??= $row->provider_created_at;
@@ -33,6 +37,8 @@ trait ReceiptReversals
                 'provider_created_at' => $created === null ? null : (int) $created,
                 'recorded_at' => (int) $row->updated_at];
         }
+        foreach ($result as $key => &$row) $row['cash_confirmed'] = isset($confirmed[$key]) && !isset($failed[$key]);
+        unset($row);
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);
         return array_values($result);
@@ -51,7 +57,7 @@ trait ReceiptReversals
         foreach ($rows as $row) {
             $payment = &$payments[$row['payment_intent_id']];
             $payment['received_minor'] = $row['received_minor']; // Canonical gross receipt, including any fee recovery.
-            $bucket = $row['kind'] === 'refund' ? ($row['status'] === 'refunded' ? 'refunded' : null)
+            $bucket = $row['kind'] === 'refund' ? ($row['cash_confirmed'] ? 'refunded' : null)
                 : match ($row['status']) { 'open' => 'open_disputes', 'lost' => 'lost_disputes', default => null };
             if ($bucket) $payment[$bucket] = ($payment[$bucket] ?? 0) + $row['amount_minor'];
             if ($row['kind'] === 'refund') {
@@ -64,7 +70,7 @@ trait ReceiptReversals
         foreach ($payments as $payment) {
             $remaining = $payment['received_minor'];
             // Completed refunds are known cash returned; disputes can only take the unreturned remainder.
-            foreach (['refunded', 'open_disputes', 'lost_disputes'] as $bucket) {
+            foreach (['refunded', 'lost_disputes', 'open_disputes'] as $bucket) {
                 $deduction = min($remaining, $payment[$bucket] ?? 0);
                 $totals[$bucket] += $deduction;
                 $remaining -= $deduction;
@@ -181,7 +187,7 @@ trait ReceiptReversals
             abort_unless($receipt, 409);
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
-                && ($receipt['closed_invoice'] || $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor']), 409);
+                && $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
             abort_unless(($latest->id ?? null) === $id, 409);
             $this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment);
         }, withCredit: true);
@@ -236,7 +242,8 @@ trait ReceiptReversals
             default => $amount . ' disputed on invoice ',
         }) . $this->invoiceLabel($current) . '.';
         $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        // A completed return must be rechecked for a failed or different outside refund, keeping the posted adjustment.
+        $this->projectReceipt($current, $receipt);
+        // A completed return must be rechecked for a failed or different outside refund.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id || $a['state'] === 'refunded')) $this->recheckReceiptReturn($user, $current, $receipt, $return,
             $state === 'failed' || $a['refund_id'] !== $id ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,

@@ -47,6 +47,7 @@ require_once __DIR__ . '/ExtensionLocks.php';
 require_once __DIR__ . '/DomainsRenewal.php';
 require_once __DIR__ . '/StripeRequest.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
+require_once __DIR__ . '/NativeMoneyGuard.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
 require_once __DIR__ . '/Concerns/Signature.php';
 require_once __DIR__ . '/Concerns/Checkout.php';
@@ -96,7 +97,7 @@ class AeStripe extends Gateway
 
     private function adminInvoiceUrl(Invoice $invoice): string
     {
-        // Paymenter 1.5.9 places InvoiceResource inside InvoiceCluster.
+        // Paymenter places InvoiceResource inside InvoiceCluster.
         return url('/admin/invoice/invoices/' . $invoice->id . '/edit');
     }
 
@@ -129,6 +130,7 @@ class AeStripe extends Gateway
 
     public function boot()
     {
+        NativeMoneyGuard::boot($this);
         $this->configureStaffAutoPay();
         $this->configureSecretSettings();
         if (app()->runningInConsole()) {

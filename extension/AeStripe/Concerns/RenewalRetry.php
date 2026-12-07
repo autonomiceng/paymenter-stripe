@@ -31,7 +31,8 @@ trait RenewalRetry
                 if (!$this->renewalAuthority($user, $current, $renewal, $services)) return null;
                 $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
-                $amount = $this->paymentBalance($current);
+                $amount = $this->paymentBalance($current, $held);
+                if ($held) return null;
                 $attempt = $this->newPaymentAttempt($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount)
                     + ['renewal' => $renewal, 'automatic_renewal' => true];
                 $this->writePaymentAttempt($user, $current, $attempt);

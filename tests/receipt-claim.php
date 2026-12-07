@@ -17,4 +17,5 @@ $captured->metadata->invoice_id = $second->id;
 $gateway->webhook(eventRequest($captured));
 $receipt = DB::$tables['ae_stripe_receipts'][$captured->id] ?? null;
 check(($receipt['invoice_id'] ?? null) === $first->id && $receipt['received_minor'] === 2000
-    && ExtensionHelper::$payments === $payments, 'One verified receipt owns the intent before either invoice has a native payment');
+    && ExtensionHelper::$payments === $payments + [$first->id . ':' . $captured->id => ['gateway' => 'AeStripe', 'amount' => 20.0, 'status' => 'succeeded', 'is_credit_transaction' => false]],
+    'One verified gross receipt owns the intent even when its whole return is pending');
