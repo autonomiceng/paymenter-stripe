@@ -546,8 +546,8 @@ seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'checkout_renewal381', '
     'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'generation' => 0,
         'cutoff' => $due, 'retries' => 0]]);
 $claimed = checkoutCommand($invoice);
-$earlierRefusal = function () use ($invoice, $intent) {
-    $row = App\Helpers\ExtensionHelper::addFailedPayment($invoice, 'AeStripe', 20, null, 'pi_previous381'); // The previous intent's refusal.
+$earlierRefusal = function () use ($gateway, $invoice) {
+    $row = $gateway->withReceiptScope((int) $invoice->user_id, fn () => App\Helpers\ExtensionHelper::addFailedPayment($invoice, 'AeStripe', 20, null, 'pi_previous381')); // The previous intent's refusal.
     DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => $row->id,
         'label' => 'Visa ending in 1111', 'failure_reason' => 'This card has expired.']);
     return $row->id;

@@ -899,6 +899,7 @@ namespace Illuminate\Database\Schema {
             if ($method === 'primary') self::$primary[] = $GLOBALS['feeColumn']; else $GLOBALS['feeColumn'] = $args[0] ?? null;
             if ($this->table && $method === 'unsignedBigInteger') \Illuminate\Support\Facades\Schema::$columns[$this->table][] = $args[0];
             if ($this->table && $method === 'index' && isset($args[0])) \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = (array) $args[0];
+            if ($this->table && $method === 'foreign') \Illuminate\Support\Facades\Schema::$foreignKeys[$this->table][] = (array) $args[0];
             return $this;
         }
     }
@@ -911,7 +912,8 @@ namespace Illuminate\Support\Facades {
             public function __construct(private $table) { parent::__construct($table); }
             public function renameColumn($from, $to) { foreach (DB::$tables[$this->table] as &$row) { $row[$to] = $row[$from]; unset($row[$from]); } if ($hook = Schema::$afterColumnRename) $hook(); }
         }); }
-        public static $foreignTables = [], $inspectedTables = [], $columns = [], $indexes = [];
+        public static $foreignTables = [], $inspectedTables = [], $columns = [], $indexes = [], $foreignKeys = [];
+        public static function hasForeignKey($table, $columns) { return in_array($columns, self::$foreignKeys[$table] ?? [], true); }
         public static function hasIndex($table, $columns) { return in_array($columns, self::$indexes[$table] ?? [], true); }
         public static function hasColumn($table, $column) { return in_array($column, self::$columns[$table] ?? []) || in_array($column, self::getColumnListing($table)); }
         public static function getTableListing($schema = null, $schemaQualified = true) {
@@ -931,7 +933,7 @@ namespace Illuminate\Support\Facades {
         }
         public static function hasTable($name) { ++self::$checks; if ($hook = self::$beforeCheck) $hook(); return isset(DB::$tables[$name]); }
         public static function create($name, $callback) { if ($hook = self::$beforeCreate) $hook(); if (isset(DB::$tables[$name])) throw new \RuntimeException('Table exists'); DB::$tables[$name] = []; $callback(new \Illuminate\Database\Schema\Blueprint($name)); }
-        public static function dropIfExists($name) { unset(DB::$tables[$name], self::$columns[$name]); }
+        public static function dropIfExists($name) { unset(DB::$tables[$name], self::$columns[$name], self::$foreignKeys[$name]); }
     }
 }
 
