@@ -156,7 +156,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     $setStatus('paid');
     $intent->id = 'pi_subscription_paid';
     $intent->metadata->invoice_id = 12;
-    $before = $applications;
+    $expectedPayments = moneyRows()['payments'] + ['112:' . $intent->id => 1];
     $warnings = count(warnings());
     $locks = count(lockLog());
     $calls = count($GLOBALS['stripeCalls']);
@@ -165,12 +165,12 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(count(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] === 'get'
         && $call[1] === '/payment_intents/pi_subscription_paid')) === 3,
         'Subscription deliveries fetch the settled intent, and the first delivery also attempts return verification');
-    check($applications === $before + 1 && $invoice->fresh()->status === 'paid'
+    check(moneyRows()['payments'] === $expectedPayments && $invoice->fresh()->status === 'paid'
         && payments()['112:pi_subscription_paid']['amount'] === 12.5,
         'Paid bound subscription invoice retains one successful charge with received units');
     $intent->metadata->invoice_id = $invoice->id;
     $gateway->webhook(eventRequest($intent));
-    check($applications === $before + 1,
+    check(moneyRows()['payments'] === $expectedPayments,
         'Subscription then PaymentIntent success cannot duplicate the late charge');
     $logged = warnings();
     check(count($logged) === $warnings + 1 && end($logged) === [
@@ -367,10 +367,10 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         foreach (['pending', 'paid'] as $invoiceStatus) {
             $invoice->forceFill(['status' => $invoiceStatus])->save();
             $intent->id = 'pi_bound_query_' . $invoiceStatus;
-            $before = $applications;
+            $expectedPayments = moneyRows()['payments'] + ['412:' . $intent->id => 1];
             invoke($gateway, 'recordSubscriptionPayment', $stripeInvoice);
             invoke($gateway, 'recordSubscriptionPayment', $stripeInvoice);
-            check($applications === $before + 1
+            check(moneyRows()['payments'] === $expectedPayments
                 && payments()['412:' . $intent->id]['amount'] === 20.0,
                 'Bound settlement loads only the requested related invoice: ' . $invoiceStatus);
         }
@@ -513,3 +513,44 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check(!$rangeLocks && payments()['481:pi_owned']['amount'] === 20.0,
         'Owned subscription settlement records its payment using only exact payment-row locks');
 })();
+
+// Native settlement listens to fee-only transaction updates as well as gross receipts.
+$settlementEvents = 0;
+foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {
+    if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
+    app('events')->listen($event, function () use (&$settlementEvents) { ++$settlementEvents; });
+}
+foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
+    $reset();
+    $invoice = nativeInvoice(490, 10);
+    $invoice->update(['status' => $closedStatus]);
+    $intent = (object) ['id' => 'pi_fee_' . $closedStatus, 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
+        'currency' => 'usd', 'customer' => 'cus_owner', 'latest_charge' => (object) ['id' => 'ch_fee', 'disputed' => false],
+        'metadata' => (object) ['invoice_id' => 490, 'ae_stripe_gateway' => '1']];
+    $refund = null; $posts = 0;
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$refund, &$posts) {
+        if ($path === '/payment_intents/' . $intent->id) return $intent;
+        if ($path === '/charges/ch_fee') return ['id' => 'ch_fee', 'payment_intent' => $intent->id, 'customer' => 'cus_owner', 'currency' => 'usd'];
+        if ($path === '/balance_transactions/bt_fee') return ['fee' => 60, 'currency' => 'usd'];
+        if ($path === '/refunds' && $verb === 'get') return ['data' => $refund ? [$refund] : [], 'has_more' => false];
+        if ($path === '/refunds' && $verb === 'post') {
+            ++$posts;
+            return $refund = (object) ['id' => 're_fee', 'payment_intent' => $intent->id, 'amount' => $data['amount'],
+                'currency' => 'usd', 'metadata' => (object) $data['metadata'], 'status' => 'pending'];
+        }
+        throw new RuntimeException('Unexpected fee fixture request');
+    };
+    $before = $activations; $events = $settlementEvents;
+    $gateway->webhook(eventRequest($intent));
+    $return = fn () => $gateway->receiptReturnStatus($invoice, $intent->id, 'excess');
+    check($return()['state'] === 'pending' && $invoice->fresh()->status === $closedStatus && $settlementEvents === $events,
+        'Late gross payment cannot fire settlement on a nonpending invoice');
+    $gateway->webhook(eventRequest((object) ['payment_intent' => $intent->id, 'id' => 'ch_fee', 'balance_transaction' => 'bt_fee'], type: 'charge.updated'));
+    check((float) InvoiceTransaction::where('transaction_id', $intent->id)->sole()->fee === 0.60
+        && $invoice->fresh()->status === $closedStatus && $activations === $before && $settlementEvents === $events,
+        'Fee-only update cannot settle a nonpending invoice with a held return');
+    $refund->status = 'succeeded';
+    $gateway->retryReceiptReturns();
+    check($return()['state'] === 'refunded' && $posts === 1 && $invoice->fresh()->status === $closedStatus
+        && $activations === $before && $settlementEvents === $events, 'Whole return completes without triggering native settlement');
+}

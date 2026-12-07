@@ -534,8 +534,7 @@ trait ReceiptReturns
         } elseif ($minor !== 0) {
             $post = fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
                 $this->fromMinorUnits($minor, $receipt['currency']), null, $key, isCreditTransaction: $credit);
-            if ($receipt['closed_invoice'] || !in_array($invoice->status, ['pending', 'paid'], true)) InvoiceTransaction::withoutEvents($post);
-            else $post();
+            $this->writeNativeTransaction($invoice, $post, $receipt['closed_invoice']);
         }
     }
 

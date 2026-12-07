@@ -279,6 +279,12 @@ trait Checkout
         });
     }
 
+    /** Native transaction events may settle the invoice. Only an open bill may enter paid processing. */
+    private function writeNativeTransaction($invoice, callable $write, bool $suppressSettlement = false): mixed
+    {
+        return $suppressSettlement || $invoice->status !== 'pending' ? InvoiceTransaction::withoutEvents($write) : $write();
+    }
+
     private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
     {
         if ($status === 'processing' && $this->lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
@@ -317,7 +323,7 @@ trait Checkout
             $this->receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
         if ($status === 'succeeded' && $closed) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
+            $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
                 $this->fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
             $this->projectReceipt($invoice, $receipt);
             $this->reserveCapturedExcess($invoice, $receipt, $intent->amount_received);
@@ -335,7 +341,8 @@ trait Checkout
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         $this->settleAutoPayConsent($user, $invoice, $intent, $status);
         // One send per intent, so its one outcome row is keyed by the intent.
-        $transaction = ExtensionHelper::{$helper}($invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $intent->id);
+        $transaction = $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::{$helper}(
+            $invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $intent->id));
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
         $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
