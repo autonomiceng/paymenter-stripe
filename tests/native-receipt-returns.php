@@ -37,6 +37,7 @@ DB::table('currencies')->insert([['code' => 'USD'], ['code' => 'JPY']]);
 Schema::create('invoices', function ($t) { $t->id(); $t->foreignId('user_id')->constrained()->cascadeOnDelete(); $t->string('currency_code'); $t->string('status'); $t->timestamps(); });
 DB::table('users')->insert([['id' => 1], ['id' => 2]]);
 foreach ([1, 2, 3, 54, 55, 60] as $id) DB::table('invoices')->insert(['id' => $id, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'cancelled']);
+Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('refunded_amount', 12, 2)->default(0); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
 foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php') as $migration) (require $migration)->up();
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
@@ -72,7 +73,6 @@ verifyReturn((bool) array_filter(Schema::getIndexes('ae_stripe_receipt_entries')
 Schema::create('extensions', function ($t) { $t->id(); $t->string('extension'); $t->string('type'); $t->softDeletes(); });
 Schema::create('invoice_items', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->decimal('price', 12, 2); $t->unsignedInteger('quantity'); });
 Schema::create('adjustment_notes', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->string('type'); $t->decimal('amount', 12, 2); $t->string('status'); });
-Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('refunded_amount', 12, 2)->default(0); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
 DB::table('extensions')->insert(['id' => 1, 'extension' => 'AeStripe', 'type' => 'gateway']);
 foreach ([1, 2, 3] as $id) {
     DB::table('invoice_items')->insert(['invoice_id' => $id, 'price' => 10, 'quantity' => 1]);
