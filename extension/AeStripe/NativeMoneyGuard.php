@@ -7,6 +7,10 @@ use App\Admin\Resources\InvoiceResource\Pages\EditInvoice;
 use App\Admin\Resources\CurrencyResource\Pages\EditCurrency;
 use App\Admin\Resources\UserResource\Pages\EditUser;
 use App\Models\{Currency, Gateway, Invoice, InvoiceTransaction, User};
+use App\Http\Controllers\Api\Admin\InvoiceController;
+use App\Http\Requests\Api\Admin\Invoices\UpdateInvoiceRequest;
+use App\Listeners\InvoiceSettlementListener;
+use Filament\Facades\Filament;
 use Filament\Actions\{Action, DeleteBulkAction};
 use Filament\Actions\Events\ActionCalling;
 use Filament\Forms\Components\Select;
@@ -23,8 +27,50 @@ final class NativeMoneyGuard
     private const CURRENCY = 'This currency cannot be deleted because AE Stripe receipts use it. Keep it for payment history and returns; use another currency for new invoices.';
     private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Refund in the Stripe dashboard or through AE Stripe returns; correct bills with adjustment notes.';
 
-    public static function boot(): void
+    public static function boot(AeStripe $gateway): void
     {
+        // The native listener is resolved by Laravel for all four payment/note events.
+        app()->bind(InvoiceSettlementListener::class, fn () => new class($gateway) extends InvoiceSettlementListener {
+            public function __construct(private AeStripe $gateway) {}
+            public function handle($event): void
+            {
+                DB::transaction(function () use ($event) {
+                    $record = $event->adjustmentNote ?? $event->invoiceTransaction;
+                    $current = NativeMoneyGuard::lockedInvoice($record->invoice_id);
+                    if (in_array($current->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true)
+                        || !NativeMoneyGuard::funded($this->gateway, $current)) return;
+                    $record->setRelation('invoice', $current);
+                    parent::handle($event);
+                });
+            }
+        });
+        // Native EditRecord and the invoice API otherwise save in autocommit.
+        Filament::getPanel('admin')?->databaseTransactions(fn () => \Livewire\Livewire::current() instanceof EditInvoice);
+        app()->bind(InvoiceController::class, fn () => new class extends InvoiceController {
+            public function update(UpdateInvoiceRequest $request, Invoice $invoice)
+            {
+                return DB::transaction(fn () => parent::update($request, NativeMoneyGuard::lockedInvoice($invoice->id)));
+            }
+        });
+        Invoice::updating(function (Invoice $invoice) use ($gateway) {
+            if (!$invoice->isDirty('status') || !DB::transactionLevel()
+                || $invoice->status !== Invoice::STATUS_PAID && $invoice->getRawOriginal('status') !== Invoice::STATUS_CANCELLED) return;
+            $current = self::lockedInvoice($invoice->id);
+            if (!DB::table('ae_stripe_receipts')->where('invoice_id', $invoice->id)->lockForUpdate()->first()) return;
+            $message = null;
+            if ($current->status === Invoice::STATUS_CANCELLED && $invoice->status !== Invoice::STATUS_CANCELLED && $current->total <= 0) {
+                $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
+            } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
+                && !self::funded($gateway, $current)) {
+                $message = 'Available payments do not cover this invoice. Check returns, then record the remaining payment or a credit note.';
+            }
+            if (!$message) return;
+            if (\Livewire\Livewire::current() instanceof EditInvoice) {
+                Notification::make()->title('Change refused')->body($message)->danger()->send();
+                throw (new \Filament\Support\Exceptions\Halt)->rollBackDatabaseTransaction();
+            }
+            abort(409, $message);
+        });
         Gate::before(function ($user, string $ability, array $arguments) {
             $record = $arguments[0] ?? null;
             // Native Refund uses the update policy.
@@ -62,17 +108,19 @@ final class NativeMoneyGuard
             return in_array($reason, [self::INVOICE, self::USER], true) ? '<p class="text-sm">' . e($reason) . '</p>' : '';
         });
         TextColumn::configureUsing(fn ($column) => $column->getName() === 'transaction_id' ? $column->description(fn ($record) => $record instanceof InvoiceTransaction && self::owns($record) ? self::TRANSACTION : null) : null);
-        // Present the receipt restriction during form dehydration, before Filament saves any relationships.
-        if (class_exists(Select::class)) Select::configureUsing(function (Select $field) {
-            if (!in_array($field->getName(), ['user_id', 'currency_code'], true)) return;
-            $field->beforeStateDehydrated(function (Select $component, $livewire, $state) {
-                if (!$livewire instanceof EditInvoice || (string) $state === (string) ($record = $livewire->getRecord())->getAttribute($component->getName())
-                    || !self::hasReceipt($record->id)) return;
-                Notification::make()->title('Change refused')->body(self::INVOICE)->danger()->send();
-                throw (new \Filament\Support\Exceptions\Halt)->rollBackDatabaseTransaction();
+        // Take the invoice lock before relationship writes, while EditRecord owns the transaction.
+        Select::configureUsing(function (Select $field) {
+            if ($field->getName() !== 'status') return;
+            $field->beforeStateDehydrated(function ($livewire) {
+                if (!$livewire instanceof EditInvoice) return;
+                $record = $livewire->getRecord();
+                $current = Invoice::whereKey($record->id)->lockForUpdate()->firstOrFail();
+                // The form's intended status is applied later, against the real current status.
+                $record->status = $current->status;
+                $record->syncOriginalAttribute('status');
             });
         });
-        // A native save can fail after earlier writes if the panel does not use database transactions.
+        // Present database restrictions as staff refusals.
         app(\Livewire\EventBus::class)->on('exception', function ($page, $error, $stop) {
             if ($page instanceof TransactionsRelationManager && $error instanceof \Symfony\Component\HttpKernel\Exception\HttpException
                 && $error->getStatusCode() === 403 && $error->getMessage() === self::TRANSACTION) {
@@ -85,11 +133,26 @@ final class NativeMoneyGuard
                 if (!((int) ($error->errorInfo[1] ?? 0) === 1451 && str_contains($detail, 'CONSTRAINT `ae_stripe_receipts_')) && !$retained) return;
                 $record->refresh();
                 $message = $record instanceof Invoice ? self::INVOICE : ($record instanceof User ? self::USER : self::CURRENCY);
-                if ($record instanceof Invoice && str_starts_with($error->getSql(), 'update ')) $message .= ' Check invoice items and the balance before trying again; other changes may already have been saved.';
             } else return;
             Notification::make()->title('Change refused')->body($message)->danger()->send();
             $stop();
         });
+    }
+
+    public static function funded(AeStripe $gateway, Invoice $current): bool
+    {
+        if ($current->remaining > 0) return false;
+        $held = $gateway->heldReceiptMoney($current);
+        return !$held['invalid'] && $current->remaining + $held['amount'] <= 0;
+    }
+
+    public static function lockedInvoice(int $id): Invoice
+    {
+        $current = Invoice::whereKey($id)->lockForUpdate()->firstOrFail();
+        foreach (['items', 'adjustmentNotes', 'transactions'] as $relation) {
+            $current->setRelation($relation, $current->{$relation}()->orderBy('id')->lockForUpdate()->get());
+        }
+        return $current;
     }
 
     private static function owns(InvoiceTransaction $transaction): bool

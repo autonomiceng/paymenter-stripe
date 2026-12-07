@@ -47,6 +47,46 @@ trait ReceiptReturns
         return $ledger;
     }
 
+    /** Obligations still included in native net payments, in invoice currency. */
+    public function heldReceiptMoney(Invoice $invoice): array
+    {
+        $payments = $invoice->transactions->where('status', \App\Enums\InvoiceTransactionStatus::Succeeded)->keyBy('transaction_id');
+        $held = 0; $hold = false; $invalid = false;
+        foreach (collect($this->receiptLedger($invoice))->groupBy('payment_intent_id') as $id => $rows) {
+            $payment = $payments->get($id);
+            $gross = (int) $rows->first()['received_minor'];
+            $invalid = $invalid || !$payment || $this->toMinorUnits($payment->amount, $invoice->currency_code) !== $gross;
+            $room = $payment ? $this->toMinorUnits($payment->amount - $payment->refunded_amount, $invoice->currency_code) : 0;
+            $pending = []; $confirmed = []; $failed = []; $amounts = [];
+            foreach ($rows as $row) {
+                $kind = $row['kind']; $state = $row['state']; $minor = (int) $row['amount_minor'];
+                $key = $row['refund_id'] ? 'refund:' . $row['refund_id'] : $kind . ':' . $row['allocation_key'];
+                $invalid = $invalid || ($amounts[$key] ?? $minor) !== $minor;
+                $amounts[$key] = $minor;
+                if ($kind === 'allocation') {
+                    $credit = $payments->get($row['return_key']);
+                    if ($credit) $room += $this->toMinorUnits($credit->amount, $invoice->currency_code);
+                    if ($row['cash_status'] === 'confirmed') $confirmed[$key] = true;
+                    if ($state !== 'void' && !$credit) $pending[$key] = $minor;
+                    $hold = $hold || (bool) $row['recheck'];
+                } elseif ($kind === 'refund') {
+                    if ($state === 'refunded') $confirmed[$key] = true;
+                    elseif ($state === 'failed') $failed[$key] = true;
+                    else $pending[$key] = $minor;
+                } else {
+                    if ($loss = $payments->get('ae-loss-' . hash('sha256', $id . ':' . $row['allocation_key']))) {
+                        $room += $this->toMinorUnits($loss->amount, $invoice->currency_code);
+                    }
+                    if (in_array($state, ['open', 'inquiry'], true)) $pending[$key] = $minor;
+                }
+            }
+            $pending = array_diff_key($pending, array_diff_key($confirmed, $failed));
+            $hold = $hold || (bool) $pending;
+            $held += min(max(0, $room), array_sum($pending));
+        }
+        return ['amount' => $this->fromMinorUnits($held, $invoice->currency_code), 'hold' => $hold || $invalid, 'invalid' => $invalid];
+    }
+
     /** Advisory joined ledger read, including inside an enclosing transaction. */
     public function receiptLedgerProjection(Invoice $invoice): array
     {

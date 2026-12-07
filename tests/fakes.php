@@ -189,6 +189,7 @@ namespace App\Models {
         public function setRelation($key, $value) { $this->$key = is_array($value) ? $value : iterator_to_array($value); return $this; }
         public function getMorphClass() { return self::class; }
         public function fresh() { return $this; }
+        public static function updating($callback) {}
         public static function where($key, $id) { return new Query(self::$rows[$id] ?? (self::$row && self::$row->id == $id ? self::$row : null), Invoice::class); }
         public function transactions() { return new class($this->id) {
             private $id, $status, $currentRead = false;
@@ -828,7 +829,7 @@ namespace {
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
     function storage_path($path) { return $GLOBALS['adoptionStorage'] . '/' . $path; }
-    function app($class = null) { if ($class) return new $class; return new class { public function bound($class) { return class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
+    function app($class = null) { if ($class) return new $class; return new class { public function bind($class, $callback) {} public function bound($class) { return class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
     function __($key, $values = []) { return $key; }
@@ -940,6 +941,7 @@ namespace Illuminate\Support\Facades {
     }
 }
 
+namespace Filament\Forms\Components { class Select { public static function configureUsing($callback) {} } }
 namespace Filament\Tables\Columns { class TextColumn { public static function configureUsing($callback) {} } }
 namespace Livewire { class EventBus { public function on($event, $callback) {} } }
 
@@ -960,6 +962,7 @@ namespace Filament\Notifications {
 namespace Filament\Facades {
     class Filament {
         public static $panel = 'admin';
+        public static function getPanel($id) { return null; }
         public static function getCurrentPanel() { return new class { public function getId() { return Filament::$panel; } }; }
     }
 }

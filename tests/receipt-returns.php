@@ -37,7 +37,7 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
                 'metadata' => (object) ['invoice_id' => '810', 'ae_stripe_gateway' => '1']];
         }
         public function request($verb, $path, $data, $request) {
-            if ($path === '/payment_intents/pi_return') return $this->intent;
+            if ($path === '/payment_intents/' . $this->intent->id) return $this->intent;
             if ($path === '/charges/ch_return') return (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return', 'customer' => 'cus_owner', 'currency' => $this->intent->currency];
             if ($this->dispute && $path === '/disputes/' . $this->dispute->id) return $this->dispute;
             if (str_starts_with($path, '/refunds/')) {
@@ -77,6 +77,12 @@ if (getenv('PAY_NATIVE_SUITE') === 'receipt-reversals') { require __DIR__ . '/re
 
 // Exercise the real action's validated-submit seam, with a provider whose refund method counts calls.
 $guardCase = str_starts_with((string) getenv('PAY_OFFLINE_SUITE'), 'r3-') ? substr(getenv('PAY_OFFLINE_SUITE'), 3) : null;
+if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 'owned', 'retention', 'retention-db',
+    'retention-user', 'binding-owner', 'binding-currency', 'binding-delete', 'message-owner', 'message-currency',
+    'message-invoice-delete', 'message-user-delete', 'message-currency-delete', 'message-currency-bulk',
+    'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
+    'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
+    'gate-outside', 'gate-closed', 'gate-paid-capture'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;
@@ -288,6 +294,172 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         }
     }
     auth()->login($owner);
+    Filament\Facades\Filament::setCurrentPanel($panel);
+    $staffRole->update(['permissions' => $permissions]);
+}
+
+// Exercise the native write boundary, with real staff actions and native payment events.
+if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
+    $permissions = $staffRole->permissions;
+    $staffRole->update(['permissions' => [...$permissions,
+        'admin.invoice_transactions.viewAny', 'admin.invoice_transactions.view', 'admin.invoice_transactions.create',
+        'admin.adjustment_notes.viewAny', 'admin.adjustment_notes.view', 'admin.adjustment_notes.create', 'admin.adjustment_notes.update']]);
+    $panel = Filament\Facades\Filament::getCurrentPanel();
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    foreach (['manual', 'gateway', 'credit', 'note', 'edit', 'api', 'ae'] as $path) {
+        if ($guardCase && $guardCase !== 'gate-all' && $guardCase !== 'gate-' . $path) continue;
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->status = 'pending';
+        $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
+        $before = $activations;
+        $staffPage = fn ($class) => Livewire\Livewire::test($class,
+            ['ownerRecord' => $i, 'pageClass' => App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class]);
+        $foreign = Gateway::firstOrCreate(['extension' => 'OtherFixture'], ['name' => 'Other', 'type' => 'gateway', 'enabled' => true]);
+        $pay = function ($amount) use ($path, $i, $s, $deliver, $staffPage, $foreign, $owner, $staff) {
+            if ($path === 'note' || $path === 'manual') {
+                auth()->login($staff->fresh());
+                if ($path === 'note') {
+                    $notesPage = $staffPage(App\Admin\Resources\InvoiceResource\RelationManagers\AdjustmentNotesRelationManager::class);
+                    $note = $i->adjustmentNotes()->first();
+                    $notesPage->callTableAction($note ? 'edit' : 'create', $note,
+                        ['type' => 'credit', 'amount' => (float) ($note?->amount ?? 0) - $amount, 'status' => 'active']);
+                } else {
+                    $staffPage(App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager::class)
+                        ->callTableAction('create', null, ['amount' => $amount, 'fee' => 0]);
+                }
+            } elseif ($path === 'ae') {
+                auth()->login($owner);
+                $s->intent->id = 'pi_more_' . $amount;
+                $s->intent->amount = $s->intent->amount_received = $amount * 100;
+                $deliver($s);
+            } else {
+                ExtensionHelper::addPayment($i, $path === 'gateway' ? $foreign->extension : null, $amount, null, null, isCreditTransaction: $path === 'credit');
+            }
+        };
+        $edit = function () use ($path, $i, $staff) {
+            if ($path === 'edit') {
+                auth()->login($staff->fresh());
+                Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id])
+                    ->set('data.status', 'paid')->call('save');
+            } else {
+                $request = App\Http\Requests\Api\Admin\Invoices\UpdateInvoiceRequest::create('/api/v1/admin/invoices/' . $i->id, 'PATCH', ['status' => 'paid']);
+                $request->setContainer(app())->setRedirector(app('redirect'));
+                $request->attributes->set('api_key_permissions', ['admin.invoices.update']);
+                $request->validateResolved();
+                $route = app('router')->getRoutes()->getByName('api.v1.admin.invoices.update');
+                try { $route->getController()->update($request, $i->fresh()); }
+                catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { check($e->getStatusCode() === 409, 'Staff API rejects the status change'); }
+            }
+        };
+        if (in_array($path, ['edit', 'api'])) {
+            // Fill native debt without events; only the explicit status write may settle this invoice.
+            InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 40));
+            $mailbox = app(Filament\Notifications\NotificationMailbox::class);
+            $mailbox->flush();
+            $mailbox->pull();
+            $edit();
+        } else $pay(40);
+        check($i->fresh()->status === 'pending' && $activations === $before && $i->fresh()->remaining === 0.0,
+            'Held native settlement preserves payment or note without marking Paid: ' . $path);
+        if ($path === 'edit') {
+            $mailbox->flush();
+            check((bool) array_filter($mailbox->pull(), fn ($notice) => filled($notice['body'] ?? null) && $notice['status'] === 'danger'),
+                'Refused Paid edit tells staff how to resolve the hold');
+        }
+        // When the real return completes, the same path can settle using enough actual money.
+        current($s->refunds)->status = 'succeeded';
+        // Keep the provider fixture on the original receipt for the return poll.
+        if ($path === 'ae') { $s->intent->id = 'pi_return'; $s->intent->amount = $s->intent->amount_received = 6000; }
+        $gateway->retryReceiptReturns();
+        check($i->fresh()->remaining === 20.0 && $i->fresh()->status === 'pending', 'Return leaves the held invoice with its actual debt: ' . $path);
+        $writes = 0;
+        beforeWrite('invoices', function ($values) use (&$writes, $path) {
+            if (($values['status'] ?? null) !== 'paid') return;
+            check(holdsLock('invoices') && holdsLock('invoice_items') && holdsLock('adjustment_notes')
+                && holdsLock('invoice_transactions') && holdsLock('ae_stripe_receipt_entries'), 'Paid SQL retains the current money locks: ' . $path);
+            ++$writes;
+        });
+        if (in_array($path, ['edit', 'api'])) {
+            InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 20));
+            $edit();
+        } else $pay(20);
+        beforeWrite('invoices', null);
+        check($i->fresh()->status === 'paid' && $writes === 1 && $activations === $before + 1, 'Funded native settlement completes once: ' . $path);
+        auth()->login($owner);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-current'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 40));
+        auth()->login($staff->fresh());
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+        $before = $activations;
+        $interleaved = false;
+        // Another valid settlement commits after hydration, just before this save takes the row lock.
+        beforeLock('invoices', function () use ($i, &$interleaved) {
+            DB::table('invoices')->where('id', $i->id)->update(['status' => 'paid']);
+            $interleaved = true;
+        });
+        $page->set('data.status', 'paid')->call('save');
+        check($interleaved && $i->fresh()->status === 'paid' && $activations === $before,
+            'Native Edit takes the locked status preimage and does not process the same Paid transition twice');
+        auth()->login($owner);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-outside'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->refunds['outside'] = (object) ['id' => 're_outside_pending', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'pending', 'created' => 1793400000];
+        $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+        $before = $activations;
+        ExtensionHelper::addPayment($i, null, 40);
+        check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 0.0 && $activations === $before,
+            'Outside refund pending holds native settlement without discarding the payment');
+        $s->refunds['outside']->status = 'succeeded';
+        $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+        check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0, 'Outside return records real cash and leaves debt pending');
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-closed'], true)) {
+        foreach (['pending', 'succeeded'] as $returnState) {
+            [$i, $s] = $setup(10000, 100);
+            $i->update(['status' => 'cancelled']);
+            $s->status = $returnState; $deliver($s);
+            $before = $activations;
+            auth()->login($staff->fresh());
+            $edit = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+            $edit()->set('data.status', 'pending')->call('save');
+            check($i->fresh()->status === 'cancelled' && $activations === $before,
+                'Staff cannot reopen a receipt-bound cancelled bill with zero debt: ' . $returnState);
+            $note = $i->adjustmentNotes()->sole();
+            $note->update(['description' => 'Review']);
+            check($i->fresh()->status === 'cancelled' && $activations === $before, 'Editing the cancellation note cannot settle the closed bill');
+            if ($returnState === 'pending') {
+                $note->update(['status' => 'voided']);
+                $i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 10, 'status' => 'active']);
+                $edit()->set('data.status', 'pending')->call('save');
+                check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 10.0, 'Corrected debt can be reopened for review');
+                ExtensionHelper::addPayment($i, null, 10);
+                current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns();
+                check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 100.0 && $activations === $before,
+                    'A corrected reopened bill cannot spend a wholly reserved closed receipt');
+            }
+            auth()->login($owner);
+        }
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-paid-capture'], true)) {
+        [$i, $s] = $setup(10000, 100); $deliver($s);
+        $s->intent->id = 'pi_paid_excess';
+        $s->intent->amount = $s->intent->amount_received = 2000;
+        $s->status = 'pending'; $deliver($s);
+        $before = $activations;
+        auth()->login($staff->fresh());
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+        $itemKey = array_key_first($page->get('data.items'));
+        $page->set('data.items.' . $itemKey . '.price', 130)->set('data.status', 'pending')->call('save');
+        ExtensionHelper::addPayment($i, null, 10);
+        current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns();
+        check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0 && $activations === $before,
+            'Paid capture reserved for return cannot settle increased reopened debt');
+        auth()->login($owner);
+    }
     Filament\Facades\Filament::setCurrentPanel($panel);
     $staffRole->update(['permissions' => $permissions]);
 }
