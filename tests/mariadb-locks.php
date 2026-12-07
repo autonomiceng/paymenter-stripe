@@ -13,7 +13,7 @@
  * saved-cards-duplicate, same-payment-duplicate, same-payment-return, subscription-owner, reversal-duplicate.
  */
 use App\Models\{Invoice, User};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 $install = !in_array($argv[1] ?? null, ['worker', 'case'], true);
 require __DIR__ . '/mariadb-app.php';
@@ -671,9 +671,9 @@ $cases = [
             && DB::table('invoice_transactions')->where('fee', 0.5)->count() === 2],
     // Two customers overpay neighbouring invoices; Stripe refuses each refund, so each excess becomes account credit. Another customer's finished return sorts between their payments in the receipt index, as in a used ledger.
     'receipt-returns' => ['seed' => function () {
-            customerInvoice(7, 601); customerInvoice(8, 602);
+            customerInvoice(7, 601); customerInvoice(8, 602); customerInvoice(9, 6015);
             DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_6015', 'invoice_id' => 6015, 'user_id' => 9,
-                'currency' => 'usd', 'received_minor' => 3000]);
+                'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 3000]);
             DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => 'pi_6015', 'allocation_key' => 'excess', 'kind' => 'allocation',
                 'amount_minor' => 1000, 'return_key' => 'ae-return-6015', 'state' => 'refunded', 'updated_at' => time()]);
         }, 'pause' => '/^insert into `credits`/', 'a' => fn ($gateway) => settle($gateway, 601, 3000), 'b' => fn ($gateway) => settle($gateway, 602, 3000),
@@ -1144,7 +1144,7 @@ $cases['subscription-core-upgrade'] = [
 // Ledger fixtures use only local rows. No settlement, allocation or provider calls are needed.
 $ledgerRow = function (int $invoice, string $payment, string $key, string $state, int $at): void {
     DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $payment, 'invoice_id' => $invoice,
-        'user_id' => Invoice::findOrFail($invoice)->user_id, 'currency' => 'usd', 'received_minor' => 10000]);
+        'user_id' => Invoice::findOrFail($invoice)->user_id, 'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 10000]);
     DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => $payment, 'allocation_key' => $key,
         'kind' => explode(':', $key)[1] ?? 'allocation',
         'amount_minor' => 1000, 'return_key' => hash('sha256', $payment . ':' . $key), 'state' => $state, 'updated_at' => $at]);
@@ -1231,6 +1231,25 @@ $cases['ledger-dispute-pages'] = ['seed' => function () use ($ledgerSeed, $ledge
         && count($last) === 1 && $last[0]['allocation_key'] === 'stripe:dispute:cutoff' && $next($last) === []
         && $page === $gateway->lostDisputes(0, '', 2) && !$GLOBALS['stripeCalls'];
 }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
+// Verify native nullability changes with AE's populated key, and AE rollback/reinstall.
+if ($install) {
+    customerInvoice(9, 6015);
+    DB::table('ae_stripe_receipts')->insert(['intent_id' => 'schema_fixture', 'invoice_id' => 6015, 'user_id' => 9,
+        'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 3000]);
+    $nativeMigration = require database_path('migrations/2026_05_15_140242_change_default_invoice_status_to_draft.php');
+    $nativeMigration->down();
+    $nativeMigration->up();
+    check(Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code'])
+        && DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->value('currency_code') === 'USD',
+        'Native nullable user migration preserves receipt binding');
+    $retention = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000002_retain_receipt_invoices.php';
+    $retention->down();
+    check(!Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code'])
+        && !Schema::hasIndex('invoices', 'ae_stripe_invoice_binding'), 'AE rollback removes the receipt key and native index');
+    $retention->up();
+    check(DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->value('currency_code') === 'USD',
+        'AE reinstalls the native binding on an ordinary header');
+}
 // Install once, then give each independent concurrency scenario its own process-tree budget.
 if (getenv('PAY_TEST_CGROUP') && !in_array($argv[1] ?? null, ['worker', 'case'], true)) {
     $failed = [];

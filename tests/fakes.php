@@ -898,7 +898,10 @@ namespace Illuminate\Database\Schema {
         public function __call($method, $args) {
             if ($method === 'primary') self::$primary[] = $GLOBALS['feeColumn']; else $GLOBALS['feeColumn'] = $args[0] ?? null;
             if ($this->table && $method === 'unsignedBigInteger') \Illuminate\Support\Facades\Schema::$columns[$this->table][] = $args[0];
-            if ($this->table && in_array($method, ['index', 'unique'], true) && isset($args[0])) \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = $args[1] ?? (array) $args[0];
+            if ($this->table && in_array($method, ['index', 'unique'], true) && isset($args[0])) {
+                \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = (array) $args[0];
+                if (isset($args[1])) \Illuminate\Support\Facades\Schema::$indexes[$this->table][] = $args[1];
+            }
             if ($this->table && $method === 'foreign') \Illuminate\Support\Facades\Schema::$foreignKeys[$this->table][] = (array) $args[0];
             return $this;
         }
