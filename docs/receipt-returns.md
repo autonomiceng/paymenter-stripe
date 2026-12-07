@@ -106,14 +106,18 @@ state is independent of the last confirmed cash outcome. A failed owned refund
 becomes account credit plus one keyed negative native credit transaction
 (`is_credit_transaction = true`), atomically with the ledger update. An invoice
 owner, not AE Stripe, writes any credit note needed to waive a live charge.
-Native Refund and manual adjustment-note writes are blocked on AE receipts.
+Native transaction edits, deletes and refunds are blocked for every transaction
+on an invoice with an AE receipt or posting, including other gateways' payments.
+Manual adjustment-note writes are blocked on these invoices.
 Proved owner waivers may create notes under the shared receipt scope; native
 whole-invoice cancellation still writes its own note.
 
 A successful checkout or exactly bound subscription payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt
 without transaction events before sending the refund. Completion projects the
-refund or credit without reopening the invoice. Domains must not use funds
+refund or credit without reopening the invoice. Only pending invoices may enter
+native settlement on an AE transaction write; fee-only changes never settle an
+invoice. Domains must not use funds
 reserved for this return or independently credit or refund the receipt.
 
 Closed subscription receipts retain their Stripe subscription-invoice ID in the

@@ -129,6 +129,7 @@ check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float)
     && $net() === 0.0 && $i->fresh()->remaining === 100.0 && $gateway->invoiceReversalSummary($i)['overlap'],
     'Loss postings cap overlap and allocate in stable dispute-ID order, without waiving debt');
 $lossId = $loss('du_b')->id;
+rejects(fn () => InvoiceTransaction::findOrFail($lossId)->delete(), 'HTTP 403');
 $s->refunds['re_overlap']->status = 'failed';
 $gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
 $gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
