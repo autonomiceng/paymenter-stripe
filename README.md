@@ -32,7 +32,7 @@ sandbox checks are pending. Complete them before accepting live payments.
 Run `php -n tests/run.php`; no downloads or network are required. Build with
 `python3 tools/build_release.py --output dist/AeStripe.zip`.
 
-Requires Paymenter 1.5.9 and PHP 8.3+. Build the native ZIP above, then upload it
+Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload it
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 

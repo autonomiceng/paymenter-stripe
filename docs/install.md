@@ -1,6 +1,6 @@
 # Install
 
-Requires Paymenter 1.5.9 and PHP 8.3+. Uses Paymenter's HTTP client; no Composer
+Requires Paymenter 1.6.0 and PHP 8.3+. Uses Paymenter's HTTP client; no Composer
 or production dependency installation. Test-mode sandbox validation is required
 before accepting live payments; see [verification](verification.md).
 

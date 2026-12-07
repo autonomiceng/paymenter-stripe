@@ -25,7 +25,7 @@ python3 tools/build_release.py --output dist/AeStripe.zip
 (cd dist && sha256sum -c AeStripe.zip.sha256)
 ```
 
-Upgrade through the native admin upload over an installed copy; root PHP files must declare only classes for Paymenter 1.5.9 `getExtensionType()`.
+Upgrade through the native admin upload over an installed copy; root PHP files must declare only classes for Paymenter 1.6.0 `getExtensionType()`.
 
 The CI native matrix (`PAY_PENDING_MATRIX=1`, see [contributing](../CONTRIBUTING.md)) runs the native
 suites against a pristine Paymenter release's dependencies. A final CI job fails if any test file was
@@ -42,8 +42,8 @@ These tests use disposable in-memory SQLite, never the installed application dat
 the account default with the gateway enabled or paused. This exercises the real Laravel request
 validator and native property deletion; the ordinary offline Request fake skips validation.
 
-Native pending integration is provisioned in public CI from Paymenter 1.5.9 commit
-`ee729f7d99ac18942625b79f3f93d8d8b21255e8` with its locked Composer dependencies, PHP 8.4.27
+Native pending integration is provisioned in public CI from Paymenter 1.6.0 commit
+`50f196006b4d89327164c99fd055beb3669d1cb2` with its locked Composer dependencies, PHP 8.4.27
 and SQLite. Run `PAYMENTER_TEST_APP=/path/to/release PAY_PENDING_MATRIX=1 php tests/run.php`
 to select the same isolated cases locally. `PAYMENTER_TEST_PHP` can select a local PHP wrapper.
 Missing dependencies or an explicitly selected missing theme fail. The public job uses only the

@@ -110,8 +110,8 @@ foreach (['native-pending', 'browser'] as $job) {
     preg_match('/^          curl [^\n]+\n(.*?)^          mkdir /ms', $jobMatch[1] ?? '', $verification);
     $command = preg_replace('/^          /m', '', $verification[1] ?? '');
     check($command !== '' && preg_match('/[a-f0-9]{64}/', $command, $digest), $job . ' has an explicit source digest before extraction');
-    check($digest[0] === '1bcb9f30a6061cc15aae187c7a269f5ee109bae4a5fe705a6923723995c6e3d7'
-        && str_contains($jobMatch[1], 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/ee729f7d99ac18942625b79f3f93d8d8b21255e8')
+    check($digest[0] === '3fd64e0b318bfa3d29032bb718a80c403a0528a1ab3c4113bd055d4d9848ce30'
+        && str_contains($jobMatch[1], 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/50f196006b4d89327164c99fd055beb3669d1cb2')
         && str_contains($jobMatch[1], 'tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"'), $job . ' keeps the exact public source pin and extracts the verified tar');
     // Only substitute the trusted digest and archive location; execute the workflow's verification unchanged.
     $command = str_replace($digest[0], hash('sha256', $tar), $command);

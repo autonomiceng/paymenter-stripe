@@ -8,7 +8,7 @@ require __DIR__ . '/../extension/AeStripe/AeStripe.php';
 
 use App\Events\InvoiceTransaction\{Created, Updated};
 use App\Helpers\ExtensionHelper;
-use App\Listeners\InvoiceTransactionCreatedListener;
+use App\Listeners\InvoiceSettlementListener;
 use App\Models\{Credit, Invoice, InvoiceTransaction};
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
@@ -62,11 +62,12 @@ try { DB::table('ae_stripe_receipt_entries')->insert($sample); throw new Runtime
 catch (Illuminate\Database\QueryException) { verifyReturn(true, 'Receipt/allocation unique constraint refuses duplicate storage'); }
 verifyReturn((bool) array_filter(Schema::getIndexes('ae_stripe_receipt_entries'), fn ($index) => $index['columns'] === ['due_at']), 'Due work uses a due-time index');
 
-// Core's actual transaction-created listener changes even a cancelled invoice to paid.
+// Native settlement does not reopen cancelled invoices.
 Schema::create('extensions', function ($t) { $t->id(); $t->string('extension'); $t->string('type'); $t->softDeletes(); });
 Schema::create('invoices', function ($t) { $t->id(); $t->unsignedBigInteger('user_id'); $t->string('currency_code'); $t->string('status'); $t->timestamps(); });
 Schema::create('invoice_items', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->decimal('price', 12, 2); $t->unsignedInteger('quantity'); });
-Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
+Schema::create('adjustment_notes', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->string('type'); $t->decimal('amount', 12, 2); $t->string('status'); });
+Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('refunded_amount', 12, 2)->default(0); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
 DB::table('extensions')->insert(['id' => 1, 'extension' => 'AeStripe', 'type' => 'gateway']);
 foreach ([1, 2, 3] as $id) {
     DB::table('invoices')->insert(['id' => $id, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'cancelled']);
@@ -74,11 +75,11 @@ foreach ([1, 2, 3] as $id) {
 }
 $activation = new class { public $calls = 0; public function handle(Invoice $invoice): void { ++$this->calls; } };
 $container->instance(App\Services\Invoice\ProcessPaidInvoiceService::class, $activation);
-$listener = new InvoiceTransactionCreatedListener;
+$listener = new InvoiceSettlementListener;
 $events->listen(Created::class, fn ($event) => $listener->handle($event));
 $events->listen(Updated::class, fn ($event) => $listener->handle($event));
 ExtensionHelper::addPayment(Invoice::findOrFail(1), 'AeStripe', 20, null, 'pi_control');
-verifyReturn(Invoice::findOrFail(1)->status === 'paid' && $activation->calls === 1, 'Unprotected native helper really reopens a closed invoice and reaches paid processing');
+verifyReturn(Invoice::findOrFail(1)->status === 'cancelled' && $activation->calls === 0, 'Native settlement leaves a cancelled invoice closed');
 DB::table('invoice_transactions')->where('invoice_id', 1)->delete();
 $post = new ReflectionMethod($gateway, 'postReceiptReturn');
 $receipt['closed_invoice'] = true; $receipt['received_minor'] = 2000;
@@ -87,7 +88,7 @@ foreach (['refunded', 'credited'] as $n => $state) {
     $allocation = ['amount_minor' => 2000, 'key' => 'ae-return-' . $id, 'state' => $state];
     DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail($id), $receipt, $allocation));
     DB::transaction(fn () => $post->invoke($gateway, Invoice::findOrFail($id), $receipt, $allocation));
-    verifyReturn(Invoice::findOrFail($id)->status === 'cancelled' && $activation->calls === 1, 'Closed return suppresses actual native paid/activation observers');
+    verifyReturn(Invoice::findOrFail($id)->status === 'cancelled' && $activation->calls === 0, 'Closed return suppresses actual native paid/activation observers');
     verifyReturn(DB::table('invoice_transactions')->where('invoice_id', $id)->count() === 2 && (float) DB::table('invoice_transactions')->where('invoice_id', $id)->sum('amount') === 0.0, 'Closed receipt and return commit as one deduplicated zero-net native pair');
     $cash = (float) DB::table('invoice_transactions')->where('invoice_id', $id)->where('status', 'succeeded')->where('is_credit_transaction', false)->sum('amount');
     verifyReturn($cash === ($state === 'credited' ? 20.0 : 0.0), 'Native revenue distinguishes a credit reclassification from outgoing cash');
