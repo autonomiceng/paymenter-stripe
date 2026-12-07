@@ -1233,6 +1233,15 @@ $cases['ledger-dispute-pages'] = ['seed' => function () use ($ledgerSeed, $ledge
 }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
 // Verify native nullability changes with AE's populated key, and AE rollback/reinstall.
 if ($install) {
+    // Tripwire: AE's receipt key depends on these native columns. A Paymenter pin that changes one fails here.
+    $shape = DB::table('information_schema.columns')->where('table_schema', DB::getDatabaseName())
+        ->where('table_name', 'invoices')->whereIn('column_name', ['id', 'user_id', 'currency_code'])
+        ->selectRaw('column_name as name, data_type as type, column_type as full, character_maximum_length as size, '
+            . 'is_nullable as nullable')->orderBy('column_name')->get()
+        ->map(fn ($c) => implode(':', [$c->name, $c->type, str_contains($c->full, 'unsigned') ? 'unsigned' : '',
+            $c->size, $c->nullable]))->all();
+    check($shape === ['currency_code:varchar::3:NO', 'id:bigint:unsigned::NO', 'user_id:bigint:unsigned::YES'],
+        'Native invoice columns keyed by AE changed; update the receipt key before bumping Paymenter');
     customerInvoice(9, 6015);
     DB::table('ae_stripe_receipts')->insert(['intent_id' => 'schema_fixture', 'invoice_id' => 6015, 'user_id' => 9,
         'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 3000]);
