@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Models\{Extension, Gateway, Properties};
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{DB, Http};
+use Illuminate\Support\Facades\{DB, Http, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 (function () {
-    if (!\Illuminate\Support\Facades\Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../extension/AeStripe/routes.php';
+    if (!Route::has('extensions.gateways.ae-stripe.webhook')) require __DIR__ . '/../extension/AeStripe/routes.php';
     $handler = Http::$handler; $rows = Gateway::$rows; $tables = DB::$tables; $bundled = Gateway::$bundledEnabled;
     $component = \Livewire\Livewire::$component;
     $config = ['stripe_secret_key' => 'rk_test_original', 'stripe_publishable_key' => 'pk_test_original', 'stripe_webhook_secret' => 'whsec_test'];
@@ -50,6 +50,24 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
     };
     try {
         $endpointCase = getenv('PAY_WEBHOOK_ENDPOINT_CASE');
+        if (!$endpointCase && !getenv('PAY_PR95_CASE')) {
+            // In the creating request Laravel has already indexed names, but AeStripe has not booted.
+            $routes = [Route::$routes, Route::$definitions, Route::$names];
+            Route::$routes = Route::$definitions = Route::$names = []; Route::$indexNames = false;
+            $endpoints = [];
+            $extension->settingValues->values = array_replace($config, ['stripe_secret_key' => 'rk_live_fixture',
+                'stripe_publishable_key' => 'pk_live_fixture', 'stripe_webhook_secret' => '']);
+            try {
+                (new AeStripe($extension->settingValues->values))->enabled($extension);
+                $saved = json_decode($extension->settingValues->values['ae_stripe_webhook_continuity'], true);
+                check(count($endpoints) === 1 && $endpoints[0]->url === $endpoint->url
+                    && $saved['endpoint'] === $endpoints[0]->id && $saved['credentials']['stripe_webhook_secret'] === $endpoints[0]->secret,
+                    'First live enable creates and binds the same webhook URL as the booted gateway');
+            } finally {
+                [Route::$routes, Route::$definitions, Route::$names] = $routes; Route::$indexNames = true;
+                $extension->settingValues->values = $config; $endpoints = [$endpoint]; $creationCache = [];
+            }
+        }
         // Keep each overlap independently selectable for red/green evidence.
         $baseHandler = Http::$handler;
         foreach ($endpointCase ? [] : ['revoke', 'url', 'verification'] as $race) {
@@ -62,14 +80,13 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             $endpoint->url = $race === 'url' ? 'https://example.invalid/old' : route('extensions.gateways.ae-stripe.webhook');
             $endpoint->enabled_events = array_merge($events, $reversalEvents); $endpoints = [$endpoint];
             $interleaved = false; $nestedFailed = false; $outerFailed = false;
-            $routeName = 'extensions.gateways.ae-stripe.webhook';
-            $oldRoute = \Illuminate\Support\Facades\Route::$names[$routeName];
-            Http::$handler = function ($verb, $path, $data) use ($baseHandler, $race, $gateway, $extension, $routeName, &$interleaved, &$nestedFailed) {
+            $oldAppUrl = $GLOBALS['fakeAppUrl'] ?? null;
+            Http::$handler = function ($verb, $path, $data) use ($baseHandler, $race, $gateway, $extension, &$interleaved, &$nestedFailed) {
                 $pause = $race === 'url' ? $verb === 'post' && $path === '/webhook_endpoints/we_existing' : $path === '/account';
                 if (!$interleaved && $pause) {
                     $interleaved = true;
                     if ($race === 'url') {
-                        \Illuminate\Support\Facades\Route::$names[$routeName] = '/moved/extensions/ae-stripe/webhook';
+                        $GLOBALS['fakeAppUrl'] = 'https://moved.example.com';
                         $extension->settingValues->values['stripe_webhook_secret'] = 'whsec_selected';
                     }
                     if ($race === 'revoke') $extension->settingValues->values['stripe_revoke_previous_secrets'] = true;
@@ -94,11 +111,11 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                 if ($race === 'revoke') check($interleaved && $saved['previous'] === []
                     && !$extension->settingValues->values['stripe_revoke_previous_secrets'],
                     'A concurrent explicit revocation is preserved and removes the outgoing secret');
-                else check($interleaved && $endpoint->url === route($routeName)
+                else check($interleaved && $endpoint->url === route('extensions.gateways.ae-stripe.webhook')
                     && $saved['credentials']['stripe_webhook_secret'] === 'whsec_selected',
                     'A delayed endpoint write cannot replace the URL selected by a newer save');
             }
-            \Illuminate\Support\Facades\Route::$names[$routeName] = $oldRoute;
+            $GLOBALS['fakeAppUrl'] = $oldAppUrl;
         }
         if (getenv('PAY_PR95_CASE')) return;
         $stateKey = 'ae_stripe_webhook_continuity';

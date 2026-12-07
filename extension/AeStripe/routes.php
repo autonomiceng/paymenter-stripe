@@ -4,7 +4,7 @@ use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Support\Facades\Route;
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 
-Route::post('/extensions/ae-stripe/webhook', [AeStripe::class, 'webhook'])->withoutMiddleware([VerifyCsrfToken::class])->name('extensions.gateways.ae-stripe.webhook');
+Route::post(AeStripe::WEBHOOK_PATH, [AeStripe::class, 'webhook'])->withoutMiddleware([VerifyCsrfToken::class])->name('extensions.gateways.ae-stripe.webhook');
 Route::get('/extensions/ae-stripe/setup-agreement', [AeStripe::class, 'setupAgreement'])
     ->middleware(['web', 'auth'])
     ->name('extensions.gateways.ae-stripe.setup-agreement');
