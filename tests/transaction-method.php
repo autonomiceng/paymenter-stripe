@@ -6,7 +6,10 @@ use Illuminate\Support\Facades\{DB, Http};
 
 $oldHandler = Http::$handler;
 $methodPayments = ExtensionHelper::$payments;
+$receiptKeys = array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries']);
+$methodReceipts = array_intersect_key(DB::$tables, $receiptKeys);
 ExtensionHelper::$payments = [];
+DB::$tables['ae_stripe_receipts'] = DB::$tables['ae_stripe_receipt_entries'] = [];
 Gateway::$enabled = true;
 Gateway::$rows = null;
 Gateway::$bundled = true;
@@ -175,3 +178,4 @@ $gateway->webhook(eventRequest($missingCharge));
 check(count(Http::$calls) === $before && !isset(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_invalidcharge')]), 'Invalid charge identifier never becomes an API path');
 Http::$handler = $oldHandler;
 ExtensionHelper::$payments = $methodPayments;
+DB::$tables = array_replace(array_diff_key(DB::$tables, $receiptKeys), $methodReceipts);

@@ -111,6 +111,7 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
         'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
         'receipt-claim', 'reversal-history' => [$suite],
+        'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],

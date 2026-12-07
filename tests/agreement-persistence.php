@@ -22,6 +22,7 @@ if (!function_exists('check')) {
 $user = User::$row = new User(new Properties('cus_owner'));
 $invoice = Invoice::$row = new Invoice($user);
 ExtensionHelper::$payments = []; // This fixture exercises agreement persistence on an unfunded invoice.
+DB::$tables['ae_stripe_receipts'] = DB::$tables['ae_stripe_receipt_entries'] = [];
 Invoice::$rows = [];
 Gateway::$rows = null;
 Gateway::$enabled = Gateway::$present = true;
