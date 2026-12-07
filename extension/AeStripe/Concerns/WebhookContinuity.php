@@ -168,7 +168,7 @@ trait WebhookContinuity
                 $account = $this->continuityRequest($key, 'get', '/account')->id ?? null;
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
                 if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
-                $url = url(self::WEBHOOK_PATH);
+                $url = url()->toRoute(new \Illuminate\Routing\Route('POST', self::WEBHOOK_PATH, [self::class, 'webhook']), [], true);
                 $endpoint = null; $after = null;
                 do {
                     $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));

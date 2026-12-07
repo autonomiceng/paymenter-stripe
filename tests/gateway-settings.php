@@ -92,3 +92,22 @@ foreach (['stripe_secret_key', 'stripe_webhook_secret'] as $key) {
             "Another gateway's $key keeps native blank and populated submission values");
     }
 }
+
+// First enable must find the endpoint created from the named route, even before AeStripe boots.
+url()->forceRootUrl('https://billing.example.com/billing(v2)/');
+app('router')->getRoutes()->refreshNameLookups();
+$endpointUrl = route('extensions.gateways.ae-stripe.webhook');
+$coldRoutes = new Illuminate\Routing\RouteCollection;
+app('router')->setRoutes($coldRoutes);
+url()->setRoutes($coldRoutes);
+$nativeGateway->settings()->where('key', 'ae_stripe_webhook_continuity')->delete();
+$GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
+    ['get', '/account'] => ['id' => 'acct_fixture'],
+    ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => $endpointUrl,
+        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false],
+};
+$calls = count($GLOBALS['stripeCalls']);
+$gateway->enabled($nativeGateway);
+check(json_decode($saved('ae_stripe_webhook_continuity'), true)['endpoint'] === 'we_fixture'
+    && count($GLOBALS['stripeCalls']) === $calls + 2,
+    'First enable matches the encoded named-route endpoint without a provider write');

@@ -558,6 +558,11 @@ namespace App\Helpers {
         public static function addFailedPayment(...$args) { return self::addPayment(...[...$args, 'failed']); }
     }
 }
+namespace Illuminate\Routing {
+    class Route {
+        public function __construct($methods, public string $uri, $action) {}
+    }
+}
 namespace Illuminate\Http {
     class Request {
         public function __construct(public array $input = [], public string $body = '', public ?string $signature = null) {}
@@ -823,7 +828,10 @@ namespace {
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
     function __($key, $values = []) { return $key; }
     function view($name, $data) { return compact('name', 'data'); }
-    function url($path) { return ($GLOBALS['fakeAppUrl'] ?? 'https://paymenter.example.com') . $path; }
+    function url($path = null) {
+        if ($path === null) return new class { public function toRoute($route, $parameters, $absolute) { return url($route->uri); } };
+        return ($GLOBALS['fakeAppUrl'] ?? 'https://paymenter.example.com') . $path;
+    }
     function route($name, $model = null) { if (!\Illuminate\Support\Facades\Route::$indexNames && !\Illuminate\Support\Facades\Route::has($name)) throw new \RuntimeException('Named route not indexed: ' . $name); return url(\Illuminate\Support\Facades\Route::$names[$name] ?? '/invoices/' . ($model->id ?? '')); }
     function redirect() { return new class { public function to($url) { return $url; } public function route($name) { return $this; } public function with($key, $value) { return $value; } }; }
     function response() { return new class { public function json($data, $status = 200) { return compact('data', 'status'); } }; }
