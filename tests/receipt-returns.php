@@ -341,7 +341,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 ExtensionHelper::addPayment($i, $path === 'gateway' ? $foreign->extension : null, $amount, null, null, isCreditTransaction: $path === 'credit');
             }
         };
-        $edit = function () use ($path, $i, $staff) {
+        $edit = function (bool $held) use ($path, $i, $staff) {
             if ($path === 'edit') {
                 auth()->login($staff->fresh());
                 Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id])
@@ -352,8 +352,9 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 $request->attributes->set('api_key_permissions', ['admin.invoices.update']);
                 $request->validateResolved();
                 $route = app('router')->getRoutes()->getByName('api.v1.admin.invoices.update');
-                try { $route->getController()->update($request, $i->fresh()); }
-                catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { check($e->getStatusCode() === 409, 'Staff API rejects the status change'); }
+                $update = fn () => $route->getController()->update($request, $i->fresh());
+                if ($held) rejects($update, 'HTTP 409');
+                else check($update()->response()->getStatusCode() === 200, 'Funded staff API update succeeds');
             }
         };
         if (in_array($path, ['edit', 'api'])) {
@@ -362,7 +363,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             $mailbox = app(Filament\Notifications\NotificationMailbox::class);
             $mailbox->flush();
             $mailbox->pull();
-            $edit();
+            $edit(true);
         } else $pay(40);
         check($i->fresh()->status === 'pending' && $activations === $before && $i->fresh()->remaining === 0.0,
             'Held native settlement preserves payment or note without marking Paid: ' . $path);
@@ -386,7 +387,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         });
         if (in_array($path, ['edit', 'api'])) {
             InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 20));
-            $edit();
+            $edit(false);
         } else $pay(20);
         beforeWrite('invoices', null);
         check($i->fresh()->status === 'paid' && $writes === 1 && $activations === $before + 1, 'Funded native settlement completes once: ' . $path);
@@ -441,14 +442,15 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         check($i->fresh()->status === 'paid' && $activations === $before + 1, 'An unrelated stale Edit cannot undo Paid');
         auth()->login($owner);
     }
-    foreach (['duplicate', 'return-key'] as $case) {
-        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
+    foreach (['duplicate', 'return-key', 'normal'] as $case) {
+        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . ($case === 'normal' ? 'return-key' : $case)], true)) continue;
         [$i, $s] = $setup(6000, 100); $deliver($s);
         $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
         $before = $activations;
-        $key = $case === 'duplicate' ? $s->intent->id : $status($i, 'share')['key'];
-        $i->transactions()->create(['amount' => $case === 'duplicate' ? 60 : 40, 'transaction_id' => $key, 'status' => 'succeeded']);
-        check($i->fresh()->status === 'pending' && $activations === $before, 'Inconsistent receipt evidence cannot settle the invoice: ' . $case);
+        $key = match ($case) { 'duplicate' => $s->intent->id, 'return-key' => $status($i, 'share')['key'], default => 'ordinary' };
+        $i->transactions()->create(['amount' => 60, 'transaction_id' => $key, 'status' => 'succeeded']);
+        check($i->fresh()->status === ($case === 'normal' ? 'paid' : 'pending')
+            && $activations === $before + ($case === 'normal' ? 1 : 0), 'Only consistent receipt evidence can settle the invoice: ' . $case);
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-checkout'], true)) {
         [$i, $s] = $setup(6000, 100); $deliver($s);
@@ -457,9 +459,15 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside'] = $refund;
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         $reserve = new ReflectionMethod($gateway, 'reservePaymentAttempt');
-        try { $reserve->invoke($gateway, $i, ['accepted_amount' => 4000, 'accepted_currency' => 'usd'], true); }
-        catch (App\Exceptions\DisplayException) {}
-        check(checkoutCommand($i) === null, 'No new payment command quotes the smaller native due while an outside refund is pending');
+        $quote = ['accepted_amount' => 6000, 'accepted_currency' => 'usd'];
+        rejects(fn () => $reserve->invoke($gateway, $i, $quote, true),
+            'A payment return is unresolved. Check the invoice payment history or contact support before paying again.');
+        check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
+        $refund->status = 'succeeded';
+        $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
+        [$command, $earlier] = $reserve->invoke($gateway, $i, $quote, true);
+        check(!$earlier && $command['params']['amount'] === 6000 && checkoutCommand($i)['key'] === $command['key'],
+            'The same current quote can reserve a payment once the outside refund is confirmed');
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-incoming'], true)) {
         [$i, $s] = $setup(6000, 100); $deliver($s);
