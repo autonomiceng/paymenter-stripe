@@ -62,7 +62,6 @@ final class NativeMoneyGuard
             if (!$invoice->isDirty('status') || !DB::transactionLevel()
                 || $invoice->status !== Invoice::STATUS_PAID && $invoice->getRawOriginal('status') !== Invoice::STATUS_CANCELLED) return;
             $current = self::lockedInvoice($invoice->id);
-            if (!DB::table('ae_stripe_receipts')->where('invoice_id', $invoice->id)->lockForUpdate()->first()) return;
             $message = null;
             if ($current->status === Invoice::STATUS_CANCELLED && $invoice->status !== Invoice::STATUS_CANCELLED && $current->total <= 0) {
                 $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
@@ -168,8 +167,8 @@ final class NativeMoneyGuard
     public static function funded(AeStripe $gateway, Invoice $current): bool
     {
         if ($current->remaining > 0) return false;
-        $held = $gateway->heldReceiptMoney($current);
-        return !$held['invalid'] && $current->remaining + $held['amount'] <= 0;
+        $funding = $gateway->invoiceFunding($current);
+        return !$funding['invalid'] && $funding['remaining'] <= 0;
     }
 
     public static function lockedInvoice(int $id): Invoice

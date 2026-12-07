@@ -363,10 +363,10 @@ trait CheckoutIntent
      * transactions avoid range locks: invoice_transactions has no transaction_id index, and even invoice_id locks
      * share an index gap with the next invoice, so two settlements that subsequently insert could deadlock.
      */
-    private function lockedTransactions($query, ?string $status = null): array
+    private function lockedTransactions($query, ?string $status = null, bool $current = false): array
     {
         $query = $status === null ? $query : $query->where('status', $status);
-        $ids = ExtensionLocks::currentRead($query)->pluck('id')->all();
+        $ids = ($current ? $query->lockForUpdate() : ExtensionLocks::currentRead($query))->pluck('id')->all();
         $locked = [];
         sort($ids);
         foreach ($ids as $id) {
