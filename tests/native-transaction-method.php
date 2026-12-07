@@ -136,7 +136,12 @@ DB::table('invoice_transactions')->where('id', 2)->update(['amount' => 10, 'refu
 $upgrade->up();
 verifyNative(Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status'));
 $retention->up();
-verifyNative(DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->value('currency_code') === 'USD');
+verifyNative(Schema::hasColumn('ae_stripe_receipts', 'currency_code')
+    && DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->value('currency_code') === 'USD');
+try {
+    DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->update(['currency_code' => null]);
+    throw new LogicException('Nullable receipt binding accepted');
+} catch (Illuminate\Database\QueryException) { verifyNative(true); }
 foreach ([['invoices', 'id', 12], ['users', 'id', 7], ['currencies', 'code', 'USD']] as [$parent, $column, $id]) {
     try { DB::table($parent)->where($column, $id)->delete(); throw new LogicException('Retained parent deletion accepted'); }
     catch (Illuminate\Database\QueryException) { verifyNative(true); }
