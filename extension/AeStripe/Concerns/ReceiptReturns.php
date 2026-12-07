@@ -453,9 +453,16 @@ trait ReceiptReturns
                                 }
                             }
                         }
+                        // A completed refund or credit normally replaces reserved money with a debit.
+                        // Only a decrease in worst exposure makes more funding available to settle.
+                        $canRelease = $current->status === 'pending' && !$receipt['closed_invoice']
+                            && in_array($a['state'], ['void', 'refunded', 'credited'], true);
+                        $entries = $this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key');
+                        $worstBefore = $canRelease ? $this->receiptPostingPlan($id, $receipt['received_minor'],
+                            ExtensionLocks::currentRead($entries)->get())['worst'] : null;
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
-                        // Match the closed-receipt settlement suppression used for native postings.
-                        if (!$receipt['closed_invoice'] && in_array($a['state'], ['void', 'refunded', 'credited'], true)) {
+                        if ($worstBefore !== null && $this->receiptPostingPlan($id, $receipt['received_minor'],
+                            ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
                             NativeMoneyGuard::settleReleasedFunding($this, $current);
                         }
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
