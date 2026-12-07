@@ -104,6 +104,8 @@ verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 // Exercise the migration on the old schema, with each incompatible state in isolation.
 $upgrade = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000001_add_receipt_cash_status.php';
 $upgrade->down();
+$retention = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000002_retain_receipt_invoices.php';
+$retention->down();
 $refuseUpgrade = function (string $case) use ($upgrade) {
     $before = array_map(fn ($table) => DB::table($table)->get()->toJson(), ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions']);
     try { $upgrade->up(); throw new LogicException('Legacy ' . $case . ' accepted'); }
@@ -131,4 +133,10 @@ DB::table('ae_stripe_receipts')->insert(['intent_id' => 'ordinary', 'invoice_id'
 DB::table('invoice_transactions')->where('id', 2)->update(['amount' => 10, 'refunded_amount' => 2]);
 $upgrade->up();
 verifyNative(Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status'));
+$retention->up();
+verifyNative(DB::table('ae_stripe_receipts')->where('intent_id', 'ordinary')->exists());
+foreach ([['invoices', 12], ['users', 7]] as [$parent, $id]) {
+    try { DB::table($parent)->where('id', $id)->delete(); throw new LogicException('Retained parent deletion accepted'); }
+    catch (Illuminate\Database\QueryException) { verifyNative(true); }
+}
 echo "PASS: $count native migration and storage assertions\n";

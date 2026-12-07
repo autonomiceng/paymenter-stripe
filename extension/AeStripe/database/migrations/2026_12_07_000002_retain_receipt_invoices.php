@@ -8,12 +8,20 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('ae_stripe_receipts', fn (Blueprint $table) =>
-            $table->foreign('invoice_id')->references('id')->on('invoices')->restrictOnDelete());
+        // Native user deletion sets invoices.user_id to null rather than deleting the invoice.
+        foreach (['invoice_id' => 'invoices', 'user_id' => 'users'] as $column => $parent) {
+            if (!Schema::hasForeignKey('ae_stripe_receipts', [$column])) {
+                Schema::table('ae_stripe_receipts', fn (Blueprint $table) =>
+                    $table->foreign($column)->references('id')->on($parent)->restrictOnDelete());
+            }
+        }
     }
 
     public function down(): void
     {
-        Schema::table('ae_stripe_receipts', fn (Blueprint $table) => $table->dropForeign(['invoice_id']));
+        Schema::table('ae_stripe_receipts', function (Blueprint $table) {
+            $table->dropForeign(['user_id']);
+            $table->dropForeign(['invoice_id']);
+        });
     }
 };
