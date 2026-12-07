@@ -109,7 +109,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 // Select the existing behavior fragments without running the full offline suite.
 if ($suite = getenv('PAY_OFFLINE_SUITE')) {
     $files = match ($suite) {
-        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption',
+        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
         'receipt-claim', 'reversal-history' => [$suite],
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
