@@ -536,6 +536,7 @@ trait ReceiptReturns
                 if ($state !== 'void' && !$credited) $pendingAllocations[$key] = $minor;
                 $hold = $hold || (bool) $row->recheck;
             } elseif ($kind === 'refund') {
+                $invalid = $invalid || !$row->refund_id;
                 if ($state === 'refunded') $confirmed[$key] = $minor;
                 elseif ($state === 'failed') $failed[$key] = true;
                 else $pendingCash[$key] = $minor;

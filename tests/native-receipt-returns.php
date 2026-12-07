@@ -108,7 +108,7 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 2)->count() 
     && (float) DB::table('invoice_transactions')->where('invoice_id', 2)->value('refunded_amount') === 20.0
     && Invoice::findOrFail(2)->remaining === 0.0 && $cash(2) === 0.0, 'Closed refund projects once on its gross receipt and clears native balance and revenue');
 $create(3, 'pi_closed3', true);
-$allocation = ['amount_minor' => 2000, 'key' => 'ae-return-3', 'refund_id' => 're_closed3', 'state' => 'credited', 'cash_status' => 'failed'];
+$allocation = ['amount_minor' => 2000, 'key' => 'ae-return-3', 'refund_id' => 're_closed3', 'state' => 'credited', 'cash_status' => 'failed', 'credit_id' => 1];
 $record($allocation); $record($allocation);
 verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 3)->count() === 2
     && Invoice::findOrFail(3)->remaining === 0.0 && $cash(3) === 20.0, 'Credit transfer keeps retained cash and clears the closed balance once');
@@ -121,7 +121,7 @@ $record($allocation);
 $allocation['state'] = 'review';
 $record($allocation);
 verifyReturn($cash(4) === 10.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Review does not erase the confirmed cash refund');
-$allocation['state'] = 'credited'; $allocation['cash_status'] = 'failed';
+$allocation['state'] = 'credited'; $allocation['cash_status'] = 'failed'; $allocation['credit_id'] = 1;
 $record($allocation); $record($allocation);
 verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() === 2
     && (float) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->value('amount') === -10.0
