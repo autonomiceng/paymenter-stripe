@@ -769,6 +769,11 @@ trait ReceiptReturns
                 $notices = array_merge($notices, $this->staffPaymentNotices('invoice', [
                     'title' => 'Stripe payment return needs attention', 'url' => $this->adminInvoiceUrl($current),
                     'body' => 'Invoice ' . $this->invoiceLabel($current) . ', payment ' . $id . ': ' . $a['reason']]));
+            } elseif ($a['state'] === 'credited') {
+                $notices = array_merge($notices, $this->staffPaymentNotices('invoice', [
+                    'title' => 'Refund became credit', 'url' => $this->adminInvoiceUrl($current),
+                    'body' => 'Stripe could not complete the refund on invoice ' . $this->invoiceLabel($current)
+                        . '. The returned amount is now account credit. Check the invoice return history before issuing another return.']));
             }
             $this->queuePaymentNotices($audit, $notices);
             if (!$this->receiptStripeUnavailable && in_array($a['state'], ['refunded', 'credited'], true)) {

@@ -1114,8 +1114,12 @@ $held = $returns()['pi_return:excess'];
 DB::table('invoices')->insert($invoiceRow); Schema::enableForeignKeyConstraints();
 $deliver($s); $gateway->retryReceiptReturns(); $gateway->retryChargeAttempts();
 check(credits()['7:usd'] === 10.0 && $held['state'] === 'credited' && $held['due_at'] === null
-    && $status($i)['state'] === 'credited' && count($s->posts) === 1 && count(notices()) === 1,
+    && $status($i)['state'] === 'credited' && count($s->posts) === 1 && count(notices()) === 2,
     'An unavailable invoice cannot erase completed credit or add it twice when its binding is restored');
+$staffNotices = array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === 99));
+check(count($staffNotices) === 1 && $staffNotices[0]['url'] === invoke($gateway, 'adminInvoiceUrl', $i)
+    && !str_contains($staffNotices[0]['body'], $s->intent->id),
+    'A definite failure alerts invoice staff once without exposing the payment ID in the bell');
 
 foreach (['succeeded', 'failed'] as $later) {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
@@ -1123,7 +1127,7 @@ foreach (['succeeded', 'failed'] as $later) {
     $gateway->retryReceiptReturns(); $inboxUp();
     $gateway->retryReceiptReturns();
     $gateway->retryChargeAttempts();
-    $sent = notices();
+    $sent = array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === $i->user_id));
     check(count($sent) === 2 && str_contains(end($sent)['body'], $later === 'failed' ? 'account credit' : 'original payment method'),
         'A pending notice cannot hide a completion notice after settlement crashes; sweep alone recovers it');
 }
@@ -1138,7 +1142,7 @@ $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
 $gateway->webhook(eventRequest($failed, type: 'refund.updated'));
 $a = $status($i);
 check($a['state'] === 'credited' && $a['key'] === $firstKey && credits()['7:usd'] === 10.0
-    && count($s->posts) === 1 && count(payments()) === 2 && count(notices()) === 2,
+    && count($s->posts) === 1 && count(payments()) === 2 && count(notices()) === 3,
     'An already-notified successful refund can later fail and become credit once, with the same adjustment');
 check(payments()['810:' . $firstKey]['is_credit_transaction'] && $refunded() === 0.0 && $i->fresh()->remaining === 0.0, 'Credit fallback posts a keyed credit transfer');
 $owner->properties()->updateOrCreate(['key' => 'ae_stripe_receipt_pi_return'], ['value' => json_encode(['allocations' => ['excess' => ['state' => 'pending']]])]);
