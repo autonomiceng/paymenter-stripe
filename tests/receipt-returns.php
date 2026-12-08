@@ -670,6 +670,30 @@ if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund
 }
 if (getenv('PAY_PR95_CASE')) return;
 
+// A staff refund quote uses the same receipt budget and holds as the send path.
+[$i, $s] = $setup(); $deliver($s);
+$quote = fn () => $gateway->receiptRefundable($i, 'pi_return');
+$blocked = function ($block) use ($quote) {
+    $result = $quote();
+    check($result['amount_minor'] === 0 && $result['block'] === $block && filled($result['reason']),
+        'Refund quote explains why no amount is available: ' . $block);
+};
+check($quote() === ['amount_minor' => 1000, 'block' => null, 'reason' => null], 'Refund quote excludes confirmed excess');
+$nativeGateway->update(['enabled' => false]); $blocked('gateway_off');
+$nativeGateway->update(['enabled' => true]);
+$s->dispute = (object) ['id' => 'du_quote', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$blocked('open_dispute');
+$s->dispute->status = 'won'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 500);
+$blocked('review_pending');
+$s->refunds[array_key_last($s->refunds)]->status = 'succeeded'; $gateway->retryReceiptReturns();
+check($quote()['amount_minor'] === 500, 'A completed partial return leaves only the unallocated amount');
+$gateway->allocateReceiptReturn($i, 'pi_return', 'share2', 500);
+$s->refunds[array_key_last($s->refunds)]->status = 'succeeded'; $gateway->retryReceiptReturns();
+$blocked('nothing_left');
+
 [$i, $s] = $setup(); $before = $activations; $deliver($s); $deliver($s); $gateway->retryReceiptReturns();
 check($i->fresh()->status === 'paid' && $activations === $before + 1, 'A funded excess settles the invoice exactly once');
 $a = $status($i);

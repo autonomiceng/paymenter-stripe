@@ -157,6 +157,42 @@ trait ReceiptReturns
             'charge_id' => $intent->latest_charge ?? null, 'customer' => $intent->customer, 'currency' => strtolower($intent->currency), 'received_minor' => $intent->amount_received];
     }
 
+    /** Advisory local quote in minor units. The staff reservation checks again under the payment lock. */
+    public function receiptRefundable(Invoice $invoice, string $paymentIntentId): array
+    {
+        return $this->refundableReceipt($invoice, $paymentIntentId, locked: false);
+    }
+
+    private function refundableReceipt(Invoice $invoice, string $id, bool $locked): array
+    {
+        $blocked = fn ($block, $reason) => ['amount_minor' => 0, 'block' => $block, 'reason' => $reason];
+        if (!$this->gatewayEnabled()) return $blocked('gateway_off', 'AE Stripe is disabled. Enable the gateway before refunding.');
+        $facts = $this->receiptPostingFacts($invoice, $locked);
+        $plan = $facts['receipts'][$id] ?? null;
+        if (!$plan || $facts['invalid']) return $blocked('review_pending',
+            'Payment records are missing or do not agree. Reconcile the original payment and invoice return history before refunding.');
+        $query = $this->receiptEntries()->where('payment_intent_id', $id)->whereIn('kind', ['refund', 'dispute']);
+        $observations = ($locked ? ExtensionLocks::currentRead($query) : $query)->get();
+        foreach ($observations as $row) {
+            if ($row->kind === 'dispute' && in_array($row->state, ['open', 'inquiry'], true)) return $blocked('open_dispute',
+                'Stripe has an open dispute on this payment. Resolve it in Stripe before refunding.');
+        }
+        if ($plan['hold']) return $blocked('review_pending',
+            'A payment return is unresolved. Check the invoice return history and wait for it to be reconciled before refunding.');
+        $remaining = max(0, $plan['gross'] - $plan['worst']);
+        if (!$remaining) return $blocked('nothing_left', 'This payment has no refundable amount left. Check its refund and credit history.');
+        foreach ($observations as $row) {
+            if ($this->receiptObservationBlocksReturn($row)) return $blocked('review_pending',
+                'Stripe recorded a refund or dispute on this payment. Reconcile it in Stripe and the invoice return history before returning more money.');
+        }
+        return ['amount_minor' => $remaining, 'block' => null, 'reason' => null];
+    }
+
+    private function receiptObservationBlocksReturn(object $row): bool
+    {
+        return $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
+    }
+
     /** Under caller locks, reserve from the current ledger or evidence returned by prepareReceiptReturn. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
     {
@@ -193,8 +229,14 @@ trait ReceiptReturns
             $this->projectReceipt($invoice, $receipt);
         }
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
-        if (!isset($receipt['allocations'][$key])) abort_if($this->invoiceFunding($invoice)['invalid'], 409,
-            'Payment records do not agree. Check the invoice return history before reserving another return.');
+        if (!isset($receipt['allocations'][$key])) {
+            if (str_starts_with($key, 'staff:')) {
+                $quote = $this->refundableReceipt($invoice, $id, locked: true);
+                abort_unless($amount <= $quote['amount_minor'], 409, $quote['reason']
+                    ?? 'The refundable amount changed. Refresh the payment and enter an amount within the current limit.');
+            } else abort_if($this->invoiceFunding($invoice)['invalid'], 409,
+                'Payment records do not agree. Check the invoice return history before reserving another return.');
+        }
         $this->reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
@@ -402,7 +444,7 @@ trait ReceiptReturns
                         $hasDispute = $hold = $openDispute = false;
                         foreach ($reversals as $row) {
                             $hasDispute = $hasDispute || $row->kind === 'dispute';
-                            $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
+                            $hold = $hold || $this->receiptObservationBlocksReturn($row);
                             $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
                         }
                         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund && empty($a['recheck']);
