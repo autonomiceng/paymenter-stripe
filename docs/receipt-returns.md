@@ -120,9 +120,13 @@ retry decides or skips the allocation. A skipped decision or a rolled back settl
 When a return or reversal frees funding, the native Paid transition runs in its own
 locked transaction after the observation commits, including when a new signed loss or credit
 row fires a native settlement event. Lock conflicts retry in that transaction.
-If settlement still fails, the error is reported and the invoice remains pending with its payment
-history intact. A later native settlement event can retry; staff can check the recorded payments
-and set Paid once the failure is corrected and available funds cover the invoice. Do not record another payment.
+If settlement fails before the Paid write commits, the error is reported and the invoice remains
+pending with its payment history intact. A later native settlement event can retry; staff can check
+the recorded payments and set Paid once the failure is corrected and available funds cover the invoice.
+If Paymenter's paid-invoice processing fails after the Paid write commits, the error is reported and
+the invoice stays Paid. Changing its status does not rerun that processing, so leave it Paid; staff
+check each invoice item and finish what is missing (renew the service, complete the upgrade or add
+the credit). In either case, do not record another payment.
 
 An allocation that cannot void and covers the whole receipt completes without a send
 when Stripe shows exactly one refund outside this ledger, on the same charge and currency,
