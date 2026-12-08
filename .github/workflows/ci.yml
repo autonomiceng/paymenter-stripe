@@ -50,14 +50,14 @@ jobs:
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.0
+      - name: Provision pinned public Paymenter 1.6.1
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/50f196006b4d89327164c99fd055beb3669d1cb2 -o "$RUNNER_TEMP/paymenter.tar.gz"
+          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
           # Hash the source tar, independent of codeload gzip compression.
           gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "3fd64e0b318bfa3d29032bb718a80c403a0528a1ab3c4113bd055d4d9848ce30  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
+          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
@@ -89,14 +89,14 @@ jobs:
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.0
+      - name: Provision pinned public Paymenter 1.6.1
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/50f196006b4d89327164c99fd055beb3669d1cb2 -o "$RUNNER_TEMP/paymenter.tar.gz"
+          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
           # Hash the source tar, independent of codeload gzip compression.
           gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "3fd64e0b318bfa3d29032bb718a80c403a0528a1ab3c4113bd055d4d9848ce30  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
+          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
@@ -146,14 +146,14 @@ jobs:
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.0
+      - name: Provision pinned public Paymenter 1.6.1
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/50f196006b4d89327164c99fd055beb3669d1cb2 -o "$RUNNER_TEMP/paymenter.tar.gz"
+          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
           # Hash the source tar, independent of codeload gzip compression.
           gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "3fd64e0b318bfa3d29032bb718a80c403a0528a1ab3c4113bd055d4d9848ce30  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
+          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts

@@ -42,8 +42,8 @@ These tests use disposable in-memory SQLite, never the installed application dat
 the account default with the gateway enabled or paused. This exercises the real Laravel request
 validator and native property deletion; the ordinary offline Request fake skips validation.
 
-Native pending integration is provisioned in public CI from Paymenter 1.6.0 commit
-`50f196006b4d89327164c99fd055beb3669d1cb2` with its locked Composer dependencies, PHP 8.4.27
+Native pending integration is provisioned in public CI from Paymenter 1.6.1 commit
+`252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2` with its locked Composer dependencies, PHP 8.4.27
 and SQLite. Run `PAYMENTER_TEST_APP=/path/to/release PAY_PENDING_MATRIX=1 php tests/run.php`
 to select the same isolated cases locally. `PAYMENTER_TEST_PHP` can select a local PHP wrapper.
 Missing dependencies or an explicitly selected missing theme fail. The public job uses only the
