@@ -2,7 +2,7 @@
 
 Requires PHP 8.3+; Python 3 is needed only to build release archives. The offline
 tests use local fakes and need no dependency installation or network access.
-Suites listed in `tests/native-suites.php` run on a pristine Paymenter 1.6.0 release
+Suites listed in `tests/native-suites.php` run on a pristine Paymenter 1.6.1 release
 with its Composer dependencies and in-memory SQLite. Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
 (`--receipt-returns` is a shortcut for that suite).
@@ -26,7 +26,7 @@ Use Conventional Commits and preserve contributor attribution; no generated-by t
 Describe changed behavior, validation and remaining limits in each pull request.
 Contributions use the project's [MIT license](LICENSE).
 
-CI also runs two matrices against the pinned public Paymenter 1.6.0 (a pristine
+CI also runs two matrices against the pinned public Paymenter 1.6.1 (a pristine
 release with `vendor` installed and no `.env`). Run them locally the same way:
 
 ```sh
