@@ -22,11 +22,11 @@ use Illuminate\Support\Facades\{DB, Event, Gate};
 
 final class NativeMoneyGuard
 {
-    private const INVOICE = 'This invoice has AE Stripe receipts. Its customer and currency cannot change and it cannot be deleted. To correct the bill, return payment if needed, use a credit note to waive it and issue a new invoice.';
-    private const USER = 'This customer has AE Stripe receipts and cannot be deleted. Keep the account for payment history.';
-    private const CURRENCY = 'This currency cannot be deleted because AE Stripe receipts use it. Keep it for payment history and returns; use another currency for new invoices.';
+    private const INVOICE = 'This invoice has AE Stripe payments. Its customer and currency cannot change and it cannot be deleted. To correct the bill, use a credit note to waive it and issue a new invoice.';
+    private const USER = 'This customer has AE Stripe payments and cannot be deleted. Keep the account for payment history.';
+    private const CURRENCY = 'This currency cannot be deleted because AE Stripe payments use it. Keep it for payment history and refunds; use another currency for new invoices.';
     public const STALE = 'The invoice status changed while you were editing. Refresh the invoice and review its payments before saving again.';
-    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Refund in the Stripe dashboard or through AE Stripe returns; correct bills with adjustment notes.';
+    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here; the panel has no refund action for them yet. Correct invoices with credit notes.';
 
     public static function boot(AeStripe $gateway, \Closure $deferSettlement): void
     {
@@ -73,7 +73,7 @@ final class NativeMoneyGuard
                 $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
                 && !self::funded($gateway, $current)) {
-                $message = 'Available payments could not be verified to cover this invoice. Resolve its payment return history, then record any remaining payment or credit note.';
+                $message = 'Available payments could not be verified to cover this invoice. Review its refunds and disputes, then record any remaining payment or credit note.';
             }
             if ($message) self::refuseStatus($message);
         });
