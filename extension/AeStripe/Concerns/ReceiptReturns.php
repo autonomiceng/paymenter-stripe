@@ -323,6 +323,20 @@ trait ReceiptReturns
         DB::afterCommit(fn () => $this->processReceiptReturns($current, $receipt['payment_intent_id'], $key));
     }
 
+    /** Commit the money evidence before attempting the native Paid transition under fresh payment locks. */
+    private function settleReleasedFundingAfterCommit($invoice): void
+    {
+        if ($invoice->status !== 'pending') return;
+        DB::afterCommit(function () use ($invoice) {
+            try {
+                $this->withPaymentLock($invoice, fn ($user, $current) => NativeMoneyGuard::settleReleasedFunding($this, $current));
+            } catch (\Throwable $e) {
+                // Payment-lock retries have finished. The invoice and its recorded payments remain available for staff.
+                report($e);
+            }
+        });
+    }
+
     private function processReceiptReturns($invoice, string $id, ?string $onlyKey = null): void
     {
         if (!$this->gatewayEnabled()) return;
@@ -374,7 +388,7 @@ trait ReceiptReturns
                             && $o['amount_minor'] === ($r->amount ?? null))) !== 1) {
                             $released = $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null) || $released;
                         }
-                        if ($released) NativeMoneyGuard::settleReleasedFunding($this, $current);
+                        if ($released) $this->settleReleasedFundingAfterCommit($current);
                     }, withCredit: true);
                     $sending = false;
                     $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $bound, &$refund, $otherRefunds, &$sending) {
@@ -463,7 +477,7 @@ trait ReceiptReturns
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
                         if ($worstBefore !== null && $this->receiptPostingPlan($id, $receipt['received_minor'],
                             ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
-                            NativeMoneyGuard::settleReleasedFunding($this, $current);
+                            $this->settleReleasedFundingAfterCommit($current);
                         }
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;

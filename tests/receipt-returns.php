@@ -587,6 +587,54 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
 if ($guardCase) return;
 
 
+// Each release path must commit its evidence even if Paymenter refuses the consequent Paid write.
+$failedReleases = [];
+foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {
+    [$i, $s] = $setup(6000, 100); $deliver($s);
+    if ($releasePath === 'outside-list') {
+        $s->status = 'pending';
+        $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 1000);
+        $s->refunds['outside'] = (object) ['id' => 're_release', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'pending'];
+        $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+        ExtensionHelper::addPayment($i, null, 50);
+        $s->refunds['outside']->status = 'failed';
+    } else {
+        $s->dispute = (object) ['id' => 'du_release', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+        if ($releasePath === 'allocation') {
+            $s->intent->latest_charge->disputed = true;
+            $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
+        } else {
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+        }
+        ExtensionHelper::addPayment($i, null, 40);
+        $s->dispute->status = 'won';
+        if ($releasePath === 'allocation') $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    }
+    check($i->fresh()->status === 'pending', 'Release fixture holds otherwise funded invoice: ' . $releasePath);
+    $attempted = 0;
+    beforeWrite('invoices', function ($values) use (&$attempted) {
+        if (($values['status'] ?? null) !== 'paid') return;
+        ++$attempted;
+        throw new RuntimeException('Native Paid write refused');
+    });
+    try {
+        if ($releasePath === 'webhook') $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+        else $gateway->retryReceiptReturns();
+    } catch (RuntimeException $e) {
+        if ($e->getMessage() !== 'Native Paid write refused') throw $e;
+    } finally { beforeWrite('invoices', null); }
+    check($attempted > 0, 'Release attempted native Paid write: ' . $releasePath);
+    $observed = match ($releasePath) {
+        'webhook' => $returns()['pi_return:stripe:dispute:du_release']['state'] === 'won',
+        'outside-list' => $returns()['pi_return:stripe:refund:re_release']['state'] === 'failed',
+        'allocation' => $status($i, 'share')['state'] === 'void',
+    };
+    if (!$observed || $i->fresh()->status !== 'pending') $failedReleases[] = $releasePath;
+}
+check(!$failedReleases, 'Paid refusal must preserve each committed observation: ' . implode(', ', $failedReleases));
+
 // A failure event commits while an older successful provider observation is in flight.
 if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund-generation')) {
     foreach ([false, true] as $alreadyRechecking) {

@@ -117,6 +117,11 @@ on that receipt (the flag stays set after closure). Without one, the allocation 
 and due for retry. A complete refund list records each foreign refund it shows, through the
 same writer and terminal-failure rule as its webhook, and commits it in its own pass before the
 retry decides or skips the allocation. A skipped decision or a rolled back settlement keeps it.
+When a return or reversal frees funding, the native Paid transition runs in its own
+locked transaction after the observation commits. Lock conflicts retry in that transaction.
+If settlement still fails, the error is reported and the invoice remains pending with its payment
+history intact. A later native settlement event can retry; staff can check the recorded payments
+and set Paid once the failure is corrected and available funds cover the invoice. Do not record another payment.
 
 An allocation that cannot void and covers the whole receipt completes without a send
 when Stripe shows exactly one refund outside this ledger, on the same charge and currency,

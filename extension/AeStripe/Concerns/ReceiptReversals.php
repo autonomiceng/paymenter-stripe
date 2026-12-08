@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
-use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 trait ReceiptReversals
 {
@@ -190,7 +190,7 @@ trait ReceiptReversals
                 && $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
-                NativeMoneyGuard::settleReleasedFunding($this, $current);
+                $this->settleReleasedFundingAfterCommit($current);
             }
         }, withCredit: true);
     }
