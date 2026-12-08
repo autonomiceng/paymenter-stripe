@@ -5,6 +5,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction, Notification};
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
+use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
 
 // The fixture's symlinked app directory is outside Laravel's event discovery root.
 foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class,
@@ -63,6 +64,24 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
     return [$invoice, $stripe];
 };
 $deliver = fn ($s) => $gateway->webhook(eventRequest($s->intent));
+[$presenceInvoice, $presenceStripe] = $setup();
+check(!ReceiptPresence::hasForInvoice($presenceInvoice), 'A configured gateway alone is not a receipt');
+$deliver($presenceStripe);
+check(ReceiptPresence::hasForInvoice($presenceInvoice), 'A configured gateway receipt is present');
+$nativeGateway->update(['enabled' => false]);
+check(ReceiptPresence::hasForInvoice($presenceInvoice), 'Disabling the gateway does not hide the receipt');
+$nativeGateway->update(['enabled' => true]);
+DB::transaction(function () use ($presenceInvoice) {
+    check(ReceiptPresence::hasForInvoice($presenceInvoice, locked: true) && holdsLock('ae_stripe_receipts')
+        && DB::transactionLevel() === 1, 'Receipt presence retains the receipt lock in the caller transaction');
+});
+try {
+    ReceiptPresence::hasForInvoice($presenceInvoice, locked: true);
+    throw new RuntimeException('Locking receipt read escaped its transaction');
+} catch (LogicException) {
+    check(true, 'A locking receipt read requires the caller transaction');
+}
+
 $refunded = fn () => (float) DB::table('invoice_transactions')->where('transaction_id', 'pi_return')->value('refunded_amount');
 $net = fn () => (float) DB::table('invoice_transactions')->where('status', 'succeeded')->selectRaw('SUM(amount - refunded_amount) as net')->value('net');
 $status = fn ($i, $key = 'excess') => $gateway->receiptReturnStatus($i, 'pi_return', $key);
