@@ -43,11 +43,13 @@ foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.ph
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
 $gateway = new AeStripe([]);
+verifyReturn(!ReceiptPresence::settlementGuardActive(), 'An autoloadable owner is not a booted settlement guard');
 $read = new ReflectionMethod($gateway, 'readReceipt'); $write = new ReflectionMethod($gateway, 'writeReceipt');
 $user = (object) ['id' => 1];
 $receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd', 'currency_code' => 'USD',
     'received_minor' => 20000, 'closed_invoice' => false, 'subscription_invoice_id' => 'in_storage', 'allocations' => []];
 DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_storage'] + array_diff_key($receipt, ['payment_intent_id' => true, 'allocations' => true]));
+verifyReturn(!ReceiptPresence::settlementGuardActive(), 'Retained receipts do not prove that the settlement guard was booted');
 // No configured gateway or native payment row: the retained receipt is still present.
 $connection = DB::connection();
 $readPdo = $connection->getReadPdo();

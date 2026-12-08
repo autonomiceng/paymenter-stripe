@@ -2,9 +2,35 @@
 
 ## Caller contract
 
-Use the configured AE Stripe gateway instance. These are internal service methods,
+Use the configured AE Stripe gateway instance implementing
+`Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner`.
+These are internal service methods,
 not customer HTTP endpoints. Domains calls them through its gateway adapter;
 native invoice and line entitlement decisions remain with the caller.
+
+`Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence` is independent of
+gateway configuration. `hasForInvoice(Invoice $invoice, bool $locked = false)`
+reads the writer and returns true for any retained receipt on that invoice,
+even without a gateway or a matching native payment. A configured or enabled
+gateway alone does not establish presence. Locked reads require the caller's
+open transaction and keep the receipt row lock until that transaction ends.
+An unreadable or missing ledger raises an error, not a false result.
+
+`settlementGuardActive()` checks whether the native settlement listener resolves
+to the AE guard and the actual AE invoice updating hook is registered. It does
+not depend on receipt presence or configuration. A retained gateway row or
+receipt after deletion does not establish that the guard is active.
+
+The stable install-history identities are the native gateway extension
+`AeStripe` (`ReceiptPresence::GATEWAY_EXTENSION`) and the first AE migration
+`2026_10_22_000001_create_ae_stripe_payment_fees`
+(`ReceiptPresence::INSTALL_MIGRATION`). Installation runs the native migrator.
+If source is unavailable, consumers can still read these identities in native
+gateway history (including soft-deleted rows) and migration history. Only a
+successful, complete history read showing neither identity establishes never
+installed. Retained history with missing source, an unreadable history or
+unprovable absence is unavailable, not an empty receipt ledger. Native gateway
+discovery and the independent receipt presence read remain separate checks.
 
 | Method | Contract |
 | --- | --- |

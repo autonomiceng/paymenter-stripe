@@ -28,10 +28,26 @@ final class NativeMoneyGuard
     public const STALE = 'The invoice status changed while you were editing. Refresh the invoice and review its payments before saving again.';
     private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here; the panel has no refund action for them yet. Correct invoices with credit notes.';
 
+    private static ?\Closure $settlementFactory = null;
+    private static ?\Closure $invoiceUpdating = null;
+
+    /** Check the actual resolved native listener and the exact registered model hook. */
+    public static function settlementGuardActive(): bool
+    {
+        if (!self::$settlementFactory || !self::$invoiceUpdating || !app()->bound(InvoiceSettlementListener::class)) return false;
+        $hooks = Invoice::getEventDispatcher()?->getRawListeners()['eloquent.updating: ' . Invoice::class] ?? [];
+        if (!in_array(self::$invoiceUpdating, $hooks, true)) return false;
+        try {
+            return get_class(app(InvoiceSettlementListener::class)) === get_class((self::$settlementFactory)());
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public static function boot(AeStripe $gateway, \Closure $deferSettlement): void
     {
         // The native listener is resolved by Laravel for all four payment/note events.
-        app()->bind(InvoiceSettlementListener::class, fn () => new class($gateway, $deferSettlement) extends InvoiceSettlementListener {
+        app()->bind(InvoiceSettlementListener::class, self::$settlementFactory = fn () => new class($gateway, $deferSettlement) extends InvoiceSettlementListener {
             public function __construct(private AeStripe $gateway, private \Closure $deferSettlement) {}
             public function handle($event): void
             {
@@ -64,7 +80,7 @@ final class NativeMoneyGuard
                 });
             }
         });
-        Invoice::updating(function (Invoice $invoice) use ($gateway) {
+        Invoice::updating(self::$invoiceUpdating = function (Invoice $invoice) use ($gateway) {
             if (!$invoice->isDirty('status') || !DB::transactionLevel()
                 || $invoice->status !== Invoice::STATUS_PAID && $invoice->getRawOriginal('status') !== Invoice::STATUS_CANCELLED) return;
             $current = self::lockedInvoice($invoice->id);

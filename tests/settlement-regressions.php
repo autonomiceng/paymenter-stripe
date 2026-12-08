@@ -4,6 +4,9 @@
 use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\DB;
+use App\Listeners\InvoiceSettlementListener;
+use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
+use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
 
 // Each native payment write, as ExtensionHelper::addPayment saves one transaction per call.
 $applications = 0;
@@ -561,3 +564,25 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
     check($return()['state'] === 'refunded' && $posts === 1 && $invoice->fresh()->status === $closedStatus
         && $activations === $before && $settlementEvents === $events, 'Whole return completes without triggering native settlement');
 }
+
+// Settlement guard presence must describe the live registrations, not an old boot flag.
+check($gateway instanceof ReceiptOwner, 'The configured gateway implements the receipt owner contract');
+check(ReceiptPresence::settlementGuardActive(), 'Both native settlement guards are installed after boot');
+check(!ReceiptPresence::hasForInvoice(nativeInvoice(491)) && ReceiptPresence::settlementGuardActive(),
+    'A booted guard does not require an invoice to have a receipt');
+$listener = InvoiceSettlementListener::class;
+$binding = app()->getBindings()[$listener]['concrete'];
+app()->bind($listener, fn () => new InvoiceSettlementListener);
+check(!ReceiptPresence::settlementGuardActive(), 'Replacing the actual settlement listener disables the guard');
+app()->bind($listener, $binding);
+check(ReceiptPresence::settlementGuardActive(), 'Restoring the guarded listener restores the guard');
+$event = 'eloquent.updating: ' . Invoice::class;
+$dispatcher = Invoice::getEventDispatcher();
+$dispatcher->forget($event);
+$dispatcher->listen($event, fn (Invoice $invoice) => null);
+check(!ReceiptPresence::settlementGuardActive(), 'An unrelated updating hook is not the settlement guard');
+// A fresh request after gateway deletion no longer installs the AE guards, but the receipt remains.
+DB::table('extensions')->where('id', $nativeGateway->id)->update(['deleted_at' => now()]);
+app()->bind($listener, fn () => new InvoiceSettlementListener);
+check(ReceiptPresence::hasForInvoice($invoice) && !ReceiptPresence::settlementGuardActive(),
+    'Deleting the gateway leaves retained receipts but no active guard in an unbooted request');

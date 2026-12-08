@@ -11,6 +11,11 @@ final class ReceiptPresence
     public const GATEWAY_EXTENSION = 'AeStripe';
     public const INSTALL_MIGRATION = '2026_10_22_000001_create_ae_stripe_payment_fees';
 
+    public static function settlementGuardActive(): bool
+    {
+        return NativeMoneyGuard::settlementGuardActive();
+    }
+
     /** A missing or unreadable ledger is unavailable, not an empty ledger. */
     public static function hasForInvoice(Invoice $invoice, bool $locked = false): bool
     {
