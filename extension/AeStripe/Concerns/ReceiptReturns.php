@@ -171,15 +171,17 @@ trait ReceiptReturns
         $plan = $facts['receipts'][$id] ?? null;
         if (!$plan || $facts['invalid']) return $blocked('review_pending',
             'Payment records are missing or do not agree. Reconcile the original payment and invoice return history before refunding.');
-        $query = $this->receiptEntries()->where('payment_intent_id', $id)->whereIn('kind', ['refund', 'dispute']);
-        $observations = ($locked ? ExtensionLocks::currentRead($query) : $query)->get();
+        $query = $this->receiptEntries()->where('payment_intent_id', $id);
+        $entries = ($locked ? ExtensionLocks::currentRead($query) : $query)->get();
+        $observations = $entries->whereIn('kind', ['refund', 'dispute']);
         foreach ($observations as $row) {
             if ($row->kind === 'dispute' && in_array($row->state, ['open', 'inquiry'], true)) return $blocked('open_dispute',
                 'Stripe has an open dispute on this payment. Resolve it in Stripe before refunding.');
         }
         if ($plan['hold']) return $blocked('review_pending',
             'A payment return is unresolved. Check the invoice return history and wait for it to be reconciled before refunding.');
-        $remaining = max(0, $plan['gross'] - $plan['worst']);
+        $allocations = $entries->where('kind', 'allocation')->map(fn ($row) => (array) $row)->all();
+        $remaining = max(0, min($plan['gross'] - $plan['worst'], $this->receiptAllocationRemaining($plan['gross'], $allocations)));
         if (!$remaining) return $blocked('nothing_left', 'This payment has no refundable amount left. Check its refund and credit history.');
         foreach ($observations as $row) {
             if ($this->receiptObservationBlocksReturn($row)) return $blocked('review_pending',
@@ -304,10 +306,14 @@ trait ReceiptReturns
             abort_unless($receipt['allocations'][$key]['amount_minor'] === $amount, 409);
             return;
         }
-        $allocated = array_sum(array_column(array_filter($receipt['allocations'], fn ($a) => $a['state'] !== 'void'), 'amount_minor'));
-        abort_unless($amount > 0 && $amount <= $receipt['received_minor'] - $allocated, 409);
+        abort_unless($amount > 0 && $amount <= $this->receiptAllocationRemaining($receipt['received_minor'], $receipt['allocations']), 409);
         $receipt['allocations'][$key] = ['amount_minor' => $amount, 'state' => 'reserved', 'refund_id' => null,
             'key' => 'ae-return-' . hash('sha256', $receipt['payment_intent_id'] . ':' . $key . ':' . $amount), 'sent_at' => null];
+    }
+
+    private function receiptAllocationRemaining(int $gross, array $allocations): int
+    {
+        return $gross - array_sum(array_column(array_filter($allocations, fn ($a) => $a['state'] !== 'void'), 'amount_minor'));
     }
 
     private function claimReceipt($invoice, $intent, bool $closed = false, ?string $subscriptionInvoiceId = null): ?array

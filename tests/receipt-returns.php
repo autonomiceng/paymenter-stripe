@@ -678,8 +678,12 @@ $blocked = function ($block) use ($quote) {
     check($result['amount_minor'] === 0 && $result['block'] === $block && filled($result['reason']),
         'Refund quote explains why no amount is available: ' . $block);
 };
-check($quote() === ['amount_minor' => 1000, 'block' => null, 'reason' => null], 'Refund quote excludes confirmed excess');
+$before = [count($GLOBALS['stripeCalls']), $returns(), audits(), notices()];
+check($quote() === ['amount_minor' => 1000, 'block' => null, 'reason' => null]
+    && [count($GLOBALS['stripeCalls']), $returns(), audits(), notices()] === $before, 'Refund quote reads local facts without changing them');
 $nativeGateway->update(['enabled' => false]); $blocked('gateway_off');
+rejects(fn () => $gateway->allocateReceiptReturn($i, 'pi_return', 'staff:quote', 500), 'HTTP 409');
+check($returns() === $before[1], 'A stale staff quote cannot reserve while the gateway is disabled');
 $nativeGateway->update(['enabled' => true]);
 $s->dispute = (object) ['id' => 'du_quote', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
