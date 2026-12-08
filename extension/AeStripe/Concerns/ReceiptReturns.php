@@ -72,7 +72,7 @@ trait ReceiptReturns
             $payment = $this->receiptPayment($invoice, $id, $gross, $native, $locked);
             if (!$payment || $header->currency !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
                 $receipts[$id] = ['receipt_id' => null, 'invalid' => true, 'hold' => true,
-                    'reason' => 'Receipt identity or amount does not match the invoice. Reconcile the original payment before using these facts.'];
+                    'reason' => 'The original payment is missing or does not match the invoice. Check the transaction against Stripe before recording another payment or return.'];
                 $invalid = true; continue;
             }
             $plan = $this->receiptPostingPlan($id, $gross, $entries);
@@ -83,8 +83,8 @@ trait ReceiptReturns
                     : $this->toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
             }
             $plan['hold'] = $plan['hold'] || $plan['invalid'];
-            $reason = $plan['invalid'] ? 'Payment records do not agree. Check the invoice return history before using these facts.'
-                : ($plan['hold'] ? 'A return or reversal remains unresolved. Check the invoice return history and reconcile the outstanding amount.' : null);
+            $reason = $plan['invalid'] ? 'Payment records do not agree. Check Transactions and Refunds and disputes on the invoice before recording another payment or return.'
+                : ($plan['hold'] ? 'A payment return, refund or dispute is unresolved. Check Refunds and disputes on the invoice against Stripe.' : null);
             $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'reason' => $reason] + $plan;
             $invalid = $invalid || $plan['invalid'];
             $hold = $hold || $plan['hold'];
@@ -194,7 +194,7 @@ trait ReceiptReturns
         }
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
         if (!isset($receipt['allocations'][$key])) abort_if($this->invoiceFunding($invoice)['invalid'], 409,
-            'Payment records do not agree. Check the invoice return history before reserving another return.');
+            'Payment records do not agree. Check Transactions and Refunds and disputes on the invoice before requesting another return.');
         $this->reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
@@ -290,7 +290,7 @@ trait ReceiptReturns
                 // Unusable native bindings cannot send money; keep them off the due queue.
                 $update = ['due_at' => null];
                 if (!in_array($row->state, ['refunded', 'credited'], true)) $update += ['state' => 'review',
-                    'reason' => 'Original invoice or owner unavailable. Restore the invoice binding before returning money.'];
+                    'reason' => 'The original invoice or customer is missing. Restore the original invoice and customer before returning money.'];
                 $this->receiptEntries()->where('return_key', $row->return_key)->where('state', $row->state)
                     ->where('recheck_generation', $row->recheck_generation)->update($update);
             }
@@ -437,7 +437,7 @@ trait ReceiptReturns
                                 return true;
                             }
                             if (!$found && time() - $a['sent_at'] >= 23 * 3600) {
-                                $a['state'] = 'review'; $a['reason'] = 'Refund outcome missing. Check this payment in Stripe and its return key in the invoice Audit Log; do not send another refund or credit.';
+                                $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log; do not send another refund or credit.';
                             } else {
                                 if (!$found) {
                                     // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
@@ -637,7 +637,7 @@ trait ReceiptReturns
         abort_unless($payment, 409);
         $entries = ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
         $plan = $this->receiptPostingPlan($id, $receipt['received_minor'], $entries);
-        if ($plan['invalid']) abort(409, 'Payment records do not agree. Check the invoice return history before recording another return.');
+        if ($plan['invalid']) abort(409, 'Payment records do not agree. Check Transactions and Refunds and disputes on the invoice before recording another return.');
         $refunded = $plan['refunded'];
         if ($this->toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([

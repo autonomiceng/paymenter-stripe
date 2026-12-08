@@ -228,10 +228,10 @@ trait ReceiptReversals
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
             . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
-            . '; receipt credit ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
+            . '; amount returned as account credit ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
             . (!$details['needs_review'] ? 'Finance work cleared; check any earlier manual adjustment against Stripe.'
                 : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
-                    : 'Reconcile this reversal in Stripe with the invoice and customer credit history; ')
+                    : 'Check this refund or dispute in Stripe against the invoice and customer credit history; ')
                 . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
         $values['reason'] = $auditStep;
         $amount = $current->formattedTotal->format($this->fromMinorUnits($latest->amount, $receipt['currency']));
@@ -252,7 +252,7 @@ trait ReceiptReversals
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
         $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
-            'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
+            'title' => $details['needs_review'] ? 'Stripe refund or dispute needs review' : 'Stripe refund or dispute review cleared',
             'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }

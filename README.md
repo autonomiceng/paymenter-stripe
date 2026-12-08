@@ -48,7 +48,7 @@ then record them locally. AE Stripe payment records cannot be created, edited,
 deleted or refunded through native actions. Record manual payments without AE Stripe;
 if assigning AE Stripe was refused, check Transactions for a payment already saved
 before trying again. Staff cannot refund AE Stripe payments in the panel yet. If a refund is made in
-the Stripe dashboard, AE Stripe records it and stops further automatic refunds on that payment. Use native adjustment notes to correct or waive a bill; a cash refund does not itself waive it.
+the Stripe dashboard, AE Stripe stops further automatic refunds on that payment once it records the dashboard refund. A dashboard refund can overlap an automatic return sent before AE Stripe records it. Use native adjustment notes to correct or waive a bill; a cash refund does not itself waive it.
 
 Keep invoices with AE Stripe payments, their customers and their currencies for
 payment history and refunds. Keep the original owner and currency on the invoice:
