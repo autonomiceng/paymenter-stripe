@@ -194,24 +194,24 @@ trait ReceiptReturns
     }
 
     /** Under caller locks, reserve from the current ledger or evidence returned by prepareReceiptReturn. */
-    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
+    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null, ?User $staffActor = null, ?string $staffReason = null): array
     {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !$this->isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
         if (DB::transactionLevel() === 0) {
             $preparedReceipt ??= $this->prepareReceiptReturn($invoice, $paymentIntentId);
             $this->withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
-                $user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt));
+                $user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt, $staffActor, $staffReason));
         } else {
             abort_unless(ExtensionLocks::holds('user:' . $invoice->user_id), 409);
             // The caller already holds the native prefix. Refresh the invoice by its exact key.
             $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
             abort_unless($current->user_id === $invoice->user_id, 403);
-            $this->reserveLocalReceiptReturn($current->user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt);
+            $this->reserveLocalReceiptReturn($current->user, $current, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt, $staffActor, $staffReason);
         }
         return $this->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
     }
 
-    private function reserveLocalReceiptReturn(User $user, Invoice $invoice, string $id, string $key, int $amount, ?array $prepared): void
+    private function reserveLocalReceiptReturn(User $user, Invoice $invoice, string $id, string $key, int $amount, ?array $prepared, ?User $staffActor, ?string $staffReason): void
     {
         $receipt = $this->readReceipt($user, $id);
         if (!$receipt) {
@@ -229,8 +229,14 @@ trait ReceiptReturns
             $this->projectReceipt($invoice, $receipt);
         }
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $staff = str_starts_with($key, 'staff:');
+        if ($staff && isset($receipt['allocations'][$key])) {
+            abort_unless($receipt['allocations'][$key]['amount_minor'] === $amount, 409,
+                'This return was already requested with a different amount. Refresh the invoice and check its return history.');
+            return;
+        }
         if (!isset($receipt['allocations'][$key])) {
-            if (str_starts_with($key, 'staff:')) {
+            if ($staff) {
                 $quote = $this->refundableReceipt($invoice, $id, locked: true);
                 abort_unless($amount <= $quote['amount_minor'], 409, $quote['reason']
                     ?? 'The refundable amount changed. Refresh the payment and enter an amount within the current limit.');
@@ -239,6 +245,12 @@ trait ReceiptReturns
         }
         $this->reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
+        if ($staff) {
+            Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $invoice->getMorphClass(),
+                'auditable_id' => $invoice->id, 'user_type' => $staffActor?->getMorphClass(), 'user_id' => $staffActor?->id,
+                'old_values' => [], 'new_values' => ['payment_intent_id' => $id, 'allocation' => $key, 'staff_reason' => $staffReason]
+                    + $receipt['allocations'][$key]]);
+        }
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
     }
 

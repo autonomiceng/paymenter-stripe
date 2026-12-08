@@ -694,6 +694,21 @@ $gateway->allocateReceiptReturn($i, 'pi_return', 'share2', 500);
 $s->refunds[array_key_last($s->refunds)]->status = 'succeeded'; $gateway->retryReceiptReturns();
 $blocked('nothing_left');
 
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$staff = App\Models\User::findOrFail(99);
+$staffKey = 'staff:12345678-1234-4234-8234-123456789012';
+$return = $gateway->allocateReceiptReturn($i, 'pi_return', $staffKey, 500, staffActor: $staff, staffReason: 'Duplicate order');
+$recorded = audits();
+$gateway->allocateReceiptReturn($i, 'pi_return', $staffKey, 500, staffActor: $staff, staffReason: 'Changed reason');
+$reservations = array_values(array_filter($recorded, fn ($audit) => $audit['event'] === 'ae_stripe_receipt_return'
+    && ($audit['new_values']['state'] ?? null) === 'reserved'));
+check(count($reservations) === 1 && $reservations[0]['user_id'] === 99
+    && $reservations[0]['new_values']['staff_reason'] === 'Duplicate order'
+    && $reservations[0]['new_values']['allocation'] === $staffKey
+    && $reservations[0]['new_values']['amount_minor'] === 500
+    && $return['state'] === 'refunded' && audits() === $recorded && count($s->posts) === 1,
+    'Staff reservation audits the original actor and reason once without repeating money or rewriting the decision');
+
 [$i, $s] = $setup(); $before = $activations; $deliver($s); $deliver($s); $gateway->retryReceiptReturns();
 check($i->fresh()->status === 'paid' && $activations === $before + 1, 'A funded excess settles the invoice exactly once');
 $a = $status($i);
