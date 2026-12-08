@@ -566,6 +566,10 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
 }
 
 // Settlement guard presence must describe the live registrations, not an old boot flag.
+// A real install discovers the native listener for all four events.
+foreach ([App\Events\AdjustmentNote\Created::class, App\Events\AdjustmentNote\Updated::class] as $event) {
+    if (!app('events')->hasListeners($event)) app('events')->listen($event, InvoiceSettlementListener::class);
+}
 check($gateway instanceof ReceiptOwner, 'The configured gateway implements the receipt owner contract');
 check(ReceiptPresence::settlementGuardActive(), 'Both native settlement guards are installed after boot');
 check(!ReceiptPresence::hasForInvoice(nativeInvoice(491)) && ReceiptPresence::settlementGuardActive(),
@@ -576,6 +580,12 @@ app()->bind($listener, fn () => new InvoiceSettlementListener);
 check(!ReceiptPresence::settlementGuardActive(), 'Replacing the actual settlement listener disables the guard');
 app()->bind($listener, $binding);
 check(ReceiptPresence::settlementGuardActive(), 'Restoring the guarded listener restores the guard');
+$noteUpdated = App\Events\AdjustmentNote\Updated::class;
+$registered = app('events')->getRawListeners()[$noteUpdated];
+app('events')->forget($noteUpdated);
+check(!ReceiptPresence::settlementGuardActive(), 'A missing native settlement event registration disables the guard');
+foreach ($registered as $entry) app('events')->listen($noteUpdated, $entry);
+check(ReceiptPresence::settlementGuardActive(), 'Restoring the event registration restores the guard');
 $event = 'eloquent.updating: ' . Invoice::class;
 $dispatcher = Invoice::getEventDispatcher();
 $dispatcher->forget($event);

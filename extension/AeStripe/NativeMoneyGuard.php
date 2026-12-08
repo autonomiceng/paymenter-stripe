@@ -9,6 +9,8 @@ use App\Admin\Resources\UserResource\Pages\EditUser;
 use App\Models\{Currency, Gateway, Invoice, InvoiceTransaction, User};
 use App\Http\Controllers\Api\Admin\InvoiceController;
 use App\Http\Requests\Api\Admin\Invoices\UpdateInvoiceRequest;
+use App\Events\AdjustmentNote\{Created as AdjustmentNoteCreated, Updated as AdjustmentNoteUpdated};
+use App\Events\InvoiceTransaction\{Created as TransactionCreated, Updated as TransactionUpdated};
 use App\Listeners\InvoiceSettlementListener;
 use Filament\Facades\Filament;
 use Filament\Actions\{Action, DeleteBulkAction};
@@ -31,10 +33,17 @@ final class NativeMoneyGuard
     private static ?\Closure $settlementFactory = null;
     private static ?\Closure $invoiceUpdating = null;
 
-    /** Check the actual resolved native listener and the exact registered model hook. */
+    /** Check the native listener's event registrations, its resolved class and the exact registered model hook. */
     public static function settlementGuardActive(): bool
     {
         if (!self::$settlementFactory || !self::$invoiceUpdating || !app()->bound(InvoiceSettlementListener::class)) return false;
+        // A stale event cache can leave the binding in place while native settlement no longer listens.
+        $listeners = Event::getRawListeners();
+        foreach ([AdjustmentNoteCreated::class, AdjustmentNoteUpdated::class, TransactionCreated::class, TransactionUpdated::class] as $event) {
+            $named = array_filter($listeners[$event] ?? [], fn ($listener) => is_string($listener)
+                && strtok($listener, '@') === InvoiceSettlementListener::class);
+            if (!$named) return false;
+        }
         $hooks = Invoice::getEventDispatcher()?->getRawListeners()['eloquent.updating: ' . Invoice::class] ?? [];
         if (!in_array(self::$invoiceUpdating, $hooks, true)) return false;
         try {
