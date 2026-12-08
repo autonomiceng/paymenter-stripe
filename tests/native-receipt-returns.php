@@ -129,16 +129,22 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() 
     && $cash(4) === 20.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Proved failure withdraws cash refund and posts one keyed credit transfer');
 
 // Legacy signed cash returns must not silently coexist with native refund fields.
-InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -2, null, 'ae-return-legacy'));
-$legacyBefore = DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first();
+DB::beginTransaction();
 try {
-    (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000001_add_receipt_cash_status.php')->up();
-    throw new LogicException('Legacy cash return accepted');
-} catch (RuntimeException $e) {
-    verifyReturn(str_contains($e->getMessage(), 'rebuild or accounting conversion') && (array) DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first() === (array) $legacyBefore,
-        'Upgrade refuses legacy signed cash rows without changing them');
+    DB::table('ae_stripe_receipt_entries')->delete();
+    DB::table('invoice_transactions')->delete();
+    InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -2, null, 'ae-return-legacy'));
+    $legacyBefore = DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first();
+    try {
+        (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000001_add_receipt_cash_status.php')->up();
+        throw new LogicException('Legacy cash return accepted');
+    } catch (RuntimeException $e) {
+        verifyReturn(str_contains($e->getMessage(), 'rebuild or accounting conversion') && (array) DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first() === (array) $legacyBefore,
+            'Upgrade refuses legacy signed cash rows without changing them');
+    }
+} finally {
+    DB::rollBack(); // Restore the earlier ledger and native rows for the remaining cases.
 }
-DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->delete();
 
 // Display reads use the real SQL builder: no locks, transactions, migrations, provider calls or writes.
 $sample = (array) DB::table('ae_stripe_receipt_entries')->first();

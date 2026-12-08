@@ -189,12 +189,14 @@ trait ReceiptReversals
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
                 && $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
             abort_unless(($latest->id ?? null) === $id, 409);
-            $this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment);
+            if ($this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
+                $this->settleReleasedFundingAfterCommit($current);
+            }
         }, withCredit: true);
     }
 
     /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
-    private function recordReceiptReversal($user, $current, ?Credit $credit, array $receipt, object $latest, string $kind, $latestPayment): void
+    private function recordReceiptReversal($user, $current, ?Credit $credit, array $receipt, object $latest, string $kind, $latestPayment): bool
     {
         $id = $latest->id ?? ''; $paymentId = $receipt['payment_intent_id'];
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
@@ -211,12 +213,12 @@ trait ReceiptReversals
         if ($previous) {
             abort_unless((int) $previous->amount_minor === $latest->amount, 409);
             if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
-            if ($kind === 'dispute' && $previous->state === 'open' && $state === 'inquiry') return;
-            if ($kind === 'dispute' && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return;
+            if ($kind === 'dispute' && $previous->state === 'open' && $state === 'inquiry') return false;
+            if ($kind === 'dispute' && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return false;
             // A succeeded refund can later fail; neither outcome can become pending again.
             if ($kind === 'refund' && ($previous->state === 'failed'
-                || $previous->state === 'refunded' && $state === 'open')) return;
-            if ($previous->state === $state) return;
+                || $previous->state === 'refunded' && $state === 'open')) return false;
+            if ($previous->state === $state) return false;
         }
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
@@ -252,5 +254,6 @@ trait ReceiptReversals
         $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
             'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
             'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
+        return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }
 }

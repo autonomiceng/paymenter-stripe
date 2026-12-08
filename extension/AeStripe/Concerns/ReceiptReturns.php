@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
@@ -323,6 +323,20 @@ trait ReceiptReturns
         DB::afterCommit(fn () => $this->processReceiptReturns($current, $receipt['payment_intent_id'], $key));
     }
 
+    /** Commit the money evidence before attempting the native Paid transition under fresh payment locks. */
+    private function settleReleasedFundingAfterCommit($invoice): void
+    {
+        if ($invoice->status !== 'pending') return;
+        DB::afterCommit(function () use ($invoice) {
+            try {
+                $this->withPaymentLock($invoice, fn ($user, $current) => NativeMoneyGuard::settleReleasedFunding($this, $current));
+            } catch (\Throwable $e) {
+                // Payment-lock retries have finished. The invoice and its recorded payments remain available for staff.
+                report($e);
+            }
+        });
+    }
+
     private function processReceiptReturns($invoice, string $id, ?string $onlyKey = null): void
     {
         if (!$this->gatewayEnabled()) return;
@@ -369,8 +383,12 @@ trait ReceiptReturns
                     if ($otherRefunds) $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $bound, $otherRefunds) {
                         $receipt = $this->readReceipt($user, $id);
                         $bound($user, $current, $receipt);
+                        $released = false;
                         foreach ($otherRefunds as $r) if (count(array_filter($receipt['allocations'], fn ($o) => $o['key'] === ($r->metadata->ae_stripe_return ?? null)
-                            && $o['amount_minor'] === ($r->amount ?? null))) !== 1) $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null);
+                            && $o['amount_minor'] === ($r->amount ?? null))) !== 1) {
+                            $released = $this->recordReceiptReversal($user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null) || $released;
+                        }
+                        if ($released) $this->settleReleasedFundingAfterCommit($current);
                     }, withCredit: true);
                     $sending = false;
                     $process = function ($user, $current, ?Credit $credit) use ($id, $key, $snapshot, $intent, $bound, &$refund, $otherRefunds, &$sending) {
@@ -449,7 +467,18 @@ trait ReceiptReturns
                                 }
                             }
                         }
+                        // A completed refund or credit normally replaces reserved money with a debit.
+                        // Only a decrease in worst exposure makes more funding available to settle.
+                        $canRelease = $current->status === 'pending' && !$receipt['closed_invoice']
+                            && in_array($a['state'], ['void', 'refunded', 'credited'], true);
+                        $entries = $this->receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key');
+                        $worstBefore = $canRelease ? $this->receiptPostingPlan($id, $receipt['received_minor'],
+                            ExtensionLocks::currentRead($entries)->get())['worst'] : null;
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
+                        if ($worstBefore !== null && $this->receiptPostingPlan($id, $receipt['received_minor'],
+                            ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
+                            $this->settleReleasedFundingAfterCommit($current);
+                        }
                         $this->queueReceiptReturn($user, $current, $receipt, $key);
                         return false;
                     };

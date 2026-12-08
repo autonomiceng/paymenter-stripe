@@ -81,9 +81,9 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'retention-user', 'binding-owner', 'binding-currency', 'binding-delete', 'message-owner', 'message-currency',
     'message-invoice-delete', 'message-user-delete', 'message-currency-delete', 'message-currency-bulk',
     'message-owned', 'message-owned-list', 'message-owned-bulk', 'message-owned-create',
-    'gate-all', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
+    'gate-all', 'gate-edit-memo', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
     'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming',
-    'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
+    'gate-dispute-release', 'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;
@@ -225,8 +225,12 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $balance = $before->remaining;
         $page = $invoicePage();
         $itemKey = array_key_first($page->get('data.items'));
+        $itemWrites = 0;
+        beforeWrite('invoice_items', function () use (&$itemWrites) { ++$itemWrites; });
         $page->set('data.' . $field, $value)->set('data.items.' . $itemKey . '.price', 50)
             ->set('data.due_at', '2030-01-01')->call('save');
+        beforeWrite('invoice_items', null);
+        check($itemWrites === 0, 'Receipt-bound change refused before item writes: ' . $field);
         $after = $i->fresh();
         check($after->$field === $before->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
         check($after->items()->get()->toArray() === $items && $after->remaining === $balance
@@ -337,7 +341,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 ExtensionHelper::addPayment($i, $path === 'gateway' ? $foreign->extension : null, $amount, null, null, isCreditTransaction: $path === 'credit');
             }
         };
-        $edit = function () use ($path, $i, $staff) {
+        $edit = function (bool $held) use ($path, $i, $staff) {
             if ($path === 'edit') {
                 auth()->login($staff->fresh());
                 Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id])
@@ -348,8 +352,9 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 $request->attributes->set('api_key_permissions', ['admin.invoices.update']);
                 $request->validateResolved();
                 $route = app('router')->getRoutes()->getByName('api.v1.admin.invoices.update');
-                try { $route->getController()->update($request, $i->fresh()); }
-                catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { check($e->getStatusCode() === 409, 'Staff API rejects the status change'); }
+                $update = fn () => $route->getController()->update($request, $i->fresh());
+                if ($held) rejects($update, 'HTTP 409');
+                else check($update()->response()->getStatusCode() === 200, 'Funded staff API update succeeds');
             }
         };
         if (in_array($path, ['edit', 'api'])) {
@@ -358,7 +363,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             $mailbox = app(Filament\Notifications\NotificationMailbox::class);
             $mailbox->flush();
             $mailbox->pull();
-            $edit();
+            $edit(true);
         } else $pay(40);
         check($i->fresh()->status === 'pending' && $activations === $before && $i->fresh()->remaining === 0.0,
             'Held native settlement preserves payment or note without marking Paid: ' . $path);
@@ -382,10 +387,21 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         });
         if (in_array($path, ['edit', 'api'])) {
             InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 20));
-            $edit();
+            $edit(false);
         } else $pay(20);
         beforeWrite('invoices', null);
         check($i->fresh()->status === 'paid' && $writes === 1 && $activations === $before + 1, 'Funded native settlement completes once: ' . $path);
+        auth()->login($owner);
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-edit-memo'], true)) {
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 40));
+        auth()->login($staff->fresh());
+        $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
+        $page->set('data.status', 'paid')->call('save', false);
+        check($i->fresh()->status === 'paid', 'Funded form save commits Paid');
+        $page->set('data.status', 'cancelled')->call('save', false);
+        check($i->fresh()->status === 'cancelled', 'Same form can deliberately change its committed status again');
         auth()->login($owner);
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-current'], true)) {
@@ -426,14 +442,15 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         check($i->fresh()->status === 'paid' && $activations === $before + 1, 'An unrelated stale Edit cannot undo Paid');
         auth()->login($owner);
     }
-    foreach (['duplicate', 'return-key'] as $case) {
-        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
+    foreach (['duplicate', 'return-key', 'normal'] as $case) {
+        if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . ($case === 'normal' ? 'return-key' : $case)], true)) continue;
         [$i, $s] = $setup(6000, 100); $deliver($s);
         $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
         $before = $activations;
-        $key = $case === 'duplicate' ? $s->intent->id : $status($i, 'share')['key'];
-        $i->transactions()->create(['amount' => $case === 'duplicate' ? 60 : 40, 'transaction_id' => $key, 'status' => 'succeeded']);
-        check($i->fresh()->status === 'pending' && $activations === $before, 'Inconsistent receipt evidence cannot settle the invoice: ' . $case);
+        $key = match ($case) { 'duplicate' => $s->intent->id, 'return-key' => $status($i, 'share')['key'], default => 'ordinary' };
+        $i->transactions()->create(['amount' => 60, 'transaction_id' => $key, 'status' => 'succeeded']);
+        check($i->fresh()->status === ($case === 'normal' ? 'paid' : 'pending')
+            && $activations === $before + ($case === 'normal' ? 1 : 0), 'Only consistent receipt evidence can settle the invoice: ' . $case);
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-checkout'], true)) {
         [$i, $s] = $setup(6000, 100); $deliver($s);
@@ -442,9 +459,15 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside'] = $refund;
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         $reserve = new ReflectionMethod($gateway, 'reservePaymentAttempt');
-        try { $reserve->invoke($gateway, $i, ['accepted_amount' => 4000, 'accepted_currency' => 'usd'], true); }
-        catch (App\Exceptions\DisplayException) {}
-        check(checkoutCommand($i) === null, 'No new payment command quotes the smaller native due while an outside refund is pending');
+        $quote = ['accepted_amount' => 6000, 'accepted_currency' => 'usd'];
+        rejects(fn () => $reserve->invoke($gateway, $i, $quote, true),
+            'A payment return is unresolved. Check the invoice payment history or contact support before paying again.');
+        check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
+        $refund->status = 'succeeded';
+        $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
+        [$command, $earlier] = $reserve->invoke($gateway, $i, $quote, true);
+        check(!$earlier && $command['params']['amount'] === 6000 && checkoutCommand($i)['key'] === $command['key'],
+            'The same current quote can reserve a payment once the outside refund is confirmed');
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-incoming'], true)) {
         [$i, $s] = $setup(6000, 100); $deliver($s);
@@ -466,6 +489,24 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside']->status = 'succeeded';
         $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
         check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0, 'Outside return records real cash and leaves debt pending');
+    }
+    if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-dispute-release'], true)) {
+        foreach (['won', 'lost'] as $outcome) {
+            [$i, $s] = $setup(6000, 100); $deliver($s);
+            $s->dispute = (object) ['id' => 'du_release', 'payment_intent' => $s->intent->id,
+                'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+            $before = $activations;
+            ExtensionHelper::addPayment($i, null, 40);
+            check($i->fresh()->status === 'pending' && $activations === $before, 'Open dispute holds otherwise funded invoice');
+            $s->dispute->status = $outcome;
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+            check($i->fresh()->status === ($outcome === 'won' ? 'paid' : 'pending')
+                && $activations === $before + ($outcome === 'won' ? 1 : 0)
+                && $i->fresh()->remaining === ($outcome === 'won' ? 0.0 : 20.0),
+                'Dispute closure settles only verified funding, once: ' . $outcome);
+        }
     }
     foreach (['credit-dispute', 'credit-dispute-excess'] as $case) {
         if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
@@ -545,6 +586,54 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
 
 if ($guardCase) return;
 
+
+// Each release path must commit its evidence even if Paymenter refuses the consequent Paid write.
+$failedReleases = [];
+foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {
+    [$i, $s] = $setup(6000, 100); $deliver($s);
+    if ($releasePath === 'outside-list') {
+        $s->status = 'pending';
+        $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 1000);
+        $s->refunds['outside'] = (object) ['id' => 're_release', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'pending'];
+        $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+        ExtensionHelper::addPayment($i, null, 50);
+        $s->refunds['outside']->status = 'failed';
+    } else {
+        $s->dispute = (object) ['id' => 'du_release', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+        if ($releasePath === 'allocation') {
+            $s->intent->latest_charge->disputed = true;
+            $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 2000);
+        } else {
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+        }
+        ExtensionHelper::addPayment($i, null, 40);
+        $s->dispute->status = 'won';
+        if ($releasePath === 'allocation') $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    }
+    check($i->fresh()->status === 'pending', 'Release fixture holds otherwise funded invoice: ' . $releasePath);
+    $attempted = 0;
+    beforeWrite('invoices', function ($values) use (&$attempted) {
+        if (($values['status'] ?? null) !== 'paid') return;
+        ++$attempted;
+        throw new RuntimeException('Native Paid write refused');
+    });
+    try {
+        if ($releasePath === 'webhook') $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+        else $gateway->retryReceiptReturns();
+    } catch (RuntimeException $e) {
+        if ($e->getMessage() !== 'Native Paid write refused') throw $e;
+    } finally { beforeWrite('invoices', null); }
+    check($attempted > 0, 'Release attempted native Paid write: ' . $releasePath);
+    $observed = match ($releasePath) {
+        'webhook' => $returns()['pi_return:stripe:dispute:du_release']['state'] === 'won',
+        'outside-list' => $returns()['pi_return:stripe:refund:re_release']['state'] === 'failed',
+        'allocation' => $status($i, 'share')['state'] === 'void',
+    };
+    if (!$observed || $i->fresh()->status !== 'pending') $failedReleases[] = $releasePath;
+}
+check(!$failedReleases, 'Paid refusal must preserve each committed observation: ' . implode(', ', $failedReleases));
 
 // A failure event commits while an older successful provider observation is in flight.
 if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund-generation')) {
