@@ -26,7 +26,7 @@ final class NativeMoneyGuard
     private const USER = 'This customer has AE Stripe receipts and cannot be deleted. Keep the account for payment history.';
     private const CURRENCY = 'This currency cannot be deleted because AE Stripe receipts use it. Keep it for payment history and returns; use another currency for new invoices.';
     public const STALE = 'The invoice status changed while you were editing. Refresh the invoice and review its payments before saving again.';
-    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Use AE Stripe receipt returns for refunds and adjustment notes to correct bills.';
+    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Refund them through AE Stripe, and use credit notes to correct invoices.';
 
     public static function boot(AeStripe $gateway, \Closure $deferSettlement): void
     {
