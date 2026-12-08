@@ -19,8 +19,15 @@ jobs:
           php-version: '8.3'
           tools: none
           coverage: none
+      - name: Fetch the pinned Domains commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/domains"
+          git -C "$RUNNER_TEMP/domains" fetch -q --depth 1 https://github.com/autonomiceng/paymenter-domains "$(cat tests/fixtures/domains.pin)"
       - name: Run offline behavior tests
         env:
+          DOMAINS_SRC: ${{ runner.temp }}/domains
           PAY_TEST_ENTERED: ${{ runner.temp }}/entered/offline.txt
         run: php -n tests/run.php
       - name: Keep the loaded test file list for the coverage job

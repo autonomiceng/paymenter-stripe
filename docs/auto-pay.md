@@ -101,7 +101,7 @@ All dates are Y-m-d in the billing calendar. The array contains `service_id`,
 
 - `scheduled`: show both dates, e.g. “Invoice Nov 24. Auto Pay Nov 24.” Hosting uses
   native `settings.cronjob_invoice` (default seven days); Domains uses its owner-scoped
-  `AutoPayAuthorization::calendar()`, never the due date or hosting offset.
+  `RenewalAuthority::calendar()`, never the due date or hosting offset.
 - `next_billing_run`: `invoice_on` is the overdue calendar date and `charge_on` is null.
   Say “Invoice and Auto Pay at the next billing run.” A scheduler's future run time
   cannot be promised from a date-only calendar.
@@ -174,9 +174,10 @@ Artisan command. Neither path is proved live by offline tests.
 Follow the close and replacement decision requirements and read receipt outcomes using the
 [caller contract](receipt-returns.md#caller-contract).
 
-Install the Domains release publishing `Paymenter\Extensions\Servers\Domains\Renewal\Cycle\AutoPayAuthorization`
-before this AE Stripe release. Only `chargeDomainsRenewal` starts retained renewal collection.
-Missing published authority refuses collection; the old console dispatch is refused.
+Install the Domains release that binds `Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority`
+before this AE Stripe release; AE Stripe resolves that interface from the container. Only `chargeDomainsRenewal`
+starts retained renewal collection. A missing or broken authority refuses collection and is reported as an error,
+unlike a Domains denial; a waiting retry keeps its schedule until the authority is back. The old console dispatch is refused.
 Native scheduled renewals and explicit invoice Pay are unchanged.
 
 The published `renewalAutoPayContext(int $invoiceId): ?array` returns `service_id`,

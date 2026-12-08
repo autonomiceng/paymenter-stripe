@@ -29,7 +29,8 @@ sandbox checks are pending. Complete them before accepting live payments.
   webhook delivery safely.
 - [Offline tests and sandbox verification](docs/verification.md).
 
-Run `php -n tests/run.php`; no downloads or network are required. Build with
+Run `DOMAINS_SRC=/path/to/paymenter-domains php -n tests/run.php`; the checkout must contain the commit in
+`tests/fixtures/domains.pin`, whose published renewal contract the tests load. No other downloads or network are required. Build with
 `python3 tools/build_release.py --output dist/AeStripe.zip`.
 
 Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload it

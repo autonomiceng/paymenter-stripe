@@ -14,7 +14,8 @@
             ], true)) continue;
             $name = str_replace('\\\\', '\\', trim($token[1], "'\""));
             $name = str_replace(["\\'", '\\"'], ["'", '"'], $name);
-            if ($adapter && (strtolower(ltrim($name, '\\')) === 'paymenter\\extensions\\servers\\domains\\renewal\\cycle\\autopayauthorization'
+            // The adapter names the published contract as a type, never as a class-name string.
+            if ($adapter && ($token[0] !== T_CONSTANT_ENCAPSED_STRING && strtolower(ltrim($name, '\\')) === 'paymenter\\extensions\\servers\\domains\\contracts\\renewalauthority'
                 || $token[0] === T_CONSTANT_ENCAPSED_STRING && in_array($name, ['Domains', 'domains', 'domains.time_zone'], true))) continue;
             if (preg_match('~(?:^|\\\\)domains(?:\\\\|$)|\bdomains_|^domains(?:\\.|::)~i', $name)) return true;
         }
@@ -61,7 +62,9 @@
         'qualified import' => '<?php use Paymenter\\Extensions\\Servers\\Domains\\Models\\Account;',
         'grouped alias' => '<?php use Paymenter\\Extensions\\Servers\\{dOmAiNs\\Models\\Account as Peer};',
         'namespace group' => '<?php use Paymenter\\Extensions\\Servers\\{Domains as Peer};',
-        'fully qualified class' => '<?php \\Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization::class;',
+        'fully qualified class' => '<?php \\Paymenter\\Extensions\\Servers\\Domains\\Contracts\\RenewalAuthority::class;',
+        'contract class string' => '<?php app("Paymenter\\\\Extensions\\\\Servers\\\\Domains\\\\Contracts\\\\RenewalAuthority");',
+        'implementation class' => '<?php \\Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization::class;',
         'relative name' => '<?php namespace\\Domains\\Service::class;',
         'dynamic class string' => <<<'CODE'
 <?php class_exists('Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay');
