@@ -130,7 +130,7 @@ class AeStripe extends Gateway
 
     public function boot()
     {
-        NativeMoneyGuard::boot($this);
+        NativeMoneyGuard::boot($this, $this->settleReleasedFundingAfterCommit(...));
         $this->configureStaffAutoPay();
         $this->configureSecretSettings();
         if (app()->runningInConsole()) {

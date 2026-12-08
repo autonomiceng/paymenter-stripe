@@ -28,15 +28,21 @@ final class NativeMoneyGuard
     public const STALE = 'The invoice status changed while you were editing. Refresh the invoice and review its payments before saving again.';
     private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here. Refund in the Stripe dashboard or through AE Stripe returns; correct bills with adjustment notes.';
 
-    public static function boot(AeStripe $gateway): void
+    public static function boot(AeStripe $gateway, \Closure $deferSettlement): void
     {
         // The native listener is resolved by Laravel for all four payment/note events.
-        app()->bind(InvoiceSettlementListener::class, fn () => new class($gateway) extends InvoiceSettlementListener {
-            public function __construct(private AeStripe $gateway) {}
+        app()->bind(InvoiceSettlementListener::class, fn () => new class($gateway, $deferSettlement) extends InvoiceSettlementListener {
+            public function __construct(private AeStripe $gateway, private \Closure $deferSettlement) {}
             public function handle($event): void
             {
-                DB::transaction(function () use ($event) {
-                    $record = $event->adjustmentNote ?? $event->invoiceTransaction;
+                $record = $event->adjustmentNote ?? $event->invoiceTransaction;
+                // AE's signed rows are return or reversal projections, not received payments.
+                // Never let settlement from their native events roll back the observation.
+                if ($record instanceof InvoiceTransaction && $record->amount < 0 && $record->gateway?->extension === 'AeStripe') {
+                    ($this->deferSettlement)($record->invoice);
+                    return;
+                }
+                DB::transaction(function () use ($event, $record) {
                     $current = NativeMoneyGuard::lockedInvoice($record->invoice_id);
                     if (in_array($current->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true)
                         || !NativeMoneyGuard::funded($this->gateway, $current)) return;

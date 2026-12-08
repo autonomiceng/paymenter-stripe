@@ -137,6 +137,38 @@ check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('d
     && count(payments()) === 3 && $net() === 0.0 && !credits(),
     'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
 
+// A failed outside refund can release enough funding even while creating a new signed loss row.
+[$i, $s] = $setup(6000, 100); $deliver($s);
+$s->refunds['overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
+$gateway->webhook(eventRequest($s->refunds['overlap'], type: 'refund.created'));
+foreach (['du_a' => 3000, 'du_b' => 1000] as $id => $amount) {
+    $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => $amount, 'status' => 'lost'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+}
+App\Helpers\ExtensionHelper::addPayment($i, null, 80);
+check($refunded() === 30.0 && (float) $loss('du_a')->amount === -30.0 && !$loss('du_b')
+    && $net() === 80.0 && $i->fresh()->status === 'pending', 'The refund and lost disputes overlap before the failed refund');
+$lossId = $loss('du_a')->id;
+$attempted = 0;
+beforeWrite('invoices', function ($values) use (&$attempted) {
+    if (($values['status'] ?? null) !== 'paid') return;
+    ++$attempted;
+    throw new RuntimeException('Native Paid write refused');
+});
+$s->refunds['overlap']->status = 'failed';
+try {
+    $gateway->webhook(eventRequest($s->refunds['overlap'], type: 'refund.failed'));
+} catch (RuntimeException $e) {
+    if ($e->getMessage() !== 'Native Paid write refused') throw $e;
+} finally { beforeWrite('invoices', null); }
+check($attempted > 0, 'Release with a new signed loss row attempts native Paid');
+check($returns()['pi_return:stripe:refund:re_overlap']['state'] === 'failed'
+    && $refunded() === 0.0 && $loss('du_a')->id === $lossId && (float) $loss('du_a')->amount === -30.0
+    && $loss('du_b') && (float) $loss('du_b')->amount === -10.0 && $net() === 100.0
+    && $i->fresh()->remaining === 0.0 && $i->fresh()->status === 'pending' && count(payments()) === 4 && !credits(),
+    'Paid refusal preserves the failed refund and both loss postings with no remaining debt');
+
 // Equal gross receipts have different spendable shares after one loss.
 [$i, $s] = $setup(10000, 200); $deliver($s);
 $s->intent->id = 'pi_second'; $deliver($s);
