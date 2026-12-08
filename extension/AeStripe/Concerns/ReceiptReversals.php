@@ -228,7 +228,7 @@ trait ReceiptReversals
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
             . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
-            . '; amount returned as account credit ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
+            . '; total returned as account credit for this payment ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
             . (!$details['needs_review'] ? 'Finance work cleared; check any earlier manual adjustment against Stripe.'
                 : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
                     : 'Check this refund or dispute in Stripe against the invoice and customer credit history; ')
