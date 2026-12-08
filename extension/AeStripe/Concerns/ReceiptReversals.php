@@ -252,7 +252,7 @@ trait ReceiptReversals
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
         $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
-            'title' => $details['needs_review'] ? 'Stripe refund or dispute needs review' : 'Stripe refund or dispute review cleared',
+            'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
             'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }
