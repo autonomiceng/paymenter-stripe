@@ -545,20 +545,21 @@ try {
             $reported = array_slice($GLOBALS['reportedErrors'] ?? [], $errors);
             check($reported && $reported[0] instanceof LogicException,
                 'A missing Domains authority is reported to staff, unlike a Domains denial');
-            $unavailable = array_filter($reported, fn ($e) => $e instanceof LogicException && str_contains($e->getMessage(), 'Install or restore the Domains release'));
-            check(count($unavailable) === 1, 'Repeated lookups report the missing authority once, with its fix');
-            // The limit lives in the shared cache, not the process: a later scheduler run within the hour stays quiet.
-            check(array_key_exists('ae-stripe-domains-authority-unavailable', \Illuminate\Support\Facades\Cache::$values),
-                'The missing authority report limit is shared across processes');
-            unset(\Illuminate\Support\Facades\Cache::$values['ae-stripe-domains-authority-unavailable']);
+            $unavailable = fn () => count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors),
+                fn ($e) => $e instanceof LogicException && str_contains($e->getMessage(), 'Install or restore the Domains release')));
+            check($unavailable() === 1, 'Repeated lookups report the missing authority once, with its fix');
+            // The limit lives in the shared cache for one hour, not the process: a later scheduler run within the hour stays quiet.
+            $cache = \Illuminate\Support\Facades\Cache::class;
+            check(($cache::$expiresAt['ae-stripe-domains-authority-unavailable'] ?? null) === $cache::$clock + 3600,
+                'The missing authority report limit is shared across processes for one hour');
+            $cache::$clock += 3599;
             \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice);
-            check(count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors), fn ($e) => $e instanceof LogicException
-                && str_contains($e->getMessage(), 'Install or restore the Domains release'))) === 2,
-                'The missing authority is reported again once the hour expires');
+            check($unavailable() === 1, 'A scheduler run before the hour ends stays quiet');
+            $cache::$clock += 1;
+            \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice);
+            check($unavailable() === 2, 'The missing authority is reported again once the hour expires');
             \Illuminate\Support\Facades\Cache::$addFails = new \RuntimeException('cache unavailable');
-            check(\Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null
-                && count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors), fn ($e) => $e instanceof LogicException
-                    && str_contains($e->getMessage(), 'Install or restore the Domains release'))) === 3,
+            check(\Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null && $unavailable() === 3,
                 'A cache error still reports the missing authority, and the lookup returns null');
         } finally { TestDomainsAutoPay::$context = null; \Illuminate\Support\Facades\Cache::$addFails = null; }
     });
