@@ -547,6 +547,14 @@ try {
                 'A missing Domains authority is reported to staff, unlike a Domains denial');
             $unavailable = array_filter($reported, fn ($e) => $e instanceof LogicException && str_contains($e->getMessage(), 'Install or restore the Domains release'));
             check(count($unavailable) === 1, 'Repeated lookups report the missing authority once, with its fix');
+            // The limit lives in the shared cache, not the process: a later scheduler run within the hour stays quiet.
+            check(array_key_exists('ae-stripe-domains-authority-unavailable', \Illuminate\Support\Facades\Cache::$values),
+                'The missing authority report limit is shared across processes');
+            unset(\Illuminate\Support\Facades\Cache::$values['ae-stripe-domains-authority-unavailable']);
+            \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice);
+            check(count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors), fn ($e) => $e instanceof LogicException
+                && str_contains($e->getMessage(), 'Install or restore the Domains release'))) === 2,
+                'The missing authority is reported again once the hour expires');
         } finally { TestDomainsAutoPay::$context = null; }
     });
     $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
