@@ -51,6 +51,7 @@ require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/NativeMoneyGuard.php';
 require_once __DIR__ . '/CustomerDisputeNotice.php';
 require_once __DIR__ . '/ReceiptPresence.php';
+require_once __DIR__ . '/TransactionMethods.php';
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
 require_once __DIR__ . '/Concerns/Signature.php';

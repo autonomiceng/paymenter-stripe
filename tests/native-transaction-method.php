@@ -7,6 +7,7 @@ if (!$release || !is_file($release . '/vendor/autoload.php') || file_exists($rel
 }
 require $release . '/vendor/autoload.php';
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require __DIR__ . '/Support/ConsumerFixtures.php';
 
 use Illuminate\Config\Repository;
 use Illuminate\Foundation\Application;
@@ -14,7 +15,8 @@ use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Migrations\{DatabaseMigrationRepository, Migrator};
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\{DB, Facade, Schema};
-use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, ReceiptPresence, TransactionMethods};
+use Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures;
 
 $container = new Application;
 Application::setInstance($container);
@@ -78,6 +80,30 @@ DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 1, 'invoice
 verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 1);
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
 verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason']);
+// Consumers read what settlement recorded through TransactionMethods and seed the same records through the fixture.
+$transaction = fn (int $id) => (new App\Models\InvoiceTransaction)->newFromBuilder(['id' => $id]);
+verifyNative(TransactionMethods::recorded($transaction(1)) === ['label' => 'Visa **** 4242', 'failure_reason' => null]
+    && TransactionMethods::recorded($transaction(2)) === null && TransactionMethods::recorded(new App\Models\InvoiceTransaction) === null);
+foreach (['{"last_payment_error":{"decline_code":"insufficient_funds","payment_method":{"type":"card","card":{"brand":"visa","last4":"0002"}}}}' => ['Visa **** 0002', 'Insufficient funds.'],
+    '{"last_payment_error":{"code":"card_declined"}}' => [null, 'This payment was declined.']] as $failure => [$label, $reason]) {
+    DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 2, 'invoice_id' => 13], json_decode($failure), false, true));
+    $settled = TransactionMethods::recorded($transaction(2));
+    ConsumerFixtures::recordTransactionMethod($transaction(2), null);
+    verifyNative($settled === ['label' => $label, 'failure_reason' => $reason] && TransactionMethods::recorded($transaction(2)) === null);
+    ConsumerFixtures::recordTransactionMethod($transaction(2), $label ?? '', $reason);
+    verifyNative(TransactionMethods::recorded($transaction(2)) === $settled);
+    ConsumerFixtures::recordTransactionMethod($transaction(2), null);
+}
+// The failure reason reads exactly as settlement stored it.
+ConsumerFixtures::recordTransactionMethod($transaction(2), 'Visa **** 0002', ' Insufficient funds. ');
+verifyNative(TransactionMethods::recorded($transaction(2)) === ['label' => 'Visa **** 0002', 'failure_reason' => ' Insufficient funds. ']);
+ConsumerFixtures::recordTransactionMethod($transaction(2), null);
+// An unreadable receipt ledger is an error for consumers, never an empty ledger.
+$ledgerInvoice = (new App\Models\Invoice)->newFromBuilder(['id' => 12]);
+try {
+    ConsumerFixtures::withoutReceiptLedger(fn () => ReceiptPresence::hasForInvoice($ledgerInvoice));
+    throw new LogicException('An unreadable receipt ledger read as empty');
+} catch (Illuminate\Database\QueryException) { verifyNative(Schema::hasTable('ae_stripe_receipts') && !ReceiptPresence::hasForInvoice($ledgerInvoice)); }
 try {
     DB::transaction(function () use ($record, $gateway, $intent) {
         $record->invoke($gateway, (object) ['id' => 2, 'invoice_id' => 12], $intent, false);
@@ -93,7 +119,15 @@ try {
 DB::table('invoice_transactions')->where('id', 1)->delete();
 verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 0);
 $container->make(Migrator::class)->rollback([__DIR__ . '/../extension/AeStripe/database/migrations']);
-verifyNative(!Schema::hasTable('ae_stripe_transaction_methods'));
+verifyNative(!Schema::hasTable('ae_stripe_transaction_methods') && TransactionMethods::recorded($transaction(2)) === null);
+// A row from before the reason column keeps its label.
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_10_26_000001_create_ae_stripe_transaction_methods.php')->up();
+DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => 2, 'label' => 'Visa **** 4242']);
+verifyNative(TransactionMethods::recorded($transaction(2)) === ['label' => 'Visa **** 4242', 'failure_reason' => null]);
+Schema::drop('ae_stripe_transaction_methods');
+ConsumerFixtures::installTransactionMethods();
+verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason']);
+Schema::drop('ae_stripe_transaction_methods');
 Schema::create('ae_stripe_transaction_methods', fn ($table) => $table->id());
 try {
     $gateway->upgraded('0.1.0');

@@ -8,7 +8,7 @@ use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Http, Schema};
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
-use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
+use Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures;
 
 $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
@@ -178,10 +178,8 @@ function rejects($callback, $message) {
 function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
 function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
     if (str_starts_with($type, 'charge.') && !str_starts_with($type, 'charge.dispute.')) $object = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $object);
-    $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]]);
-    $time ??= time();
-    return Illuminate\Http\Request::create('/extensions/ae-stripe/webhook', 'POST', [], [], [],
-        ['HTTP_STRIPE_SIGNATURE' => 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, 'whsec_test')], $body);
+    // Consumers sign events with the same fixture, so every native suite proves the webhook accepts it.
+    return ConsumerFixtures::signedEvent($type, $object, 'whsec_test', $time);
 }
 
 /** A Stripe API error response; the client raises a real RequestException for it. */
@@ -277,6 +275,7 @@ spl_autoload_register(function (string $class) {
 });
 // Webhook endpoint continuity is covered by its own suite; mark it current so sweeps make no account calls.
 require_once __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require_once __DIR__ . '/Support/ConsumerFixtures.php';
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
 $gateway->boot();
 auth()->login($owner);

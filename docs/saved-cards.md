@@ -32,8 +32,9 @@ Use a sandbox first. No cleanup has been run against a live installation.
 
 Invoice payment labels such as `Visa **** 4242` are stored in the extension-owned
 `ae_stripe_transaction_methods` table (see [verification](verification.md#saved-methods)). Native Paymenter 1.5.9
-has no transaction attribute for them, so a theme that wants to show the label reads
-that table. This change does not modify core or theme files.
+has no transaction attribute for them, so a theme that wants to show the label or a failed payment's reason calls
+`Paymenter\Extensions\Gateways\AeStripe\TransactionMethods::recorded($transaction)` rather than reading the table.
+This change does not modify core or theme files.
 
 ## Copies, removal and cleanup
 
