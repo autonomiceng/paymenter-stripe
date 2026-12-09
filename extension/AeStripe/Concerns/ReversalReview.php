@@ -21,6 +21,21 @@ trait ReversalReview
         return $reviews;
     }
 
+    /** Lost disputes on any of the customer's invoices that staff have not resolved, oldest invoice first. Read-only.
+     * @return list<array{amount: string, invoice: string, url: string}> */
+    public function customerLostDisputes(int $userId): array
+    {
+        $lost = [];
+        foreach ($this->receiptRows()->where('user_id', $userId)->where('kind', 'dispute')->where('state', 'lost')->orderBy('invoice_id')->orderBy('allocation_key')->get()->groupBy('invoice_id') as $invoiceId => $rows) {
+            if (!$invoice = Invoice::find($invoiceId)) continue;
+            $reviews = $this->invoiceReversalReviews($invoice);
+            foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
+                'amount' => $invoice->formattedTotal->format($this->fromMinorUnits((int) $row->amount_minor, $row->currency)),
+                'invoice' => $this->invoiceLabel($invoice), 'url' => $this->adminInvoiceUrl($invoice)];
+        }
+        return $lost;
+    }
+
     public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
     {
         $actor = Auth::user();

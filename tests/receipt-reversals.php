@@ -156,6 +156,25 @@ check($gateway->receiptReversals($i, 'pi_return')[0]['status'] === 'lost' && cre
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
 check($returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at'] === 1793400001,
     'Dispute provider creation date survives a later loss');
+// The owner's admin page shows the lost dispute to staff who can open invoices, linked to the invoice, until staff resolve its review.
+$staffRole->update(['permissions' => [...$staffRole->permissions, 'admin.users.viewAny', 'admin.users.view', 'admin.users.update']]); $staff->unsetRelation('role');
+$usersOnly = User::forceCreate(['first_name' => 'Users', 'last_name' => 'Only', 'email' => 'users-only@example.test', 'password' => 'synthetic',
+    'role_id' => Role::create(['name' => 'Users only', 'permissions' => ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']])->id]);
+$invoiceViewOnly = User::forceCreate(['first_name' => 'Invoice', 'last_name' => 'Viewer', 'email' => 'invoice-viewer@example.test', 'password' => 'synthetic',
+    'role_id' => Role::create(['name' => 'Users and invoice view', 'permissions' => ['admin.users.viewAny', 'admin.users.view', 'admin.users.update', 'admin.invoices.view']])->id]);
+$other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 'email' => 'other@example.test', 'password' => 'synthetic']);
+$flagged = function ($actor, User $customer) use ($i): bool {
+    $dom = new DOMDocument; @$dom->loadHTML('<?xml encoding="utf-8"?>' . Livewire\Livewire::actingAs($actor)->test(App\Admin\Resources\UserResource\Pages\EditUser::class, ['record' => $customer->id])->html());
+    $notice = (new DOMXPath($dom))->query('//*[@id="domains-panel-notice-lost-dispute"]')->item(0);
+    return $notice && (new DOMXPath($dom))->query('.//a[@href="' . url('/admin/invoice/invoices/' . $i->id . '/edit') . '"]', $notice)->length === 1;
+};
+check($flagged($staff, $owner) && !$flagged($staff, $other) && !$flagged($usersOnly, $owner) && !$flagged($invoiceViewOnly, $owner),
+    'Only the owner\'s admin page shows the lost dispute, linked to its invoice, and only to staff who can open invoices');
+$lost = $gateway->receiptReversals($i, 'pi_return')[0]; auth()->login($staff);
+$gateway->resolveReceiptReversal($i, 'pi_return', $lost['id'], 'dispute', $lost['review_key'], 'Customer repaid by bank transfer.');
+check(!$flagged($staff, $owner), 'Resolving the invoice review clears the lost dispute from the owner\'s admin page');
+$staffRole->update(['permissions' => array_values(array_diff($staffRole->permissions, ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']))]);
+$staff->unsetRelation('role'); auth()->login($owner);
 
 // Confirmed refunds get priority over lost disputes; loss keys retain their rows when overlap changes.
 [$i, $s] = $setup(10000, 100); $deliver($s);

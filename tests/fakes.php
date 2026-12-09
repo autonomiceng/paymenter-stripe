@@ -970,7 +970,7 @@ namespace Filament\Facades {
 namespace Filament\Support\Facades {
     class FilamentView {
         public static $hooks = [];
-        public static function registerRenderHook($name, $callback) { self::$hooks[$name] = $callback; }
+        public static function registerRenderHook($name, $callback, $scopes = null) { self::$hooks[$name] = $callback; }
     }
 }
 namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
