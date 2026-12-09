@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use App\Models\Service;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
@@ -21,8 +22,8 @@ final class DomainsRenewal
         return $service->product?->server?->extension === 'Domains';
     }
 
-    /** When this process last reported the authority unavailable. Retry scans ask on every pass, so it is reported once an hour. */
-    private static int $unavailableReportedAt = 0;
+    /** Retry scans ask on every scheduler run, each a new process, so a shared cache key reports it once an hour. */
+    private const UNAVAILABLE_REPORTED = 'ae-stripe-domains-authority-unavailable';
 
     /** The published authority, or null after reporting that it is missing or broken. Its answers are the only denials. */
     private static function authority(): ?RenewalAuthority
@@ -32,8 +33,8 @@ final class DomainsRenewal
             $authority = app()->bound(RenewalAuthority::class) ? app(RenewalAuthority::class) : null;
             if ($authority instanceof RenewalAuthority) return $authority;
         } catch (\Throwable $e) { $cause = $e; }
-        if (time() - self::$unavailableReportedAt >= 3600) {
-            self::$unavailableReportedAt = time();
+        try { $first = Cache::add(self::UNAVAILABLE_REPORTED, true, 3600); } catch (\Throwable) { $first = true; }
+        if ($first) {
             report(new \LogicException('Domain renewals are not charged automatically: the Domains renewal authority is unavailable. '
                 . 'Install or restore the Domains release that publishes it; waiting retries resume, other renewals are paid by hand.', 0, $cause));
         }

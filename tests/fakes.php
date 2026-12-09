@@ -615,7 +615,12 @@ namespace Illuminate\Support\Facades {
         public static function flash($key, $value) { self::$flashes[$key] = $value; }
     }
     class Cache {
-        public static array $locks = [];
+        public static array $locks = [], $values = [];
+        public static ?\Throwable $addFails = null;
+        public static function add($key, $value, $seconds) {
+            if (self::$addFails) throw self::$addFails;
+            if (array_key_exists($key, self::$values)) return false; self::$values[$key] = $value; return true;
+        }
         public static $beforeBlock = null;
         public static function lock($key, $seconds) { return new class($key) {
             public function __construct(private string $key) {}
