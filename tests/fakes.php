@@ -615,11 +615,14 @@ namespace Illuminate\Support\Facades {
         public static function flash($key, $value) { self::$flashes[$key] = $value; }
     }
     class Cache {
-        public static array $locks = [], $values = [];
+        public static array $locks = [], $values = [], $expiresAt = [];
         public static ?\Throwable $addFails = null;
+        /** Fake clock in seconds: a key added for N seconds can be added again once the clock reaches its expiry. */
+        public static int $clock = 0;
         public static function add($key, $value, $seconds) {
             if (self::$addFails) throw self::$addFails;
-            if (array_key_exists($key, self::$values)) return false; self::$values[$key] = $value; return true;
+            if (array_key_exists($key, self::$values) && (self::$expiresAt[$key] ?? PHP_INT_MAX) > self::$clock) return false;
+            self::$values[$key] = $value; self::$expiresAt[$key] = self::$clock + $seconds; return true;
         }
         public static $beforeBlock = null;
         public static function lock($key, $seconds) { return new class($key) {

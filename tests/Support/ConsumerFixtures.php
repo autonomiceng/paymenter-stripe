@@ -1,0 +1,57 @@
+<?php
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
+namespace Paymenter\Extensions\Gateways\AeStripe\Tests;
+
+use App\Models\InvoiceTransaction;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\{DB, Schema};
+use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, StripeRequest, TransactionMethods};
+
+if (!class_exists(TransactionMethods::class)) require_once dirname(__DIR__, 2) . '/extension/AeStripe/TransactionMethods.php';
+
+/**
+ * Test fixture adapter for consumer tests. Load it explicitly from the pinned extension source, never from the
+ * extension package. Consumers seed and inspect extension state through it and the published classes (AeStripe,
+ * ReceiptPresence, TransactionMethods), never through the extension's tables or internal classes, so a storage
+ * change here updates this adapter instead of every consumer.
+ */
+final class ConsumerFixtures
+{
+    private const METHODS = 'ae_stripe_transaction_methods';
+    private const METHOD_MIGRATIONS = ['2026_10_26_000001_create_ae_stripe_transaction_methods', '2026_11_07_000001_add_transaction_failure_reason'];
+
+    /** Transaction method storage alone, for a consumer that fakes the gateway instead of installing it. */
+    public static function installTransactionMethods(): void
+    {
+        if (Schema::hasTable(self::METHODS)) return;
+        foreach (self::METHOD_MIGRATIONS as $name) (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/' . $name . '.php')->up();
+    }
+
+    /**
+     * The method a payment used, as settlement records it: an empty label is a failure with no known method, and the
+     * reason belongs to failed payments. A null label removes the record.
+     */
+    public static function recordTransactionMethod(InvoiceTransaction $transaction, ?string $label, ?string $failureReason = null): void
+    {
+        $key = ['invoice_transaction_id' => $transaction->getKey()];
+        if ($label === null) { DB::table(self::METHODS)->where($key)->delete(); return; }
+        DB::table(self::METHODS)->updateOrInsert($key, ['label' => $label, 'failure_reason' => $failureReason]);
+    }
+
+    /** A webhook request at this extension's Stripe API version, signed with the gateway's webhook secret. */
+    public static function signedEvent(string $type, array|object $object, #[\SensitiveParameter] string $webhookSecret, ?int $time = null): Request
+    {
+        $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]], JSON_THROW_ON_ERROR);
+        $time ??= time();
+        return Request::create(AeStripe::WEBHOOK_PATH, 'POST', [], [], [],
+            ['HTTP_STRIPE_SIGNATURE' => 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, $webhookSecret)], $body);
+    }
+
+    /** Runs work while the receipt ledger is unreadable, then restores it, so a consumer can prove it refuses. */
+    public static function withoutReceiptLedger(callable $work): mixed
+    {
+        Schema::rename('ae_stripe_receipts', 'ae_stripe_receipts_unreadable');
+        try { return $work(); }
+        finally { Schema::rename('ae_stripe_receipts_unreadable', 'ae_stripe_receipts'); }
+    }
+}
