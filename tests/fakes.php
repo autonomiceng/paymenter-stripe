@@ -829,7 +829,7 @@ namespace {
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
     function storage_path($path) { return $GLOBALS['adoptionStorage'] . '/' . $path; }
-    function app($class = null) { if ($class) return new $class; return new class { public function bind($class, $callback) {} public function bound($class) { return class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
+    function app($class = null) { if ($class) { $concrete = $GLOBALS['fakeBindings'][$class] ?? $class; return new $concrete; } return new class { public function bind($class, $callback) {} public function bound($class) { return isset($GLOBALS['fakeBindings'][$class]) || class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
     function abort_if($condition, $status, $message = '') { if ($condition) throw new \RuntimeException('HTTP ' . $status); }
@@ -970,7 +970,7 @@ namespace Filament\Facades {
 namespace Filament\Support\Facades {
     class FilamentView {
         public static $hooks = [];
-        public static function registerRenderHook($name, $callback) { self::$hooks[$name] = $callback; }
+        public static function registerRenderHook($name, $callback, $scopes = null) { self::$hooks[$name] = $callback; }
     }
 }
 namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }

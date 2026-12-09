@@ -533,7 +533,8 @@ try {
     };
     $run('renewal-domains-missing-authorization', function ($invoice, $stripe) use ($gateway, $domainsFixture) {
         $domainsFixture($invoice, $stripe);
-        class_alias(TestDomainsAutoPay::class, 'Paymenter\\Extensions\\Servers\\Domains\\Services\\RenewalAutoPay');
+        TestDomainsAutoPay::bind(false);
+        $errors = count($GLOBALS['reportedErrors'] ?? []);
         try {
             check(!$gateway->chargeDomainsRenewal($invoice), 'Missing published authority cannot start dispatch');
             try { $gateway->charge($invoice, 20, new BillingAgreement); }
@@ -541,12 +542,16 @@ try {
             check(!$stripe->intents && !checkoutCommand($invoice)
                 && \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null,
                 'Missing published authority refuses legacy dispatch and its fallback before reserving or contacting Stripe');
+            $reported = array_slice($GLOBALS['reportedErrors'] ?? [], $errors);
+            check($reported && $reported[0] instanceof LogicException,
+                'A missing Domains authority is reported to staff, unlike a Domains denial');
+            $unavailable = array_filter($reported, fn ($e) => $e instanceof LogicException && str_contains($e->getMessage(), 'Install or restore the Domains release'));
+            check(count($unavailable) === 1, 'Repeated lookups report the missing authority once, with its fix');
         } finally { TestDomainsAutoPay::$context = null; }
     });
     $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
         $domainsFixture($invoice, $stripe);
-        $authorization = 'Paymenter\\Extensions\\Servers\\Domains\\Renewal\\Cycle\\AutoPayAuthorization';
-        if (!class_exists($authorization)) class_alias(TestDomainsAutoPay::class, $authorization);
+        TestDomainsAutoPay::bind();
     };
     $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
         $cutoverFixture($invoice, $stripe);
@@ -558,10 +563,12 @@ try {
                 && $attempt['renewal']['state'] === 'waiting', 'A Domains decline freezes retained authority and schedules the shared retry');
             $dueRetry();
             $stripe->beforeCreate = function () { TestDomainsAutoPay::$ownerOn = false; };
+            $errors = count($GLOBALS['reportedErrors'] ?? []);
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             $attempt = checkoutCommand($invoice);
             check(TestDomainsAutoPay::$checks >= 2 && count($stripe->confirms) === 1 && !$stripe->charges
                 && !empty($attempt['renewal']), 'Owner Auto-renew Off after the frozen context blocks retry confirmation and retains the attempt');
+            check(count($GLOBALS['reportedErrors'] ?? []) === $errors, 'A Domains denial is an answer, not a reported failure');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
     });
     $run('renewal-domains-agreement-cleared', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {

@@ -49,6 +49,7 @@ require_once __DIR__ . '/DomainsRenewal.php';
 require_once __DIR__ . '/StripeRequest.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
 require_once __DIR__ . '/NativeMoneyGuard.php';
+require_once __DIR__ . '/CustomerDisputeNotice.php';
 require_once __DIR__ . '/ReceiptPresence.php';
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
@@ -109,7 +110,8 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $invoice->number ? (string) $invoice->number : __('invoices.proforma_invoice', ['id' => $invoice->id]);
     }
 
-    private function noticeStaff(string $destination): array
+    /** Whether a staff member can open a notice destination, so no page shows details or links they cannot follow. */
+    public static function canOpen(User $staff, string $destination): bool
     {
         // Filament checks resource viewAny before the edit page's own permissions.
         $permissions = match ($destination) {
@@ -117,10 +119,13 @@ class AeStripe extends Gateway implements ReceiptOwner
             'audit' => ['admin.audit.viewAny'],
             'gateway' => ['admin.gateways.viewAny', 'admin.gateways.update'],
         };
+        return $staff->role_id !== null && !array_filter($permissions, fn ($permission) => !$staff->hasPermission($permission));
+    }
+
+    private function noticeStaff(string $destination): array
+    {
         $recipients = [];
-        foreach (User::whereNotNull('role_id')->get() as $candidate) {
-            if (!array_filter($permissions, fn ($permission) => !$candidate->hasPermission($permission))) $recipients[] = $candidate;
-        }
+        foreach (User::whereNotNull('role_id')->get() as $candidate) if (self::canOpen($candidate, $destination)) $recipients[] = $candidate;
         return $recipients;
     }
 
@@ -134,6 +139,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function boot()
     {
         NativeMoneyGuard::boot($this, $this->settleReleasedFundingAfterCommit(...));
+        CustomerDisputeNotice::boot($this);
         $this->configureStaffAutoPay();
         $this->configureSecretSettings();
         if (app()->runningInConsole()) {

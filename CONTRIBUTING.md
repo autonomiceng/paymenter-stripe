@@ -1,7 +1,9 @@
 # Contributing
 
 Requires PHP 8.3+; Python 3 is needed only to build release archives. The offline
-tests use local fakes and need no dependency installation or network access.
+tests use local fakes and need no dependency installation or network access, except a
+paymenter-domains checkout in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`:
+the Domains renewal fake implements that commit's published contract, never a copy.
 Suites listed in `tests/native-suites.php` run on a pristine Paymenter 1.6.1 release
 with its Composer dependencies and in-memory SQLite. Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`

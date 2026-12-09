@@ -475,6 +475,7 @@ trait ReceiptReturns
                         $worstBefore = $canRelease ? $this->receiptPostingPlan($id, $receipt['received_minor'],
                             ExtensionLocks::currentRead($entries)->get())['worst'] : null;
                         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
+                        if ($a['state'] === 'void') $this->flagFailedRefunds($user, $current, $receipt);
                         if ($worstBefore !== null && $this->receiptPostingPlan($id, $receipt['received_minor'],
                             ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
                             $this->settleReleasedFundingAfterCommit($current);

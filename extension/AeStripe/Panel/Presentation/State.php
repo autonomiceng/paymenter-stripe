@@ -26,6 +26,8 @@ enum State: string implements HasLabel
     #[Entry([State::Checking, State::NotSet], 'Waiting on an invoice that is not due yet. Cyan for staff and amber for customers, who must pay.', 'Domains\' word. Ilya, Nov 12, 2026, plan r2 decision 4.')]
     case AwaitingPayment = 'awaiting_payment';
 
+    #[Entry([State::Failed, State::NotSet], 'A lost dispute staff have not resolved yet. Amber because staff must act.', 'Domains\' word and the invoice Refunds and disputes Review word. DESIGN.md Panels, Dec 8, 2026.')]
+    case NeedsReview = 'needs_review';
     #[Entry([State::NotReadYet], 'A setting staff must choose is empty, such as a Stripe key.', 'Shared block. Replaces Missing on settings. Ilya, Nov 12, 2026, decision 4.')]
     case NotSet = 'not_set';
 
@@ -42,7 +44,7 @@ enum State: string implements HasLabel
         return match ($this) {
             self::Ok => 'OK', self::NotReadYet => 'Not read yet', self::NotForSale => 'Not for sale', self::NotSupported => 'Not supported',
             self::NotRecognized => 'Not recognized', self::Checking => 'Checking', self::AwaitingPayment => 'Awaiting payment',
-            self::NotSet => 'Not set', self::CouldntRead => 'Couldn\'t read', self::Failed => 'Failed',
+            self::NotSet => 'Not set', self::NeedsReview => 'Needs review', self::CouldntRead => 'Couldn\'t read', self::Failed => 'Failed',
         };
     }
     public function getLabel(): string { return $this->label(); }
@@ -54,7 +56,7 @@ enum State: string implements HasLabel
             self::Ok => Tone::Ok,
             self::NotReadYet, self::NotForSale, self::NotSupported, self::NotRecognized => Tone::Off,
             self::Checking => Tone::Progress,
-            self::NotSet => Tone::Attention,
+            self::NotSet, self::NeedsReview => Tone::Attention,
             self::CouldntRead, self::Failed => Tone::Failed,
         };
     }
