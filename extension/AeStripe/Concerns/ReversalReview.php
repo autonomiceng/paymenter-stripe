@@ -54,7 +54,7 @@ trait ReversalReview
         $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
         ksort($rows);
         $safe = str_starts_with($row->allocation_key, 'stripe:refund:') && $row->state === 'refunded';
-        $evidence = []; $refunds = [];
+        $evidence = []; $refunds = []; $void = $own = false;
         foreach ($rows as $key => $sibling) {
             $evidence[$key] = array_intersect_key((array) $sibling, array_flip([
                 'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'recheck', 'updated_at',
@@ -72,6 +72,8 @@ trait ReversalReview
                 if ($sibling->state === 'refunded') $refunds[$sibling->refund_id] = (int) $sibling->amount_minor;
                 elseif ($sibling->state !== 'failed') $safe = false;
             } else {
+                $void = $void || $sibling->state === 'void';
+                $own = $own || $sibling->refund_id === $row->refund_id; // Our or matched refund: its return is rechecked.
                 // Even a spent credit with zero pooled balance still needs attribution by staff.
                 if ($sibling->credit_id || $sibling->state !== 'refunded' || $sibling->recheck || !$sibling->refund_id) $safe = false;
                 elseif (isset($refunds[$sibling->refund_id]) && $refunds[$sibling->refund_id] !== (int) $sibling->amount_minor) $safe = false;
@@ -88,8 +90,12 @@ trait ReversalReview
             }
         }
         ksort($creditEvidence);
-        $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], $evidence, $creditEvidence], JSON_THROW_ON_ERROR));
-        $cleared = in_array($row->state, ['won', 'cleared', 'failed'], true) || $safe;
+        // A failed outside refund on a payment with a voided return may have left the customer unpaid.
+        // Its review covers only that refund, so later payment evidence never reopens a resolved review.
+        $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:refund:') && $void && !$own;
+        $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
+        $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
+        $cleared = in_array($row->state, ['won', 'cleared'], true) || $safe || $row->state === 'failed' && !$failedReview;
         $resolution = null;
         if (!$cleared && ($locked || Schema::hasTable('audits'))) {
             $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)

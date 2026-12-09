@@ -233,7 +233,6 @@ trait ReceiptReversals
                 : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
                     : 'Check this refund or dispute in Stripe against the invoice and customer credit history; ')
                 . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
-        $values['reason'] = $auditStep;
         $amount = $current->formattedTotal->format($this->fromMinorUnits($latest->amount, $receipt['currency']));
         $bellText = ($kind === 'refund' ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
@@ -243,6 +242,9 @@ trait ReceiptReversals
             'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
             default => $amount . ' disputed on invoice ',
         }) . $this->invoiceLabel($current) . '.';
+        $failedReview = $state === 'failed' && $details['needs_review'];
+        if ($failedReview) [$auditStep, $bellText] = $this->failedRefundWords($user, $current, $receipt, $id, $latest->amount);
+        $values['reason'] = $auditStep;
         $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $this->projectReceipt($current, $receipt);
         // A completed return must be rechecked for a failed or different outside refund.
@@ -252,8 +254,39 @@ trait ReceiptReversals
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
         $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
-            'title' => $details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared',
+            'title' => $failedReview ? 'Failed Stripe refund needs review' : ($details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared'),
             'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
+    }
+
+    /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
+    private function failedRefundWords($user, $current, array $receipt, string $refundId, int $amountMinor): array
+    {
+        $amount = $this->fromMinorUnits($amountMinor, $receipt['currency']);
+        $steps = ' A payment return on this invoice was cancelled, so the customer may not have been paid back.'
+            . ' Check this refund in Stripe, then retry the refund or add account credit, and resolve this review on the invoice with a note. Nothing is returned automatically.';
+        return ['Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $receipt['payment_intent_id']
+            . ': refund ' . $refundId . ' failed, ' . $amount . ' ' . strtoupper($receipt['currency']) . '.' . $steps,
+            $current->formattedTotal->format($amount) . ' refund failed on invoice ' . $this->invoiceLabel($current) . '.' . $steps];
+    }
+
+    /** A return voided after an outside refund failed: each such refund now needs review, with one notice. */
+    private function flagFailedRefunds($user, $current, array $receipt): void
+    {
+        foreach ($this->receiptObservations($receipt['payment_intent_id']) as $row) {
+            if ($row->kind !== 'refund' || $row->state !== 'failed') continue;
+            [$reason, $bellText] = $this->failedRefundWords($user, $current, $receipt, $row->refund_id, (int) $row->amount_minor);
+            $review = $this->reversalReview($current, $row, $receipt);
+            if ($row->reason === $reason || !$review['needs_review']) continue;
+            // Only the reason changes: the refund's review evidence stays as recorded.
+            $this->receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'refund')
+                ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
+            $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+                'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',
+                    'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
+                    'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
+            $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', ['title' => 'Failed Stripe refund needs review',
+                'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $reason)]));
+        }
     }
 }

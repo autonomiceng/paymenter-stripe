@@ -40,10 +40,50 @@ $s->refunds['foreign']->status = 'failed';
 $s->refunds['foreign']->created = 1793489520;
 $gateway->webhook(eventRequest($foreign, type: 'refund.failed'));
 $auditCount = count(audits()); $gateway->webhook($request); // Old succeeded delivery after canonical failure.
-check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'] && !credits() && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
-    'Canonical failed foreign refunds clear finance work and a stale success event cannot reopen it');
+$failedWork = $gateway->receiptReversals($i, 'pi_return')[0];
+$notices = notices(); $notice = end($notices); $audits = audits(); $audit = end($audits)['new_values'];
+check($failedWork['review_status'] === 'needs_review' && $audit['needs_review'] && $notice['user_id'] === 99
+    && $notice['title'] === 'Failed Stripe refund needs review' && str_starts_with($notice['body'], '$1.00 refund failed on invoice INV-12.')
+    && str_contains($notice['body'], 'may not have been paid back') && str_contains($audit['next_step'], $foreign->id . ' failed, 1 USD.')
+    && !credits() && !$s->posts && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
+    'A failed outside refund on a payment with a voided return needs review of its own amount, moves no money, and a stale success event cannot reopen it');
 check($returns()[$storedKey]['provider_created_at'] === 1793400000,
     'A later canonical status change never moves the original provider date');
+$reviewer = Role::create(['name' => 'Refund reviewer', 'permissions' => ['admin.invoices.view', 'admin.invoices.update']]);
+$resolve = function ($i, $work, $note) use ($gateway, $owner, $reviewer) {
+    $owner->forceFill(['role_id' => $reviewer->id])->save(); $owner->unsetRelation('role');
+    $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'refund', $work['review_key'], $note);
+    $owner->forceFill(['role_id' => null])->save(); $owner->unsetRelation('role');
+};
+$resolve($i, $failedWork, 'Retried the refund in Stripe.');
+// Staff retry the refund in Stripe and the cancelled return is requested again: neither reopens the resolved review.
+$s->refunds['retry'] = (object) ['id' => 're_retry', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100,
+    'created' => 1793489600, 'status' => 'succeeded', 'metadata' => (object) []];
+$gateway->webhook(eventRequest($s->refunds['retry'], type: 'refund.created'));
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:foreign', 500);
+check(array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id')[$foreign->id] === 'resolved' && !credits() && !$s->posts, 'A resolved failed refund review stays resolved after a later refund and a repeated return request');
+
+// Outside refunds fail before a return is voided: each failed refund then needs its own review, notified once.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+foreach (['re_early' => 500, 're_split' => 300] as $id => $amount) {
+    $s->refunds[$id] = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => $amount,
+        'created' => 1793400000, 'status' => 'failed', 'metadata' => (object) []];
+    $gateway->webhook(eventRequest($s->refunds[$id], type: 'refund.failed'));
+}
+$before = array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id');
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:late', 500);
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:later', 200);
+$work = array_column($gateway->receiptReversals($i, 'pi_return'), null, 'id');
+$flagged = array_map(fn ($n) => explode(' refund failed', $n['body'])[0], array_filter(notices(), fn ($n) => $n['title'] === 'Failed Stripe refund needs review'));
+sort($flagged);
+check($before == ['re_early' => 'cleared', 're_split' => 'cleared'] && $returns()['pi_return:domains:later']['state'] === 'void'
+    && $work['re_early']['review_status'] === 'needs_review' && $work['re_split']['review_status'] === 'needs_review'
+    && str_contains($work['re_early']['next_step'], 're_early failed, 5 USD.') && str_contains($work['re_split']['next_step'], 're_split failed, 3 USD.')
+    && $flagged === ['$3.00', '$5.00'] && !array_filter(notices(), fn ($n) => $n['user_id'] !== 99) && !credits() && !$s->posts,
+    'A return voided after outside refunds failed puts each failed refund under review with one staff notice of its own amount');
+$resolve($i, $work['re_early'], 'Added account credit after checking Stripe.');
+check(array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id') == ['re_early' => 'resolved', 're_split' => 'needs_review']
+    && !credits() && !$s->posts, 'Resolving one failed refund review leaves the other refund under review');
 
 // An older HTTP response arrives after a second delivery commits the later refund state.
 foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'], ['succeeded', 'failed', 'failed']] as [$older, $newer, $expected]) {
@@ -74,6 +114,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
         && $summary['totals'] === ['refunded' => $expected === 'refunded' ? 5.0 : 0.0,
             'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => $expected === 'refunded' ? 15.0 : 20.0]
         && count(audits()) === 1 && count(notices()) === 1 && !$s->posts
+        && notices()[0]['title'] === 'Stripe reversal cleared'
         && [payments(), moneyRows(), credits()] === $settled,
         'Delayed ' . $older . ' refund response preserves the committed ' . $newer . ' observation, cash totals and single notice');
 }
