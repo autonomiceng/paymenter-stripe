@@ -555,7 +555,12 @@ try {
             check(count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors), fn ($e) => $e instanceof LogicException
                 && str_contains($e->getMessage(), 'Install or restore the Domains release'))) === 2,
                 'The missing authority is reported again once the hour expires');
-        } finally { TestDomainsAutoPay::$context = null; }
+            \Illuminate\Support\Facades\Cache::$addFails = new \RuntimeException('cache unavailable');
+            check(\Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null
+                && count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors), fn ($e) => $e instanceof LogicException
+                    && str_contains($e->getMessage(), 'Install or restore the Domains release'))) === 3,
+                'A cache error still reports the missing authority, and the lookup returns null');
+        } finally { TestDomainsAutoPay::$context = null; \Illuminate\Support\Facades\Cache::$addFails = null; }
     });
     $cutoverFixture = function ($invoice, $stripe) use ($domainsFixture) {
         $domainsFixture($invoice, $stripe);
