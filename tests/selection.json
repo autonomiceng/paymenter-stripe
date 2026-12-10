@@ -52,7 +52,7 @@
         "tests/adoption-store.php", "tests/adoption.php", "tests/agreement-persistence.php", "tests/amounts.php", "tests/auto-pay-consent.php",
         "tests/card-expiry.php", "tests/charge-attempts.php", "tests/checkout-followups.php", "tests/checkout-owner.php", "tests/ci-coverage.php",
         "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/converted-metadata.php", "tests/domains-boundary.php", "tests/failures.php",
-        "tests/fakes.php", "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php",
+        "tests/fakes.php", "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/panel-sync.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
         "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",

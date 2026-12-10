@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 trait PaymentActions
 {
@@ -11,7 +12,7 @@ trait PaymentActions
     private function sendPaymentCancellation($invoice, $intent, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (!isset($intent->amount_received) && !in_array($intent->status, ['succeeded', 'processing', 'requires_capture'], true))
+        if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
             $this->paymentPending();
         $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
@@ -77,7 +78,7 @@ trait PaymentActions
     private function canCancelPayment($intent): bool
     {
         return ($intent->amount_received ?? null) === 0
-            && in_array($intent->status ?? null, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true);
+            && IntentRead::classify($intent)->open();
     }
 
     private function paymentMatchesAttempt($intent, $user, $invoice, array $attempt): bool
@@ -91,13 +92,13 @@ trait PaymentActions
 
     private function verifiedPaymentCancellation($intent, $user, $invoice, array $attempt): bool
     {
-        return ($intent->status ?? null) === 'canceled' && ($intent->amount_received ?? null) === 0
+        return IntentRead::classify($intent) === IntentRead::Canceled && ($intent->amount_received ?? null) === 0
             && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt);
     }
 
     private function finishPaymentAction($user, $invoice, array $attempt, $intent): void
     {
-        if (($intent->status ?? null) === 'canceled' && !(($intent->amount_received ?? null) > 0)) {
+        if (IntentRead::classify($intent) === IntentRead::Canceled && !(($intent->amount_received ?? null) > 0)) {
             if (!$this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt)) $this->paymentPending();
             $key = $attempt['action']['revoked'] ?? null;
             if ($key !== null && $key === ($attempt['confirmation']['key'] ?? null)) {

@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Models\{InvoiceTransaction, Service, User};
 use Illuminate\Support\Facades\{DB, Log};
@@ -118,7 +119,7 @@ trait SubscriptionPayments
         $paymentId = $paymentIds[0];
         // Expand before settlement locks; no optional charge request belongs inside them.
         $intent = $this->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge']]);
-        abort_unless($intent->id === $paymentId && $intent->status === 'succeeded', 409);
+        abort_unless($intent->id === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded, 409);
         $seed = Service::where('subscription_id', $subscriptionId)->first();
         if (!$seed) { $this->recordSubscriptionReview($stripeInvoice, 'Service missing'); return; }
         $settled = InvoiceTransaction::where('transaction_id', $paymentId)->where('status', 'succeeded')->first();

@@ -6,6 +6,7 @@ use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 trait RenewalRetry
 {
@@ -137,7 +138,7 @@ trait RenewalRetry
     /** A fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
     private function renewalRefused($invoice, array $attempt, $intent): array
     {
-        if (($attempt['renewal']['state'] ?? null) !== 'active' || $intent->status !== 'requires_payment_method'
+        if (($attempt['renewal']['state'] ?? null) !== 'active' || IntentRead::classify($intent) !== IntentRead::NeedsPaymentMethod
             || ($intent->amount_received ?? null) !== 0) return $attempt;
         $error = $intent->last_payment_error ?? null;
         $retryable = in_array($error->code ?? null, ['card_declined', 'processing_error'], true)

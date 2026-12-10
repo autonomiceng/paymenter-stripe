@@ -43,8 +43,10 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\StripeMetadata;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 require_once __DIR__ . '/ExtensionLocks.php';
+require_once __DIR__ . '/Stripe/IntentRead.php';
 require_once __DIR__ . '/DomainsRenewal.php';
 require_once __DIR__ . '/StripeRequest.php';
 require_once __DIR__ . '/GatewayLifecycle.php';
@@ -1067,11 +1069,12 @@ class AeStripe extends Gateway implements ReceiptOwner
                 $this->paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
             [$command, $intent] = $this->checkoutIntent($invoice, $data);
-            if (in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+            if (IntentRead::classify($intent)->confirmable()) {
                 // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
                 $intent = $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command['key']);
             }
-            if ($intent->status === 'succeeded') {
+            $read = IntentRead::classify($intent);
+            if ($read === IntentRead::Succeeded) {
                 try { $this->recordIntentPayment($intent, 'succeeded'); }
                 catch (\Throwable $e) {
                     report($e);
@@ -1082,8 +1085,8 @@ class AeStripe extends Gateway implements ReceiptOwner
                 if (InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) return true;
                 $this->paymentReconcileMessage();
             }
-            if (in_array($intent->status, ['processing', 'requires_capture'], true)) $this->paymentPending();
-            if ($intent->status === 'requires_action') throw new DisplayException('This payment needs authentication. Use the one-time payment option to finish it.');
+            if ($read->fundsPending()) $this->paymentPending();
+            if ($read === IntentRead::NeedsAction) throw new DisplayException('This payment needs authentication. Use the one-time payment option to finish it.');
             throw new DisplayException('Your bank declined this card. Try a different card, or contact your bank.');
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.

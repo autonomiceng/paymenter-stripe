@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 trait ReceiptReversals
 {
@@ -179,7 +180,7 @@ trait ReceiptReversals
             $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             abort_unless($receipt || $payment, 409);
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
-            abort_unless(($intent->id ?? null) === $paymentId && ($intent->status ?? null) === 'succeeded'
+            abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
                 && !empty($intent->customer) && ($intent->customer ?? null) === ($receipt ? $receipt['customer'] : $user->properties()->where('key', 'stripe_id')->first()?->value)
                 && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
                 && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);

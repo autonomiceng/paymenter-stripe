@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Property, Service, User};
 use Illuminate\Http\Request;
@@ -354,7 +355,7 @@ trait AutoPay
     private function turnOnPaidAutoPay($intent): void
     {
         $version = $intent->metadata->ae_stripe_auto_pay ?? null;
-        if (!in_array($version, self::AUTO_PAY_CONSENTS, true) || ($intent->status ?? null) !== 'succeeded'
+        if (!in_array($version, self::AUTO_PAY_CONSENTS, true) || IntentRead::classify($intent) !== IntentRead::Succeeded
             || !is_string($intent->payment_method ?? null) || !is_string($intent->id ?? null)
             || !preg_match('/\A\d+\z/', (string) ($intent->metadata->ae_stripe_auto_pay_gen ?? ''))) return;
         $invoice = Invoice::where('id', $intent->metadata->invoice_id ?? null)->first();
