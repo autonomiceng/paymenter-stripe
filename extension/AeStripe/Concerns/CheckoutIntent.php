@@ -59,7 +59,7 @@ trait CheckoutIntent
                 }
                 $this->paymentStripeUnavailable = true;
                 $this->storePaymentAttempt($invoice, $attempt, ['retry' => true]);
-                if ($refused && ($attempt['checks'] ?? 0) >= 2) $this->notifyPaymentAccessRefusal();
+                if ($refused) $this->notifyPaymentAccessRefusal();
                 $this->paymentPending($refused ? $this->paymentRefusalReason($e, $invoice) : 'Stripe is unavailable. We will check this payment automatically.');
             }
             if (empty($intent->id) || !$creating && $intent->id !== $attempt['intent']) {
@@ -123,8 +123,8 @@ trait CheckoutIntent
 
     /**
      * Under the payment lock, return the invoice's live command for inspection ([command, true]), or reserve a new
-     * command for this caller ([command, false]). A legacy row naming a native intent, a hold and an unrecorded
-     * processing debit keep Pay and renewal pending until settlement or staff release.
+     * command for this caller ([command, false]). A hold and an unrecorded processing debit keep Pay and renewal
+     * pending until settlement or staff release.
      */
     private function reservePaymentAttempt($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?array $resume = null, bool $paused = false): array
     {
@@ -150,10 +150,7 @@ trait CheckoutIntent
             if (!empty($attempt['state'])) $this->paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && !empty($attempt['elements']) && !isset($attempt['confirmation']) && empty($attempt['action']);
-            if ($live && !$idle && (($attempt['version'] ?? null) === 3 || isset($attempt['intent']))) {
-                if (($attempt['version'] ?? null) !== 3 && empty($attempt['elements'])) $this->paymentPending();
-                return [$attempt, true];
-            }
+            if ($live && !$idle) return [$attempt, true];
             if ($held) $this->paymentPending(self::RETURN_HOLD);
             // A legacy row without an intent never confirmed: confirmation needed its recorded intent.
             foreach ($this->lockedTransactions($current->transactions(), 'processing') as $transaction) {
@@ -214,8 +211,8 @@ trait CheckoutIntent
             $stored = $this->readPaymentAttempt($user, $current);
             if (!$this->samePaymentCommand($stored, $command)) return; // Already ended.
             if (!$this->verifiedPaymentCancellation($answer, $user, $current, $stored)) $this->paymentPending();
-            if ($recovered && !empty($stored['customer_payment']) && !empty($stored['retry']) && isset($stored['agreement_id'], $stored['accepted_amount']) && !isset($stored['confirmation'])) {
-                $notice = $stored['accepted_amount'] !== $this->paymentBalance($current) || $stored['accepted_currency'] !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
+            if ($recovered && !empty($stored['customer_payment']) && !empty($stored['retry']) && isset($stored['agreement_id']) && !isset($stored['confirmation'])) {
+                $notice = $stored['params']['amount'] !== $this->paymentBalance($current) || strtolower($stored['params']['currency']) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
                     : (isset($stored['auto_pay_agreement']) && (int) ($this->autoPayDefault($user, true)['agreement_id'] ?? 0) !== $stored['auto_pay_agreement']
                         ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
             }
@@ -235,7 +232,7 @@ trait CheckoutIntent
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params = $this->checkoutPaymentData($invoice, $amount, $data['customer']);
         $params['metadata']['ae_stripe_attempt'] = $key;
-        $command = ['version' => 3, 'key' => $key, 'created' => time(), 'elements' => $elements, 'retry' => true];
+        $command = ['key' => $key, 'created' => time(), 'elements' => $elements, 'retry' => true];
         if ($elements) {
             $params['allowed_payment_method_types'] = ['card', 'link'];
             $params['metadata'] += $data['metadata'] ?? [];
@@ -244,7 +241,7 @@ trait CheckoutIntent
             if (!$card) throw new DisplayException('This payment method was removed. Choose another payment method.');
             $params += ['confirmation_method' => 'manual', 'payment_method' => $card];
             if (isset($data['auto_pay_consent'])) $params['metadata']['ae_stripe_auto_pay_consent'] = $data['auto_pay_consent'];
-            $command += array_intersect_key($data, array_flip(['agreement_id', 'accepted_amount', 'accepted_currency', 'auto_pay_agreement', 'auto_pay_consent']));
+            $command += array_intersect_key($data, array_flip(['agreement_id', 'auto_pay_agreement']));
         }
         return $command + ['params' => $params];
     }
@@ -417,11 +414,12 @@ trait CheckoutIntent
     private function endPaymentAttempt($user, $invoice, array $attempt, bool $retiredWithoutFunds = false): void
     {
         if (isset($attempt['renewal']) && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) {
-            $schedule = array_intersect_key($attempt, array_flip(['version', 'key', 'created', 'renewal',
-                'scanned_at', 'failure_reason', 'failure_notified']));
+            $schedule = array_intersect_key($attempt, array_flip(['key', 'created', 'renewal', 'scanned_at']));
             if ($schedule['renewal']['state'] === 'active') {
-                $schedule['renewal']['state'] = $retiredWithoutFunds && !empty($schedule['renewal']['retry_due']) ? 'waiting' : 'stopped';
-                unset($schedule['renewal']['retry_due']);
+                // A retry retired before its Confirm was sent gives back its slot and waits for the next one.
+                $unsent = $retiredWithoutFunds && isset($schedule['renewal']['next_at']) && !isset($attempt['confirmation']);
+                $schedule['renewal']['state'] = $unsent ? 'waiting' : 'stopped';
+                if ($unsent) --$schedule['renewal']['retries'];
             }
             $this->writePaymentAttempt($user, $invoice, $schedule + ['renewal_only' => true, 'retry' => false]);
         } else $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->delete();
@@ -468,7 +466,7 @@ trait CheckoutIntent
                         && ($elements ? $phase === null && isset($params['confirmation_token'])
                             : $phase === null || $phase === 'sending' && $recovering),
                 };
-                if (($stored['version'] ?? null) !== 3 || ($stored['intent'] ?? null) !== $intent->id || !$claimable
+                if (($stored['intent'] ?? null) !== $intent->id || !$claimable
                     || !empty($stored['action']) || !empty($stored['retire'])
                     || $read === IntentRead::Canceled && !(($intent->amount_received ?? null) > 0)
                         && !$this->verifiedPaymentCancellation($intent, $user, $current, $stored)) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
@@ -510,13 +508,8 @@ trait CheckoutIntent
                 if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
                     && !self::matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
                 $stored['confirmation'] = ['key' => $stored['key'] . ($phase === 'observed' ? '_c2' : '_c'), 'phase' => 'sending',
-                    'sent_at' => microtime(true), 'params' => $elements ? [] : $params,
-                    'agreement' => $stored['agreement_id'] ?? null];
-                if (!empty($stored['renewal']['retry_due'])) {
-                    ++$stored['renewal']['retries'];
-                    unset($stored['renewal']['retry_due']);
-                }
-                $stored = array_replace($stored, ['retry' => true, 'failure_reason' => null, 'failure_notified' => false]);
+                    'sent_at' => microtime(true), 'params' => $elements ? [] : $params];
+                $stored['retry'] = true;
                 $this->writePaymentAttempt($user, $current, $stored);
                 return $stored;
             });

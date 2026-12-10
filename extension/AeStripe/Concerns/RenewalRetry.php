@@ -150,20 +150,17 @@ trait RenewalRetry
                 ? $attempt['renewal']['next_at'] < $attempt['renewal'][DomainsRenewal::CONTEXT]['cutoff']
                 : date('Y-m-d', $attempt['renewal']['next_at']) < $attempt['renewal']['cutoff']);
         $attempt['renewal']['state'] = $willRetry ? 'waiting' : 'stopped';
-        $attempt['failure_reason'] = $this->paymentFailureReason($intent->last_payment_error->code ?? null)
+        if ($invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
+            $this->paymentFailureReason($intent->last_payment_error->code ?? null)
             . ' Open the invoice to pay now, or change the Auto Pay card in Payment methods.'
-            . ($willRetry
-                ? ' We may retry in two days, before the renewal due date.' : ' Automatic retries have stopped.');
-        $attempt['failure_notified'] = false;
-        DB::afterCommit(fn () => $this->notifyRecoveryRefusal($invoice, $attempt['failure_reason'],
-            array_replace($attempt, ['confirmation' => null]), storedRefusal: true));
+            . ($willRetry ? ' We may retry in two days, before the renewal due date.' : ' Automatic retries have stopped.'),
+            $attempt['key']);
         return $attempt;
     }
 
     private function stopRenewal(array $renewal): array
     {
         $renewal['state'] = 'stopped';
-        unset($renewal['retry_due']);
         return $renewal;
     }
 
@@ -202,7 +199,7 @@ trait RenewalRetry
                 + ['agreement_id' => $renewal['agreement_id']];
             [$next] = $this->reservePaymentAttempt($current, $data);
             $next['automatic_renewal'] = true;
-            $next['renewal'] = array_replace($renewal, ['state' => 'active', 'retry_due' => true]);
+            $next['renewal'] = array_replace($renewal, ['state' => 'active', 'retries' => $renewal['retries'] + 1]);
             $this->writePaymentAttempt($user, $current, $next);
             return $next;
         });

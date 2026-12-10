@@ -1103,8 +1103,8 @@ class AeStripe extends Gateway implements ReceiptOwner
             if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
             if (app()->runningInConsole() && isset($command) && $this->withPaymentLock($invoice, function ($user, $current) use ($command) {
                 $attempt = $this->readPaymentAttempt($user, $current);
-                return ($attempt['key'] ?? null) === $command['key'] && !empty($attempt['failure_notified']) && !empty($attempt['failure_reason'])
-                    && in_array($attempt['renewal']['state'] ?? null, ['waiting', 'stopped'], true);
+                return ($attempt['key'] ?? null) === $command['key'] && in_array($attempt['renewal']['state'] ?? null, ['waiting', 'stopped'], true)
+                    && $this->invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command['key']]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
         }

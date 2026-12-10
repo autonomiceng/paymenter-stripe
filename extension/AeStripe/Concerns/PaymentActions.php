@@ -17,7 +17,7 @@ trait PaymentActions
         $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
             if (!$this->canCancelPayment($intent)) {
-                if (($attempt['action']['intent'] ?? null) === $intent->id) $this->finishPaymentAction($user, $current, $attempt, $intent);
+                if (!empty($attempt['action']) && ($attempt['intent'] ?? null) === $intent->id) $this->finishPaymentAction($user, $current, $attempt, $intent);
                 return null;
             }
             if ($closing !== null && (!$this->samePaymentCommand($attempt, $closing)
@@ -32,8 +32,7 @@ trait PaymentActions
                 if (!$this->shouldRetireScannedAttempt($current, $attempt)) $this->paymentPending();
                 $attempt['retire'] = true;
             }
-            if ($attempt && ($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
-            if (($attempt['action']['kind'] ?? 'cancel') !== 'cancel') unset($attempt['action']);
+            if (($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
             if (!empty($attempt['action'])) {
                 // A fresh canonical read still proves this cancel is safe. A Stripe 500 may be cached
                 // under its old key, so reserve a new key for the same non-debit operation after that observation.
@@ -44,8 +43,7 @@ trait PaymentActions
                 }
                 return $attempt['action'];
             }
-            $attempt ??= ['version' => 2, 'key' => 'retire_' . $intent->id, 'created' => time(), 'intent' => $intent->id];
-            $action = ['key' => 'action_' . bin2hex(random_bytes(16)), 'intent' => $intent->id, 'params' => []];
+            $action = ['key' => 'action_' . bin2hex(random_bytes(16))];
             if ($revoked !== null) $action += ['revoked' => $revoked['confirmation']['key'], 'reason' => $revoked['reason'] ?? null];
             $this->writePaymentAttempt($user, $current, array_replace($attempt, ['action' => $action, 'retry' => true]));
             return $action;
@@ -59,7 +57,7 @@ trait PaymentActions
             });
         };
         try {
-            $answer = $this->request('post', '/payment_intents/' . $claim['intent'] . '/cancel', $claim['params'], $claim['key']);
+            $answer = $this->request('post', '/payment_intents/' . $intent->id . '/cancel', [], $claim['key']);
         } catch (RequestException $e) {
             if ($this->definitePaymentRefusal($e)) $finish();
             elseif ($e->response->status() >= 500) $this->withPaymentLock($invoice, function ($user, $current) use ($claim) {
@@ -102,7 +100,7 @@ trait PaymentActions
             if (!$this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt)) $this->paymentPending();
             $key = $attempt['action']['revoked'] ?? null;
             if ($key !== null && $key === ($attempt['confirmation']['key'] ?? null)) {
-                $this->notifyRecoveryRefusal($invoice, $attempt['action']['reason'] ?? 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.', $attempt, canceled: true, source: $key);
+                $this->notifyRecoveryRefusal($invoice, $attempt['action']['reason'] ?? 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.', $attempt, $key);
                 return;
             }
         }
