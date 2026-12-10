@@ -10,7 +10,10 @@ enum DisputeRead: string
 {
     case Won = 'won';
     case Lost = 'lost';
-    /** An inquiry that closed without becoming a dispute. */
+    /**
+     * An inquiry that closed without becoming a dispute, or a dispute that dispute prevention resolved by refunding it
+     * (https://docs.stripe.com/disputes/prevention). That refund is recorded as its own refund, so no dispute money counts.
+     */
     case Cleared = 'cleared';
     /** The bank asks about the payment; no money has moved. */
     case Inquiry = 'inquiry';
@@ -20,7 +23,7 @@ enum DisputeRead: string
     public static function classify(mixed $dispute): self
     {
         return match (is_object($dispute) ? ($dispute->status ?? null) : null) {
-            'won' => self::Won, 'lost' => self::Lost, 'warning_closed' => self::Cleared,
+            'won' => self::Won, 'lost' => self::Lost, 'warning_closed', 'prevented' => self::Cleared,
             'warning_needs_response', 'warning_under_review' => self::Inquiry, default => self::Open,
         };
     }
