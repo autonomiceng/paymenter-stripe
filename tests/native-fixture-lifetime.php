@@ -42,10 +42,18 @@ $root = dirname(__DIR__);
 file_put_contents(getenv('PAY_LIFETIME_OUTPUT'), $root . "\n" . (is_link($root . '/vendor') && is_dir($root . '/storage/logs') ? 'built' : 'incomplete'));
 symlink(getenv('PAY_LIFETIME_SIBLING'), $root . '/storage/sibling');
 file_put_contents($root . '/storage/logs/run.log', 'written');
-match (getenv('PAY_LIFETIME_END')) {
+return match (getenv('PAY_LIFETIME_END')) {
     'success' => exit(0),
     'failure' => exit(3),
     'exception' => throw new RuntimeException('Initialization failed'),
+    // Like the console kernel: its handler prints the error and returns, so PHP would exit 0.
+    'bootstrap' => new class {
+        public function make(string $class): static { return $this; }
+        public function bootstrap(): void {
+            set_exception_handler(function (Throwable $e) { echo $e->getMessage(), "\n"; });
+            throw new RuntimeException('Bootstrap failed');
+        }
+    },
 };
 PHP);
 $temporary = $lifetime . '/temp';
@@ -56,7 +64,7 @@ $releaseTree = $lifetimeTree($release);
 $siblingTree = $lifetimeTree($sibling);
 $suites = require __DIR__ . '/native-suites.php';
 // The suite entry propagates the status; the notice fixture turns any unfinished run into exit 1 from its own exit handler.
-foreach (['native-suite.php' => ['success' => 0, 'failure' => 3, 'exception' => 255], 'native-saved-notices.php' => ['success' => 1, 'failure' => 1, 'exception' => 1]] as $entry => $statuses) {
+foreach (['native-suite.php' => ['success' => 0, 'failure' => 3, 'exception' => 255, 'bootstrap' => 1], 'native-saved-notices.php' => ['success' => 1, 'failure' => 1, 'exception' => 1]] as $entry => $statuses) {
     foreach ($statuses as $end => $expected) {
         $recorded = $lifetime . '/booted';
         if (is_file($recorded)) unlink($recorded);
