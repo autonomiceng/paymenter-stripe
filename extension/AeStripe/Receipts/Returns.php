@@ -512,10 +512,12 @@ final class Returns
             'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $amount = $current->formattedTotal->format(Money::fromMinorUnits($latest->amount, $receipt['currency']));
+        // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
+        $cleared = $kind === 'dispute' && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Inquiry closed';
         $event = $kind === 'refund' ? match ($state) {
             'refunded' => 'Refund sent', 'failed' => 'Refund failed', default => 'Refund pending',
         } : match ($state) {
-            'won' => 'Dispute won', 'cleared' => 'Inquiry closed', 'lost' => 'Dispute lost', 'inquiry' => 'Stripe inquiry',
+            'won' => 'Dispute won', 'cleared' => $cleared, 'lost' => 'Dispute lost', 'inquiry' => 'Stripe inquiry',
             default => 'Dispute opened',
         };
         // A pooled balance cannot prove which credit was spent or what can be debited.
@@ -527,7 +529,7 @@ final class Returns
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
         } : match ($state) {
-            'won' => 'Dispute won on invoice ', 'cleared' => 'Inquiry closed on invoice ',
+            'won' => 'Dispute won on invoice ', 'cleared' => $cleared . ' on invoice ',
             'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
             default => $amount . ' disputed on invoice ',
         }) . Staff::invoiceLabel($current) . '.';

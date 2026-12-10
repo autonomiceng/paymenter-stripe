@@ -350,7 +350,7 @@ $s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'paymen
     'currency' => 'usd', 'amount' => 2000, 'status' => 'prevented'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:prevented', 500);
-check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && $return['state'] !== 'void'
+check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && $return['state'] === 'refunded'
     && $gateway->invoiceReversalSummary($i)['totals']['open_disputes'] === 0.0,
     'A prevented dispute holds no money and no return: its refund arrives as its own refund');
 
