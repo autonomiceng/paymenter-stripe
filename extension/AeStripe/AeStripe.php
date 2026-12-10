@@ -190,6 +190,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
             });
         });
+        Event::listen(\App\Events\Invoice\Deleted::class, fn ($event) => Disputes::billClosed($event->invoice, gone: true));
         Service::updating(fn ($service) => $this->inheritance->invalidatePendingAutoPay($service));
         Service::updating(fn ($service) => Disputes::resumed($service));
         Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->inheritance->applyNewServiceAutoPay($event->service));

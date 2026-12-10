@@ -193,18 +193,18 @@ final class Disputes
         $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
     }
 
-    /** A dispute bill paid or cancelled settles its customer's holds, in the payment's own transaction. */
-    public static function billClosed(Invoice $invoice): void
+    /** A dispute bill paid, cancelled or deleted settles its customer's holds, in the same transaction. */
+    public static function billClosed(Invoice $invoice, bool $gone = false): void
     {
         // No dirty check: settling again changes nothing, so a later save of the closed bill does nothing.
-        if (!in_array($invoice->status, ['paid', 'cancelled'], true)) return;
+        if (!$gone && !in_array($invoice->status, ['paid', 'cancelled'], true)) return;
         if (Property::where('model_type', $invoice->getMorphClass())->where('key', 'like', self::BILL . ':%')
             ->where('value', (string) $invoice->id)->exists()) self::settle((int) $invoice->user_id);
     }
 
     /**
-     * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid or
-     * cancelled, or when it needed none; one recorded before bills existed reads lost. Read-only, no provider call, safe
+     * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid,
+     * cancelled or deleted, or when it needed none; one recorded before bills existed reads lost. Read-only, no provider call, safe
      * inside the caller's transaction.
      * @return list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>
      */
@@ -215,7 +215,9 @@ final class Disputes
             ->orderBy('invoice_id')->orderBy('allocation_key')->get() as $row) {
             $bill = Property::where('model_type', (new Invoice)->getMorphClass())->where('model_id', $row->invoice_id)
                 ->where('key', self::BILL . ':' . $row->allocation_key)->value('value');
-            $closed = $row->state === 'lost' && ($bill === '' || in_array(Invoice::find($bill)?->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true));
+            // A bill staff deleted no longer asks for anything, so its loss is closed.
+            $closed = $row->state === 'lost' && $bill !== null
+                && ($bill === '' || !($invoice = Invoice::find($bill)) || in_array($invoice->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true));
             $disputes[] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
                 'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $bill ? (int) $bill : null];
         }
