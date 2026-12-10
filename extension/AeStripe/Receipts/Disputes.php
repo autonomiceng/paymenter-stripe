@@ -150,7 +150,8 @@ final class Disputes
     /** Paying a bill ends the hold on what its dispute still holds, in the payment's own transaction. */
     public static function billPaid(Invoice $invoice): void
     {
-        if ($invoice->isDirty('status') && $invoice->status === Invoice::STATUS_PAID
+        // No dirty check: restoring acts only on services still held, so a later save of the paid bill does nothing.
+        if ($invoice->status === 'paid'
             && ($key = $invoice->properties()->where('key', self::BILL)->value('value'))) self::restore($key);
     }
 
