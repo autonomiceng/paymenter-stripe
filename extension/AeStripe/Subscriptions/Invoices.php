@@ -1,18 +1,23 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
 
 use App\Models\{InvoiceTransaction, Service, User};
 use Illuminate\Support\Facades\{DB, Log};
 
-trait SubscriptionPayments
+/** Stripe subscription invoices: each bound to its Paymenter invoice, finalized and paid while the service can collect, and its payment recorded. */
+final class Invoices
 {
+    public function __construct(private Client $client, private Returns $returns) {}
+
     private function subscriptionInvoices(Service $service, bool $pendingOnly = true): array
     {
         $invoices = [];
@@ -24,7 +29,7 @@ trait SubscriptionPayments
         return $invoices;
     }
 
-    private function finalizeSubscriptionInvoice($stripeInvoice, Service $service): void
+    public function finalizeSubscriptionInvoice($stripeInvoice, Service $service): void
     {
         ExtensionLocks::provider('subscription:' . $service->user_id, function () use ($stripeInvoice, $service) {
             if (!$this->bindSubscriptionInvoice($stripeInvoice, $service)) return;
@@ -76,7 +81,7 @@ trait SubscriptionPayments
         return true;
     }
 
-    private function recordSubscriptionPayment($stripeInvoice)
+    public function recordSubscriptionPayment($stripeInvoice)
     {
         if (($stripeInvoice->parent->type ?? null) !== 'subscription_details') return;
         $subscriptionId = $stripeInvoice->parent->subscription_details->subscription ?? null;

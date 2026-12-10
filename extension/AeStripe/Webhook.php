@@ -1,17 +1,33 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
+use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Schedules;
+use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Invoices;
 
 use App\Exceptions\DisplayException;
 use App\Models\Service;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
-trait Webhooks
+/** The Stripe webhook: checks the signature, the gateway state and the API version, then sends each event to its owner. */
+final class Webhook
 {
+    private const API_VERSION = StripeRequest::API_VERSION;
+
+    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
+
     public function webhook(Request $request)
     {
         if (!$this->endpoint->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
@@ -109,7 +125,7 @@ trait Webhooks
                         \Illuminate\Support\Facades\Log::warning('AeStripe saved method refused', ['setup_intent_id' => $setupIntent->id ?? null, 'reason' => $e->getMessage()]);
                     }
                 } elseif (isset($setupIntent->metadata->invoice_id)) {
-                    $this->setupSubscription($setupIntent);
+                    $this->schedules->setupSubscription($setupIntent);
                 }
                 break;
             case 'subscription_schedule.canceled':
@@ -131,11 +147,11 @@ trait Webhooks
                 if ($invoice->status === 'draft' && ($invoice->parent->type ?? null) === 'subscription_details') {
                     $service = Service::where('subscription_id', $invoice->parent->subscription_details->subscription)->first();
 
-                    if ($service) $this->finalizeSubscriptionInvoice($invoice, $service);
+                    if ($service) $this->invoices->finalizeSubscriptionInvoice($invoice, $service);
                 }
                 break;
             case 'invoice.payment_succeeded':
-                $this->recordSubscriptionPayment($event->data->object);
+                $this->invoices->recordSubscriptionPayment($event->data->object);
                 break;
             default:
                 // Not a event type we care about, just return 200
@@ -143,5 +159,4 @@ trait Webhooks
 
         return response()->json(['received' => true]);
     }
-
 }
