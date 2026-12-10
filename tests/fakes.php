@@ -22,7 +22,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay {
     function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int {
+        $clock = $GLOBALS['fakeCustomerTime'] ?? null;
+        return is_callable($clock) ? $clock() : ($clock ?? \Paymenter\Extensions\Gateways\AeStripe\Concerns\time());
+    }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
     function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
