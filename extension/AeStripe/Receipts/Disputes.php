@@ -17,8 +17,8 @@ use Illuminate\Support\Facades\DB;
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. Won or cleared restores what open still holds; Auto Pay stays
- * off. Prevention that refunded the cardholder suspends what the payment bought for good, turns Auto Pay off and emails
- * the customer once.
+ * off. Prevention that refunded the cardholder suspends what the payment bought for good: open's hold ends with the
+ * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
  * Lost records Stripe's dispute fee and bills the lost amount once.
  */
 final class Disputes
@@ -37,11 +37,12 @@ final class Disputes
     /** @return array<string, string> labelled facts for the staff audit */
     public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
     {
-        $facts = in_array($state, ['won', 'cleared'], true) ? self::restore($key) : [];
+        $prevented = $state === 'cleared' && DisputeRead::refunded($dispute);
+        $facts = in_array($state, ['won', 'cleared'], true) && !$prevented ? self::restore($key) : [];
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
-        // host's setting; Auto Pay goes off so the card is not charged again.
-        if ($state === 'cleared' && DisputeRead::refunded($dispute)) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
-            'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.') + $facts;
+        // host's setting; Auto Pay goes off so the card is not charged again. What open holds stays suspended as it is.
+        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
+            'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($key));
         if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null)) {
             $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
         }
@@ -55,8 +56,11 @@ final class Disputes
         return $facts;
     }
 
-    /** Suspends the invoice's active services, held while the dispute is open when $hold, then turns Auto Pay off and emails once. */
-    private static function stop($user, Invoice $current, object $dispute, string $key, bool $hold, string $kind, string $title, string $what): array
+    /**
+     * Suspends the invoice's active services, held while the dispute is open when $hold, then turns Auto Pay off and emails
+     * once. $kept: services already suspended that stay so, named apart from what this suspends.
+     */
+    private static function stop($user, Invoice $current, object $dispute, string $key, bool $hold, string $kind, string $title, string $what, array $kept = []): array
     {
         $suspended = [];
         foreach (self::services($current) as $service) {
@@ -75,8 +79,9 @@ final class Disputes
             DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
             $suspended[] = $service->label;
         }
-        $autoPay = self::notify($user, $current, $dispute, $key, $kind, $title, $what, $suspended ? ['suspended ' . implode(', ', $suspended)] : []);
-        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay];
+        $stopped = array_values(array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $kept ? 'kept ' . implode(', ', $kept) . ' suspended' : null]));
+        $autoPay = self::notify($user, $current, $dispute, $key, $kind, $title, $what, $stopped);
+        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay] + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
     }
 
     /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
@@ -103,6 +108,20 @@ final class Disputes
             $restored[] = $service->label;
         }
         return $restored ? ['unsuspended' => implode(', ', $restored)] : [];
+    }
+
+    /** Ends this dispute's hold on what it still holds, which stays suspended with its saved paid-through date: no provider job. */
+    private static function release(string $key): array
+    {
+        $released = [];
+        foreach (self::held($key) as $service) {
+            $paid = $service->properties()->where('key', self::PAID_THROUGH)->value('value');
+            // Marks first: the update hook keeps a held service's expiry empty.
+            $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
+            $service->update(['expires_at' => $paid ? Carbon::parse($paid) : null]);
+            $released[] = $service->label;
+        }
+        return $released;
     }
 
     /** Services this dispute still holds, locked. Leaving Suspended drops the mark, so each one is suspended. */

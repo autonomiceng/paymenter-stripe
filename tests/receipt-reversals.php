@@ -426,17 +426,21 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
 foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$case, $opened]) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
-    $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+    $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]); $paidThrough = $kept->fresh()->expires_at->toDateString();
     $s->dispute = (object) ['id' => 'du_' . $case . (int) $opened, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd',
         'amount' => 2000, 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
     if ($opened) $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     check(!$opened || $kept->fresh()->status === 'suspended' && $gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399,
         'The summary gives an open dispute\'s evidence due date');
+    // Prevention arrives days after the dispute opened; the queue keeps what the recording dispatches.
+    Carbon::setTestNow(now()->addDays(3)); config(['queue.default' => 'database']);
     $s->dispute->status = 'prevented';
     $s->dispute->payment_method_details = (object) ['type' => 'card', 'card' => (object) ['case_type' => $case]];
     $prevented = eventRequest($s->dispute, type: 'charge.dispute.updated');
     $gateway->webhook($prevented); $gateway->webhook($prevented);
-    check($kept->fresh()->status === ($case === 'block' ? 'active' : 'suspended') && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+    $jobs = DB::table('jobs')->where('payload', 'like', '%SuspendJob%')->count(); DB::table('jobs')->delete(); config(['queue.default' => 'sync']); Carbon::setTestNow();
+    check(!$opened || $jobs === 0, 'Prevention after open queues no suspend or unsuspend job for the service open already holds');
+    check($kept->fresh()->status === ($case === 'block' ? 'active' : 'suspended') && $kept->fresh()->expires_at->toDateString() === $paidThrough
         && $owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() === ($case === 'block')
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:prevented:customer')->count() === ($case === 'block' ? 0 : 1)
         && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, match (true) {
