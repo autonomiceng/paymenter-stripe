@@ -708,8 +708,8 @@ $gateway->withReceiptScope((int) $i->user_id, fn () => DB::table('ae_stripe_rece
 check(method_exists($gateway, 'receiptLedgerProjection') && method_exists($gateway, 'receiptReversalProjection'), 'Gateway offers plain receipt reads');
 $lockedAt = count(lockLog());
 $ledger = DB::transaction(fn () => $gateway->receiptLedger($i));
-$reversals = $gateway->receiptReversals($i, 'pi_return');
-check(in_array('ae_stripe_receipt_entries', array_slice(lockLog(), $lockedAt), true) && in_array('ae_stripe_locks', array_slice(lockLog(), $lockedAt), true), 'Locked reads retain receipt and payment locks');
+check(in_array('ae_stripe_receipt_entries', array_slice(lockLog(), $lockedAt), true), 'The locked ledger read retains receipt locks');
+$reversals = $gateway->receiptReversalProjection($i, 'pi_return');
 $plainAt = count(lockLog());
 check([DB::transaction(fn () => $gateway->receiptLedgerProjection($i)), $gateway->receiptReversalProjection($i, 'pi_return')] === [$ledger, $reversals]
     && count(lockLog()) === $plainAt, 'Projection preserves the ledger and reversal review without locks inside a transaction');
@@ -821,7 +821,7 @@ $outsideRefund = function ($s, $id, $amount) use ($gateway) {
 $a = $status($i);
 check($a['state'] === 'refunded' && $a['refund_id'] === 're_whole' && $a['sent_at'] === null && !$s->posts && !credits()
     && count(payments()) === 1 && $net() === 0.0 && $i->refresh()->status === 'cancelled'
-    && $returns()['pi_return:excess']['due_at'] === null && !$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'],
+    && $returns()['pi_return:excess']['due_at'] === null && !$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'],
     'One Stripe refund of the whole closed receipt completes its return and native pair without a send');
 $s->refunds['re_whole']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
 $gateway->webhook(eventRequest($s->refunds['re_whole'], type: 'refund.failed'));
@@ -1009,13 +1009,13 @@ foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
         }
         $a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
         check($a['state'] === ($reversal === 'foreign' && !$sent ? 'void' : 'review') && ($returns()['pi_return:' . $key]['due_at'] === null) === ($a['state'] === 'void')
-            && count($gateway->receiptReversals($i, 'pi_return')) === (int) ($reversal === 'foreign') && count($s->posts) === (int) $sent && !credits(),
+            && count($gateway->receiptReversalProjection($i, 'pi_return')) === (int) ($reversal === 'foreign') && count($s->posts) === (int) $sent && !credits(),
             'Remote-only ' . $reversal . ' holds the reservation until it is recorded; a refund list records a foreign refund like its webhook');
         $gateway->webhook($event);
         if (in_array($reversal, ['lost', 'open'], true)) $s->intent->latest_charge->disputed = false;
         $gateway->retryReceiptReturns();
         $a = $status($i, $key);
-        $observations = $gateway->receiptReversals($i, 'pi_return');
+        $observations = $gateway->receiptReversalProjection($i, 'pi_return');
         check(count($observations) === 1 && $observations[0]['status'] === ($reversal === 'foreign' ? 'refunded' : $reversal)
             && $observations[0]['amount_minor'] === 100, 'The caller sees the recorded reversal when reading the return outcome');
         check($a['state'] === ($sent ? 'review' : 'void') && $a['sent_at'] === ($sent ? $marker : null)
@@ -1041,10 +1041,10 @@ $s->dispute = (object) ['id' => 'dp_return', 'payment_intent' => 'pi_return', 'c
 $key = 'domains:multiple-reversals';
 $a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
 check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits()
-    && count($gateway->receiptReversals($i, 'pi_return')) === 2, 'Recorded refunds, one recorded from the refund list, cannot stand in for an unrecorded dispute');
+    && count($gateway->receiptReversalProjection($i, 'pi_return')) === 2, 'Recorded refunds, one recorded from the refund list, cannot stand in for an unrecorded dispute');
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $gateway->retryReceiptReturns();
-check($status($i, $key)['state'] === 'void' && count($gateway->receiptReversals($i, 'pi_return')) === 3 && !$s->posts && !credits(),
+check($status($i, $key)['state'] === 'void' && count($gateway->receiptReversalProjection($i, 'pi_return')) === 3 && !$s->posts && !credits(),
     'Void leaves all the recorded reversals visible to the caller');
 
 // A sibling finishes while the first worker is reading Stripe, after its snapshot was taken.
@@ -1061,7 +1061,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($norma
 $a = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:first', 1000);
 $GLOBALS['stripeHandler'] = $normal;
 check($interleaved && $a['state'] === 'refunded' && count($s->posts) === 2 && !credits()
-    && !$gateway->receiptReversals($i, 'pi_return'), 'Locked current ownership permits both legitimate sibling returns');
+    && !$gateway->receiptReversalProjection($i, 'pi_return'), 'Locked current ownership permits both legitimate sibling returns');
 
 [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
 // Deliberately corrupt the binding outside database constraints to exercise recovery.
@@ -1206,7 +1206,8 @@ foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy',
 }
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
-DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt yet.
+$header = (array) DB::table('ae_stripe_receipts')->first();
+DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt.
 $handler = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = function (...$args) use ($handler) {
     check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Every return request runs outside the caller transaction');
@@ -1219,15 +1220,14 @@ $underCallerLocks = fn (callable $work) => $gateway->withReceiptScope((int) $i->
     return $work($current);
 });
 rejects(fn () => $underCallerLocks(fn ($current) => $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500)), 'HTTP 409');
-check(!$returns(), 'An unproved historical receipt leaves no allocation');
-$prepared = $gateway->prepareReceiptReturn($i, 'pi_return');
-rejects(fn () => $underCallerLocks(fn ($current) => $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 2001, $prepared)), 'HTTP 409');
-check(!$returns(), 'Excess demand leaves no historical receipt allocation');
-$underCallerLocks(function ($current) use ($gateway, $s, $prepared) {
-    $a = $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500, $prepared);
+rejects(fn () => $gateway->prepareReceiptReturn($i, 'pi_return'), 'HTTP 409');
+check(!$returns() && !$s->posts, 'A payment without a receipt record is refused and leaves no allocation');
+$gateway->withReceiptScope((int) $i->user_id, fn () => DB::table('ae_stripe_receipts')->insert($header));
+$underCallerLocks(function ($current) use ($gateway, $s) {
+    $a = $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500);
     check($a['state'] === 'reserved' && !$s->posts, 'Nested Domains transaction reserves before external I/O');
 });
-check($status($i, 'domains:old:1')['state'] === 'refunded' && count($s->posts) === 1, 'A verified pre-upgrade receipt is adopted and refunded after the caller commits');
+check($status($i, 'domains:old:1')['state'] === 'refunded' && count($s->posts) === 1, 'A nested reservation is refunded after the caller commits');
 try {
     $underCallerLocks(function ($current) use ($gateway) {
         $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:rollback', 500);

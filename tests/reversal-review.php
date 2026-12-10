@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
-$work = $gateway->receiptReversals($i, 'pi_return')[0];
+$work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 check(!$work['needs_review'] && $work['review_status'] === 'cleared',
     'A completed external refund with no credit, pending return or dispute clears itself');
 $calls = count($GLOBALS['stripeCalls']);
@@ -18,7 +18,7 @@ check($gateway->invoiceReversalReviews($i)['refund:'.$work['id']] === array_inte
 Credit::where('user_id', 7)->update(['amount' => 0]); // Spent fallback credit is still a conflict.
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
-$work = $gateway->receiptReversals($i, 'pi_return')[0];
+$work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 check($work['needs_review'], 'A zero pooled balance does not clear a refund against spent receipt credit');
 $actor = $owner;
 $actorRole = Role::create(['name' => 'Invoice reviewer', 'permissions' => ['admin.invoices.view']]);
@@ -37,7 +37,7 @@ $moneyBefore = $money();
 $auditsBefore = count(audits());
 $resolve = fn () => $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], 'Checked spent credit and settled recovery in Stripe.');
 $resolve(); $resolve();
-$resolved = $gateway->receiptReversals($i, 'pi_return')[0];
+$resolved = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 $audits = audits(); $audit = end($audits);
 check(!$resolved['needs_review'] && $resolved['review_status'] === 'resolved' && $resolved['status'] === 'refunded'
     && $gateway->invoiceReversalReviews($i)['refund:'.$work['id']]['review_status'] === 'resolved'
@@ -47,14 +47,14 @@ check(!$resolved['needs_review'] && $resolved['review_status'] === 'resolved' &&
     && $money() === $moneyBefore,
     'One required-note audit resolves review without changing canonical state, credit, ledger or provider sends');
 $setReturn('pi_return:excess', ['updated_at' => $returns()['pi_return:excess']['updated_at'] + 300]);
-check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'],
+check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'],
     'Refreshing an allocation retry or notification timestamp does not reopen unchanged financial facts');
 $resolve();
 $blocked = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:after-resolution', 1);
 check($blocked['state'] === 'void', 'Staff resolution cannot release the money-return hold');
 // Changed local evidence invalidates the old decision, including changes outside the reversal itself.
 $setReturn('pi_return:excess', ['amount_minor' => 999]);
-check($gateway->receiptReversals($i, 'pi_return')[0]['needs_review'], 'New allocation evidence reopens a manually resolved case');
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'New allocation evidence reopens a manually resolved case');
 rejects($resolve, 'HTTP 409');
 
 // An unsettled sibling is not proof of a clean final refund.
@@ -63,8 +63,8 @@ $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succe
 $gateway->webhook($request);
 $s->dispute = (object) ['id' => 'du_review', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'needs_response'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-check($gateway->receiptReversals($i, 'pi_return')[0]['needs_review'], 'An unresolved dispute keeps the refund under review');
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'An unresolved dispute keeps the refund under review');
 $s->dispute->status = 'won';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
-check(!array_filter($gateway->receiptReversals($i, 'pi_return'), fn ($item) => $item['needs_review']),
+check(!array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($item) => $item['needs_review']),
     'A won dispute automatically clears both itself and an otherwise clean refund');
