@@ -93,6 +93,32 @@ try {
     ConsumerFixtures::withoutReceiptLedger(fn () => ReceiptPresence::hasForInvoice($ledgerInvoice));
     throw new LogicException('An unreadable receipt ledger read as empty');
 } catch (Illuminate\Database\QueryException) { verifyNative(Schema::hasTable('ae_stripe_receipts') && !ReceiptPresence::hasForInvoice($ledgerInvoice)); }
+// A consumer compares a digest, not receipt storage. Both payment and return records affect its equality.
+$emptyDigest = ConsumerFixtures::invoiceStateDigest(12);
+$otherDigest = ConsumerFixtures::invoiceStateDigest(13);
+verifyNative($emptyDigest === ConsumerFixtures::invoiceStateDigest(12));
+$headers = [
+    ['intent_id' => 'digest-second', 'invoice_id' => 12, 'user_id' => 7, 'currency_code' => 'USD', 'received_minor' => 2000],
+    ['intent_id' => 'digest-first', 'invoice_id' => 12, 'user_id' => 7, 'currency_code' => 'USD', 'received_minor' => 1000],
+];
+DB::table('ae_stripe_receipts')->insert($headers);
+$paidDigest = ConsumerFixtures::invoiceStateDigest(12);
+verifyNative($paidDigest !== $emptyDigest && $paidDigest === ConsumerFixtures::invoiceStateDigest(12));
+// Receipt order comes from the receipt identity, not the order in which rows were written.
+DB::table('ae_stripe_receipts')->where('invoice_id', 12)->delete();
+DB::table('ae_stripe_receipts')->insert(array_reverse($headers));
+verifyNative(ConsumerFixtures::invoiceStateDigest(12) === $paidDigest);
+DB::table('ae_stripe_receipt_entries')->insert([
+    'payment_intent_id' => 'digest-first', 'kind' => 'allocation', 'allocation_key' => 'excess',
+    'amount_minor' => 500, 'state' => 'refunded', 'refund_id' => 'digest-refund',
+    'cash_status' => 'succeeded', 'updated_at' => 1794071800,
+]);
+$returnedDigest = ConsumerFixtures::invoiceStateDigest(12);
+verifyNative($returnedDigest !== $paidDigest && $returnedDigest === ConsumerFixtures::invoiceStateDigest(12)
+    && ConsumerFixtures::invoiceStateDigest(13) === $otherDigest);
+DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'digest-first')->delete();
+DB::table('ae_stripe_receipts')->where('invoice_id', 12)->delete();
+verifyNative(ConsumerFixtures::invoiceStateDigest(12) === $emptyDigest);
 try {
     DB::transaction(function () use ($record, $gateway, $intent) {
         $record((object) ['id' => 2, 'invoice_id' => 12], $intent, false);
