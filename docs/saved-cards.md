@@ -2,8 +2,8 @@
 
 Account setup compares Stripe card fingerprints within one Paymenter user, Stripe
 customer and AE Stripe gateway. It reuses the newest matching active agreement and
-refreshes expiry and consent on every verified copy. Missing fingerprints do not
-match. Service bindings and Auto Pay are unchanged. Existing duplicates stay saved
+refreshes expiry and consent on every verified copy, then detaches the save's own new
+Stripe copy. Missing fingerprints do not match. Service bindings and Auto Pay are unchanged. Existing duplicates stay saved
 for provider references and Auto Pay. Link saves match the full Stripe Link account
 email, ignoring case. Other method types and their mandates are unchanged.
 
@@ -42,7 +42,10 @@ Saving a card reuses the newest local agreement with the same Stripe fingerprint
 Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Existing
 duplicates and attached Stripe methods remain intact for provider references and Auto Pay. Every verified copy
 receives the expiry and consent refresh, including verified receipt-only incoming copies that provider
-subscriptions may still charge. Card matching uses the provider fingerprint for every brand. Each copy has
+subscriptions may still charge. Once a save binds to an older agreement, its own incoming copy, which no local
+agreement names, is detached with a send key frozen by its receipt; older copies are not. A finished save
+answers retries from its receipt before any method read. A lost detach leaves the copy attached, and removal
+detaches it. Card matching uses the provider fingerprint for every brand. Each copy has
 its own newer-consent check. A shared native cache lock
 serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner transactions. Cleanup verifies provider
 identity outside locks, then rechecks the exact customer, agreement set, local details, receipt state and

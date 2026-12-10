@@ -21,6 +21,7 @@ foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_rep
     putenv($key . '=' . $value); $_ENV[$key] = $_SERVER[$key] = $value;
 }
 $loader = require $release . '/vendor/autoload.php';
+require_once __DIR__ . '/fixtures/native-clock.php';
 if ($themeRoot) $loader->addPsr4('Paymenter\\Extensions\\Others\\', dirname($themeRoot) . '/extensions/');
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
@@ -85,6 +86,8 @@ Illuminate\Support\Facades\Http::fake(function ($request) use (&$methods, $setup
     $path = parse_url($request->url(), PHP_URL_PATH);
     if ($path === '/v1/setup_intents/' . $setupId) return Illuminate\Support\Facades\Http::response($setup);
     foreach ($methods as $id => &$remote) {
+        // A duplicate save detaches its new copy; later saves here reuse the same copy, so its state stays.
+        if ($path === '/v1/payment_methods/' . $id . '/detach') return Illuminate\Support\Facades\Http::response(['customer' => null] + $remote);
         if ($path !== '/v1/payment_methods/' . $id) continue;
         if ($request->method() === 'POST') $remote['allow_redisplay'] = $request['allow_redisplay'];
         return Illuminate\Support\Facades\Http::response($remote);

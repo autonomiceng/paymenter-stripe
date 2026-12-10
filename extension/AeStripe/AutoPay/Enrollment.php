@@ -96,7 +96,9 @@ final class Enrollment
             'consent' => 'accepted_if:enabled,true',
             'version' => 'required_if:enabled,true|string',
         ]);
-        abort_unless(!$request->boolean('enabled') || Bundled::gatewayEnabled() && Bundled::bundledInactive(), 409);
+        if ($request->boolean('enabled') && !(Bundled::gatewayEnabled() && Bundled::bundledInactive())) {
+            return response()->json(['message' => 'Payments are paused. Try again later or open a ticket.'], 409);
+        }
         $change = fn () => ExtensionLocks::transaction('user:' . Auth::id(), function () use ($request) {
             $user = User::where('id', Auth::id())->firstOrFail();
             // A picker change alone saves a preference, never enables or disables any service.

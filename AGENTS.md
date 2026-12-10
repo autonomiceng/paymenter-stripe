@@ -36,8 +36,27 @@ methods that Paymenter, routes, commands or other extensions call. Add no method
 tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
 (`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that
 many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`); moving them breaks callers.
-`tests/native-upgrade.php` fails on a money write outside `Payments/Settlement.php` and on a namespace that reads
-`time()` without a fake clock in `tests/fakes.php`.
+
+## Decisions
+One way for each choice that recurs; copy the file named, not the nearest example.
+- Refusals: owners throw `DisplayException` or a typed child with words the customer can act on, never Stripe's text.
+- HTTP edges answer a refusal with 409 and its message: JSON for fetch calls (`Payments/Checkout.php`), a redirect with
+  a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
+- Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
+- Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`); audit is history.
+- Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
+  `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
+- Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`.
+- Clock: outside `Subscriptions/`, deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
+- Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
+  only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
+- Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
+- Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
+- Help: tell customers to open a ticket (`Payments/Rules.php`).
+- Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to reasons.
+- Amounts people see: format them in `Stripe/Money.php` with the actual currency.
+- `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
+  `tests/fakes.php` or bypassing it, and `Cache::lock`, persistent notifications or `StripeRequest` outside the owners.
 
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.

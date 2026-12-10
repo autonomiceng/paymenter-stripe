@@ -3,42 +3,50 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, IntentRead};
 
-use Illuminate\Http\Client\RequestException;
-
-/** Payment checks and the customer words for refused, pending and held payments. */
+/** Payment checks, and the words for refused, pending and held payments: the customer's and the payment row's. */
 final class Rules
 {
     private const SEND_ANSWER_SECONDS = 600;
 
-    public static function definitePaymentRefusal(RequestException $e): bool
+    private const DECLINED = 'This payment was declined.';
+
+    /** The customer's words for a refusal, with their next step. */
+    public static function paymentFailureReason(ErrorRead $error, $invoice): string
     {
-        return $e->response->status() >= 400 && $e->response->status() < 500 && !in_array($e->response->status(), [409, 429], true);
+        if ($error->currency) return "This card can't be charged in " . $invoice->currency_code . '. Use another payment method.';
+        if ($error->accessRefused()) return 'Payments are paused. Try again later or open a ticket.';
+        return self::refusal($error)[1];
     }
 
-    public static function paymentRefusalReason(RequestException $e, $invoice, ?string $fallbackCode = null, ?string $fallbackDecline = null): string
+    /** The short reason on a failed payment row. */
+    public static function paymentRowLabel(ErrorRead $error): string
     {
-        if (str_contains($e->response->json('error.message') ?? '', 'The currency provided')) return "This card can't be charged in " . $invoice->currency_code . '. Use another payment method.';
-        if (in_array($e->response->status(), [401, 403], true)) return 'Payments are paused. Try again later or open a ticket.';
-        return self::paymentFailureReason($e->response->json('error.code') ?? $fallbackCode, $e->response->json('error.decline_code') ?? $fallbackDecline);
+        return self::refusal($error)[0];
     }
 
-    /** The customer's words for a refusal. The decline code, when Stripe sends one, names the real reason. */
-    public static function paymentFailureReason(?string $code, ?string $declineCode = null): string
+    /** [row label, customer reason] from one fact. The decline code, when it names a reason, wins over the error code. */
+    private static function refusal(ErrorRead $error): array
     {
-        if ($declineCode === 'insufficient_funds') return 'Insufficient funds. Try a different card, or contact your bank.';
-        if ($code === 'payment_intent_authentication_failure' || $declineCode === 'authentication_required') {
-            return 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.';
+        foreach ([$error->decline, $error->code] as $fact) {
+            $words = match ($fact) {
+                'insufficient_funds' => ['Insufficient funds.', 'Insufficient funds. Try a different card, or contact your bank.'],
+                'authentication_required', 'payment_intent_authentication_failure' => ['Card authentication was not completed.',
+                    'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'],
+                'expired_card' => ['This card has expired.', 'This card has expired. Choose another payment method.'],
+                'incorrect_cvc', 'invalid_cvc' => ['The card security code is incorrect.', 'The card security code is incorrect. Check it, or use a different card.'],
+                'incorrect_zip' => ['The billing postal code is incorrect.', 'The billing postal code is incorrect. Check it, or use a different card.'],
+                'processing_error', 'issuer_not_available', 'try_again_later' => ['The card issuer could not process this payment.',
+                    'The card issuer could not process this payment. Try again later, or use a different card.'],
+                'card_declined' => [self::DECLINED, 'Your bank declined this card. Try a different card, or contact your bank.'],
+                'amount_too_small' => [self::DECLINED, "This balance is below Stripe's minimum. Use account credit or open a ticket to pay it."],
+                'resource_missing' => [self::DECLINED, 'The saved payment details are no longer available. Choose another payment method.'],
+                default => null,
+            };
+            if ($words) return $words;
         }
-        return match ($code) {
-            'amount_too_small' => "This balance is below Stripe's minimum. Use account credit or contact support to pay it.",
-            'card_declined' => 'Your bank declined this card. Try a different card, or contact your bank.',
-            'expired_card' => 'This card has expired. Choose another payment method.',
-            'resource_missing' => 'The saved payment details are no longer available. Choose another payment method.',
-            default => 'Stripe refused this payment. Choose another payment method or contact support.',
-        };
+        return [self::DECLINED, 'Stripe refused this payment. Choose another payment method or open a ticket.'];
     }
 
     public static function paymentPending(string $message = 'Payment pending. Refresh the invoice to check its status.'): never
@@ -48,7 +56,7 @@ final class Rules
 
     public static function paymentReconcileMessage(): never
     {
-        self::paymentPending('Payment needs review. Contact support to check this payment.');
+        self::paymentPending('Payment needs review. Open a ticket to check this payment.');
     }
 
     public static function processingPayment($invoice, string $intentId): bool
@@ -64,25 +72,6 @@ final class Rules
             'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1'],
             'customer' => $customer,
         ];
-    }
-
-    /**
-     * The amount being authorised, in the store's own price style ("$120.00") when the charge is in the invoice
-     * currency and that currency has a symbol, otherwise with its code ("120.00 USD").
-     */
-    public static function paymentAmountLabel($intent, $invoice): string
-    {
-        $value = Money::fromMinorUnits($intent->amount, $intent->currency);
-        $decimals = Money::currencyDecimals($intent->currency);
-        $currency = strtolower((string) ($invoice->currency_code ?? '')) === strtolower((string) $intent->currency)
-            ? ($invoice->currency ?? null) : null;
-        if (!$currency || ((string) ($currency->prefix ?? '') === '' && (string) ($currency->suffix ?? '') === '')) {
-            return number_format($value, $decimals, '.', '') . ' ' . strtoupper($intent->currency);
-        }
-        [$point, $thousands] = match ($currency->format ?? null) {
-            '1.000,00' => [',', '.'], '1 000,00' => [',', ' '], '1 000.00' => ['.', ' '], default => ['.', ','],
-        };
-        return $currency->prefix . number_format($value, $decimals, $point, $thousands) . $currency->suffix;
     }
 
     public static function canCancelPayment($intent): bool

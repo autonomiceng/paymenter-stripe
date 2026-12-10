@@ -56,12 +56,11 @@ final class Setup
 
         $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
 
-        if ($setupIntent->status !== 'succeeded') {
-            return redirect()->route('account.payment-methods')->with('notification', [
-                'type' => 'danger',
-                'message' => 'Could not add your payment method. Try again.',
-            ]);
-        }
+        $failed = fn () => redirect()->route('account.payment-methods')->with('notification', [
+            'type' => 'danger',
+            'message' => 'Could not add your payment method. Try again.',
+        ]);
+        if ($setupIntent->status !== 'succeeded') return $failed();
         // Validate if user id matches
         if (Auth::id() != $setupIntent->metadata->user_id) {
             abort(403, 'Unauthorized');
@@ -69,7 +68,7 @@ final class Setup
 
         try {
             $saved = $this->saving->setupBillingAgreement($setupIntent);
-            abort_unless($saved, 409);
+            if (!$saved) return $failed();
         } catch (DisplayException | SavedMethodRetryException $e) {
             return redirect()->route('account.payment-methods')->with('notification', [
                 'type' => 'danger', 'message' => $e->getMessage(),

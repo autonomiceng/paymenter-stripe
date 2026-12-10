@@ -113,3 +113,16 @@ check(array_column(array_slice(Http::$calls, $before), 1) === ['/customers/cus_o
     'Subscription setup refuses another customer method before customer update or schedule creation');
 Http::$handler = $oldHandler;
 Gateway::$enabled = false;
+
+// One fact gives both words: a decline code with its own reason wins over the error code, and a generic one does not.
+$reasonOf = fn (array $error) => [invoke($gateway, 'paymentFailureReason', invoke($gateway, 'ofPayment', (object) $error), $invoice),
+    invoke($gateway, 'paymentRowLabel', invoke($gateway, 'ofPayment', (object) $error))];
+check($reasonOf(['code' => 'card_declined', 'decline_code' => 'incorrect_cvc']) === $reasonOf(['decline_code' => 'incorrect_cvc'])
+    && $reasonOf(['code' => 'card_declined', 'decline_code' => 'incorrect_cvc'])[1] !== $reasonOf(['code' => 'card_declined'])[1]
+    && $reasonOf(['code' => 'card_declined', 'decline_code' => 'generic_decline']) === $reasonOf(['code' => 'card_declined']),
+    'The decline code names the customer reason and the payment row label alike');
+// Without a definite answer the request may have landed: a decline in the body is not Stripe's refusal.
+$declined = ['error' => ['code' => 'card_declined', 'decline_code' => 'insufficient_funds']];
+check(array_map(fn ($e) => invoke($gateway, 'ofRequest', $e)->unknown, [new RequestException(500, $declined),
+    new RequestException(409, $declined), new RequestException(429, $declined), new ConnectionException('timeout'),
+    new RequestException(402, $declined)]) === [true, true, true, true, false], 'Only a definite 4xx answer is read as a refusal');

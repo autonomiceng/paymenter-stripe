@@ -1,6 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native owner events, transactions and Livewire claims cannot be proved by the offline models.
+// Saved-card notices after payment (Cards/SavedNotices.php, Cards/AfterPayment.php) on the native harness: owner events,
+// transactions, Livewire claims and scheduler turns cannot be proved by the offline models.
 use App\Models\{Invoice, Property, Service, User};
 use Illuminate\Support\Facades\{Cache, DB, Http, Log};
 use Livewire\Livewire;
@@ -150,7 +151,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         $path = parse_url($request->url(), PHP_URL_PATH);
         if (str_contains($path, '/payment_intents/')) return Http::response(str_ends_with($path, '/pi_badmethod') ? array_replace((array) $intent, ['id' => 'pi_badmethod', 'payment_method' => 'pm_bad']) : (array) $intent);
         if (str_ends_with($path, '/pm_bad')) return Http::response(['error' => ['code' => 'api_error']], $status);
-        return Http::response($methods[basename($path)]);
+        return Http::response(str_ends_with($path, '/detach') ? ['customer' => null] + $methods[basename(dirname($path))] : $methods[basename($path)]);
     });
     $invoke('retrySavedMethodNotices');
     $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A saving-stage row refusal does not block a later live confirmation.');
@@ -188,5 +189,44 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     // Inherit the descriptors: passing STDOUT rewinds a shared file log over the earlier native runs.
     $run = proc_open([getenv('PAYMENTER_TEST_NODE') ?: 'node', __DIR__ . '/native-notice-poll.mjs', $fixture], [], $pipes);
     $assert(is_resource($run) && proc_close($run) === 0, 'The real browser polls the native component and delivers once without manual refresh.');
+} elseif ($case === 'final-residual-retry' || $case === 'final-residual-prune') {
+    // Real property queries and a fresh cache per scheduler turn reproduce retention and recovery stalls.
+    $retry = $case === 'final-residual-retry';
+    for ($i = 0; $i < 210; ++$i) $notice(str_pad(dechex($i), 32, '0', STR_PAD_LEFT), ['retry_at' => now()->addDay()->timestamp]);
+    $key = $notice($token, $retry ? [] : ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
+    $run = function () use ($retry) {
+        // Evict cache state between cron processes while keeping the required shared lock store.
+        Cache::flush(); Cache::purge('database');
+        $worker = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
+        invoke($worker, $retry ? 'retrySavedMethodNotices' : 'pruneSavedMethodNotices');
+    };
+    $run();
+    $assert($user->properties()->where('key', $key)->exists()
+        && (!$retry || json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'pending'), 'The first bounded turn leaves the later reservation untouched.');
+    $run();
+    $assert($retry ? json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready'
+        : !$user->properties()->where('key', $key)->exists(), 'Fresh scheduler caches still reach work beyond the first notice batch.');
+} elseif ($case === 'final-residual-orphans') {
+    $orphan = User::create(['email' => 'orphan@example.com', 'password' => 'synthetic']);
+    $rows = [];
+    for ($i = 0; $i < 210; ++$i) $rows[] = ['model_type' => $orphan->getMorphClass(), 'model_id' => $orphan->id,
+        'key' => 'ae_stripe_notice_orphan_' . $i, 'value' => json_encode(['state' => 'pending', 'created_at' => now()->timestamp]), 'created_at' => now(), 'updated_at' => now()];
+    $expired = ['model_type' => $orphan->getMorphClass(), 'model_id' => $orphan->id, 'key' => 'ae_stripe_notice_expired',
+        'value' => json_encode(['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]), 'created_at' => now(), 'updated_at' => now()];
+    DB::table('properties')->insert([...$rows, $expired]);
+    $receipt = $orphan->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => '{"notice_consumed":false}']);
+    $foreign = Property::create(array_replace($expired, ['model_type' => Service::class]));
+    $orphan->delete();
+    $liveExpired = $notice($token, ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
+    $liveRecent = $notice(str_repeat('c', 32));
+    for ($turn = 0; $turn < 2; ++$turn) {
+        Cache::flush(); Cache::purge('database');
+        $invoke('pruneSavedMethodNotices');
+        if ($turn === 0) $assert(!$user->properties()->where('key', $liveExpired)->exists(), 'Orphans do not consume live retention capacity.');
+    }
+    $assert(!Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->where('key', $expired['key'])->exists(), 'Expired orphan notices are eventually retired with fresh scheduler caches.');
+    $assert(Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->where('key', 'like', 'ae_stripe_notice_%')->count() === 210
+        && $receipt->fresh() && $foreign->fresh() && $user->properties()->where('key', $liveRecent)->exists(), 'Retention preserves recent orphans, saving receipts, other model types and live reservations.');
+    Http::assertNothingSent();
 } else throw new RuntimeException('Unknown final follow-up case');
 echo "PASS: $checks final follow-up checks ($case, $theme)\n";

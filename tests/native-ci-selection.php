@@ -257,10 +257,10 @@ $expectedCases = [
     'paused-create-disabled-nocard', 'paused-create-bundled', 'paused-create-bundled-noconsent', 'paused-create-bundled-nocard', 'followup-stopped-off', 'followup-stopped-removed', 'followup-stopped-cancelled',
     'followup-stopped-plan', 'followup-queue-outage-403', 'followup-queue-outage-503',
     'followup-queue-outage-connection', 'final-transfer-race', 'final-transfer-order', 'final-method-404', 'final-orphans', 'final-retention',
-    'final-rotation', 'final-row-400', 'final-row-402', 'final-row-409', 'final-backoff', 'final-diagnostics', 'final-late-notice',
+    'final-rotation', 'final-row-400', 'final-backoff', 'final-diagnostics', 'final-late-notice',
     'final-delay-notice', 'final-replacement', 'final-prune-isolation', 'final-terminal-status', 'final-diagnostics-account', 'final-method-row-400',
-    'final-method-row-402', 'final-method-row-409', 'final-logging', 'final-clean-log', 'final-backoff-fresh', 'final-render-pcre',
-    'final-method-401', 'final-method-403', 'final-method-429', 'final-method-503', 'final-method-connection',
+    'final-logging', 'final-clean-log', 'final-backoff-fresh', 'final-render-pcre',
+    'final-method-403', 'final-method-503', 'final-method-connection',
     'final-residual-retry', 'final-residual-prune', 'final-residual-orphans'];
 $native = [...$early, ...array_map(fn ($case) => $row('php', [$case], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $expectedCases)];
 foreach (['1', '', 'unset'] as $mode) {

@@ -129,7 +129,7 @@ final class Reversals
     /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
     public static function failedRefundWords($current, array $receipt, int $amountMinor): array
     {
-        $amount = $current->formattedTotal->format(Money::fromMinorUnits($amountMinor, $receipt['currency']));
+        $amount = Money::display($amountMinor, $receipt['currency'], $current);
         $steps = ' The customer may not have their money. Check the refund in Stripe first. If it still failed, retry it there or add account credit. Then mark it resolved.';
         return ['Refund of ' . $amount . ' failed after its return was cancelled.' . $steps,
             $amount . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
@@ -178,7 +178,7 @@ final class Reversals
         $lost = [];
         foreach (Disputes::accountDisputes($userId) as $dispute) {
             if ($dispute['state'] !== 'lost' || !$invoice = Invoice::find($dispute['invoice_id'])) continue;
-            $lost[] = ['amount' => $invoice->formattedTotal->format(Money::fromMinorUnits($dispute['amount_minor'], $invoice->currency_code)),
+            $lost[] = ['amount' => Money::display($dispute['amount_minor'], $invoice->currency_code, $invoice),
                 'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
         }
         return $lost;

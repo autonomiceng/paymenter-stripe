@@ -38,6 +38,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             Http::$handler = function ($verb, $path, $data) use ($setup, &$methods, &$failure) {
                 if ($path === '/setup_intents/' . $setup->id) return $setup;
                 foreach ($methods as $id => $method) {
+                    if ($path === '/payment_methods/' . $id . '/detach') { $method->customer = null; return $method; }
                     if ($path !== '/payment_methods/' . $id) continue;
                     if ($verb === 'post') {
                         check(!DB::$userLocked, 'Expiry replacement updates outside the owner lock');
@@ -77,8 +78,8 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             check($methods['pm_old']->card->exp_month === $month && $methods['pm_old']->card->exp_year === $year
                 && ExtensionHelper::$agreements['pm_old']['expiry'] === $expiry,
                 'The retained Stripe method and local saved card both show the confirmed expiry');
-            check($methods['pm_new']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
-                'Both referenced methods remain attached after updating the retained card');
+            check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
+                'The retained card stays attached and its new Stripe copy is detached');
             check(str_contains($result['message'], 'This card is already saved. We updated its expiry to'), 'Expiry updates show the customer one notice');
             check(DB::$tables === $tables, 'Expiry updates leave service preferences and charge history unchanged');
             $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));

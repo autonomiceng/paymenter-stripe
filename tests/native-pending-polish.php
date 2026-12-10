@@ -242,6 +242,7 @@ if (str_starts_with($case, 'polish-staff')) {
                 $assert(DB::transactionLevel() === 0, 'Notice recovery HTTP stays outside transactions.');
                 if (str_ends_with($request->url(), '/payment_intents/' . $intent->id)) return Illuminate\Support\Facades\Http::response((array) $intent);
                 foreach ($methods as $id => &$remote) if (str_ends_with($request->url(), '/payment_methods/' . $id)) return Illuminate\Support\Facades\Http::response($remote);
+                foreach ($methods as $id => $copy) if (str_ends_with($request->url(), '/payment_methods/' . $id . '/detach')) return Illuminate\Support\Facades\Http::response(['customer' => null] + $copy);
                 throw new RuntimeException('Unexpected notice recovery request');
             });
             invoke($gateway, 'retrySavedMethodNotices');

@@ -12,6 +12,8 @@ foreach (['BIF','CLP','DJF','GNF','JPY','KMF','KRW','MGA','PYG','RWF','VND','VUV
 }
 check(invoke($gateway, 'fromMinorUnits', 1999, 'usd') === 19.99, 'Reverse cents conversion');
 check(invoke($gateway, 'toMinorUnits', '19.99', 'isk') === 2000, 'ISK API keeps two-decimal representation');
+check(invoke($gateway, 'toMinorUnits', '5.12', 'kwd') === 5120 && invoke($gateway, 'fromMinorUnits', 5120, 'kwd') === 5.12,
+    'Three-decimal currencies go to Stripe in thousandths ending in zero');
 foreach (['isk', 'ugx'] as $currency) {
     check(invoke($gateway, 'toMinorUnits', 500, $currency) === 50000, $currency . ' API retains two-decimal compatibility');
     check(invoke($gateway, 'fromMinorUnits', 50000, $currency) === 500.0, $currency . ' reverses compatibility scale');
@@ -27,12 +29,15 @@ foreach (['malformed' => 'not-an-amount', 'NaN' => NAN, 'infinity' => INF, 'nega
 }
 // The pay button names the amount being authorised: the store's price style in the invoice currency, else its code.
 $priced = (object) ['currency_code' => 'USD', 'currency' => (object) ['prefix' => '$', 'suffix' => '', 'format' => '1,000.00']];
-check(invoke($gateway, 'paymentAmountLabel', (object) ['amount' => 1200000, 'currency' => 'usd'], $priced) === '$12,000.00', 'Pay amount uses the store price style');
-check(invoke($gateway, 'paymentAmountLabel', (object) ['amount' => 12000, 'currency' => 'eur'], $priced) === '120.00 EUR', 'A charge in another currency names its code');
+check(invoke($gateway, 'display', 1200000, 'usd', $priced) === '$12,000.00', 'Pay amount uses the store price style');
+check(invoke($gateway, 'display', 12000, 'eur', $priced) === '120.00 EUR', 'A charge in another currency names its code');
 $priced->currency = (object) ['prefix' => '', 'suffix' => ' kr', 'format' => '1.000,00'];
 $priced->currency_code = 'jpy';
-check(invoke($gateway, 'paymentAmountLabel', (object) ['amount' => 1234567, 'currency' => 'jpy'], $priced) === '1.234.567 kr', 'Zero-decimal charges keep their decimals and separators');
-check(invoke($gateway, 'paymentAmountLabel', (object) ['amount' => 500, 'currency' => 'usd'], (object) ['currency_code' => 'usd']) === '5.00 USD', 'No currency style falls back to the code');
+check(invoke($gateway, 'display', 1234567, 'jpy', $priced) === '1.234.567 kr', 'Zero-decimal charges keep their decimals and separators');
+check(invoke($gateway, 'display', 500, 'usd', (object) ['currency_code' => 'usd']) === '5.00 USD', 'No currency style falls back to the code');
+// Staff evidence names no invoice: whole units for zero-decimal currencies, including ISK's two-decimal API scale.
+check(invoke($gateway, 'display', 1500, 'jpy') === '1500 JPY' && invoke($gateway, 'display', 50000, 'isk') === '500 ISK',
+    'Without an invoice, an amount keeps its currency decimals and code');
 $previousHandler = Http::$handler;
 Gateway::$enabled = true;
 Http::$handler = function ($verb, $path, $data) {

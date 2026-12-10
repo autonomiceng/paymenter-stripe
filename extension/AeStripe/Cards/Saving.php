@@ -60,6 +60,15 @@ final class Saving
         }
     }
 
+    /** A finished save's answer from its receipt, with no read of its incoming copy, which may be detached. Null while unfinished. */
+    public function finishedSave($user, string $source, string $incomingId)
+    {
+        $receipt = json_decode($user->properties()->where('key', self::receiptKey($source, $incomingId))->first()?->value ?? 'null', true);
+        return isset($receipt['reference']) ? $this->persistAgreement($user, (object) ['id' => $incomingId], ['source' => $source]) : null;
+    }
+
+    private static function receiptKey(string $source, string $incomingId): string { return 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId); }
+
     public function persistAgreement($user, $method, array $consent = [])
     {
         if (empty($method->id)) return false;
@@ -83,7 +92,7 @@ final class Saving
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
-        $key = 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId);
+        $key = self::receiptKey($source, $incomingId);
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
         [$customer, $rows, $receipt, $receipts] = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
@@ -111,6 +120,17 @@ final class Saving
         }
         if (isset(Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
             throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
+        }
+        if (isset($receipt['reference'])) {
+            // A finished save answers retries from its receipt, even after its incoming copy was detached. Retries never
+            // roll a later expiry or acceptance back to this source's older values.
+            $active = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $receipt) {
+                User::where('id', $user->id)->firstOrFail();
+                return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
+            });
+            if (!$active) throw new DisplayException('This payment method was removed. Add a new payment method.');
+            if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+            return $receipt['message'] ? ['message' => $receipt['message']] : true;
         }
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
         if (($method->customer ?? null) === null) {
@@ -198,16 +218,6 @@ final class Saving
             abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
             $validate();
         });
-        if (isset($receipt['reference'])) {
-            // Retries never roll a later expiry or acceptance back to this source's older values.
-            $active = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $receipt) {
-                User::where('id', $user->id)->firstOrFail();
-                return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-            });
-            if (!$active) throw new DisplayException('This payment method was removed. Add a new payment method.');
-            if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
-            return $receipt['message'] ? ['message' => $receipt['message']] : true;
-        }
         $data = Details::getPaymentDetails($method);
         $duplicate = $kept !== null;
         $reference = $kept?->external_reference ?? $incomingId;
@@ -215,6 +225,9 @@ final class Saving
         foreach ($matches as $match) $targets[$match->external_reference] = $match;
         $localReferences = [];
         foreach ($rows as $row) $localReferences[$row->external_reference] = true;
+        // This save's own new Stripe copy binds to an older local row, so no service, Auto Pay, consent, renewal or
+        // payment attempt names it. Copies saved before saving detached stay attached for Stripe references.
+        $detach = $reference !== $incomingId && !isset($localReferences[$incomingId]);
         if ($identity !== null) foreach ($receipts as $property) {
             $stored = json_decode($property->value, true);
             $incoming = $stored['incoming'] ?? null;
@@ -245,14 +258,14 @@ final class Saving
                 $update['card'] = ['exp_month' => $method->card->exp_month, 'exp_year' => $method->card->exp_year];
             }
             // Every retained copy can still be used by Auto Pay, a service or a Stripe subscription.
-            // Update them all without holding the database owner lock. Never detach on save.
+            // Update them all without holding the database owner lock.
             $this->client->request('post', '/payment_methods/' . $target, $update);
         }
         $data = $updates[$reference]['data'];
         $message = $duplicate ? (($method->type ?? null) === 'card'
             ? 'This card is already saved. We updated its expiry to ' . substr($data['expiry'], 5, 2) . '/' . substr($data['expiry'], 0, 4) . '.'
             : 'This Link account is already saved. We updated it.') : null;
-        try { return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references) {
+        try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references) {
             User::where('id', $user->id)->firstOrFail();
             abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
             $validate(true, $references);
@@ -281,6 +294,14 @@ final class Saving
                 || !BillingAgreement::withTrashed()->where('external_reference', $incomingId)->first()) throw $e;
             return $this->persistSavedMethod($user, $method, $consent, true);
         }
+        try {
+            // The card is bound to its local row: detach this save's copy, with a send key frozen by its receipt. A failed
+            // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
+            if ($detach) $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key . '_detach');
+        } catch (ConnectionException | RequestException $e) {
+            Log::warning('ae_stripe_saved_copy_detach_failed', ['error' => get_class($e)]);
+        }
+        return $saved;
     }
 
     public function setupBillingAgreement($setupIntent)
@@ -309,6 +330,7 @@ final class Saving
 
     private function getActualPaymentMethod($setupIntent)
     {
+        // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
         $latestAttempt = $setupIntent->latest_attempt;
 
         // Check if the payment method was converted to another type
@@ -317,11 +339,11 @@ final class Saving
 
             if (in_array($details->type, ['ideal', 'bancontact', 'sofort'])) {
                 // These payment methods can be converted to SEPA Direct Debit
-                return $this->client->request('get', '/payment_methods/' . $details->{$details->type}->generated_sepa_debit);
+                return (object) ['id' => $details->{$details->type}->generated_sepa_debit];
             }
         }
 
         // If no conversion, use the original payment method
-        return $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
+        return (object) ['id' => $setupIntent->payment_method];
     }
 }

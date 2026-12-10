@@ -87,7 +87,7 @@ final class Removal
                         $matched[] = $row;
                     }
                 }
-                // Saving keeps incoming copies attached for Stripe references. Their receipts survive without a local row.
+                // Hidden copies have no local row: saved before saving detached them, or their detach failed. Their receipts find them.
                 foreach ($receipts as $property) {
                     $receipt = json_decode($property->value, true);
                     $incoming = $receipt['incoming'] ?? null;

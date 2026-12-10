@@ -24,9 +24,11 @@ foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_rep
     putenv($key . '=' . $value); $_ENV[$key] = $_SERVER[$key] = $value;
 }
 require $release . '/vendor/autoload.php';
+require_once __DIR__ . '/fixtures/native-clock.php';
 $app = require $root . '/bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-// The console bootstrap renders uncaught errors and exits 0; a failed check must fail the run.
+// The console bootstrap renders uncaught errors and exits 0; a failed start or check must fail the run.
+try { $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); }
+catch (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); }
 set_exception_handler(function (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); });
 require_once $release . '/app/Classes/helpers.php';
 config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disabled' => true, 'settings.default_currency' => 'USD',

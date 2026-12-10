@@ -30,6 +30,7 @@ Http::fake(function ($request) use (&$requests, &$error, &$methodError, $intent,
         }
         return Http::response((array) $intent);
     }
+    foreach ($methods as $id => $copy) if ($path === '/v1/payment_methods/' . $id . '/detach') return Http::response(['customer' => null] + $copy);
     foreach ($methods as $id => &$remote) if ($path === '/v1/payment_methods/' . $id) {
         if ($methodError === 'connection') throw new Illuminate\Http\Client\ConnectionException('Synthetic saving outage');
         return $methodError ? Http::response(['error' => ['code' => $methodError === 404 ? 'resource_missing' : 'api_error']], $methodError) : Http::response($remote);
@@ -37,8 +38,7 @@ Http::fake(function ($request) use (&$requests, &$error, &$methodError, $intent,
     throw new RuntimeException('Unexpected fixture HTTP: ' . $path);
 });
 $token = str_repeat('b', 32);
-if (str_starts_with($case, 'final-residual-')) { require __DIR__ . '/native-notice-residuals.php'; return; }
-if (str_starts_with($case, 'final-')) { require __DIR__ . '/native-final-followups.php'; return; }
+if (str_starts_with($case, 'final-')) { require __DIR__ . '/native-cards.php'; return; }
 if ($case === 'followup-staff-race') {
     $setDefault(); $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
     try { $service = DB::transaction(fn () => $create(['expires_at' => now()->addWeek()])); } finally { $lock->release(); }

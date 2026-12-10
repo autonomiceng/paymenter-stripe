@@ -28,7 +28,8 @@ check(count(Http::$calls) === $before, 'Missing or false consent cannot reach St
 $agreementIntent->status = 'succeeded';
 $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
 check(!isset(ExtensionHelper::$agreements['pm_consent']), 'Setup success without recorded consent cannot persist an agreement');
-rejects(fn () => $gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent'])), 'HTTP 409');
+check($gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']))['type'] === 'danger' && !isset(ExtensionHelper::$agreements['pm_consent']),
+    'Add card without recorded consent returns to the payment methods page refused');
 $agreementIntent->status = 'requires_payment_method';
 Auth::$id = 99;
 rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 403');

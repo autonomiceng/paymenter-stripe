@@ -57,11 +57,11 @@ foreach (['setup', 'cleanup', 'server failure', 'receipt'] as $case) {
         if ($case === 'receipt') {
             check(str_contains($result['message'], 'already saved') && !isset(agreements()['pm_new']),
                 'A missing legacy receipt does not override a verified matching agreement');
-            check(!array_filter(array_slice($GLOBALS['stripeCalls'], $start), fn ($call) => str_ends_with($call[1], '/detach')),
-                'A missing retained receipt method never authorizes a detach');
+            check(array_values(array_map(fn ($call) => $call[1], array_filter(array_slice($GLOBALS['stripeCalls'], $start), fn ($call) => str_ends_with($call[1], '/detach'))))
+                === ['/payment_methods/pm_new/detach'], 'A missing retained receipt method never authorizes a detach; only the incoming copy is detached');
         } else {
             check(str_contains($result['message'], 'already saved') && !isset(agreements()['pm_new'])
-                && $methods['pm_new']->customer === 'cus_owner', 'Setup finds a later duplicate after a missing older candidate');
+                && $methods['pm_new']->customer === null, 'Setup finds a later duplicate after a missing older candidate');
             check(agreements()['pm_kept']['deleted_at'] === null && $methods['pm_kept']->customer === 'cus_owner',
                 'Setup retains the later matching agreement');
         }

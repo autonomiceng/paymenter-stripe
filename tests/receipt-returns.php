@@ -1187,8 +1187,8 @@ foreach ([['jpy', 20, 10, 10], ['ugx', 2000, 10, 1000]] as [$currency, $received
     check($status($i)['state'] === 'refunded' && $s->posts[0][1]['amount'] === $excess, 'Return amount uses Stripe minor units for ' . $currency);
 }
 
-foreach ([['usd', 1050, 10, '0.50 USD'], ['usd', 2000, 10, '10.00 USD'], ['jpy', 20, 10, '10 JPY'],
-    ['isk', 2000, 10, '10 ISK'], ['ugx', 2000, 10, '10 UGX']] as [$currency, $received, $total, $display]) {
+foreach ([['usd', 1050, 10, '$0.50'], ['usd', 2000, 10, '$10.00'], ['jpy', 20, 10, '¥10'],
+    ['isk', 2000, 10, 'kr10'], ['ugx', 2000, 10, 'USh10']] as [$currency, $received, $total, $display]) {
     [$i, $s] = $setup($received, $total, $currency); $deliver($s);
     check(str_contains(notices()[0]['body'], 'We refunded ' . $display . ' to'),
         'Refund notice uses currency display precision for ' . $display);
@@ -1258,7 +1258,7 @@ check(count($GLOBALS['stripeCalls']) === $callsBeforePausedNotices, 'Paused coll
 check(DB::table('jobs')->count() === 2, 'Repeated recovery can queue duplicate jobs for the same retained mail entry');
 $drainReturnMail();
 check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class, fn ($mail) =>
-    $mail->hasTo($owner->email) && str_contains($mail->mail['body'], '20.00 USD')
+    $mail->hasTo($owner->email) && str_contains($mail->mail['body'], '$20.00')
     && str_contains($mail->mail['body'], 'to your payment method')
     && str_contains($mail->mail['body'], e(route('invoices.show', $i))))->count() === 1
     && $mailRows()->where('state', 'sent')->count() === 1

@@ -53,7 +53,7 @@ final class Returns
         $key = DB::connection()->getDriverName() === 'sqlite'
             ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
         return Ledger::receiptRows()->where('kind', 'dispute')->where('state', 'lost')
-            ->where('updated_at', '<=', now()->timestamp - 300)
+            ->where('updated_at', '<=', time() - 300)
             ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
                 ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
             ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
@@ -411,7 +411,7 @@ final class Returns
             $audit = Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => [], 'new_values' => $outcome + $a]);
             $notices = [];
-            $amount = number_format(Money::fromMinorUnits($a['amount_minor'], $receipt['currency']), Money::currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']);
+            $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
             if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
                 'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
                 'credited' => ['title' => 'Refund added as credit', 'body' => 'We could not refund your payment method, so ' . $amount . ' is now account credit.'],
@@ -511,7 +511,7 @@ final class Returns
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
             'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
-        $amount = $current->formattedTotal->format(Money::fromMinorUnits($latest->amount, $receipt['currency']));
+        $amount = Money::display($latest->amount, $receipt['currency'], $current);
         // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
         $cleared = $kind === 'dispute' && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Inquiry closed';
         $event = $kind === 'refund' ? match ($state) {

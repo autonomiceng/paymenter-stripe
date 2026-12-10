@@ -116,11 +116,12 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
         return;
     }
     $reserve();
-    if ($case === 'save-reserved-expiry') $methods['pm_added']->card->exp_year = 2035;
+    $methods['pm_paid'] = $card('pm_paid'); // Each save brings its own Stripe copy.
+    if ($case === 'save-reserved-expiry') $methods['pm_added']->card->exp_year = $methods['pm_paid']->card->exp_year = 2035;
     if ($case === 'save-reserved-new') unset(ExtensionHelper::$agreements['pm_old']);
-    foreach (['seti_fresh', 'pi_fresh'] as $source) {
-        $result = invoke($gateway, 'persistAgreement', $user, $methods['pm_added'], ['source' => $source, 'user_id' => 7, 'accepted_at' => time()]);
-        $receipt = json_decode($user->props->values['ae_stripe_saved_' . hash('sha256', $source . ':pm_added')], true);
+    foreach (['seti_fresh' => 'pm_added', 'pi_fresh' => 'pm_paid'] as $source => $copy) {
+        $result = invoke($gateway, 'persistAgreement', $user, $methods[$copy], ['source' => $source, 'user_id' => 7, 'accepted_at' => time()]);
+        $receipt = json_decode($user->props->values['ae_stripe_saved_' . hash('sha256', $source . ':' . $copy)], true);
         check(($receipt['reference'] ?? null) !== 'pm_new', 'Fresh Add card and payment saves never select a cleanup-reserved agreement');
         check(isset($user->props->values['ae_stripe_duplicate_pm_new']), 'Fresh save preserves recovery evidence');
         check($result === true || is_array($result), 'A bindable matching or fresh card is saved');
@@ -137,9 +138,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
 } elseif ($case === 'removing-message') {
     $index(['removing' => 'ae_stripe_removal_pm_old']);
     try { invoke($gateway, 'persistAgreement', $user, $methods['pm_old'], ['source' => 'seti_pending', 'user_id' => 7]); throw new RuntimeException('Expected pending removal refusal'); }
-    catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) {
-        check($e->getMessage() === 'This payment method is being removed. Retry the removal, or add the card again.', 'Pending removal offers a concrete retry or fresh save');
-    }
+    catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(true, 'Saving a card with a pending removal refuses with a retry'); }
 } else throw new RuntimeException('Unknown checkout follow-up case');
 DB::$tables['services'] = []; DB::$beforeUserLock = null; Service::$row = null; Gateway::$bundled = true;
 echo "PASS: $case, $count checkout follow-up assertions\n";

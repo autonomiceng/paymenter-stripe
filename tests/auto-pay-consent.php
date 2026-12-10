@@ -51,7 +51,7 @@ Service::$row = $existing;
 $existing->billing_agreement_id = 55;
 Gateway::$bundled = true; Gateway::$bundledEnabled = true;
 $beforeProperties = $user->props->values;
-rejects(fn () => $gateway->saveAutoPayDefault(new Request($choice)), 'HTTP 409');
+check($gateway->saveAutoPayDefault(new Request($choice))['status'] === 409, 'Turning Auto Pay on while bundled Stripe owns payments is refused');
 check($existing->billing_agreement_id === 55 && $user->props->values === $beforeProperties,
     'Refused enrollment leaves existing gateway links, preferences and consent unchanged');
 $gateway->saveAutoPayDefault(new Request(['agreement_id' => 91]));
@@ -156,7 +156,7 @@ $current = $newService(); $current->billing_agreement_id = 55;
 $gateway->saveAutoPayDefault(new Request($choice));
 check($current->billing_agreement_id === 91, 'Turning Auto Pay on moves every current service to the account card');
 Gateway::$enabled = false;
-rejects(fn () => $gateway->saveAutoPayDefault(new Request($choice)), 'HTTP 409');
+check($gateway->saveAutoPayDefault(new Request($choice))['status'] === 409, 'Turning Auto Pay on while this gateway is off is refused');
 $waitingInvoice = new Invoice($user); $waitingInvoice->id = 18;
 $activeInvoice = new Invoice($user); $activeInvoice->id = 19;
 $retry = fn ($state) => ['renewal' => $state, 'agreement_id' => 91, 'retries' => 1];

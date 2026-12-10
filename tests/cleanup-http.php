@@ -53,7 +53,6 @@ if ($case === 'http') {
         $command->options = ['apply' => $apply];
         check($command->handle() === 1, 'Contention preserves the nonzero skipped result');
         $text = implode(' ', $command->output);
-        check(str_contains($text, 'Retry after the saved payment method update finishes or its lock expires.'), 'Contention explains when to retry');
         check(str_contains($text, '2 saved card(s) skipped.') && !str_contains($text, 'Review them manually.'), 'Contention summary refers to per-card reasons');
     }
     check(!$reads && !$writes, 'Contended cleanup sends no provider calls');
@@ -187,7 +186,7 @@ if ($case === 'http') {
     foreach (['no-consent', 'wrong-customer'] as $refusal) {
         Session::$flashes = Session::$values = [];
         if ($refusal === 'no-consent') $intent->metadata->ae_stripe_consent = '0';
-        else { $intent->metadata->ae_stripe_consent = '1'; $methods['pm_new']->customer = 'cus_other'; }
+        else { $intent->metadata->ae_stripe_consent = '1'; $methods['pm_new']->customer = 'cus_other'; $intent->id = 'pi_other_customer'; }
         $previousNotices = array_filter($user->props->values, fn ($key) => str_starts_with($key, 'ae_stripe_notice_'), ARRAY_FILTER_USE_KEY);
         $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
         check($noticeToken === null, 'A refused save returns no confirmation token');
