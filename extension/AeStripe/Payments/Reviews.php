@@ -63,13 +63,12 @@ final class Reviews
 
     public static function recordPaymentReview($invoice, $intent, string $reason): void
     {
-        // The caller holds the user and invoice locks. Keep one staff record per invoice and PaymentIntent; its staff alert
-        // is queued in the same transaction, so an existing record already has one.
+        // The caller holds the user and invoice locks. Keep one staff record and alert per invoice and PaymentIntent.
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
             if (Attempt::find($invoice->user, $invoice)?->intent_id === $intent->id) Attempt::hold($invoice, $reason);
         }
-        if (self::invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) return;
-        $audit = Audit::create([
+        if (self::invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) self::schedulePaymentReviewAlert($invoice, $intent->id);
+        else self::queuePaymentReviewAlert($invoice, Audit::create([
             'event' => 'ae_stripe_payment_review',
             'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
             'old_values' => [],
@@ -79,12 +78,6 @@ final class Reviews
                 'currency' => $intent->currency ?? '', 'reason' => $reason,
                 'resolution' => 'Check Stripe, then choose a refund or account credit.',
             ],
-        ]);
-        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => Staff::invoiceNoticeBody('payment',
-                'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Invoice ' . Staff::invoiceLabel($invoice) . ': ' . $reason . '. Check Stripe, then choose a refund or account credit.'),
         ]));
     }
 
@@ -95,6 +88,25 @@ final class Reviews
         $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)->where('event', $event);
         foreach ($values as $field => $value) $query = $query->where('new_values->' . $field, $value);
         return (bool) $query->first();
+    }
+
+    // Kept for stores upgraded from before the outbox: queue an unsent alert marker once, then delete it. Owner lock held.
+    public static function schedulePaymentReviewAlert($invoice, string $intentId): void
+    {
+        $property = $invoice->user->properties()->where('key', 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intentId)->first();
+        if (!$property || json_decode($property->value, true, flags: JSON_THROW_ON_ERROR)['sent']) return;
+        self::queuePaymentReviewAlert($invoice, Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
+            ->where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $intentId)->firstOrFail());
+        $property->delete();
+    }
+
+    private static function queuePaymentReviewAlert($invoice, $audit): void
+    {
+        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
+            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => Staff::invoiceNoticeBody('payment', 'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.', 'Invoice '
+                . Staff::invoiceLabel($invoice) . ': ' . $audit->new_values['reason'] . '. Check Stripe, then choose a refund or account credit.'),
+        ]));
     }
 
     public static function recordSubscriptionReview($stripeInvoice, string $reason): void
