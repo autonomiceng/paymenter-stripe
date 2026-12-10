@@ -86,12 +86,9 @@ final class Settings
                 'type' => 'password',
                 'encrypted' => true,
                 // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
-                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the <a class="domains-link font-medium" style="text-decoration: underline"'
-                    . ' href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer">Stripe dashboard'
-                    . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
-                    . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
-                    . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
-                    . ' (opens in a new tab)</span></a>.'),
+                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the '
+                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe dashboard') . '. What else to set in Stripe: '
+                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'setup guide') . '.'),
                 // A saved key stays when the field is left blank.
                 'required' => $savedKey === '',
             ],
@@ -137,6 +134,15 @@ final class Settings
                 'required' => false,
             ],
         ];
+    }
+
+    private static function externalLink(string $href, string $text): string
+    {
+        return '<a class="domains-link font-medium" style="text-decoration: underline" href="' . $href . '" target="_blank" rel="noopener noreferrer">' . $text
+            . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
+            . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
+            . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
+            . ' (opens in a new tab)</span></a>';
     }
 
     private const SECRET_SETTINGS = ['stripe_secret_key', 'stripe_webhook_secret'];
