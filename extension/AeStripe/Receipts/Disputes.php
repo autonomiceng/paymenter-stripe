@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Fees, PaymentLock, Settlement};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
 use App\Models\{Invoice, Property, Service};
@@ -16,8 +16,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
- * term, turns Auto Pay off and emails the customer once. Won restores what open still holds; Auto Pay stays off. Lost
- * records Stripe's dispute fee and bills the lost amount once.
+ * term, turns Auto Pay off and emails the customer once. Won or cleared restores what open still holds; Auto Pay stays
+ * off. Prevention that refunded the cardholder suspends nothing, but turns Auto Pay off and emails the customer once.
+ * Lost records Stripe's dispute fee and bills the lost amount once.
  */
 final class Disputes
 {
@@ -27,13 +28,21 @@ final class Disputes
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
     /** On a bill, its dispute's ledger key. On the disputed invoice, suffixed with that key: the bill's id, empty when none was needed. */
     public const BILL = 'ae_stripe_dispute_bill';
+    /** On the disputed invoice, suffixed with the dispute's ledger key: Stripe's evidence due date when it opened, in epoch seconds. */
+    public const EVIDENCE_DUE = 'ae_stripe_dispute_evidence_due';
     /** True only while a loss gives its held services the bill's due date as their expiry. */
     private static bool $billing = false;
 
     /** @return array<string, string> labelled facts for the staff audit */
     public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
     {
-        $facts = $state === 'won' ? self::restore($key) : [];
+        $facts = in_array($state, ['won', 'cleared'], true) ? self::restore($key) : [];
+        // The money is already back, so nothing is suspended; Auto Pay goes off so the card is not charged again.
+        if ($state === 'cleared' && DisputeRead::refunded($dispute)) $facts['auto_pay'] = self::notify($user, $current, $dispute, $key,
+            'prevented', 'Disputed payment refunded', 'Your bank refunded your payment of %s after you disputed it.', []);
+        if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null)) {
+            $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
+        }
         if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::open($user, $current, $dispute, $key);
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
         if ($state === 'lost' && ($loss['amount_minor'] ?? 0) > 0 && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
@@ -57,16 +66,23 @@ final class Disputes
             DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
             $suspended[] = $service->label;
         }
+        $autoPay = self::notify($user, $current, $dispute, $key, 'open', 'Payment disputed', 'You disputed your payment of %s with your bank.',
+            $suspended ? ['suspended ' . implode(', ', $suspended)] : []);
+        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay];
+    }
+
+    /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
+    private static function notify($user, Invoice $current, object $dispute, string $key, string $kind, string $title, string $what, array $stopped): string
+    {
         $autoPay = Account::autoPayOn($user, lock: true);
         Enrollment::disableAutoPay($user);
-        $stopped = array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $autoPay ? 'turned off Auto Pay' : null]);
+        if ($autoPay) $stopped[] = 'turned off Auto Pay';
         $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);
-        Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:open', 'source' => $key], [
-            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => 'Payment disputed',
-            'body' => 'You disputed your payment of ' . $amount . ' with your bank.'
-                . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
+        Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:' . $kind, 'source' => $key], [
+            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $title,
+            'body' => sprintf($what, $amount) . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
             'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
-        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay ? 'Turned off' : 'Already off'];
+        return $autoPay ? 'Turned off' : 'Already off';
     }
 
     /** Unsuspends what this dispute still holds; the update hook ends each hold. */
@@ -173,6 +189,13 @@ final class Disputes
                 'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $bill ? (int) $bill : null];
         }
         return $disputes;
+    }
+
+    /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
+    public static function evidenceDue(Invoice $invoice, array $keys): ?int
+    {
+        $due = $keys ? $invoice->properties()->whereIn('key', array_map(fn ($key) => self::EVIDENCE_DUE . ':' . $key, $keys))->pluck('value')->min() : null;
+        return $due === null ? null : (int) $due;
     }
 
     /** The services the disputed invoice bills, locked. An upgrade line names an upgrade, not a service. */

@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use App\Models\Service;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
 final class DomainsRenewal
@@ -20,6 +21,20 @@ final class DomainsRenewal
     public static function isService(Service $service): bool
     {
         return $service->product?->server?->extension === 'Domains';
+    }
+
+    /**
+     * Whether paying the invoice pays for a domain: a line for a Domains service, or the one line with no reference that
+     * Domains issues for a renewal or paid privacy. A staff invoice or dispute bill of one plain line reads as one too.
+     */
+    public static function paysForDomain($invoice): bool
+    {
+        if (Renewals::retainedRenewalInvoice($invoice)) return true;
+        foreach ($invoice->items as $item) {
+            if ($item->reference_type === (new Service)->getMorphClass()
+                && ($service = Service::where('id', $item->reference_id)->first()) && self::isService($service)) return true;
+        }
+        return false;
     }
 
     /** Retry scans ask on every scheduler run, each a new process, so a shared cache key reports it once an hour. */

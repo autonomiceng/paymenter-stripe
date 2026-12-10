@@ -95,6 +95,9 @@ $initialRefusal = function ($invoice) use ($gateway) {
     try { $gateway->charge($invoice, 20, new BillingAgreement); }
     catch (\App\Exceptions\DisplayException $e) {}
 };
+// The statement descriptor suffix of each PaymentIntent created after the first $from requests.
+$suffixes = fn ($from) => array_map(fn ($call) => $call[2]['statement_descriptor_suffix'] ?? null,
+    array_values(array_filter(array_slice(Http::$calls, $from), fn ($call) => $call[0] === 'post' && $call[1] === '/payment_intents')));
 $savedService = Service::$row;
 try {
     $run('renewal-scan-skips-blocked-send', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
@@ -507,13 +510,17 @@ try {
             && $gateway->cancelInvoicePayments($invoice) && !$gateway->invoicePaymentOpen($invoice),
             'A hard card refusal stops automatic collection and gives the customer a payment link');
     });
-    $run('renewal-customer-pay', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal) {
-        $renewalFixture($invoice, $stripe);
+    $run('renewal-customer-pay', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $suffixes) {
+        $service = $renewalFixture($invoice, $stripe);
+        $calls = count(Http::$calls);
         $initialRefusal($invoice);
+        // The invoice's line now names a Domains service, as a registration's does.
+        $service->product->server = (object) ['extension' => 'Domains'];
         $GLOBALS['fakeConsole'] = false;
         $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
         check($gateway->charge($invoice, 20, new BillingAgreement) && count($stripe->charges) === 1,
             'An explicit customer Pay can pay immediately while the automatic renewal retry is waiting');
+        check($suffixes($calls) === [null, 'DOMAIN'], 'A hosting charge has no statement descriptor suffix; one for a Domains service has DOMAIN');
     });
     $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
         require_once __DIR__ . '/fixtures/domains-autopay.php';
@@ -667,8 +674,9 @@ try {
         check(count($stripe->confirms) === 1 && renewalSchedule($invoice)['renewal'] === 'active' && $attempt['state'] === 'funds',
             'Processing money and unreadable results stay in existing recovery, without arming a new debit');
     });
-    $run('renewal-domains-after-cutover', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+    $run('renewal-domains-after-cutover', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry, $suffixes) {
         $cutoverFixture($invoice, $stripe);
+        $calls = count(Http::$calls);
         try {
             $blocked = false;
             try { $gateway->charge($invoice, 20, new BillingAgreement); }
@@ -682,6 +690,7 @@ try {
             };
             check($gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
                 'A temporary refusal leaves one shared attempt waiting for its scheduled retry');
+            check($suffixes($calls) === ['DOMAIN'], 'A Domains renewal, whose one line names no service, is charged with the DOMAIN suffix');
             $dueRetry();
             $stripe->status = 'processing';
             $stripe->beforeConfirm = null;

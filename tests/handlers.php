@@ -41,7 +41,8 @@ $before = count(Http::$calls);
 $gateway->cancelSubscription($service);
 check(count(Http::$calls) === $before, 'Empty subscription id stops cancellation even with marker');
 $setup = (object) ['id' => 'seti_subscription', 'customer' => 'cus_owner', 'payment_method' => 'pm_test', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
-$invoice->items = [(object) ['reference_type' => Service::class, 'reference' => $service, 'price' => '20.99']];
+$service->product->server = null;
+$invoice->items = [(object) ['reference_type' => Service::class, 'reference_id' => $service->id, 'reference' => $service, 'price' => '20.99']];
 Http::$handler = function ($verb, $path, $data) {
     return match ($path) {
         '/customers/cus_owner' => ['id' => 'cus_owner'],

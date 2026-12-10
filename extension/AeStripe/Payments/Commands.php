@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -195,6 +195,8 @@ final class Commands
     {
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
+        // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
+        if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
         $params['metadata']['ae_stripe_attempt'] = $key;
         $command = ['key' => $key, 'customer' => $data['customer'], 'amount_minor' => $amount, 'agreement_id' => null];
         if ($elements) {

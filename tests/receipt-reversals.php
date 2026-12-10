@@ -414,6 +414,30 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
     && $gateway->invoiceReversalSummary($i)['totals']['open_disputes'] === 0.0,
     'A prevented dispute holds no money and no return: its refund arrives as its own refund');
 
+// Prevention refunds the cardholder (resolution) or blocks the dispute (block), with or without open recorded first.
+foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$case, $opened]) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
+    $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+    $s->dispute = (object) ['id' => 'du_' . $case . (int) $opened, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd',
+        'amount' => 2000, 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
+    if ($opened) $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    check(!$opened || $kept->fresh()->status === 'suspended' && $gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399,
+        'The summary gives an open dispute\'s evidence due date');
+    $s->dispute->status = 'prevented';
+    $s->dispute->payment_method_details = (object) ['type' => 'card', 'card' => (object) ['case_type' => $case]];
+    $prevented = eventRequest($s->dispute, type: 'charge.dispute.updated');
+    $gateway->webhook($prevented); $gateway->webhook($prevented);
+    check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+        && $owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() === ($case === 'block')
+        && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:prevented:customer')->count() === ($case === 'block' ? 0 : 1)
+        && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, match (true) {
+            $opened => 'Prevention that refunds after open restores the held service for its paid days, and Auto Pay stays off',
+            $case === 'block' => 'A blocked dispute changes nothing: the sale stands and Auto Pay stays on',
+            default => 'A prevention refund suspends nothing, turns Auto Pay off and queues one email, which a replay does not repeat',
+        });
+}
+
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $settled = [payments(), moneyRows()]; $inboxDown();

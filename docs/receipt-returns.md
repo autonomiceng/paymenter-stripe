@@ -323,6 +323,8 @@ deduct zero. A refund plus any dispute other than won/cleared on the same paymen
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
+`evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
+kept from the dispute when it opened; null when no dispute is open or Stripe gave none.
 
 `receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:
