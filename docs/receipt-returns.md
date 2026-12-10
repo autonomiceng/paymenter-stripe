@@ -201,8 +201,8 @@ remain intact; retiring the form cannot discard a pending closed-invoice return.
 
 Owned `refund.created`, `refund.failed` and `refund.updated` events run the sweep's step
 at once: read Stripe, then record the result under the same locks. A completed return
-changes only when its own refund has failed, so an older successful read applied late
-changes nothing. If Stripe cannot be read, the return goes to review and due, and the
+changes when its own refund has failed, and goes to review when a different refund is
+recorded on its payment; an older successful read applied late changes nothing. If Stripe cannot be read, the return goes to review and due, and the
 webhook answers an error so Stripe sends the event again. A refund can fail after a succeeded notice: proved
 failure withdraws the cash refund and becomes credit once, posting a keyed credit transfer. Disputed outcomes are held for reconciliation. A completion notice
 is due until `notified` matches the current state/reason, even after a prior pending
