@@ -12,6 +12,7 @@ return new class extends Migration
             $table->unsignedBigInteger('invoice_transaction_id')->primary();
             $table->foreign('invoice_transaction_id')->references('id')->on('invoice_transactions')->cascadeOnDelete();
             $table->string('label');
+            $table->string('failure_reason')->nullable();
         });
     }
 

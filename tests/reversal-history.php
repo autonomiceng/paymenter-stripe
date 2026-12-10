@@ -4,7 +4,7 @@ use Illuminate\Support\Facades\DB;
 
 // A failed owned refund has already been returned as credit. Foreign failures are still failures.
 $binding = ['payment_intent_id' => 'pi_history', 'invoice_id' => $invoice->id, 'user_id' => $user->id,
-    'currency' => 'usd', 'currency_code' => 'usd', 'received_minor' => 2000, 'customer' => 'cus_owner', 'closed_invoice' => false,
+    'currency_code' => 'usd', 'received_minor' => 2000, 'customer' => 'cus_owner', 'closed_invoice' => false,
     'subscription_invoice_id' => null];
 foreach ([
     ['partial', 'refund', 'refunded', 're_partial', 500],
@@ -17,7 +17,7 @@ foreach ([
     [$key, $kind, $state, $refundId, $amount, $updated] = $fixture + [5 => 1000];
     $source = $kind === 'refund' ? 'stripe:refund:' . $refundId : $key;
     $entry = ['allocation_key' => $source, 'state' => $state, 'refund_id' => $refundId, 'amount_minor' => $amount,
-        'return_key' => $kind === 'allocation' ? $key : null, 'updated_at' => $updated, 'provider_created_at' => null];
+        'updated_at' => $updated, 'provider_created_at' => null];
     DB::$tables['ae_stripe_receipts']['pi_history'] = ['intent_id' => 'pi_history'] + array_diff_key($binding, ['payment_intent_id' => true]);
     DB::$tables['ae_stripe_receipt_entries']['pi_history:' . $source] = $entry + ['payment_intent_id' => 'pi_history', 'kind' => $kind];
 }

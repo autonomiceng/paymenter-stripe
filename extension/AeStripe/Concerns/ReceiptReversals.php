@@ -23,8 +23,8 @@ trait ReceiptReversals
         if (!$invoice->exists) return [[], []];
         $entries = $groups = $plans = $result = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
-            ->where('currency', strtolower($invoice->currency_code))->orderBy('updated_at')->get() as $row) {
-            $entries[] = $row;
+            ->where('currency_code', $invoice->currency_code)->orderBy('updated_at')->get() as $row) {
+            $entries[] = $row = $this->receiptRow($row);
             $groups[$row->payment_intent_id][] = $row;
         }
         foreach ($groups as $id => $rows) $plans[$id] = $this->receiptPostingPlan($id, (int) $rows[0]->received_minor, $rows);
@@ -33,7 +33,7 @@ trait ReceiptReversals
             $kind = $observation ? $row->kind : 'refund';
             $id = $kind === 'dispute' ? substr($row->allocation_key, strlen('stripe:dispute:')) : $row->refund_id;
             if (!$id && $row->state !== 'credited') continue;
-            $key = $id ? $kind . ':' . $id : 'credit:' . $row->return_key;
+            $key = $id ? $kind . ':' . $id : 'credit:' . $this->returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
             $existing = $result[$key] ?? null;
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
@@ -110,7 +110,7 @@ trait ReceiptReversals
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
     {
-        $rows = $this->receiptRows()->where('intent_id', $paymentIntentId)->get();
+        $rows = $this->receiptRows()->where('intent_id', $paymentIntentId)->get()->map($this->receiptRow(...));
         if ($rows->isEmpty()) return [];
         $receipt = (array) $rows->first();
         abort_unless((int) $receipt['invoice_id'] === (int) $invoice->id && (int) $receipt['user_id'] === (int) $invoice->user_id

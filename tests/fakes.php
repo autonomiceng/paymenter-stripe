@@ -1032,10 +1032,9 @@ namespace {
         }
         public function upsert($row, $uniqueBy) {
             if (!\Illuminate\Support\Facades\DB::$userLocked) throw new RuntimeException('Return write needs owner lock');
-            if (strlen($row['return_key'] ?? '') > 74) throw new \Illuminate\Database\QueryException('Data too long for column return_key');
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
             $key = $row['payment_intent_id'] . ':' . $row['allocation_key'];
-            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'recheck' => false, 'cash_status' => null]);
+            $rows[$key] = $row + ($rows[$key] ?? ['due_at' => null, 'credit_id' => null, 'cash_status' => null]);
         }
         public function update($values) {
             foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->payment_intent_id . ':' . $row->allocation_key] = array_replace((array) $row, $values);
