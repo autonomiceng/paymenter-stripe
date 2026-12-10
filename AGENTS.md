@@ -13,6 +13,32 @@ and settled-payment status. Changes to those guarantees require meaningful regre
 Use synthetic fixtures and placeholder credentials; keep operational data private.
 Keep Domains references in `extension/AeStripe/DomainsRenewal.php`; `tests/domains-boundary.php` enforces this.
 
+## Where code goes
+Each folder under `extension/AeStripe/` owns one kind of decision; put new code with its owner.
+- `Stripe/`: Stripe API calls, gateway settings and reading Stripe objects. Only `IntentRead::classify` decides what a
+  PaymentIntent status means.
+- `Payments/`: checkout, charges and payment attempts. `Attempt::step` decides whether an invoice may take a
+  confirmation; `Settlement` is the only code that adds native payments, fees, credit or `invoice_transactions` rows.
+- `Receipts/`: the receipt ledger, money going back (`Returns`: return and refund sending, plus the refund and
+  dispute events it already records; add only sending there) and the refunds and disputes staff review (`Reversals`).
+- `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
+- `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
+- `Subscriptions/`: Stripe subscriptions of services and their invoices.
+- `Notices/`: who gets a payment notice and the outbox that delivers it.
+- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments.
+- `Contracts/`: interfaces that other extensions implement.
+- `Panel/`: admin panel pieces copied by `tools/panel_sync.py`; edit them at their source. Only `Panel/` declares traits.
+
+A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
+`AeStripe.php` constructor. `AeStripe.php` holds that wiring, the `boot()` listener and schedule registrations, the
+lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), the `disableCore` staff action, and one-line public
+methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
+tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
+(`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that
+many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`); moving them breaks callers.
+`tests/native-upgrade.php` fails on a money write outside `Payments/Settlement.php` and on a namespace that reads
+`time()` without a fake clock in `tests/fakes.php`.
+
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.
 Keep `dist/` ignored. Use Conventional Commits, preserve contributor attribution,

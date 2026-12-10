@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{BillingAgreement, Gateway, Notification, Service, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
-use function Paymenter\Extensions\Gateways\AeStripe\Concerns\time;
+use function fakeStripeClock as time;
 
 // Match the fixed calendar used by now(), and release the clock after every case.
 $runUnfrozen = $run;
