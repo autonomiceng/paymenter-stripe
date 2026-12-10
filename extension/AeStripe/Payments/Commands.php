@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
@@ -191,8 +191,19 @@ final class Commands
     }
 
     /**
+     * The one answer to whether a payment the customer makes now asks for 3D Secure: a domain purchase, or more than the set
+     * amount in the invoice's own currency. Create carries it, and Confirm reads it from the frozen Create.
+     */
+    private function asksThreeDSecure($invoice, int $amount): bool
+    {
+        $over = $this->settings->threeDSecureOver();
+        return $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)
+            || $over !== null && $amount > Money::toMinorUnits($over, $invoice->currency_code);
+    }
+
+    /**
      * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: the
-     * customer is paying now, so a domain purchase can ask them for 3D Secure; an automatic charge has no one to ask.
+     * customer is paying now, so the payment can ask them for 3D Secure; an automatic charge has no one to ask.
      */
     public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
@@ -200,7 +211,7 @@ final class Commands
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
-        if ($customerPay && $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)) {
+        if ($customerPay && $this->asksThreeDSecure($invoice, $amount)) {
             $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
         }
         $params['metadata']['ae_stripe_attempt'] = $key;

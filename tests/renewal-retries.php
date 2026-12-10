@@ -514,6 +514,10 @@ try {
         $service = $renewalFixture($invoice, $stripe);
         $calls = count(Http::$calls);
         $initialRefusal($invoice);
+        $gateway->config['stripe_3ds_over'] = '20';
+        $asks = fn ($minor) => invoke($gateway, 'newCommand', $invoice, ['customer' => 'cus_owner'], $minor, true, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null;
+        check([$asks(2001), $asks(2000)] === ['any', null], 'A hosting payment the customer makes over the set amount asks for 3D Secure; one at it does not');
+        unset($gateway->config['stripe_3ds_over']);
         // The invoice's line now names a pending Domains service, as a registration's does.
         $service->product->server = (object) ['extension' => 'Domains']; $service->status = Service::STATUS_PENDING;
         $GLOBALS['fakeConsole'] = false;

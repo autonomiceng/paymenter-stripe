@@ -77,6 +77,13 @@ final class Settings
         return (bool) ($this->config('stripe_domain_3ds') ?? true);
     }
 
+    // Empty means off. The number is read in the invoice's own currency.
+    public function threeDSecureOver(): ?float
+    {
+        $value = $this->config('stripe_3ds_over');
+        return is_numeric($value) ? (float) $value : null;
+    }
+
     public function getConfig($values = [])
     {
         $state = $this->savedContinuityState();
@@ -129,6 +136,14 @@ final class Settings
                 'type' => 'checkbox',
                 'default' => true,
                 'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_3ds_over',
+                'label' => 'Require 3D Secure for payments over',
+                'type' => 'number',
+                'min_value' => 0,
+                'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
                 'required' => false,
             ],
             [
