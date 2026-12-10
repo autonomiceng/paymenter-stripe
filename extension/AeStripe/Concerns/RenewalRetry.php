@@ -6,7 +6,7 @@ use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingException};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 
 trait RenewalRetry
 {
@@ -135,11 +135,10 @@ trait RenewalRetry
         return $agreement && $agreement->user_id == $invoice->user_id && ($agreement->gateway->extension ?? null) === 'AeStripe';
     }
 
-    /** A fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
+    /** Called for a declined read only: a fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
     private function renewalRefused($invoice, array $attempt, $intent): array
     {
-        if (($attempt['renewal']['state'] ?? null) !== 'active' || IntentRead::classify($intent) !== IntentRead::NeedsPaymentMethod
-            || ($intent->amount_received ?? null) !== 0) return $attempt;
+        if (($attempt['renewal']['state'] ?? null) !== 'active') return $attempt;
         $error = $intent->last_payment_error ?? null;
         $retryable = in_array($error->code ?? null, ['card_declined', 'processing_error'], true)
             && in_array($error->decline_code ?? null, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
@@ -193,7 +192,7 @@ trait RenewalRetry
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;
             if (empty($attempt['renewal_only']) || $this->lockedPaymentOpen($user, $current)) return null;
-            $user->properties()->where('key', 'ae_stripe_checkout_' . $current->id)->delete();
+            Attempt::delete($user, $current);
             $data = $this->checkoutPaymentData($current, $this->paymentBalance($current),
                 $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
                 + ['agreement_id' => $renewal['agreement_id']];

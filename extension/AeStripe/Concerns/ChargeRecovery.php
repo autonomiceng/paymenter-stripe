@@ -5,18 +5,14 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
 
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, Property, User};
+use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 trait ChargeRecovery
 {
-    private function missingPaymentReason(): string
-    {
-        return 'Stripe cannot find this payment. Restore access to its original Stripe account before releasing it.';
-    }
-
     private function holdPaymentAttempt($invoice, array $attempt, string $reason): never
     {
         $this->storePaymentHold($invoice, $attempt, $reason);
@@ -59,14 +55,10 @@ trait ChargeRecovery
         $collect = $this->gatewayEnabled();
         $this->retryPaymentNotices();
         $this->paymentStripeUnavailable = false;
-        foreach (Property::where('key', 'like', 'ae_stripe_checkout_%')
-            ->orderByRaw('CASE WHEN value LIKE ? OR (value LIKE ? AND value NOT LIKE ?) THEN 0 ELSE 1 END',
-                ['%"retry":true%', '%"agreement_id":%', '%"agreement_id":null%'])
-            ->orderBy('updated_at')->limit(100)->get() as $property) {
-            if (!preg_match('/^ae_stripe_checkout_([0-9]+)$/', $property->key, $match)) continue;
+        foreach (Attempt::due(100) as [$invoiceId, $property]) {
             $attempt = null;
             try {
-                $invoice = Invoice::findOrFail($match[1]);
+                $invoice = Invoice::findOrFail($invoiceId);
                 if ($property->model_id != $invoice->user_id || $property->model_type !== $invoice->user->getMorphClass()) continue;
                 $scan = $this->withPaymentLock($invoice, function ($user, $current) {
                     $attempt = $this->readPaymentAttempt($user, $current);
@@ -140,28 +132,23 @@ trait ChargeRecovery
     {
         $domains = !empty($attempt['automatic_renewal'])
             ? ($attempt['renewal'][DomainsRenewal::CONTEXT] ?? null) : null;
-        [$attempt, $intent] = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, resume: $attempt, scan: $scan);
-        $read = IntentRead::classify($intent);
-        if ($read === IntentRead::Succeeded) { $this->recordIntentPayment($intent, 'succeeded'); return; }
+        [$attempt, $intent, $outcome] = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, resume: $attempt, scan: $scan);
+        if ($outcome !== Outcome::Action && $outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
         $stored = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
-        if (!$this->samePaymentCommand($stored, $attempt) || ($stored['intent'] ?? null) !== $intent->id
-            || !$read->open()) return;
-        $phase = $stored['confirmation']['phase'] ?? null;
-        if ($read === IntentRead::NeedsAction || $phase === 'observed') {
-            // Only the customer can authenticate; hourly reads recover a missed webhook.
-            $this->storePaymentAttempt($invoice, $stored, ['authentication_check' => ['key' => $stored['confirmation']['key'] ?? null, 'at' => time()]]
-                + ($phase === 'sending' ? ['confirmation' => ['phase' => 'observed'] + $stored['confirmation']] : []), confirmationOnly: true);
+        if (!$this->samePaymentCommand($stored, $attempt) || ($stored['intent'] ?? null) !== $intent->id) return;
+        if (($stored['confirmation']['phase'] ?? null) === 'observed') {
+            // Only the customer can authenticate or return from it; hourly reads recover a missed webhook.
+            $this->storePaymentAttempt($invoice, $stored, ['authentication_check' => ['key' => $stored['confirmation']['key'], 'at' => time()]], confirmationOnly: true);
             return;
         }
+        if ($outcome === Outcome::Action) return;
         if (!empty($stored['elements'])) {
             // An interrupted Elements send releases by verified cancel after the same scan cutoff as native retirement.
-            if (!empty($stored['state'])) return;
             $this->cancelInvoicePayments($invoice, expectedAttemptKey: $stored['key'], scan: $scan, automated: true);
             return;
         }
-        $intent = $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $stored['key'],
+        $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $stored['key'],
             expectedRenewalKey: $domains ? $stored['key'] : null, recovering: true, scan: $scan);
-        if (IntentRead::classify($intent) === IntentRead::Succeeded) $this->recordIntentPayment($intent, 'succeeded');
     }
 
     /** Ends a canceled command whose claimed send lost its authority, and tells the customer while a balance remains. */
@@ -237,7 +224,7 @@ trait ChargeRecovery
         try { $intent = $readId ? $this->request('get', '/payment_intents/' . $readId) : null; }
         catch (\Illuminate\Http\Client\RequestException $e) {
             if (!$release || $e->response->status() !== 404) throw $e;
-            throw new DisplayException($this->missingPaymentReason());
+            throw new DisplayException(Attempt::MISSING);
         }
         if ($release && $heldIntent && $this->canCancelPayment($intent)) {
             $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
