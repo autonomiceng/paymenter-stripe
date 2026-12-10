@@ -340,10 +340,11 @@ trait ReceiptReturns
                         continue;
                     }
                     $intent = $this->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
+                    $invoiceMatches = $this->receiptInvoiceMatches($snapshot);
                     $otherRefunds = [];
                     $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
                     // Remote observations belong to the immutable receipt checked before HTTP, not to the allocation's state.
-                    $bound = function ($user, $current, array $receipt) use ($id, $snapshot, $intent) {
+                    $bound = function ($user, $current, array $receipt) use ($id, $snapshot, $intent, $invoiceMatches) {
                         $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
                         $payment = $payments[0] ?? null;
                         abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
@@ -356,7 +357,8 @@ trait ReceiptReturns
                         abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
                             && !empty($receipt['customer']) && $receipt['customer'] === $user->properties()->where('key', 'stripe_id')->first()?->value
                             && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
-                            && ($intent->amount_received ?? null) === $receipt['received_minor'], 409);
+                            && ($intent->amount_received ?? null) === $receipt['received_minor']
+                            && $invoiceMatches, 409);
                     };
                     // Commit each outside refund this complete list shows, as its webhook would, before any decision or exit,
                     // so neither a skipped decision nor a rolled back settlement can discard it.
@@ -513,6 +515,24 @@ trait ReceiptReturns
         }
         return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
             . 'Checks continue automatically; do not send another refund or credit.';
+    }
+
+    private function receiptInvoiceMatches(array $receipt): bool
+    {
+        if (!$receipt['closed_invoice'] || $receipt['subscription_invoice_id'] === null) return true;
+        // Subscription intents need no checkout metadata. Revalidate their stored invoice and exact paid receipt.
+        $invoice = $this->request('get', '/invoices/' . $receipt['subscription_invoice_id']);
+        if (($invoice->id ?? null) !== $receipt['subscription_invoice_id'] || ($invoice->status ?? null) !== 'paid'
+            || (int) ($invoice->metadata->ae_stripe_invoice_id ?? 0) !== $receipt['invoice_id']
+            || ($invoice->customer ?? null) !== $receipt['customer'] || strtolower($invoice->currency ?? '') !== $receipt['currency']
+            || ($invoice->amount_paid ?? null) !== $receipt['received_minor']
+            || ($invoice->parent->type ?? null) !== 'subscription_details' || empty($invoice->parent->subscription_details->subscription)) return false;
+        $payments = $this->request('get', '/invoice_payments', ['invoice' => $invoice->id, 'limit' => 100]);
+        $paid = array_values(array_filter($payments->data ?? [], fn ($p) => ($p->status ?? null) === 'paid'));
+        return ($payments->has_more ?? true) === false && count($paid) === 1
+            && ($paid[0]->amount_paid ?? null) === $receipt['received_minor']
+            && ($paid[0]->payment->type ?? null) === 'payment_intent'
+            && ($paid[0]->payment->payment_intent ?? null) === $receipt['payment_intent_id'];
     }
 
     private function receiptTransactions($query, ?string $status, bool $native, bool $locked): array
