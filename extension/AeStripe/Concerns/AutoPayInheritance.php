@@ -17,18 +17,9 @@ trait AutoPayInheritance
         // Serialize cancellation before SQL, using the same row order as inheritance.
         ExtensionLocks::transaction('user:' . $service->getOriginal('user_id'), function () use ($service) {
             $ownerId = $service->getOriginal('user_id');
-            $user = User::where('id', $ownerId)->firstOrFail();
+            User::where('id', $ownerId)->firstOrFail();
             $current = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             if ($current->user_id != $ownerId) throw new \Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException('Service ownership changed. Refresh and try again.');
-            // A service selection can change without changing account consent. Keep the send recoverable, but revoked.
-            foreach ($this->lockedUserProperties($user, 'ae_stripe_checkout_') as $row) {
-                $attempt = json_decode((string) $row->value, true);
-                if (!in_array($attempt['renewal']['state'] ?? null, ['active', 'waiting'], true)
-                    || !in_array((int) $service->id, $attempt['renewal']['services'] ?? [], true)
-                    || !empty($attempt['renewal']['revoked'])) continue;
-                $attempt['renewal']['revoked'] = true;
-                $user->properties()->updateOrCreate(['key' => $row->key], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
-            }
             $property = $service->properties()->where('key', self::AUTO_PAY_PENDING)->first();
             if (!$property) return;
             $pending = json_decode($property->value, true);

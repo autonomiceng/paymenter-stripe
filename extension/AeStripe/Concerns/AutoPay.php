@@ -666,7 +666,7 @@ trait AutoPay
         if (!in_array($renewal['state'] ?? null, ['active', 'waiting'], true)) return false;
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal[DomainsRenewal::CONTEXT])
-            || (empty($renewal['revoked']) && ($renewal['generation'] ?? null) === $this->autoPayGeneration($user));
+            || ($renewal['generation'] ?? null) === $this->autoPayGeneration($user);
     }
 
     public function invoiceAutoPayDates(Invoice $invoice): array

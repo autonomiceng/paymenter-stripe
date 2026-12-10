@@ -355,7 +355,7 @@ trait Checkout
             $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['retry' => true]));
         } elseif ($outcome === Outcome::Declined) {
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again.
-            $this->endPaymentAttempt($user, $invoice, $this->renewalRefused($invoice, $attempt, $intent));
+            $this->endPaymentAttempt($user, $invoice, $this->renewalRefused($user, $invoice, $attempt, $intent));
         } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt)) {
             $this->endPaymentAttempt($user, $invoice, $attempt, retiredWithoutFunds: true);
         }
