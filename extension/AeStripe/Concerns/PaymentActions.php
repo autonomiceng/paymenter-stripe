@@ -4,7 +4,8 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 
 trait PaymentActions
 {
@@ -75,8 +76,8 @@ trait PaymentActions
 
     private function canCancelPayment($intent): bool
     {
-        return ($intent->amount_received ?? null) === 0
-            && IntentRead::classify($intent)->open();
+        $fact = IntentFact::of($intent);
+        return $fact->received === 0 && in_array(Attempt::rule($fact), [Outcome::Action, Outcome::Pending, Outcome::Declined], true);
     }
 
     private function paymentMatchesAttempt($intent, $user, $invoice, array $attempt): bool

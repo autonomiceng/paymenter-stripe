@@ -471,7 +471,8 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 $old = legacyElementsIntent($gateway, $invoice);
                 $stripe->intents[$old->id]->status = $state === 'partial' ? 'requires_payment_method' : $state;
                 if ($state === 'partial') $stripe->intents[$old->id]->amount_received = 100;
-                $gateway->pay($invoice, 20);
+                // A partly funded payment goes to staff wherever it is read, Pay included.
+                if ($state === 'partial') paymentStops(fn () => $gateway->pay($invoice, 20)); else $gateway->pay($invoice, 20);
                 check(count($stripe->intents) === 1 && !$stripe->charges, 'Opening Pay leaves legacy money and intent unchanged');
                 $result = submitElements($gateway, $invoice);
                 if ($state === 'processing' || $state === 'partial') {
@@ -988,9 +989,12 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         $run('replacement-lock', function ($invoice, $stripe) use ($gateway) {
             legacyElementsIntent($gateway, $invoice); $stripe->intents['pi_test1']->status = 'canceled'; $GLOBALS['fakeConsole'] = true;
             $stripe->failure = function ($verb, $path) {
+                // The read is observed, then the cancel is checked and the old attempt removed: the next lock is the replacement's.
                 if ($verb === 'get' && $path === '/payment_intents/pi_test1') DB::$afterTransaction = function () {
                     DB::$afterTransaction = function () {
-                        DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Lock wait timeout', 1205);
+                        DB::$afterTransaction = function () {
+                            DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Lock wait timeout', 1205);
+                        };
                     };
                 };
             };

@@ -74,10 +74,11 @@ check(count(Http::$calls) === $before && !isset(ExtensionHelper::$fees['pi_forei
 Gateway::$bundledEnabled = true;
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_ownership', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
 check(ExtensionHelper::$fees['pi_ownership'] === 0.1, 'Recorded fork ownership permits fee update even without charge metadata');
-Http::$handler = fn () => ['id' => 'pi_ownercharge', 'status' => 'requires_action', 'confirmation_method' => 'manual', 'currency' => 'usd', 'customer' => 'cus_owner'];
+Http::$handler = fn () => ['id' => 'pi_ownercharge', 'status' => 'requires_action', 'amount_received' => 0, 'confirmation_method' => 'manual', 'currency' => 'usd', 'customer' => 'cus_owner'];
 $ownerInvoice = clone $invoice; $ownerInvoice->id = 917; $ownerInvoice->status = 'pending'; Invoice::$rows[917] = $ownerInvoice;
 paymentStops(fn () => $gateway->charge($ownerInvoice, 20, new BillingAgreement));
-check(end(Http::$calls)[2]['metadata']['invoice_id'] === 917 && end(Http::$calls)[2]['metadata']['ae_stripe_gateway'] === '1',
+$create = current(array_filter(array_reverse(Http::$calls), fn ($call) => $call[0] === 'post')); // The command's own read follows its Create.
+check($create[2]['metadata']['invoice_id'] === 917 && $create[2]['metadata']['ae_stripe_gateway'] === '1',
     'Off-session intent preserves metadata and marks gateway');
 unset(Invoice::$rows[917]);
 Http::$handler = fn () => ['id' => 'seti_created'];
