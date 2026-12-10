@@ -100,10 +100,4 @@ trait InvoicePayments
             return !$this->lockedPaymentOpen($user, $current);
         });
     }
-
-    private function invoicePaymentSucceeded($invoice, string $intentId): bool
-    {
-        return ExtensionLocks::currentRead($invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded'))->exists()
-            || ExtensionLocks::currentRead(Ledger::receiptHeaders()->where('intent_id', $intentId)->where('invoice_id', $invoice->id))->exists();
-    }
 }

@@ -131,6 +131,14 @@ final class Attempt
         return true;
     }
 
+    /** An intent that names the unbound command, in its metadata or as its Create's request key, supplies the identity after a lost Create answer. */
+    public static function bindNamedIntent($user, $invoice, $intent, ?string $requestKey = null): void
+    {
+        $attempt = self::find($user, $invoice);
+        if ($attempt && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
+            && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value) self::bind($user, $invoice, $attempt, $intent->id);
+    }
+
     /**
      * The Confirm a caller may claim on the row for this read of its intent, or null. The owner key, from the reserving
      * request or recovery, claims the first; recovery may also replay a saved card's send that has no answer. With no

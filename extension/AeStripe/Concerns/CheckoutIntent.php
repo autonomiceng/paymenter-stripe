@@ -8,7 +8,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -116,9 +116,9 @@ trait CheckoutIntent
         catch (\PDOException | QueryException | DisplayException $e) { throw $e; }
         catch (\Throwable $e) {
             report($e);
-            if (!$this->invoicePaymentSucceeded($invoice, $fact->id)) $this->paymentPending('Stripe received this payment. We will finish recording it automatically.');
+            if (!Settlement::posted($invoice, $fact->id)) $this->paymentPending('Stripe received this payment. We will finish recording it automatically.');
         }
-        if ($this->invoicePaymentSucceeded($invoice, $fact->id)) return $outcome;
+        if (Settlement::posted($invoice, $fact->id)) return $outcome;
         $attempt = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
         if ($attempt?->intent_id === $fact->id && InvoiceTransaction::where('transaction_id', $fact->id)->where('status', 'succeeded')->exists()) {
             Reviews::storePaymentHold($invoice, $attempt, 'This Stripe payment was recorded on another invoice. Check its invoice before continuing.');

@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
@@ -11,12 +11,10 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 
-use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use App\Models\Gateway;
 use App\Models\Invoice;
-use App\Models\InvoiceTransaction;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -253,105 +251,27 @@ trait Checkout
         }
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
-            $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
-            if ($status === 'succeeded') DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
+            // Settlement names each return step where it becomes due. Registered there, it runs after commit and before the enroll step.
+            $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->processReceiptReturns($current, $intent->id, $key));
+            if ($status === 'succeeded') {
+                Settlement::capture($user, $current, $intent, $subscriptionInvoiceId, $returns);
+                DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
+                return;
+            }
+            if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;
+            $attempt = Attempt::find($user, $current);
+            if ($attempt?->intent_id !== $intent->id) return;
+            $outcome = Attempt::observe($user, $current, IntentFact::of($intent, refused: $status === 'failed'));
+            if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($current);
+            // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
+            // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
+            if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
+                $this->renewalRefused($user, $current, $attempt, $intent);
+                $this->endAttempt($user, $current);
+            } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $current, $attempt)) {
+                $this->endAttempt($user, $current, unfunded: true);
+            }
         });
-    }
-
-    /** Native transaction events may settle the invoice. Only an open bill may enter paid processing. */
-    private function writeNativeTransaction($invoice, callable $write, bool $suppressSettlement = false): mixed
-    {
-        return $suppressSettlement || $invoice->status !== 'pending' ? InvoiceTransaction::withoutEvents($write) : $write();
-    }
-
-    /** An intent that names the unbound command, in its metadata or as its Create's request key, supplies the identity after a lost Create answer. */
-    private function bindNamedIntent($user, $invoice, $intent, ?string $requestKey = null): void
-    {
-        $attempt = Attempt::find($user, $invoice);
-        if ($attempt && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
-            && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value) Attempt::bind($user, $invoice, $attempt, $intent->id);
-    }
-
-    private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
-    {
-        if ($status === 'processing' && PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
-        $this->bindNamedIntent($user, $invoice, $intent);
-        // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
-        if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)
-            && Attempt::find($user, $invoice)?->intent_id !== $intent->id) return;
-        if (PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
-            if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
-            Reviews::schedulePaymentReviewAlert($invoice, $intent->id);
-            DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
-            return;
-        }
-        if (Reviews::paymentManuallyAccounted($invoice, $intent->id)) return;
-        if (!empty($intent->customer) && $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe payment customer mismatch', ['invoice_id' => $invoice->id]);
-            if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'customer mismatch');
-            return;
-        }
-        if (strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe payment currency mismatch', ['invoice_id' => $invoice->id]);
-            if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'currency mismatch');
-            return;
-        }
-        $closed = !in_array($invoice->status, ['pending', 'paid'], true);
-        $funding = $status === 'succeeded' && $invoice->status === 'pending' ? Ledger::invoiceFunding($invoice) : null;
-        if ($status === 'succeeded' && !($receipt = $this->claimReceipt($invoice, $intent, $closed, $subscriptionInvoiceId))) {
-            if ($this->invoicePaymentSucceeded($invoice, $intent->id)) {
-                $this->endSettledAttempt($user, $invoice, $intent->id);
-                DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
-            }
-            return;
-        }
-        if ($status !== 'succeeded' && ExtensionLocks::currentRead(
-            Ledger::receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
-        if ($status === 'succeeded' && $closed) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
-                Money::fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
-            $this->projectReceipt($invoice, $receipt);
-            $this->reserveCapturedExcess($invoice, $receipt, $intent->amount_received);
-            $this->endSettledAttempt($user, $invoice, $intent->id);
-            return;
-        }
-        if ($status === 'succeeded') {
-            if ($funding['invalid'] ?? false) Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
-            else {
-                $excess = max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
-                if ($invoice->status === 'paid' || $excess > 0) \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
-                $this->reserveCapturedExcess($invoice, $receipt, $excess);
-            }
-        }
-        $helper = match ($status) {
-            'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',
-        };
-        $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
-        Account::settleAutoPayConsent($user, $invoice, $intent, $status);
-        // One send per intent, so its one outcome row is keyed by the intent.
-        $transaction = $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::{$helper}(
-            $invoice, 'AeStripe', Money::fromMinorUnits($amount, $intent->currency), null, $intent->id));
-        $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
-        if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
-        if ($status === 'succeeded') { $this->endSettledAttempt($user, $invoice, $intent->id); return; }
-        $attempt = Attempt::find($user, $invoice);
-        if ($attempt?->intent_id !== $intent->id) return;
-        $outcome = Attempt::observe($user, $invoice, IntentFact::of($intent, refused: $status === 'failed'));
-        if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($invoice);
-        // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
-        // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
-        if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
-            $this->renewalRefused($user, $invoice, $attempt, $intent);
-            $this->endAttempt($user, $invoice);
-        } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt)) {
-            $this->endAttempt($user, $invoice, unfunded: true);
-        }
-    }
-
-    private function endSettledAttempt($user, $invoice, string $intentId): void
-    {
-        if (Attempt::find($user, $invoice)?->intent_id === $intentId) $this->endAttempt($user, $invoice);
     }
 
     /**
