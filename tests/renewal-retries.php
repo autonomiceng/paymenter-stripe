@@ -160,9 +160,12 @@ try {
             'Recovery records the decline on an explicit zero and schedules the retry without another debit');
     });
     $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
-        $renewalFixture($invoice, $stripe); $initialRefusal($invoice);
-        check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'We will try this card again in two days'),
-            'The initial renewal decline sends one notice that promises the planned retry');
+        $renewalFixture($invoice, $stripe);
+        $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
+        $initialRefusal($invoice);
+        check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'We will try this card again in two days')
+            && str_starts_with(Notification::$rows[0]['body'], 'Insufficient funds.'),
+            'The initial renewal decline sends one notice that names the decline reason and promises the planned retry');
         $dueRetry(); $gateway->retryChargeAttempts();
         $keys = array_map(fn ($intent) => $intent->metadata->ae_stripe_attempt, $stripe->intents);
         check(count(array_unique($keys)) === 2 && count($stripe->intents) === 2,

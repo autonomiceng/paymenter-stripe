@@ -346,6 +346,15 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
     && count(notices()) === $noticeCount + 1, 'A won dispute clears an existing work item and tells staff once');
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
+$s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 2000, 'status' => 'prevented'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:prevented', 500);
+check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && $return['state'] !== 'void'
+    && $gateway->invoiceReversalSummary($i)['totals']['open_disputes'] === 0.0,
+    'A prevented dispute holds no money and no return: its refund arrives as its own refund');
+
+[$i, $s] = $setup(2000, 20); $deliver($s);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $settled = [payments(), moneyRows()]; $inboxDown();
 $gateway->webhook($request);
