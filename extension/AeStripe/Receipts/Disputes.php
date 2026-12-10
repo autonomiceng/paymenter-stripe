@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\DB;
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. Won or cleared restores what open still holds; Auto Pay stays
- * off. Prevention that refunded the cardholder suspends nothing, but turns Auto Pay off and emails the customer once.
+ * off. Prevention that refunded the cardholder suspends what the payment bought for good, turns Auto Pay off and emails
+ * the customer once.
  * Lost records Stripe's dispute fee and bills the lost amount once.
  */
 final class Disputes
@@ -37,13 +38,15 @@ final class Disputes
     public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
     {
         $facts = in_array($state, ['won', 'cleared'], true) ? self::restore($key) : [];
-        // The money is already back, so nothing is suspended; Auto Pay goes off so the card is not charged again.
-        if ($state === 'cleared' && DisputeRead::refunded($dispute)) $facts['auto_pay'] = self::notify($user, $current, $dispute, $key,
-            'prevented', 'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', []);
+        // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
+        // host's setting; Auto Pay goes off so the card is not charged again.
+        if ($state === 'cleared' && DisputeRead::refunded($dispute)) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
+            'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.') + $facts;
         if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null)) {
             $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
         }
-        if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::open($user, $current, $dispute, $key);
+        if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
+            'Payment disputed', 'You disputed your payment of %s with your bank.');
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
         if ($state === 'lost' && ($loss['amount_minor'] ?? 0) > 0 && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
             Settlement::fee($current, $loss['key'], $fee);
@@ -52,22 +55,27 @@ final class Disputes
         return $facts;
     }
 
-    private static function open($user, Invoice $current, object $dispute, string $key): array
+    /** Suspends the invoice's active services, held while the dispute is open when $hold, then turns Auto Pay off and emails once. */
+    private static function stop($user, Invoice $current, object $dispute, string $key, bool $hold, string $kind, string $title, string $what): array
     {
         $suspended = [];
         foreach (self::services($current) as $service) {
             // Suspending a domain does nothing at the registrar, and unsuspending one registers it again.
             if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
-            // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
-            $service->properties()->updateOrCreate(['key' => self::PAID_THROUGH], ['value' => (string) $service->expires_at]);
-            $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
-            $service->properties()->updateOrCreate(['key' => self::SUSPENDED], ['value' => $key]);
+            if ($hold) {
+                // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
+                $service->properties()->updateOrCreate(['key' => self::PAID_THROUGH], ['value' => (string) $service->expires_at]);
+                $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
+                $service->properties()->updateOrCreate(['key' => self::SUSPENDED], ['value' => $key]);
+            } else {
+                // Nothing ends this one: keeping the expiry lets core terminate it by the host's setting.
+                $service->update(['status' => Service::STATUS_SUSPENDED]);
+            }
             // After commit, so a rolled back recording suspends nothing. The dispute email replaces core's notice.
             DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
             $suspended[] = $service->label;
         }
-        $autoPay = self::notify($user, $current, $dispute, $key, 'open', 'Payment disputed', 'You disputed your payment of %s with your bank.',
-            $suspended ? ['suspended ' . implode(', ', $suspended)] : []);
+        $autoPay = self::notify($user, $current, $dispute, $key, $kind, $title, $what, $suspended ? ['suspended ' . implode(', ', $suspended)] : []);
         return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay];
     }
 

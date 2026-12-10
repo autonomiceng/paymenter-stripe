@@ -436,13 +436,13 @@ foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$ca
     $s->dispute->payment_method_details = (object) ['type' => 'card', 'card' => (object) ['case_type' => $case]];
     $prevented = eventRequest($s->dispute, type: 'charge.dispute.updated');
     $gateway->webhook($prevented); $gateway->webhook($prevented);
-    check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+    check($kept->fresh()->status === ($case === 'block' ? 'active' : 'suspended') && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
         && $owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() === ($case === 'block')
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:prevented:customer')->count() === ($case === 'block' ? 0 : 1)
         && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, match (true) {
-            $opened => 'Prevention that refunds after open restores the held service for its paid days, and Auto Pay stays off',
+            $opened => 'Prevention that refunds after open ends the hold but keeps the service suspended with its paid days, and Auto Pay stays off',
             $case === 'block' => 'A blocked dispute changes nothing: the sale stands and Auto Pay stays on',
-            default => 'A prevention refund suspends nothing, turns Auto Pay off and queues one email, which a replay does not repeat',
+            default => 'A prevention refund suspends the service with its paid-through date for core to terminate, turns Auto Pay off and queues one email, which a replay does not repeat',
         });
 }
 
