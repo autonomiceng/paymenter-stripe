@@ -38,7 +38,7 @@ $run('renewal-sending-opt-out', function ($invoice, $stripe) use ($gateway, $ren
     $service->billing_agreement_id = null;
     $stripe->beforeConfirm = null;
     $stripe->status = 'succeeded';
-    $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+    ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
     check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled', 'Recovery cancels a claimed renewal debit after opt-out');
 });
 foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
@@ -57,7 +57,7 @@ foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
         check($gateway->autoPayCoversInvoice($invoice) === ($mode === 'unchanged'), 'Auto Pay coverage follows the reserved consent: ' . $mode);
         $stripe->beforeConfirm = null;
         $stripe->status = 'succeeded';
-        $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+        ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
         if ($mode === 'unchanged') {
             check(count($stripe->charges) === 1 && count($stripe->confirms) === 1, 'Unchanged consent permits one renewal debit');
         } else {
@@ -197,14 +197,13 @@ try {
             });
         }
     }
-    foreach (['opted-out', 'authorized', 'missing-context'] as $mode) {
+    foreach (['opted-out', 'authorized'] as $mode) {
         $run('renewal-expired-create-' . $mode, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $mode) {
             $service = $renewalFixture($invoice, $stripe); $initialRefusal($invoice); $dueRetry();
             $stripe->dropCreate = true; $gateway->retryChargeAttempts();
             $attempt = checkoutCommand($invoice);
             $oldKey = $attempt['key'];
             $attempt['created'] = time() - 24 * 3600;
-            if ($mode === 'missing-context') seedRenewalSchedule($invoice, ['renewal' => null]);
             $expectedRenewal = renewalSchedule($invoice);
             seedCheckoutCommand($invoice, $attempt);
             if ($mode === 'opted-out') $service->billing_agreement_id = null;
@@ -745,7 +744,7 @@ try {
             $writes = array_filter(array_slice(Http::$calls, $calls), fn ($call) => $call[0] === 'post');
             check(!$writes && $stripe->intents['pi_test1']->status !== 'canceled',
                 'The first scan after revocation leaves the recent send alone');
-            $gateway->retryChargeAttempts();
+            ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
             $writes = array_filter(array_slice(Http::$calls, $calls), fn ($call) => $call[0] === 'post');
             $attempt = renewalSchedule($invoice);
             check(array_column($writes, 1) === ['/payment_intents/pi_test1/cancel']
@@ -760,7 +759,7 @@ try {
             $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm interrupted');
             $gateway->chargeDomainsRenewal($invoice);
             TestDomainsAutoPay::$ownerOn = false;
-            $gateway->retryChargeAttempts();
+            ageCheckoutSend($invoice);
             $handler = Http::$handler;
             Http::$handler = function ($verb, $path, $data) use ($handler, $stripe) {
                 $answer = $handler($verb, $path, $data);

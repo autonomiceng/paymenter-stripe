@@ -339,7 +339,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
             unset(User::$row->props->values['ae_stripe_auto_pay_default']);
             $stripe->beforeConfirm = null;
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+            ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
             check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled' && !checkoutCommand($invoice),
                 'Recovery cancels a claimed automatic debit after opt-out, so it ends on its own intent');
         });
@@ -687,26 +687,20 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->failure = null;
             $gateway->retryChargeAttempts();
             check($stripe->intents[$intent->id]->status !== 'canceled',
-                'A scanner cannot cancel a send newer than its previous scan');
+                'A scanner cannot cancel a send whose answer may still come');
 
-            $previous = checkoutCommand($invoice)['scanned_at'];
-            $claimBetweenLocks = function () use (&$claimBetweenLocks, $invoice, $previous) {
-                $attempt = checkoutCommand($invoice);
-                if (DB::$locked || $attempt['scanned_at'] === $previous) {
-                    DB::$afterTransaction = $claimBetweenLocks;
-                    return;
-                }
-                $attempt['confirmation']['key'] .= '#2';
-                $attempt['confirmation']['sent_at'] = microtime(true);
-                seedCheckoutCommand($invoice, $attempt);
-            };
-            DB::$afterTransaction = $claimBetweenLocks;
-            $gateway->retryChargeAttempts();
+            // Another request claims a new send after the scan read the row.
+            ageCheckoutSend($invoice);
+            $scan = ['attempt' => $attempt = checkoutCommand($invoice), 'schedule' => null, 'retire' => true];
+            $attempt['confirmation']['key'] .= '#2';
+            $attempt['confirmation']['sent_at'] = microtime(true);
+            seedCheckoutCommand($invoice, $attempt);
+            $gateway->cancelInvoicePayments($invoice, scan: $scan);
             check($stripe->intents[$intent->id]->status !== 'canceled',
                 'A scanner rechecks the sending claim under lock before cancelling');
             $gateway->retryChargeAttempts();
-            check($stripe->intents[$intent->id]->status !== 'canceled', 'The replacement claim needs its own earlier scan');
-            $gateway->retryChargeAttempts();
+            check($stripe->intents[$intent->id]->status !== 'canceled', 'The replacement claim needs its own wait');
+            ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
             check($stripe->intents[$intent->id]->status === 'canceled', 'An older unfunded send remains eligible for retirement');
         });
         $run('retire-cancel-lost-binding', function ($invoice, $stripe) use ($gateway) {
@@ -989,12 +983,10 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         $run('replacement-lock', function ($invoice, $stripe) use ($gateway) {
             legacyElementsIntent($gateway, $invoice); $stripe->intents['pi_test1']->status = 'canceled'; $GLOBALS['fakeConsole'] = true;
             $stripe->failure = function ($verb, $path) {
-                // The read is observed, then the cancel is checked and the old attempt removed: the next lock is the replacement's.
+                // The read is observed, then the old attempt is removed: the next lock is the replacement's.
                 if ($verb === 'get' && $path === '/payment_intents/pi_test1') DB::$afterTransaction = function () {
                     DB::$afterTransaction = function () {
-                        DB::$afterTransaction = function () {
-                            DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Lock wait timeout', 1205);
-                        };
+                        DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Lock wait timeout', 1205);
                     };
                 };
             };
@@ -1007,6 +999,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 else $stripe->dropCreate = true;
                 paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
                 ExtensionHelper::$agreements = []; $stripe->beforeConfirm = null;
+                if ($confirmation) ageCheckoutSend($invoice);
                 $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts(); $calls = count(Http::$calls); $gateway->retryChargeAttempts();
                 $notice = end(Notification::$rows);
                 check($notice && $notice['user_id'] === 7 && str_contains($notice['body'], 'removed') && !empty($notice['url']) && count(Http::$calls) === $calls && !$stripe->charges, 'A removed recovery card notifies the customer and stops polling');
@@ -1105,15 +1098,9 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             check($result['data']['client_secret'] === $id . '_secret', 'Only an authentication response exposes the PaymentIntent secret');
             $gateway->pay($invoice, 20);
             check($stripe->intents[$id]->status === 'requires_action', 'Reopening checkout preserves a current automatic authentication attempt');
-            $gateway->retryChargeAttempts(); $calls = count(Http::$calls); $gateway->retryChargeAttempts();
-            check(count(Http::$calls) === $calls && checkoutCommand($invoice)['retry'],
-                'Automatic authentication backs off repeated reads while keeping status recovery enabled');
             // Model an already-started authentication completing after an invoice change.
             // This boundary fixture does not execute or validate Stripe.js authentication.
             $invoice->total = 10; $stripe->intents[$id]->status = 'succeeded'; $stripe->intents[$id]->amount_received = 2000;
-            $attempt = checkoutCommand($invoice);
-            $attempt['authentication_check']['at'] = time() - 3601;
-            seedCheckoutCommand($invoice, $attempt);
             $gateway->retryChargeAttempts();
             check(isset(ExtensionHelper::$payments['920:' . $id]), 'Status recovery settles completed authentication without a webhook or customer return');
             $gateway->confirmPayment(new Request(['intent' => $id, 'save' => false, 'amount' => 2000]));
@@ -1257,11 +1244,9 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
             $gateway->retryChargeAttempts(); // The entry gate is read-only; recovery records the hold.
             rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Support case in the original account says no charge'),
-                'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
+                'Stripe cannot find this payment. Restore access to its original Stripe account before releasing it.');
             check(checkoutCommand($invoice) !== null, 'A missing ID cannot release an observed debit that may still hold money');
-            $attempt = checkoutCommand($invoice); unset($attempt['funds_pending']);
             ExtensionHelper::$payments['920:pi_test1'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
-            seedCheckoutCommand($invoice, $attempt);
             rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Support case in the original account says no charge'),
                 'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
         });
@@ -1453,8 +1438,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence says no charge'),
                 'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
             check(checkoutCommand($invoice) !== null, 'A refused success still protects known funds when Stripe later answers 404');
-            $attempt = checkoutCommand($invoice); unset($attempt['funds_pending']);
-            seedCheckoutCommand($invoice, $attempt);
             rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence says no charge'),
                 'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
             check(checkoutCommand($invoice) !== null, 'An older refused-success audit protects funds without the new property field');
@@ -1717,7 +1700,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             check(!$stripe->charges, 'Opening checkout never replays an uncertain confirmation');
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])));
             check(!$stripe->charges, 'A competing Pay waits on the uncertain send');
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+            ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
             $gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']));
             check(count($stripe->charges) === 1 && $stripe->intents['pi_test1']->status === 'canceled' && $stripe->charges[0][1] === 1100 && $stripe->charges[0][2] === 'pm_other', 'Confirm recovery reads the known intent and checks the new balance and card');
         });
@@ -1928,13 +1911,13 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             };
             $gateway->retryChargeAttempts();
             check(!$cancelKeys && !$stripe->confirms, 'The first scan gives the send time and never replays the token');
-            $gateway->retryChargeAttempts();
+            ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
             check(count($cancelKeys) === 1 && checkoutCommand($invoice)['intent'] === $intent->id
                 && $intent->status === 'requires_payment_method', 'A timed-out cancel keeps the command reserved');
             $gateway->retryChargeAttempts();
-            check(count($cancelKeys) === 2 && count(array_unique($cancelKeys)) === 1 && !checkoutCommand($invoice)
+            check(count($cancelKeys) === 2 && !checkoutCommand($invoice)
                 && $intent->status === 'canceled' && !$stripe->confirms && !$stripe->charges,
-                'Recovery releases only after a verified cancel with the same key');
+                'Recovery releases only after a verified cancel');
             check(submitElements($gateway, $invoice, ['confirmation_token' => 'ctoken_fresh'])['data']['status'] === 'succeeded'
                 && count($stripe->charges) === 1, 'A fresh token can pay after recovery retires the stuck send');
         });

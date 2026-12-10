@@ -60,8 +60,10 @@ trait InvoicePayments
                 $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
-            // An observed quote or card change is rechecked before claiming the cancellation.
-            if ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt)) $attempt['retire'] = true;
+            // A held row stays held, and funds on the way are only read: neither is marked retiring. An observed quote
+            // or card change is rechecked before its cancel is sent.
+            if (empty($attempt['state']) && empty($attempt['funds_pending'])
+                && ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt))) $attempt['retire'] = true;
             $attempt['retry'] = true;
             $this->writePaymentAttempt($user, $current, $attempt);
             return $attempt;
@@ -95,7 +97,7 @@ trait InvoicePayments
             if ($forCredit && $current->status !== 'pending') return false;
             $stored = $this->readPaymentAttempt($user, $current);
             if (($stored['key'] ?? null) !== $attempt['key'] || !$this->verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
-            $this->endPaymentAttempt($user, $current, $stored, retiredWithoutFunds: true);
+            $this->endCanceledAttempt($user, $current, $stored);
             return !$this->lockedPaymentOpen($user, $current);
         });
     }

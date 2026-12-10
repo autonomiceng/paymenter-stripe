@@ -2,76 +2,42 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 
 trait PaymentActions
 {
-    /** Claim a cancellation, send once per key, then record locally. */
+    /**
+     * Marks the row retiring under the lock, which keeps Confirm and Domains off it, then sends the cancel. A held row
+     * stays held. Stripe refuses a repeated cancel, so no key is stored: each caller checks the answer, or reads the
+     * intent again, under its own final lock. $revoked: the send that lost its authority, with the reason to tell.
+     */
     private function sendPaymentCancellation($invoice, $intent, ?array $revoked = null, ?array $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
             $this->paymentPending();
-        $claim = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated) {
+        if (!$this->canCancelPayment($intent)) return $intent;
+        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated) {
             $attempt = $this->readPaymentAttempt($user, $current);
-            if (!$this->canCancelPayment($intent)) {
-                if (!empty($attempt['action']) && ($attempt['intent'] ?? null) === $intent->id) $this->finishPaymentAction($user, $current, $attempt, $intent);
-                return null;
-            }
             if ($closing !== null && (!$this->samePaymentCommand($attempt, $closing)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt)
-                || $staffRelease && (($attempt['state'] ?? null) !== 'reconcile' || !empty($attempt['funds_pending'])))) {
+                || $staffRelease && ($attempt['state'] ?? null) !== 'reconcile')) {
                 $this->paymentPending('The held payment could not be verified. Check it again.');
             }
             if ($revoked !== null && (!$this->samePaymentCommand($attempt, $revoked)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt))) $this->paymentPending();
             if (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)) $this->paymentPending();
-            if ($closing !== null && !empty($scan['retire'])) {
-                if (!$this->shouldRetireScannedAttempt($current, $attempt)) $this->paymentPending();
-                $attempt['retire'] = true;
-            }
+            if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) $this->paymentPending();
             if (($attempt['intent'] ?? null) !== $intent->id) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
-            if (!empty($attempt['action'])) {
-                // A fresh canonical read still proves this cancel is safe. A Stripe 500 may be cached
-                // under its old key, so reserve a new key for the same non-debit operation after that observation.
-                if (!empty($attempt['action']['retry_key'])) {
-                    $attempt['action']['key'] = 'action_' . bin2hex(random_bytes(16));
-                    unset($attempt['action']['retry_key']);
-                    $this->writePaymentAttempt($user, $current, $attempt);
-                }
-                return $attempt['action'];
-            }
-            $action = ['key' => 'action_' . bin2hex(random_bytes(16))];
-            if ($revoked !== null) $action += ['revoked' => $revoked['confirmation']['key'], 'reason' => $revoked['reason'] ?? null];
-            $this->writePaymentAttempt($user, $current, array_replace($attempt, ['action' => $action, 'retry' => true]));
-            return $action;
+            if (!empty($attempt['state'])) return;
+            // Stripe has just said no funds are on the way, so retiring is now the row's one state.
+            unset($attempt['funds_pending']);
+            $this->writePaymentAttempt($user, $current, ['retire' => true, 'retry' => true]
+                + ($revoked === null ? [] : ['reason' => $revoked['reason']]) + $attempt);
         });
-        if ($claim === null) return $intent;
-        $finish = function ($answer = null) use ($invoice, $claim) {
-            $this->withPaymentLock($invoice, function ($user, $current) use ($claim, $answer) {
-                $stored = $this->readPaymentAttempt($user, $current);
-                if (($stored['action']['key'] ?? null) !== $claim['key']) return;
-                $this->finishPaymentAction($user, $current, $stored, $answer);
-            });
-        };
-        try {
-            $answer = $this->request('post', '/payment_intents/' . $intent->id . '/cancel', [], $claim['key']);
-        } catch (RequestException $e) {
-            if ($this->definitePaymentRefusal($e)) $finish();
-            elseif ($e->response->status() >= 500) $this->withPaymentLock($invoice, function ($user, $current) use ($claim) {
-                $stored = $this->readPaymentAttempt($user, $current);
-                if (($stored['action']['key'] ?? null) !== $claim['key']) return;
-                $stored['action']['retry_key'] = true;
-                $this->writePaymentAttempt($user, $current, $stored);
-            });
-            throw $e;
-        }
-        // Staff release and invoice retirement record the result only after validating it under their final lock.
-        if ($closing === null) $finish($answer);
-        return $answer;
+        return $this->request('post', '/payment_intents/' . $intent->id . '/cancel', [], 'action_' . bin2hex(random_bytes(16)));
     }
 
     private function canCancelPayment($intent): bool
@@ -95,17 +61,11 @@ trait PaymentActions
             && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt);
     }
 
-    private function finishPaymentAction($user, $invoice, array $attempt, $intent): void
+    /** Ends a row whose cancel Stripe confirmed with no funds. A send retired for lost authority tells the customer why. */
+    private function endCanceledAttempt($user, $invoice, array $attempt, ?string $notice = null): void
     {
-        if (IntentRead::classify($intent) === IntentRead::Canceled && !(($intent->amount_received ?? null) > 0)) {
-            if (!$this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt)) $this->paymentPending();
-            $key = $attempt['action']['revoked'] ?? null;
-            if ($key !== null && $key === ($attempt['confirmation']['key'] ?? null)) {
-                $this->notifyRecoveryRefusal($invoice, $attempt['action']['reason'] ?? 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.', $attempt, $key);
-                return;
-            }
-        }
-        unset($attempt['action']);
-        $this->writePaymentAttempt($user, $invoice, $attempt);
+        $notice ??= empty($attempt['retire']) ? null : $attempt['reason'] ?? null;
+        if ($notice !== null && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice, $notice, $attempt['key']);
+        $this->endPaymentAttempt($user, $invoice, $attempt, retiredWithoutFunds: $notice === null);
     }
 }

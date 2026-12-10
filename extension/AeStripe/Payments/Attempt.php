@@ -50,9 +50,8 @@ final class Attempt
     }
 
     /**
-     * The invoice's automatic renewal, or null: renewal (active while its debit is live, waiting for due_at, stopped,
-     * or null when the debit was reserved without authority), retries, cutoff, agreement_id and the frozen authority.
-     * A row with no stored debit is a schedule only.
+     * The invoice's automatic renewal, or null: renewal (active while its debit is live, waiting for due_at, or stopped),
+     * retries, cutoff, agreement_id and the frozen authority. A row with no stored debit is a schedule only.
      */
     public static function schedule($user, $invoice): ?object
     {
@@ -67,12 +66,12 @@ final class Attempt
         return $attempt && $schedule && empty($attempt['customer_payment']);
     }
 
-    /** Records the automatic renewal a new debit belongs to; $schedule is null when it has no authority to charge. */
-    public static function start($user, $invoice, ?object $schedule): void
+    /** Records the automatic renewal a new debit belongs to. */
+    public static function start($user, $invoice, object $schedule): void
     {
-        DB::table(self::TABLE)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id, 'renewal' => $schedule?->renewal,
-            'retries' => $schedule->retries ?? 0, 'cutoff' => $schedule?->cutoff, 'agreement_id' => $schedule?->agreement_id,
-            'authority' => $schedule ? json_encode($schedule->authority, JSON_THROW_ON_ERROR) : null]);
+        DB::table(self::TABLE)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id, 'renewal' => $schedule->renewal,
+            'retries' => $schedule->retries, 'cutoff' => $schedule->cutoff, 'agreement_id' => $schedule->agreement_id,
+            'authority' => json_encode($schedule->authority, JSON_THROW_ON_ERROR)]);
     }
 
     /** Changes the schedule's state, retry count or next retry time. */
@@ -88,7 +87,7 @@ final class Attempt
     public static function rest($user, $invoice, bool $owed, bool $unsent): void
     {
         $schedule = self::schedule($user, $invoice);
-        if ($schedule && (!$owed || $schedule->renewal === null)) DB::table(self::TABLE)->where('invoice_id', $invoice->id)->delete();
+        if ($schedule && !$owed) DB::table(self::TABLE)->where('invoice_id', $invoice->id)->delete();
         elseif ($schedule?->renewal === 'active') {
             $again = $unsent && $schedule->due_at !== null;
             self::move($invoice, ['renewal' => $again ? 'waiting' : 'stopped', 'retries' => $schedule->retries - (int) $again]);
@@ -123,9 +122,9 @@ final class Attempt
     }
 
     /**
-     * Applies the rule to the invoice's row. A read of the row's own intent also moves the row: funds on the way,
-     * authentication owed, or a staff hold with its reason. A held row stays held until Stripe reports where the money ended.
-     * Settlement posts a paid or declined read, and a release ends the row, after this.
+     * Applies the rule to the invoice's row. A read of the row's own intent also moves the row: funds on the way, which
+     * end a retirement, authentication owed, or a staff hold with its reason. A held row stays held until Stripe reports
+     * where the money ended. Settlement posts a paid or declined read, and a release ends the row, after this.
      */
     public static function observe($user, $invoice, IntentFact $fact): Outcome
     {
@@ -135,16 +134,29 @@ final class Attempt
         if (!empty($attempt['state'])) return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
         $sent = $attempt['confirmation'] ?? null;
         $write = match (true) {
-            $outcome === Outcome::Hold => ['state' => 'reconcile', 'retry' => true, 'reason' => match (true) {
+            $outcome === Outcome::Hold => self::held($attempt, match (true) {
                 $fact->intent === null && $fact->lost => self::MISSING,
                 $fact->lost => 'Stripe returned a different payment ID. Link the verified payment before continuing.',
                 default => 'Stripe received part of this payment. Check the funds before replacing it.',
-            }],
-            $outcome === Outcome::Funds && empty($attempt['funds_pending']) => ['funds_pending' => true, 'retry' => true],
-            $outcome === Outcome::Action && $sent && $sent['phase'] !== 'observed' => ['confirmation' => ['phase' => 'observed'] + $sent],
+            }),
+            $outcome === Outcome::Funds && empty($attempt['funds_pending']) => ['funds_pending' => true, 'retry' => true] + array_diff_key($attempt, ['retire' => true, 'reason' => true]),
+            $outcome === Outcome::Action && $sent && $sent['phase'] !== 'observed' => ['confirmation' => ['phase' => 'observed'] + $sent] + $attempt,
             default => null,
         };
-        if ($write) self::write($user, $invoice, $write + $attempt);
+        if ($write) self::write($user, $invoice, $write);
         return $outcome;
+    }
+
+    /** The row bound to its verified intent, no longer held. It resumes as sent or unsent; the next read says whether authentication is owed. */
+    public static function linked(array $attempt, string $intent): array
+    {
+        if (isset($attempt['confirmation'])) $attempt['confirmation']['phase'] = 'sending';
+        return array_replace($attempt, ['intent' => $intent, 'state' => null, 'reason' => null, 'retry' => true]);
+    }
+
+    /** The row as a staff hold with its reason. A hold is the row's one state: funds on the way and a retirement end with it. */
+    public static function held(array $attempt, string $reason): array
+    {
+        return ['state' => 'reconcile', 'reason' => $reason, 'retry' => true] + array_diff_key($attempt, ['funds_pending' => true, 'retire' => true]);
     }
 }

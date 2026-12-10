@@ -314,13 +314,12 @@ $cases = [
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) {
                 check(DB::transactionLevel() === 0, 'Cancellation HTTP runs outside every transaction');
                 if ($verb === 'get') return intentOf(931, 'requires_payment_method', 0);
-                $claim = checkoutCommand((object) ['id' => 931, 'user' => User::find(7)])['action'];
-                check($request->header('Idempotency-Key')[0] === $claim['key'], 'Cancellation uses its committed key');
+                check(!empty(checkoutCommand((object) ['id' => 931, 'user' => User::find(7)])['retire']), 'Cancellation is sent after its retirement commits');
                 return intentOf(931, 'canceled', 0);
             };
             return $gateway->cancelInvoicePayments(Invoice::find(931));
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
-        'check' => fn ($results) => $results['a']['ok'] === true && empty($attempt(7, 931)['action'])
+        'check' => fn ($results) => $results['a']['ok'] === true && $attempt(7, 931) === null
             && DB::table('invoice_transactions')->count() === 0 && User::find(7)->first_name === 'Updated'],
     'outbox-settlement-stale-snapshot' => ['seed' => function () { customerInvoice(7, 941); customerInvoice(8, 942); }, 'waits' => true,
         'pause' => '/^insert into `invoice_transactions`/', 'a' => fn ($gateway) => settle($gateway, 941),

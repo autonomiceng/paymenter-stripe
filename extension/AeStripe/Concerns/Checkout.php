@@ -374,7 +374,7 @@ trait Checkout
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
             $attempt = $this->readPaymentAttempt($invoice->user, $invoice);
             if (($attempt['intent'] ?? null) === $intent->id) $this->writePaymentAttempt($invoice->user, $invoice,
-                array_replace($attempt, ['state' => 'reconcile', 'reason' => $reason, 'retry' => true, 'funds_pending' => true]));
+                Attempt::held($attempt, $reason));
         }
         if (!$this->invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) Audit::create([
             'event' => 'ae_stripe_payment_review',
