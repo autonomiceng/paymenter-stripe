@@ -364,8 +364,6 @@ $result = $payer->turnOnAutoPayAndPay($user, $card, [[$taken, '20.00']], AeStrip
 $payer->reject = null;
 check($result['enabled'] === false && $payer->autoPayDefault($user) === null && $existing->billing_agreement_id === 55,
     'An invoice already paid before the dialog was sent never turns Auto Pay on');
-$onMails = fn () => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [],
-    fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:on:customer' && $row['recipient_id'] == 7));
 // A card save holding the saved-card lock does not delay Auto Pay: settlement binds under the user lock alone.
 \Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-' . $user->id] = true;
 $result = $turnOn(42);
@@ -381,84 +379,6 @@ unset($user->props->values['ae_stripe_method_pm_turn_on']);
 check($result['enabled'] === false && $result['invoices'] === [['id' => 62, 'status' => 'paid']] && $payer->autoPayDefault($user) === null
     && $existing->billing_agreement_id === 55 && array_filter(ExtensionHelper::$payments, fn ($row, $key) => str_starts_with($key, '62:')
         && $row['status'] === 'succeeded', ARRAY_FILTER_USE_BOTH), 'A card being removed at settlement leaves the payment recorded and Auto Pay off');
-$consentKey = fn (int $invoice) => 'ae_stripe_auto_pay_consent_' . $invoice;
-$due = function (int $invoice) use ($user, $consentKey) {
-    $consent = json_decode($user->props->values[$consentKey($invoice)], true);
-    $user->props->values[$consentKey($invoice)] = json_encode(array_replace($consent, ['next_at' => 0]));
-};
-// A process lost between settlement and enrollment leaves a paid consent; the sweep enrolls it, unless a choice came since.
-$gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
-$lost = ['id' => 'apc_lost', 'user_id' => 7, 'invoice_id' => 56, 'agreement_id' => 94, 'version' => AeStripe::AUTO_PAY_CONSENT,
-    'accepted_at' => time(), 'generation' => $payer->autoPayGeneration($user), 'state' => 'paid', 'intent' => 'pi_lost'];
-$user->props->values[$consentKey(56)] = json_encode(array_replace($lost, ['generation' => $lost['generation'] - 1]));
-$user->props->values[$consentKey(57)] = json_encode(array_replace($lost, ['id' => 'apc_lost_2', 'invoice_id' => 57]));
-$sweptMails = $onMails();
-invoke($payer, 'retryAutoPayConsents');
-check(json_decode($user->props->values[$consentKey(56)], true)['state'] === 'changed'
-    && json_decode($user->props->values[$consentKey(57)], true)['state'] === 'enrolled'
-    && ($payer->autoPayDefault($user)['agreement_id'] ?? null) === 94 && $existing->billing_agreement_id === 94 && $onMails() === $sweptMails + 1,
-    'The sweep enrolls a paid consent left by a lost process, and one from before a newer choice changes nothing');
-unset($user->props->values[$consentKey(56)], $user->props->values[$consentKey(57)]);
-// Recoverable errors never end a paid consent: database deadlocks while enrolling are retried with backoff, past
-// ten tries, with one staff notice, and the next try that works turns Auto Pay on.
-$outbox = fn (string $kind) => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === $kind));
-$gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55; $payer->charges = [];
-$deadlockConsent = array_replace($lost, ['id' => 'apc_deadlock', 'invoice_id' => 58, 'intent' => 'pi_deadlock',
-    'generation' => $payer->autoPayGeneration($user)]);
-$user->props->values[$consentKey(58)] = json_encode($deadlockConsent);
-$sweptMails = $onMails();
-for ($try = 1; $try <= 11; $try++) {
-    DB::$beforeUserLock = fn () => throw new RuntimeException('SQLSTATE[40001]: Deadlock found when trying to get lock');
-    $due(58);
-    invoke($payer, 'retryAutoPayConsents');
-    DB::$beforeUserLock = null;
-    $stored = json_decode($user->props->values[$consentKey(58)], true);
-    if ($try === 9) check($stored['state'] === 'paid' && $outbox('ae_stripe_auto_pay_consent:retrying:staff') === 0, 'Nine deadlocks keep the consent paid without a staff notice yet');
-    if ($try === 10) check($stored['state'] === 'paid' && $stored['tries'] === 10 && $stored['next_at'] > time()
-        && $outbox('ae_stripe_auto_pay_consent:retrying:staff') === 1, 'The tenth deadlock keeps the consent paid and raises one staff notice');
-}
-check($stored['state'] === 'paid' && $stored['tries'] === 11 && $outbox('ae_stripe_auto_pay_consent:retrying:staff') === 1
-    && $payer->autoPayDefault($user) === null, 'Retries continue past ten without a second staff notice');
-$due(58);
-invoke($payer, 'retryAutoPayConsents');
-check(json_decode($user->props->values[$consentKey(58)], true)['state'] === 'enrolled' && ($payer->autoPayDefault($user)['agreement_id'] ?? null) === 94
-    && $existing->billing_agreement_id === 94 && $onMails() === $sweptMails + 1 && $payer->charges === [],
-    'Once the deadlocks clear, the sweep enrolls the consent with one email and no charge');
-// A permanent error ends the consent: its card is no longer saved, so it fails with one customer email and one staff notice.
-$gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
-$gone = array_replace($deadlockConsent, ['id' => 'apc_gone', 'invoice_id' => 59, 'intent' => 'pi_gone', 'agreement_id' => 96,
-    'generation' => $payer->autoPayGeneration($user)]);
-$user->props->values[$consentKey(59)] = json_encode($gone);
-$sweptMails = $onMails();
-invoke($payer, 'retryAutoPayConsents');
-invoke($payer, 'retryAutoPayConsents');
-invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_59', intentId: 'pi_gone');
-$failedMail = array_values(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:failed:customer'));
-check(json_decode($user->props->values[$consentKey(59)], true)['state'] === 'failed' && $payer->autoPayDefault($user) === null
-    && $existing->billing_agreement_id === 55 && $onMails() === $sweptMails && $payer->charges === []
-    && count($failedMail) === 1 && $failedMail[0]['recipient_id'] == 7 && $outbox('ae_stripe_auto_pay_consent:failed:staff') === 1,
-    'A consent whose card is gone ends failed with one customer email and one staff notice, and later tries add nothing');
-$failedBody = json_decode($failedMail[0]['payload'], true);
-check(str_contains($failedBody['body'], 'went through') && str_contains($failedBody['body'], 'Auto Pay did not turn on')
-    && $failedBody['link_label'] === 'Turn on Auto Pay', 'The failure email says the payment went through, that Auto Pay is not on, and links to turn it on');
-// A newer choice wins over a failure: the customer turns Auto Pay on elsewhere, then explicitly off, then removes the
-// consent's card. The waiting consent ends changed, with no customer email and no staff notice.
-ExtensionHelper::$agreements['pm_superseded'] = ['id' => 97, 'user_id' => 7, 'gateway_id' => $gatewayId,
-    'external_reference' => 'pm_superseded', 'deleted_at' => null];
-$gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
-$superseded = array_replace($deadlockConsent, ['id' => 'apc_superseded', 'invoice_id' => 60, 'intent' => 'pi_superseded', 'agreement_id' => 97,
-    'generation' => $payer->autoPayGeneration($user)]);
-$user->props->values[$consentKey(60)] = json_encode($superseded);
-$gateway->saveAutoPayDefault(new Request(['agreement_id' => 94]));
-$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
-unset(ExtensionHelper::$agreements['pm_superseded']);
-$quiet = [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')];
-invoke($payer, 'retryAutoPayConsents');
-invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_60', intentId: 'pi_superseded');
-check(json_decode($user->props->values[$consentKey(60)], true)['state'] === 'changed' && $payer->autoPayDefault($user) === null
-    && [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')] === $quiet,
-    'A newer Off, then removing the consent\'s card, ends the consent changed with no email and no staff notice');
-unset($user->props->values[$consentKey(58)], $user->props->values[$consentKey(59)], $user->props->values[$consentKey(60)]);
 $payer->declineAutoPay = 'Insufficient funds. Try a different card, or contact your bank.';
 $result = $turnOn(44);
 $payer->declineAutoPay = null;

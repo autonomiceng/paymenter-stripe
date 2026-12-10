@@ -22,8 +22,6 @@ final class Account
     // Counts every Off and every new turn-on. A consent given before the count moved is older than the customer's
     // latest choice, so a payment that lands later never turns Auto Pay on over it.
     public const AUTO_PAY_GENERATION = 'ae_stripe_auto_pay_gen';
-    // A saved-card turn-on and pay's consent, per invoice, bound to one payment before it is charged.
-    public const AUTO_PAY_CONSENT_KEY = 'ae_stripe_auto_pay_consent_';
     public const AUTO_PAY_PENDING = 'ae_stripe_auto_pay_pending';
 
     /**

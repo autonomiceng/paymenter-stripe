@@ -115,10 +115,7 @@ namespace App\Models {
                 $result = [];
                 foreach (User::$row?->props->values ?? [] as $key => $value) {
                     $record = json_decode($value, true);
-                    $selected = str_contains($this->pattern, 'payment_alert')
-                        ? str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)
-                        : str_starts_with($key, 'ae_stripe_auto_pay_consent_') && ($record['state'] ?? null) === 'paid';
-                    if ($selected) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
+                    if (str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
                 }
                 return array_slice($result, 0, $this->rowLimit);
             }

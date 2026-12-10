@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
 
@@ -61,11 +60,10 @@ final class Intents
         }
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
-            // Settlement names each return step where it becomes due. Registered there, it runs after commit and before the enroll step.
+            // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
                 Settlement::capture($user, $current, $intent, $subscriptionInvoiceId, $returns);
-                DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
                 return;
             }
             if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;
