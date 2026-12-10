@@ -88,10 +88,7 @@ $run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gate
         'Clearing and selecting the same service card lets the old send charge the card the customer chose');
 });
 $dueRetry = function () {
-    $invoice = \App\Models\Invoice::$rows[920];
-    $attempt = checkoutCommand($invoice);
-    $attempt['renewal']['next_at'] = time() - 1;
-    seedCheckoutCommand($invoice, $attempt);
+    seedRenewalSchedule(\App\Models\Invoice::$rows[920], ['due_at' => time() - 1]);
 };
 // Initial failures may be delivered by native cron or consumed after the extension notifies.
 $initialRefusal = function ($invoice) use ($gateway) {
@@ -147,7 +144,7 @@ try {
         $renewalFixture($invoice, $stripe);
         $stripe->loseConfirm = true;
         $gateway->charge($invoice, 20, new BillingAgreement);
-        $sent = checkoutCommand($invoice);
+        $sent = checkoutCommand($invoice); $retries = renewalSchedule($invoice)['retries'];
         $intent = $stripe->intents[$sent['intent']];
         unset($intent->amount_received);
         $gateway->webhook(eventRequest($intent, time: time(), type: 'payment_intent.payment_failed'));
@@ -158,20 +155,19 @@ try {
 
         $intent->amount_received = 0;
         $gateway->retryChargeAttempts();
-        $after = checkoutCommand($invoice);
-        check(($after['renewal']['state'] ?? null) === 'waiting' && empty($after['confirmation'])
-            && ($after['renewal']['retries'] ?? null) === $sent['renewal']['retries']
+        $after = renewalSchedule($invoice);
+        check(($after['renewal'] ?? null) === 'waiting' && empty(checkoutCommand($invoice)['confirmation'])
+            && ($after['retries'] ?? null) === $retries
             && failedPaymentRow($invoice->id, $intent->id) && count($stripe->confirms) === 1 && !$stripe->charges,
             'Recovery records the decline on an explicit zero and schedules the retry without another debit');
     });
     $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe); $initialRefusal($invoice);
-        $first = checkoutCommand($invoice);
         check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'We will try this card again in two days'),
             'The initial renewal decline sends one notice that promises the planned retry');
         $dueRetry(); $gateway->retryChargeAttempts();
-        $second = checkoutCommand($invoice);
-        check($first['key'] !== $second['key'] && count($stripe->intents) === 2,
+        $keys = array_map(fn ($intent) => $intent->metadata->ae_stripe_attempt, $stripe->intents);
+        check(count(array_unique($keys)) === 2 && count($stripe->intents) === 2,
             'A scheduled renewal retry reserves a new checkout attempt and Stripe payment');
         check(count(Notification::$rows) === 2 && Notification::$rows[0]['body'] === Notification::$rows[1]['body'],
             'Two scheduled renewal declines with the same reason send two notices');
@@ -206,19 +202,18 @@ try {
             $service = $renewalFixture($invoice, $stripe); $initialRefusal($invoice); $dueRetry();
             $stripe->dropCreate = true; $gateway->retryChargeAttempts();
             $attempt = checkoutCommand($invoice);
-            $expectedRenewal = $attempt['renewal']; $oldKey = $attempt['key'];
+            $oldKey = $attempt['key'];
             $attempt['created'] = time() - 24 * 3600;
-            if ($mode === 'missing-context') unset($attempt['renewal']);
+            if ($mode === 'missing-context') seedRenewalSchedule($invoice, ['renewal' => null]);
+            $expectedRenewal = renewalSchedule($invoice);
             seedCheckoutCommand($invoice, $attempt);
             if ($mode === 'opted-out') $service->billing_agreement_id = null;
             $stripe->dropCreate = true; $gateway->retryChargeAttempts(); // Crash again, after rotation commits.
             $rotated = checkoutCommand($invoice);
-            check($rotated['key'] !== $oldKey && $rotated['automatic_renewal']
-                && ($rotated['renewal'] ?? null) === ($mode === 'missing-context' ? null : $expectedRenewal),
+            check($rotated['key'] !== $oldKey && renewalSchedule($invoice) === $expectedRenewal,
                 'An interrupted creation rotation durably preserves automatic authority and the original retry count');
             $stripe->status = 'succeeded'; $stripe->beforeConfirm = function () use ($expectedRenewal, $invoice) {
-                $current = checkoutCommand($invoice);
-                check($current['renewal'] === $expectedRenewal,
+                check(renewalSchedule($invoice) === $expectedRenewal,
                     'The sending claim for an expired creation keeps its one counted retry, authority and cutoff');
             };
             $gateway->retryChargeAttempts();
@@ -237,7 +232,7 @@ try {
         $confirmation = null;
         $takeover = function () use (&$takeover, &$confirmation, $gateway, $invoice, $stripe) {
             $attempt = checkoutCommand($invoice);
-            if (DB::$locked || ($attempt['renewal']['state'] ?? null) !== 'waiting') { DB::$afterTransaction = $takeover; return; }
+            if (DB::$locked || (renewalSchedule($invoice)['renewal'] ?? null) !== 'waiting') { DB::$afterTransaction = $takeover; return; }
             $GLOBALS['fakeConsole'] = false;
             $stripe->beforeConfirm = fn () => throw new ConnectionException('Customer confirmation reserved; reply lost');
             // Keep the deferred refusal callback queued until the customer's reservation commits.
@@ -291,13 +286,12 @@ try {
                 'code' => 'card_declined', 'advice_code' => 'do_not_try_again',
             ];
             $handler = \Illuminate\Support\Facades\Http::$handler;
-            \Illuminate\Support\Facades\Http::$handler = function ($verb, $url, $data) use ($handler, $path, $invoice) {
+            \Illuminate\Support\Facades\Http::$handler = function ($verb, $url, $data) use ($handler, $path) {
                 $result = $handler($verb, $url, $data);
                 if (str_ends_with($url, '/confirm')) {
-                    // Stripe has refused; fail the next local attempt write, rolling back the HTTP transaction.
-                    \App\Models\Properties::$beforeWrite = function ($key) use ($invoice) {
-                        if (($key['key'] ?? null) !== checkoutCommandKey($invoice->id)) return;
-                        \App\Models\Properties::$beforeWrite = null;
+                    // Stripe has refused; fail the next local schedule write, rolling back the HTTP transaction.
+                    \AttemptQuery::$beforeWrite = function () {
+                        \AttemptQuery::$beforeWrite = null;
                         throw new \PDOException('Connection lost before refusal commit');
                     };
                     if ($path === 'http-402') throw new RequestException(402, ['error' => ['code' => 'card_declined']]);
@@ -306,8 +300,8 @@ try {
             };
             $gateway->retryChargeAttempts();
             $claimed = checkoutCommand($invoice);
-            check(count($stripe->confirms) === 4 && $claimed['renewal']['retries'] === 3
-                && $claimed['renewal']['state'] === 'active' && !empty($claimed['confirmation']['key']),
+            check(count($stripe->confirms) === 4 && renewalSchedule($invoice)['retries'] === 3
+                && renewalSchedule($invoice)['renewal'] === 'active' && !empty($claimed['confirmation']['key']),
                 'A failed final-refusal commit preserves the fourth confirmation claim for ' . $path);
             \Illuminate\Support\Facades\Http::$handler = $handler;
             $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
@@ -319,17 +313,17 @@ try {
                 'A competing console call leaves the final refusal for the worker without a Stripe write for ' . $path);
             $gateway->retryChargeAttempts();
             $gateway->retryChargeAttempts();
-            $stopped = checkoutCommand($invoice);
+            $stopped = renewalSchedule($invoice);
             check(count($stripe->confirms) === 4 && count(array_unique(array_column($stripe->confirms, 0))) === 4
                 && !$stripe->charges && count(Notification::$rows) === $notices + 1
-                && $stopped['renewal']['state'] === 'stopped' && $stopped['renewal']['retries'] === 3
-                && empty($stopped['confirmation']),
+                && $stopped['renewal'] === 'stopped' && $stopped['retries'] === 3
+                && empty(checkoutCommand($invoice)['confirmation']),
                 'The worker records the fourth refusal and gives the customer one notice for ' . $path);
             $GLOBALS['fakeConsole'] = false;
             $view = $gateway->pay($invoice, 20);
-            $after = checkoutCommand($invoice)['renewal'];
-            check($view['data']['quote']->amount === 2000 && $after['state'] === 'stopped'
-                && $after['retries'] === 3 && $after['cutoff'] === $stopped['renewal']['cutoff'],
+            $after = renewalSchedule($invoice);
+            check($view['data']['quote']->amount === 2000 && $after['renewal'] === 'stopped'
+                && $after['retries'] === 3 && $after['cutoff'] === $stopped['cutoff'],
                 'Manual Pay stays open without erasing the exhausted renewal budget for ' . $path);
         });
     }
@@ -339,7 +333,7 @@ try {
         $writes = [];
         $stripe->beforeCreate = function () use ($gateway, $invoice, $stripe, &$pending, &$claimed, &$writes, &$reservedRetries) {
             $stripe->beforeCreate = null;
-            $reservedRetries = checkoutCommand($invoice)['renewal']['retries'];
+            $reservedRetries = renewalSchedule($invoice)['retries'];
             $compete = function () use (&$compete, $gateway, $invoice, &$pending, &$claimed, &$writes) {
                 $attempt = checkoutCommand($invoice);
                 if (DB::$locked || empty($attempt['confirmation'])) { DB::$afterTransaction = $compete; return; }
@@ -353,27 +347,26 @@ try {
         $gateway->retryChargeAttempts();
         check($pending === true && !$writes && $claimed && end($stripe->confirms)[0] === $claimed
             && count($stripe->confirms) === 2, 'The worker finishes its claimed retry with no Stripe writes by the console caller');
-        check($reservedRetries === 1 && checkoutCommand($invoice)['renewal']['retries'] === 1,
+        check($reservedRetries === 1 && renewalSchedule($invoice)['retries'] === 1,
             'The retry counts once, when it is reserved');
     });
     $run('renewal-credit-contract', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe); $initialRefusal($invoice);
-        $original = checkoutCommand($invoice)['renewal'];
+        $original = renewalSchedule($invoice);
         check($gateway->cancelInvoicePayments($invoice), 'Credit retires the refused payable intent');
         DB::transaction(function () use ($invoice) {
             User::where('id', $invoice->user_id)->lockForUpdate()->firstOrFail();
             \App\Models\Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
             ExtensionHelper::addPayment($invoice, null, 5, null, 'credit', isCreditTransaction: true);
         });
-        $after = checkoutCommand($invoice);
-        check(($after['renewal'] ?? null) === $original, 'Partial credit preserves the waiting schedule, count and cutoff');
+        check(renewalSchedule($invoice) === $original, 'Partial credit preserves the waiting schedule, count and cutoff');
         $dueRetry(); $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
         $gateway->retryChargeAttempts();
         check($stripe->charges === [['pi_test2', 1500, 'pm_test']], 'The due retry collects only the balance after contract-based partial credit');
     });
     $run('renewal-credit-before-retry-send', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
         $renewalFixture($invoice, $stripe); $initialRefusal($invoice); $dueRetry();
-        $waiting = checkoutCommand($invoice)['renewal'];
+        $waiting = renewalSchedule($invoice);
         $retired = null;
         $stripe->beforeCreate = function () use ($gateway, $invoice, $stripe, &$retired) {
             $stripe->beforeCreate = null;
@@ -394,7 +387,7 @@ try {
         $gateway->retryChargeAttempts();
         check($retired && $stripe->intents[$retired]->status === 'canceled' && count($stripe->confirms) === 1,
             'Partial credit retires the due intent before the worker sends it');
-        check(checkoutCommand($invoice)['renewal'] === $waiting,
+        check(renewalSchedule($invoice) === $waiting,
             'Retiring the unsent retry preserves its due time, cutoff and unspent slot');
         $gateway->retryChargeAttempts();
         check(count($stripe->confirms) === 2 && count($stripe->charges) === 1 && $stripe->charges[0][1] === 1500,
@@ -411,7 +404,7 @@ try {
         });
         ExtensionHelper::$simulateNativeListeners = false;
         $gateway->retryChargeAttempts();
-        check(checkoutCommand($invoice) === null && count($stripe->confirms) === 1,
+        check(renewalSchedule($invoice) === null && count($stripe->confirms) === 1,
             'Full credit ends the retained renewal schedule without a new debit');
     });
     $run('renewal-native-cron-notice', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal) {
@@ -426,15 +419,15 @@ try {
         check(\App\Helpers\NotificationHelper::$failures === 1, 'An unrelated exception keeps the native catch despite an older notified renewal refusal');
         $invoice->status = 'pending';
         // A non-renewal failure still goes through that same native catch.
-        unset(User::$row->props->values[checkoutCommandKey($invoice->id)]); $invoice->items = [];
+        DB::$tables['ae_stripe_attempts'] = []; $invoice->items = [];
         DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
         check(\App\Helpers\NotificationHelper::$failures === 2, 'Unhandled failures keep the native cron notification path');
     });
     $run('renewal-cadence-cap', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe);
         $initialRefusal($invoice);
-        $attempt = checkoutCommand($invoice);
-        check(($attempt['renewal']['state'] ?? null) === 'waiting' && $attempt['renewal']['next_at'] >= time() + 48 * 3600 - 2,
+        $attempt = renewalSchedule($invoice);
+        check(($attempt['renewal'] ?? null) === 'waiting' && $attempt['due_at'] >= time() + 48 * 3600 - 2,
             'A native renewal decline durably schedules a new debit after 48 hours');
         check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['url'], '920'),
             'A declined renewal gives the customer one invoice payment link');
@@ -458,7 +451,7 @@ try {
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         check(count($stripe->charges) === 1 && $stripe->charges[0][1] === 1500 && count($stripe->confirms) === 2,
             'A lost renewal retry response resumes that debit at the current balance without another debit');
-        check(checkoutCommand($invoice) === null, 'Settled renewal stops its retry schedule');
+        check(renewalSchedule($invoice) === null, 'Settled renewal stops its retry schedule');
     });
     foreach (['opt-out', 'agreement-change', 'account-default-only', 'cancelled', 'paid', 'cutoff', 'service-cancelled', 'new-calendar'] as $stop) {
         $run('renewal-stop-' . $stop, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $stop, $initialRefusal) {
@@ -486,12 +479,12 @@ try {
         $stripe->dropCreate = true;
         $gateway->retryChargeAttempts();
         $reserved = checkoutCommand($invoice);
-        check($reserved['renewal']['retries'] === 1 && $reserved['agreement_id'] === 4 && empty($reserved['intent']),
+        check(renewalSchedule($invoice)['retries'] === 1 && $reserved['agreement_id'] === 4 && empty($reserved['intent']),
             'A crash before retry creation retains one reserved instruction and its one counted retry');
         $service->billing_agreement_id = null;
         $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-        check(count($stripe->confirms) === 1 && checkoutCommand($invoice)['renewal']['state'] === 'stopped',
+        check(count($stripe->confirms) === 1 && renewalSchedule($invoice)['renewal'] === 'stopped',
             'Recovery rechecks service consent before confirming and stops the renewal after opt-out');
     });
     $run('renewal-overlapping-tick', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
@@ -570,14 +563,14 @@ try {
         TestDomainsAutoPay::$ownerOn = true; TestDomainsAutoPay::$checks = 0;
         try {
             $gateway->chargeDomainsRenewal($invoice);
-            $attempt = checkoutCommand($invoice);
-            check(($attempt['renewal']['domains'] ?? null) === TestDomainsAutoPay::$context
-                && $attempt['renewal']['state'] === 'waiting', 'A Domains decline freezes retained authority and schedules the shared retry');
+            $attempt = renewalSchedule($invoice);
+            check(($attempt['authority']['domains'] ?? null) === TestDomainsAutoPay::$context
+                && $attempt['renewal'] === 'waiting', 'A Domains decline freezes retained authority and schedules the shared retry');
             $dueRetry();
             $stripe->beforeCreate = function () { TestDomainsAutoPay::$ownerOn = false; };
             $errors = count($GLOBALS['reportedErrors'] ?? []);
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            $attempt = checkoutCommand($invoice);
+            $attempt = renewalSchedule($invoice);
             check(TestDomainsAutoPay::$checks >= 2 && count($stripe->confirms) === 1 && !$stripe->charges
                 && !empty($attempt['renewal']), 'Owner Auto-renew Off after the frozen context blocks retry confirmation and retains the attempt');
             check(count($GLOBALS['reportedErrors'] ?? []) === $errors, 'A Domains denial is an answer, not a reported failure');
@@ -593,7 +586,7 @@ try {
             };
             try {
                 $kind === 'native' ? $initialRefusal($invoice) : $gateway->chargeDomainsRenewal($invoice);
-                check((checkoutCommand($invoice)['renewal']['state'] ?? null) === 'stopped' && count(Notification::$rows) === 1
+                check((renewalSchedule($invoice)['renewal'] ?? null) === 'stopped' && count(Notification::$rows) === 1
                     && str_contains(Notification::$rows[0]['body'], 'We will not try this card again'),
                     'A decline after a card switch stops the renewal and its one notice promises no retry: ' . $kind);
             } finally { TestDomainsAutoPay::$context = null; }
@@ -617,23 +610,23 @@ try {
         $cutoverFixture($invoice, $stripe);
         try {
             $gateway->chargeDomainsRenewal($invoice); $dueRetry();
-            $waiting = checkoutCommand($invoice)['renewal'];
+            $waiting = renewalSchedule($invoice);
             $context = TestDomainsAutoPay::$context; TestDomainsAutoPay::$context = null;
             $gateway->retryChargeAttempts();
-            $after = checkoutCommand($invoice)['renewal'];
-            check($after === $waiting && $after['state'] === 'waiting' && $after['retries'] === 0 && count($stripe->confirms) === 1,
+            $after = renewalSchedule($invoice);
+            check($after === $waiting && $after['renewal'] === 'waiting' && $after['retries'] === 0 && count($stripe->confirms) === 1,
                 'A null Domains context preserves the waiting schedule and retry budget without a debit');
             TestDomainsAutoPay::$context = $context;
             $notices = count(Notification::$rows);
             $stripe->beforeCreate = function () { TestDomainsAutoPay::$unavailable = true; };
             $gateway->retryChargeAttempts();
             $active = checkoutCommand($invoice);
-            check($active['renewal']['state'] === 'active' && $active['retry'] && count($stripe->confirms) === 1
+            check(renewalSchedule($invoice)['renewal'] === 'active' && $active['retry'] && count($stripe->confirms) === 1
                 && count(Notification::$rows) === $notices, 'An unavailable final authority check keeps the admitted retry and sends no refusal');
             $stripe->beforeCreate = null;
             TestDomainsAutoPay::$unavailable = false;
             $gateway->retryChargeAttempts();
-            $after = checkoutCommand($invoice)['renewal'];
+            $after = renewalSchedule($invoice);
             check(count($stripe->confirms) === 2 && $after['retries'] === 1,
                 'A deferred Domains retry resumes when current consent becomes readable');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$unavailable = false; }
@@ -661,7 +654,7 @@ try {
             $stripe->beforeCreate = function () { $GLOBALS['fakeStripeTime'] = TestDomainsAutoPay::$context['cutoff'] + 1; };
             $gateway->retryChargeAttempts();
             $attempt = checkoutCommand($invoice);
-            check(count($stripe->confirms) === 1 && !$stripe->charges && !empty($attempt['renewal']['domains']),
+            check(count($stripe->confirms) === 1 && !$stripe->charges && !empty(renewalSchedule($invoice)['authority']['domains']),
                 'A Domains retry reserved before cutoff cannot confirm after time passes its frozen cutoff');
         } finally { unset($GLOBALS['fakeStripeTime']); TestDomainsAutoPay::$context = null; }
     });
@@ -671,7 +664,7 @@ try {
         $stripe->failure = fn ($verb, $path) => throw new ConnectionException('Cannot read Stripe');
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         $attempt = checkoutCommand($invoice);
-        check(count($stripe->confirms) === 1 && $attempt['renewal']['state'] === 'active' && $attempt['funds_pending'],
+        check(count($stripe->confirms) === 1 && renewalSchedule($invoice)['renewal'] === 'active' && $attempt['funds_pending'],
             'Processing money and unreadable results stay in existing recovery, without arming a new debit');
     });
     $run('renewal-domains-after-cutover', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
@@ -754,10 +747,10 @@ try {
                 'The first scan after revocation leaves the recent send alone');
             $gateway->retryChargeAttempts();
             $writes = array_filter(array_slice(Http::$calls, $calls), fn ($call) => $call[0] === 'post');
-            $attempt = checkoutCommand($invoice);
+            $attempt = renewalSchedule($invoice);
             check(array_column($writes, 1) === ['/payment_intents/pi_test1/cancel']
                 && $stripe->intents['pi_test1']->status === 'canceled' && !$stripe->confirms && count(Notification::$rows) === $notices + 1
-                && ($attempt === null || $attempt['renewal']['state'] === 'stopped') && !$gateway->invoicePaymentOpen($invoice),
+                && ($attempt === null || $attempt['renewal'] === 'stopped') && !$gateway->invoicePaymentOpen($invoice),
                 'A revocation after an interrupted send cancels the unfunded payment, stops the renewal and tells the customer');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
     });
@@ -817,9 +810,9 @@ try {
                 throw new RequestException(400, ['error' => ['code' => 'amount_too_small']]);
             };
             $gateway->retryChargeAttempts();
-            $after = checkoutCommand($invoice);
-            check($after['key'] !== $before['key'] && $sent === $after['key'] . '_c'
-                && array_column(DB::$tables['ae_stripe_outbox'], 'source') === [$after['key']],
+            $after = end($stripe->intents)->metadata->ae_stripe_attempt; // The ended command's key, as Stripe holds it.
+            check($after !== $before['key'] && $sent === $after . '_c'
+                && array_column(DB::$tables['ae_stripe_outbox'], 'source') === [$after],
                 'A definite refusal after rotation sends one notice for the confirmation that reached Stripe');
         } finally { TestDomainsAutoPay::$context = null; }
     });

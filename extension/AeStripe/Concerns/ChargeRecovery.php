@@ -55,18 +55,21 @@ trait ChargeRecovery
         $collect = $this->gatewayEnabled();
         $this->retryPaymentNotices();
         $this->paymentStripeUnavailable = false;
-        foreach (Attempt::due(100) as [$invoiceId, $property]) {
+        foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
             try {
                 $invoice = Invoice::findOrFail($invoiceId);
-                if ($property->model_id != $invoice->user_id || $property->model_type !== $invoice->user->getMorphClass()) continue;
                 $scan = $this->withPaymentLock($invoice, function ($user, $current) {
-                    $attempt = $this->readPaymentAttempt($user, $current);
-                    if (!$attempt) return null;
+                    // A schedule with no stored debit is scanned with an empty command.
+                    $attempt = $this->readPaymentAttempt($user, $current) ?? [];
+                    $schedule = Attempt::schedule($user, $current);
+                    if (!$attempt && !$schedule) return null;
                     $previousScan = $attempt['scanned_at'] ?? 0;
-                    $attempt['scanned_at'] = microtime(true);
-                    $this->writePaymentAttempt($user, $current, $attempt);
-                    return ['attempt' => $attempt, 'previous_at' => $previousScan,
+                    if ($attempt) {
+                        $attempt['scanned_at'] = microtime(true);
+                        $this->writePaymentAttempt($user, $current, $attempt);
+                    }
+                    return ['attempt' => $attempt, 'schedule' => $schedule, 'previous_at' => $previousScan,
                         'retire' => $this->shouldRetireScannedAttempt($current, $attempt)];
                 });
                 if (!$scan) continue;
@@ -76,15 +79,16 @@ trait ChargeRecovery
                     continue;
                 }
                 if (!$collect) continue; // Paused collection still retires old forms.
-                if ((!empty($attempt['automatic_renewal']) || !empty($attempt['renewal_only']))
-                    && isset($attempt['renewal']) && $attempt['renewal']['state'] !== 'active') {
+                $renewing = Attempt::automatic($attempt, $scan['schedule']);
+                if (!$attempt || $renewing && in_array($scan['schedule']->renewal, ['waiting', 'stopped'], true)) {
                     $attempt = $this->advanceRenewalRetry($invoice, $scan);
                     if (!$attempt) continue;
+                    $renewing = true;
                 }
                 if (!empty($attempt['authentication_check']) && empty($attempt['funds_pending'])
                     && $attempt['authentication_check']['key'] === ($attempt['confirmation']['key'] ?? null)
                     && $attempt['authentication_check']['at'] > time() - 3600) continue;
-                $this->recoverChargeAttempt($invoice, $attempt, $scan);
+                $this->recoverChargeAttempt($invoice, $attempt, $scan, $renewing ? $scan['schedule']->authority[DomainsRenewal::CONTEXT] ?? null : null);
                 if ($this->paymentStripeUnavailable) break;
             } catch (PaymentPendingException $e) {
                 if ($this->paymentStripeUnavailable) break; // One outage does not make the worker wait on every customer.
@@ -105,8 +109,8 @@ trait ChargeRecovery
 
     private function shouldRetireObservedAttempt($invoice, array $attempt): bool
     {
-        if (($attempt['confirmation']['phase'] ?? null) !== 'observed' || !empty($attempt['elements'])
-            || !empty($attempt['automatic_renewal']) || !empty($attempt['state']) || !empty($attempt['funds_pending'])) return false;
+        if (($attempt['confirmation']['phase'] ?? null) !== 'observed' || !empty($attempt['elements']) || !empty($attempt['state'])
+            || !empty($attempt['funds_pending']) || Attempt::automatic($attempt, Attempt::schedule($invoice->user, $invoice))) return false;
         if ($attempt['params']['amount'] !== $this->paymentBalance($invoice)
             || strtolower($attempt['params']['currency']) !== strtolower($invoice->currency_code)) return true;
         $card = $attempt['params']['payment_method'];
@@ -127,11 +131,12 @@ trait ChargeRecovery
                 && $stored['confirmation']['sent_at'] < $scan['previous_at']);
     }
 
-    /** Recovery sends an unsent native command's first Confirm, or replays a claimed send. Authentication is the customer's. */
-    private function recoverChargeAttempt($invoice, array $attempt, ?array $scan = null): void
+    /**
+     * Recovery sends an unsent native command's first Confirm, or replays a claimed send. Authentication is the customer's.
+     * $domains: the frozen Domains authority when the command is that renewal's own.
+     */
+    private function recoverChargeAttempt($invoice, array $attempt, ?array $scan = null, ?array $domains = null): void
     {
-        $domains = !empty($attempt['automatic_renewal'])
-            ? ($attempt['renewal'][DomainsRenewal::CONTEXT] ?? null) : null;
         [$attempt, $intent, $outcome] = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt['key'] : null, resume: $attempt, scan: $scan);
         if ($outcome !== Outcome::Action && $outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
         $stored = $this->withPaymentLock($invoice, fn ($user, $current) => $this->readPaymentAttempt($user, $current));
@@ -167,7 +172,7 @@ trait ChargeRecovery
         try {
             $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
                 $stored = $this->readPaymentAttempt($user, $current);
-                if ($stored && empty($stored['renewal_only']) && $stored['key'] !== $eventKey) return; // A successor owns the balance.
+                if ($stored && $stored['key'] !== $eventKey) return; // A successor owns the balance.
                 if ($current->status === 'pending' && $this->paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
             });
         } catch (\Throwable $e) { report($e); }
@@ -279,7 +284,7 @@ trait ChargeRecovery
     {
         // Called under the settlement's user and invoice locks.
         $attempt = $this->readPaymentAttempt($user, $invoice);
-        if (!$attempt || !empty($attempt['renewal_only']) || isset($attempt['intent']) || ($intent->customer ?? null) !== $user->properties()->where('key', 'stripe_id')->first()?->value) return;
+        if (!$attempt || isset($attempt['intent']) || ($intent->customer ?? null) !== $user->properties()->where('key', 'stripe_id')->first()?->value) return;
         if (($intent->metadata->ae_stripe_attempt ?? null) !== $attempt['key'] && $requestKey !== $attempt['key']) return;
         $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['intent' => $intent->id, 'state' => null, 'retry' => true]));
     }

@@ -17,7 +17,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
         $GLOBALS['fakeConsole'] = false;
         User::$row = new User(new Properties('cus_owner'));
         $invoice = new Invoice(User::$row); $invoice->id = 920; Invoice::$rows[920] = $invoice;
-        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = [];
+        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = []; DB::$tables['ae_stripe_attempts'] = [];
         ExtensionHelper::$agreements = ['pm_test' => ['id' => 4, 'user_id' => 7, 'gateway_id' => 3],
             'pm_other' => ['id' => 5, 'user_id' => 7, 'gateway_id' => 3]];
         $stripe = new class {
