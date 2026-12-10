@@ -3,8 +3,8 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
 /**
- * What a Stripe PaymentIntent status means. This is the one place that names the status words; callers classify a
- * decoded intent and keep their own decisions. https://docs.stripe.com/payments/paymentintents/lifecycle
+ * What a Stripe PaymentIntent status means. This is the one place that names the status words; IntentFact carries
+ * it, and Payments\Attempt decides on it. https://docs.stripe.com/payments/paymentintents/lifecycle
  */
 enum IntentRead: string
 {
@@ -35,29 +35,5 @@ enum IntentRead: string
     public function paidOrPending(): bool
     {
         return $this === self::Succeeded || $this->fundsPending();
-    }
-
-    /** No confirm has gone through: Stripe waits for a payment method or a confirm. */
-    public function confirmable(): bool
-    {
-        return $this === self::NeedsPaymentMethod || $this === self::NeedsConfirmation;
-    }
-
-    /** Waiting on a payment method, a confirm or the customer's authentication. */
-    public function open(): bool
-    {
-        return $this->confirmable() || $this === self::NeedsAction;
-    }
-
-    /** The customer can still finish this intent: it waits for authentication or a confirm. */
-    public function resumable(): bool
-    {
-        return $this === self::NeedsAction || $this === self::NeedsConfirmation;
-    }
-
-    /** The payment did not complete: it was declined back to a payment method, or canceled. */
-    public function notCompleted(): bool
-    {
-        return $this === self::NeedsPaymentMethod || $this === self::Canceled;
     }
 }
