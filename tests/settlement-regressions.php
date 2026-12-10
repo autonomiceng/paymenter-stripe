@@ -427,7 +427,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     beforeLock('users', function () use ($invoice, $intent, &$concurrent) {
         $concurrent = true;
         seedCheckoutCommand($invoice, [
-            'key' => 'adopt_' . $intent->id, 'created' => time(), 'intent' => $intent->id, 'retry' => true, 'funds_pending' => true]);
+            'key' => 'adopt_' . $intent->id, 'intent_id' => $intent->id, 'state' => 'funds']);
         $concurrent = false;
     });
     $before = $applications;
@@ -461,8 +461,7 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
         $invoice = nativeInvoice(431, 20, 'USD');
         $intent = (object) ['id' => 'pi_deadlock_victim', 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
             'currency' => 'usd', 'customer' => 'cus_owner', 'metadata' => (object) ['invoice_id' => '431']];
-        seedCheckoutCommand($invoice, ['key' => 'checkout_victim',
-            'created' => time(), 'intent' => $intent->id, 'retry' => true]);
+        seedCheckoutCommand($invoice, ['key' => 'checkout_victim', 'intent_id' => $intent->id]);
         $before = $applications;
         $victims = 1;
         $result = $settle(fn () => invoke($gateway, 'recordIntentPayment', $intent, 'succeeded', false));

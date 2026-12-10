@@ -477,7 +477,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             'currency' => 'usd', 'amount' => 2000, 'status' => 'pending', 'created' => 1793400000];
         $s->refunds['outside'] = $refund;
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
-        $reserve = new ReflectionMethod($gateway, 'reservePaymentAttempt');
+        $reserve = new ReflectionMethod($gateway, 'reserveCommand');
         $quote = ['accepted_amount' => 6000, 'accepted_currency' => 'usd'];
         rejects(fn () => $reserve->invoke($gateway, $i, $quote, true),
             'A payment return is unresolved. Check the invoice payment history or contact support before paying again.');
@@ -485,7 +485,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $refund->status = 'succeeded';
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         [$command, $earlier] = $reserve->invoke($gateway, $i, $quote, true);
-        check(!$earlier && $command['params']['amount'] === 6000 && checkoutCommand($i)['key'] === $command['key'],
+        check(!$earlier && $command->amount_minor === 6000 && checkoutCommand($i)['key'] === $command->key,
             'The same current quote can reserve a payment once the outside refund is confirmed');
     }
     if (!$guardCase || in_array($guardCase, ['gate-all', 'gate-incoming'], true)) {

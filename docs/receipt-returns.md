@@ -198,7 +198,7 @@ checkout `metadata.invoice_id`; checkout receipts still require that binding.
 Unbound, changed, split or unreadable subscription funding remains in review with
 a resolution path. No weaker fallback to a guessed invoice is used.
 
-Checkout-attempt retirement deletes only `ae_stripe_checkout_<invoice>` after
+Checkout-attempt retirement clears only the invoice's debit in `ae_stripe_attempts` after
 settlement/review. The extension allocation, first-send marker and later recovery
 remain intact; retiring the form cannot discard a pending closed-invoice return.
 

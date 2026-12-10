@@ -1,48 +1,45 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 
-function checkoutCommandKey(int|string $invoiceId = ''): string
-{
-    return 'ae_stripe_checkout_' . $invoiceId;
-}
-
+/** The invoice's stored debit by column name, with its frozen request decoded, or null. */
 function checkoutCommand($invoice): ?array
 {
-    $property = $invoice->user->properties()->where('key', checkoutCommandKey($invoice->id))->first();
+    $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
+    if (!isset($row['state'])) return null;
 
-    return json_decode($property->value ?? 'null', true);
+    return ['request' => json_decode($row['request'] ?? 'null', true)]
+        + array_diff_key($row, array_flip(['invoice_id', 'user_id', 'renewal', 'retries', 'cutoff', 'due_at', 'authority']));
 }
 
-function seedCheckoutCommand($invoice, array $row, bool $replace = false)
+/** Sets the named debit columns. An invoice without a debit gets an unsent command of its customer first. */
+function seedCheckoutCommand($invoice, array $row): void
 {
-    $properties = $invoice->user->properties();
-    $key = checkoutCommandKey($invoice->id);
-    $value = json_encode($row);
-    if ($properties instanceof \App\Models\Properties) {
-        // Fixture edits bypass production write hooks.
-        $properties->values[$key] = $value;
-        return;
-    }
+    if (isset($row['request'])) $row['request'] = json_encode($row['request']);
+    seedRenewalSchedule($invoice, $row + (checkoutCommand($invoice) ? [] : ['state' => 'prepared', 'created_at' => time(), 'request' => '{"create":[]}',
+        'customer' => $invoice->user->properties()->where('key', 'stripe_id')->first()?->value]));
+}
 
-    return $replace
-        ? $properties->where('key', $key)->update(['value' => $value])
-        : $properties->create(['key' => $key, 'value' => $value]);
+/** The stored debit's claimed Confirm, as its idempotency key and send time, or null before any claim. */
+function checkoutClaim($invoice): ?array
+{
+    $row = checkoutCommand($invoice);
+
+    return isset($row['step']) ? ['key' => \Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt::confirmKey((object) $row), 'sent_at' => $row['sent_at']] : null;
 }
 
 /** Moves the stored send back past recovery's cutoff, as when its answer never came. */
 function ageCheckoutSend($invoice): void
 {
-    $row = checkoutCommand($invoice);
-    $row['confirmation']['sent_at'] -= 601;
-    seedCheckoutCommand($invoice, $row, true);
+    seedCheckoutCommand($invoice, ['sent_at' => checkoutCommand($invoice)['sent_at'] - 601]);
 }
 
-/** The invoice's renewal schedule row with its authority decoded, or null. */
+/** The invoice's renewal schedule columns with the authority decoded, or null. */
 function renewalSchedule($invoice): ?array
 {
-    $row = \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
+    $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
 
-    return $row ? ['authority' => json_decode($row->authority ?? 'null', true)] + (array) $row : null;
+    return isset($row['renewal']) ? ['authority' => json_decode($row['authority'] ?? 'null', true)]
+        + array_intersect_key($row, array_flip(['invoice_id', 'user_id', 'renewal', 'retries', 'cutoff', 'due_at', 'agreement_id'])) : null;
 }
 
 /** Creates the invoice's schedule row, or changes the named columns of the one it has. */
@@ -57,11 +54,11 @@ function seedRenewalSchedule($invoice, array $values): void
 /** A form created before checkout began reserving commands on submit. */
 function legacyElementsIntent($gateway, $invoice)
 {
-    $command = invoke($gateway, 'newPaymentAttempt', $invoice,
+    $command = invoke($gateway, 'newCommand', $invoice,
         ['customer' => $invoice->user->properties()->where('key', 'stripe_id')->first()->value],
         invoke($gateway, 'withPaymentLock', $invoice, fn ($user, $current) => invoke($gateway, 'paymentBalance', $current)), true);
-    $intent = invoke($gateway, 'request', 'post', '/payment_intents', $command['params'], $command['key']);
-    seedCheckoutCommand($invoice, ['intent' => $intent->id, 'retry' => false] + $command);
+    $intent = invoke($gateway, 'request', 'post', '/payment_intents', $command['request'], $command['key']);
+    seedCheckoutCommand($invoice, ['intent_id' => $intent->id, 'request' => ['create' => $command['request']]] + $command);
     return $intent;
 }
 

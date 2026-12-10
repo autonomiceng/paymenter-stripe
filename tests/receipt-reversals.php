@@ -394,7 +394,7 @@ $links = array_column(notices(), 'url');
 [$i, $s] = $setup();
 $s->intent->latest_charge->disputed = true; $deliver($s);
 invoke($gateway, 'withPaymentLock', $i, function ($user, $invoice) use ($gateway, $s) {
-    invoke($gateway, 'writePaymentAttempt', $user, $invoice, ['key' => 'notice-review', 'state' => 'reconcile', 'reason' => 'Unknown payment']);
+    seedCheckoutCommand($invoice, ['key' => 'notice-review', 'state' => 'hold', 'reason' => 'Unknown payment']);
     invoke($gateway, 'recordPaymentReview', $invoice, $s->intent, 'currency mismatch');
 });
 invoke($gateway, 'sendAttemptReview', $i);

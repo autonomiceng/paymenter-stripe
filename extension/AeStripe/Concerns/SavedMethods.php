@@ -11,6 +11,7 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{Cache, DB, Log};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 trait SavedMethods
@@ -78,14 +79,7 @@ trait SavedMethods
 
     private function savedMethodCopiesInUse($user, array $copies): bool
     {
-        foreach ($this->lockedUserProperties($user, 'ae_stripe_checkout_') as $property) {
-            $attempt = json_decode($property->value, true);
-            $claim = $attempt['confirmation'] ?? [];
-            if (($claim['phase'] ?? null) !== 'sending') continue;
-            if (isset($claim['params']['payment_method']) && array_key_exists($claim['params']['payment_method'], $copies)
-                || !empty($attempt['agreement_id']) && in_array($attempt['agreement_id'], array_values($copies))) return true;
-        }
-        return false;
+        return Attempt::sending($user, $copies);
     }
 
     private function removeSavedMethodCopies(BillingAgreement $agreement): bool

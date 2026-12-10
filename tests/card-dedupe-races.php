@@ -23,7 +23,7 @@ foreach (['unrelated', 'active', 'duplicate', 'late duplicate'] as $case) {
         'pm_new' => nativeCard('pm_new', $case === 'unrelated' ? 'fp_other' : 'fp_active')];
     $active = nativeAgreement(19, 'pm_old'); $removing = nativeAgreement(20, 'pm_new');
     $claim = fn () => seedCheckoutCommand((object) ['id' => 9983, 'user' => $owner], ['agreement_id' => $active->id,
-        'confirmation' => ['phase' => 'sending', 'params' => ['payment_method' => $active->external_reference]]]);
+        'state' => 'sent', 'card' => $active->external_reference]);
     if ($case !== 'late duplicate') $claim();
     $late = false;
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($handler, $case, $claim, &$late) {

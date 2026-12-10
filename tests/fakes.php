@@ -9,6 +9,9 @@ namespace Paymenter\Extensions\Gateways\AeStripe {
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns {
     function time(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); }
 }
+namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
 namespace Illuminate\Console {
     class Command {
         const SUCCESS = 0, FAILURE = 1;
@@ -77,15 +80,11 @@ namespace App\Models {
         public function lockForUpdate() { $this->currentRead = true; if ($this->model === Invoice::class && ($hook = \Illuminate\Support\Facades\DB::$beforeInvoiceLock)) { \Illuminate\Support\Facades\DB::$beforeInvoiceLock = null; $hook(); } if ($this->model === Service::class && ($hook = \Illuminate\Support\Facades\DB::$beforeServiceLock)) $hook(); if ($this->model === User::class && ($hook = \Illuminate\Support\Facades\DB::$beforeUserLock)) { \Illuminate\Support\Facades\DB::$beforeUserLock = null; $before = \App\Helpers\ExtensionHelper::$payments; $hook(); foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) if (($before[$key] ?? null) !== $row) \Illuminate\Support\Facades\DB::$concurrentPayments[$key] = $row; } if ($this->model === User::class) \Illuminate\Support\Facades\DB::$userLocked = true; \Illuminate\Support\Facades\DB::$locked = true; if ($this->model) \Illuminate\Support\Facades\DB::$modelLocks[] = $this->model; return $this; }
     }
     class Property {
-        public static ?array $lastRawOrder = null;
         public static function where(...$args) { return new class($args[2] ?? '') {
             public function __construct(private string $pattern) {}
-            private bool $filtered = false;
-            private ?array $rawOrder = null;
             private int $rowLimit = PHP_INT_MAX;
-            public function where(...$args) { $this->filtered = true; return $this; }
+            public function where(...$args) { return $this; }
             public function orderBy($key) { return $this; }
-            public function orderByRaw($sql, $bindings = []) { $this->rawOrder = Property::$lastRawOrder = [$sql, $bindings]; return $this; }
             public function limit($n) { $this->rowLimit = $n; return $this; }
             public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
             public function get() {
@@ -94,18 +93,8 @@ namespace App\Models {
                     $record = json_decode($value, true);
                     $selected = str_contains($this->pattern, 'payment_alert')
                         ? str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)
-                        : (str_starts_with($this->pattern, 'ae_stripe_auto_pay_consent_')
-                        ? str_starts_with($key, 'ae_stripe_auto_pay_consent_') && ($record['state'] ?? null) === 'paid'
-                        : str_starts_with($key, checkoutCommandKey()) && (!$this->filtered || ($record['retry'] ?? false) || !empty($record['agreement_id'])));
+                        : str_starts_with($key, 'ae_stripe_auto_pay_consent_') && ($record['state'] ?? null) === 'paid';
                     if ($selected) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
-                }
-                if ($this->rawOrder) {
-                    // The query regression pins this expression and its bindings to the production SQL.
-                    $bindings = $this->rawOrder[1];
-                    $matches = fn ($row, $binding) => str_contains($row->value, trim($binding, '%'));
-                    $priority = fn ($row) => $matches($row, $bindings[0])
-                        || $matches($row, $bindings[1]) && !$matches($row, $bindings[2]) ? 0 : 1;
-                    usort($result, fn ($a, $b) => $priority($a) <=> $priority($b));
                 }
                 return array_slice($result, 0, $this->rowLimit);
             }
@@ -986,18 +975,21 @@ namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEF
 namespace {
     class AttemptQuery {
         public static $beforeWrite = null;
-        private array $filters = [];
+        private array $filters = [], $present = [];
         public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        public function whereNotNull($key) { $this->present[] = $key; return $this; }
         public function orderBy($key) { return $this; }
         public function orderByDesc($key) { return $this; }
         public function limit($value) { return $this; }
         public function get() {
-            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'] ?? [], fn ($row) => array_intersect_key($row, $this->filters) == $this->filters);
+            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'] ?? [], fn ($row) => array_intersect_key($row, $this->filters) == $this->filters
+                && !array_filter($this->present, fn ($key) => $row[$key] === null));
             return array_values(array_map(fn ($row) => (object) $row, $rows));
         }
         public function first() { return $this->get()[0] ?? null; }
         public function insert($row) {
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row['invoice_id']] = $row + ['renewal' => null, 'retries' => 0, 'cutoff' => null, 'due_at' => null, 'agreement_id' => null, 'authority' => null];
+            \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row['invoice_id']] = $row + array_fill_keys(['key', 'state', 'intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'request', 'created_at', 'renewal', 'cutoff', 'due_at', 'agreement_id', 'authority'], null)
+                + ['by_customer' => false, 'needs_auto_pay' => false, 'retries' => 0];
         }
         public function update($values) { if (self::$beforeWrite) (self::$beforeWrite)(); foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id] = array_replace((array) $row, $values); }
         public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id]); }
