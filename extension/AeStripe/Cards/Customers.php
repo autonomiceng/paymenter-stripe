@@ -85,7 +85,7 @@ final class Customers
                 \Illuminate\Support\Facades\Log::warning('AeStripe customer create refused', [
                     'user_id' => $user->id, 'code' => $e->response->json('error.code'), 'param' => $e->response->json('error.param'),
                 ]);
-                throw new DisplayException('We could not use your billing details. Check the address and phone in your account details, then try again.', previous: $e);
+                throw new DisplayException('We could not use your billing details. Check the ' . ($includeDetails ? 'address and phone' : 'name and email') . ' in your account details, then try again.', previous: $e);
             }
         }
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {

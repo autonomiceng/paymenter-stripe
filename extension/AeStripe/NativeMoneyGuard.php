@@ -98,7 +98,7 @@ final class NativeMoneyGuard
                 $message = 'This cancelled invoice owes nothing, so it cannot reopen. Edit its credit note or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
                 && !Settlement::funded($current)) {
-                $message = 'Payments do not cover this invoice. Check Refunds and disputes, then record the missing payment or a credit note.';
+                $message = 'Payments could not be verified to cover this invoice. Check Refunds and disputes and Stripe before you record a payment or a credit note.';
             }
             if ($message) self::refuseStatus($message);
         });
@@ -114,7 +114,7 @@ final class NativeMoneyGuard
             // Native credit payment debits the account before recording its payment in the same transaction.
             if (!$transaction->exists && !$transaction->gateway_id && !$transaction->transaction_id
                 && $transaction->is_credit_transaction && $transaction->amount <= 0) {
-                throw new \App\Exceptions\DisplayException('Nothing is left to pay on this invoice. Refresh the page.');
+                throw new \App\Exceptions\DisplayException('There is no amount to pay with credit. Refresh the page.');
             }
             if (!self::owns($transaction)) return;
             abort_if($transaction->isDirty('refunded_amount') && ($transaction->exists || (float) $transaction->refunded_amount !== 0.0), 403, self::TRANSACTION);
