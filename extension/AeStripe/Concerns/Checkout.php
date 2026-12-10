@@ -490,10 +490,9 @@ trait Checkout
         return $saved;
     }
 
-    private function methodCustomerMatches($user, $method, bool $current = false): bool
+    private function methodCustomerMatches($user, $method): bool
     {
-        $property = $user->properties()->where('key', 'stripe_id');
-        $customer = ($current ? $property : $property)->first()?->value;
+        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
         if (!$customer || ($method->customer ?? null) !== $customer) {
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
             return false;

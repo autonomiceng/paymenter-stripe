@@ -1309,7 +1309,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
 
 // A failed bell delivery and an accepted mail job must both recheck the invoice owner on retry.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
-    foreach (['return', 'refusal', 'legacy'] as $case) {
+    foreach (['return', 'refusal'] as $case) {
         Illuminate\Support\Facades\Mail::fake(); DB::table('email_logs')->delete();
         [$i, $s] = $setup(); $inboxDown();
         if ($case === 'return') $deliver($s);
@@ -1318,8 +1318,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
                 'event' => 'ae_stripe_payment_refused', 'auditable_type' => $i->getMorphClass(), 'auditable_id' => $i->id,
                 'old_values' => [], 'new_values' => ['notice_sent' => false, 'notice_source' => 'ownership-' . $case,
                     'notices' => [['user_id' => 7, 'title' => 'Payment not completed', 'body' => 'Fixture', 'url' => route('invoices.show', $i)]]]]));
-            if ($case === 'legacy') $gateway->backfillPaymentNotices();
-            else DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
+            DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
         }
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
         // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.

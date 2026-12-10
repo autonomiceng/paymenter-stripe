@@ -157,7 +157,6 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
             \Illuminate\Console\Application::starting(function ($artisan) {
                 $artisan->resolve(ResolveChargeCommand::class);
-                $artisan->resolve(BackfillOutboxCommand::class);
                 $artisan->resolve(DeduplicateCardsCommand::class);
                 $artisan->resolve(AdoptBundledCommand::class);
             });

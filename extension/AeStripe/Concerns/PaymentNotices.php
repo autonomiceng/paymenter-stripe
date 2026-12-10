@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Mail\SystemMail;
-use App\Models\{Audit, EmailLog, Gateway, Invoice, Notification, Property, User};
+use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 use Paymenter\Extensions\Gateways\AeStripe\DeliverReturnMail;
 
@@ -134,39 +134,5 @@ trait PaymentNotices
     {
         foreach (DB::table('ae_stripe_outbox')->where('state', 'pending')->where('next_at', '<=', time())
             ->orderBy('next_at')->orderBy('id')->limit(100)->get() as $row) $this->deliverPaymentNotices($row->id);
-    }
-
-    public function backfillPaymentNotices(): void
-    {
-        $events = ['ae_stripe_attempt_review', 'ae_stripe_payment_refused', 'ae_stripe_access_refused', 'ae_stripe_payment_review',
-            'ae_stripe_fee_review', 'ae_stripe_receipt_return', 'ae_stripe_receipt_reversal'];
-        Audit::whereIn('auditable_type', [(new Invoice)->getMorphClass(), (new Gateway)->getMorphClass()])
-            ->whereIn('event', $events)->where('new_values->notice_sent', false)->orderBy('id')->chunkById(100, function ($audits) {
-                foreach ($audits as $audit) DB::transaction(function () use ($audit) {
-                    $notices = $audit->new_values['notices'] ?? [];
-                    foreach ($notices as &$notice) {
-                        $customer = $audit->event === 'ae_stripe_payment_refused'
-                            || $audit->event === 'ae_stripe_receipt_return' && $notice['title'] === 'Payment return';
-                        if (!$customer) $notice['staff_scope'] ??= match ($audit->event) {
-                            'ae_stripe_access_refused' => 'gateway',
-                            'ae_stripe_fee_review' => Invoice::find($audit->auditable_id) ? 'invoice' : 'audit',
-                            default => 'invoice',
-                        };
-                        if ($customer) $notice['invoice_id'] = $audit->auditable_type === (new Invoice)->getMorphClass() ? (int) $audit->auditable_id : null;
-                        $this->storePaymentNotices($this->noticeIdentity($audit, !$customer), [$notice]);
-                    }
-                    unset($notice);
-                });
-            });
-        // Old property markers are converted once during cutover, outside the normal worker scan.
-        Property::where('key', 'like', 'ae_stripe_payment_alert_%')->where('value', 'like', '%"sent":false%')
-            ->orderBy('id')->chunkById(100, function ($properties) {
-                foreach ($properties as $property) {
-                    if (!preg_match('/^ae_stripe_payment_alert_([0-9]+)_(pi_[a-zA-Z0-9]+)$/', $property->key, $match)) continue;
-                    $invoice = Invoice::find($match[1]);
-                    if (!$invoice || $property->model_id != $invoice->user_id || $property->model_type !== $invoice->user->getMorphClass()) continue;
-                    $this->withPaymentLock($invoice, fn () => $this->schedulePaymentReviewAlert($invoice, $match[2]));
-                }
-            });
     }
 }

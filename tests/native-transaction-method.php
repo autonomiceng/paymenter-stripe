@@ -36,17 +36,6 @@ $schema->create('currencies', fn ($table) => $table->string('code', 3)->primary(
 DB::table('currencies')->insert(['code' => 'USD']);
 DB::table('users')->insert(['id' => 7]);
 DB::table('invoices')->insert([['id' => 12, 'user_id' => 7, 'currency_code' => 'USD'], ['id' => 13, 'user_id' => 7, 'currency_code' => 'USD']]);
-// Upgrade also backfills legacy notices through Paymenter's models and the application facade.
-$schema->create('audits', function ($table) {
-    $table->id(); $table->string('auditable_type'); $table->unsignedBigInteger('auditable_id');
-    $table->string('event'); $table->json('new_values');
-});
-$schema->create('properties', function ($table) {
-    $table->id(); $table->string('key'); $table->text('value'); $table->string('model_type'); $table->unsignedBigInteger('model_id');
-});
-DB::table('audits')->insert(['auditable_type' => App\Models\Invoice::class, 'auditable_id' => 12,
-    'event' => 'ae_stripe_payment_refused', 'new_values' => json_encode(['notice_sent' => false, 'notice_source' => 'legacy-storage-fixture',
-        'notices' => [['user_id' => 7, 'title' => 'Fixture', 'body' => 'Fixture', 'url' => '/invoices/12']]])]);
 $schema->create('invoice_transactions', function ($table) {
     $table->id(); $table->unsignedBigInteger('gateway_id'); $table->unsignedBigInteger('invoice_id');
     $table->string('status'); $table->string('transaction_id'); $table->decimal('amount', 12, 2)->default(0); $table->decimal('refunded_amount', 12, 2)->default(0); $table->boolean('is_credit_transaction')->default(false);
@@ -69,7 +58,6 @@ function verifyNative(bool $condition): void {
 $gateway->installed();
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
-verifyNative(DB::table('ae_stripe_outbox')->where('source', 'legacy-storage-fixture')->where('state', 'pending')->count() === 1);
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
 verifyNative(Schema::hasTable('ae_stripe_receipts') && Schema::hasTable('ae_stripe_receipt_entries'));
 $record = fn (...$args) => invoke($gateway, 'recordTransactionMethod', ...$args);
