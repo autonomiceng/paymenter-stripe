@@ -38,7 +38,7 @@ final class Disputes
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
         if ($state === 'lost' && ($loss['amount_minor'] ?? 0) > 0 && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
             Settlement::fee($current, $loss['key'], $fee);
-            $facts['dispute_fee'] = $current->formattedTotal->format($fee);
+            $facts['dispute_fee'] = Money::display(Money::toMinorUnits($fee, $current->currency_code), $current->currency_code, $current);
         }
         return $facts;
     }
@@ -60,7 +60,7 @@ final class Disputes
         $autoPay = Account::autoPayOn($user, lock: true);
         Enrollment::disableAutoPay($user);
         $stopped = array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $autoPay ? 'turned off Auto Pay' : null]);
-        $amount = $current->formattedTotal->format(Money::fromMinorUnits($dispute->amount, $current->currency_code));
+        $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);
         Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:open', 'source' => $key], [
             'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => 'Payment disputed',
             'body' => 'You disputed your payment of ' . $amount . ' with your bank.'
