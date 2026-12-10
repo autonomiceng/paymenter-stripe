@@ -189,6 +189,11 @@ $flagged = function ($actor, User $customer) use ($i): bool {
 };
 check($flagged($staff, $owner) && !$flagged($staff, $other) && !$flagged($usersOnly, $owner) && !$flagged($invoiceViewOnly, $owner),
     'Only the owner\'s admin page shows the lost dispute, linked to its invoice, and only to staff who can open invoices');
+// A loss recorded before bills has no bill property: once staff resolve it, the notice goes.
+$billProperty = $i->properties()->where('key', 'like', Disputes::BILL . ':%')->sole(); $billProperty->delete(); auth()->login($staff);
+$gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
+check(!$flagged($staff, $owner), 'A resolved loss with no bill leaves the owner\'s admin page');
+$i->properties()->create(['key' => $billProperty->key, 'value' => $billProperty->value]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
     && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
@@ -359,21 +364,22 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
 // and hosting with ten paid days left.
 $card = BillingAgreement::create(['user_id' => 7, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_dispute']);
 $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
-[$hosting, $held, $domain, $second] = [nativeService(null, [$i]), nativeService(null), nativeService(null), nativeService(null)];
+[$hosting, $held, $domain, $second, $moved] = [nativeService(null, [$i]), nativeService(null), nativeService(null), nativeService(null), nativeService(null)];
+$moved->update(['user_id' => $other->id]); // Staff moved it to another customer after the invoice was paid.
 $hosting->update(['billing_agreement_id' => $card->id, 'expires_at' => now()->subDay()]); $held->update(['status' => 'suspended']);
 $second->update(['expires_at' => now()->addDays(10)]);
 $registrar = Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
 $domain->update(['product_id' => Product::create(['category_id' => $hosting->product->category_id, 'name' => 'Domain', 'slug' => 'dispute-domain', 'server_id' => $registrar->id])->id]);
-foreach ([$held, $domain, $second] as $service) $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $service->id]);
+foreach ([$held, $domain, $second, $moved] as $service) $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $service->id]);
 $mails = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:open:customer')->count();
 $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $opened = eventRequest($s->dispute, type: 'charge.dispute.created');
 $gateway->webhook($opened); $gateway->webhook($opened);
 $audits = audits();
-check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status] === ['suspended', 'suspended', 'active']
+check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status, $moved->fresh()->status] === ['suspended', 'suspended', 'active', 'active']
     && $marked($hosting) && !$marked($held) && !$marked($domain) && end($audits)['new_values']['suspended'] === $hosting->label . ', ' . $second->label && $mails() === 1,
-    'Open suspends the invoice\'s active hosting but not its domain and queues one email, which a replay does not repeat');
+    'Open suspends the invoice\'s active hosting but not its domain or another customer\'s service and queues one email, which a replay does not repeat');
 // Core's cron set to delete a suspended server the day its term ends: the held hosting, whose term ended yesterday, stays.
 config(['settings.cronjob_order_terminate' => 0]); Artisan::call('app:cron-job'); config(['settings.cronjob_order_terminate' => null]);
 check($hosting->fresh()->status === 'suspended' && $hosting->fresh()->expires_at === null && $gateway->accountDisputes($owner)[0]['state'] === 'open',

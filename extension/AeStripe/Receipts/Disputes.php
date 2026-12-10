@@ -202,14 +202,17 @@ final class Disputes
         return $due === null ? null : (int) $due;
     }
 
-    /** The services the disputed invoice bills, locked. An upgrade line names an upgrade, not a service. */
+    /**
+     * The services the disputed invoice bills that its customer still owns, locked. An upgrade line names an upgrade, not a
+     * service; a service staff moved to another customer stays theirs.
+     */
     private static function services(Invoice $current): array
     {
         $ids = [];
         foreach ($current->items as $item) {
             if ($item->reference_type === (new Service)->getMorphClass() && $item->reference_id) $ids[(int) $item->reference_id] = (int) $item->reference_id;
         }
-        return PaymentLock::lockPaymentServices(array_values($ids));
+        return array_filter(PaymentLock::lockPaymentServices(array_values($ids)), fn ($service) => (int) $service->user_id === (int) $current->user_id);
     }
 
     /** Stripe's dispute fee in the invoice currency, from the balance transactions the dispute object carries. */
