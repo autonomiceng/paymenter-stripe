@@ -147,13 +147,15 @@ final class Customers
                 $payload['description'] = $props['company_name'];
             }
 
+            // Paymenter stores the country name; Stripe takes the two-letter code, as Paymenter's tax lookup converts it.
+            $country = $props['country'] ?? null;
             $address = array_filter([
                 'line1' => $props['address'] ?? null,
                 'line2' => $props['address2'] ?? null,
                 'city' => $props['city'] ?? null,
                 'state' => $props['state'] ?? null,
                 'postal_code' => $props['zip'] ?? null,
-                'country' => $props['country'] ?? null,
+                'country' => array_search($country, config('app.countries', []), true) ?: $country,
             ]);
 
             if ($address) {

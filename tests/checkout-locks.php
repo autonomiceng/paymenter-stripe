@@ -692,19 +692,19 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
     check(!$failures, implode('; ', $failures));
     // A profile Stripe refuses drops the claim, so the corrected profile is sent on the next try.
     $owner = $customer(120, null);
-    $owner->properties()->create(['key' => 'country', 'value' => 'United States']);
+    $owner->properties()->createMany([['key' => 'country', 'value' => 'United States'], ['key' => 'phone', 'value' => 'refused']]);
     $sent = [];
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use (&$sent) {
-        $sent[] = $data['address']['country'] ?? null;
-        if (count($sent) === 1) throw new StripeFixtureError(400, ['error' => ['type' => 'invalid_request_error', 'param' => 'address[country]']]);
+        $sent[] = [$data['address']['country'] ?? null, $data['phone'] ?? null];
+        if (count($sent) === 1) throw new StripeFixtureError(400, ['error' => ['type' => 'invalid_request_error', 'param' => 'phone']]);
         return ['id' => 'cus_corrected'];
     };
     try { invoke($gateway, 'createOrGetStripeCustomer', $owner, true); $refusal = null; } catch (Throwable $e) { $refusal = $e; }
     $dropped = !$owner->properties()->where('key', 'ae_stripe_customer_create')->exists();
-    $owner->properties()->where('key', 'country')->update(['value' => 'US']);
+    $owner->properties()->where('key', 'phone')->update(['value' => '+1 555 0100']);
     $result = invoke($gateway, 'createOrGetStripeCustomer', $owner, true);
-    check($refusal instanceof App\Exceptions\DisplayException && $dropped && $sent === ['United States', 'US'] && $result->id === 'cus_corrected'
-        && $owner->properties()->where('key', 'stripe_id')->value('value') === 'cus_corrected', 'A refused customer profile drops its claim and the corrected profile is sent next: ' . json_encode($sent));
+    check($refusal instanceof App\Exceptions\DisplayException && $dropped && $sent === [['US', 'refused'], ['US', '+1 555 0100']] && $result->id === 'cus_corrected'
+        && $owner->properties()->where('key', 'stripe_id')->value('value') === 'cus_corrected', 'A refused customer profile drops its claim, the corrected profile is sent next and a country name goes out as its code: ' . json_encode($sent));
 })();
 
 // Staff creation and delivery must both preserve invoice permissions, including an empty authorized audience.
