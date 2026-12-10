@@ -170,7 +170,7 @@ trait RenewalRetry
             && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before['key'] ?? null, scan: $scan)) return null;
         return $this->withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
             $attempt = $this->readPaymentAttempt($user, $current);
-            if (($attempt['key'] ?? null) !== ($before['key'] ?? null) || ($attempt['scanned_at'] ?? null) !== ($before['scanned_at'] ?? null)) return null;
+            if (($attempt['key'] ?? null) !== ($before['key'] ?? null)) return null;
             $renewal = Attempt::schedule($user, $current);
             if (!$renewal?->renewal || $renewal->renewal === 'active') return null;
             if (!empty($attempt['funds_pending']) || ($attempt['state'] ?? null) === 'reconcile') return $attempt;

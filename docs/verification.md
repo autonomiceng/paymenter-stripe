@@ -210,7 +210,7 @@ For a lost Confirm response, recovery reads the command's intent. A native send 
 replay its frozen Confirm under the same key while its balance and authority still match.
 Only the observed native return claims the second Confirm after authentication. An
 unanswered Elements send that still has no funds retires through verified cancellation
-after the recovery scan cutoff. Recovery checks automatic authentication hourly and
+once it is ten minutes old. Each recovery scan reads an open authentication and
 settles the result if the webhook or return was missed. Failed rows use the intent ID.
 A new payment or an eligible [renewal retry](auto-pay.md) reserves its own command.
 Processing bank debits show pending and block another payment,

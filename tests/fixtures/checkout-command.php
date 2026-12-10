@@ -29,6 +29,14 @@ function seedCheckoutCommand($invoice, array $row, bool $replace = false)
         : $properties->create(['key' => $key, 'value' => $value]);
 }
 
+/** Moves the stored send back past recovery's cutoff, as when its answer never came. */
+function ageCheckoutSend($invoice): void
+{
+    $row = checkoutCommand($invoice);
+    $row['confirmation']['sent_at'] -= 601;
+    seedCheckoutCommand($invoice, $row, true);
+}
+
 /** The invoice's renewal schedule row with its authority decoded, or null. */
 function renewalSchedule($invoice): ?array
 {

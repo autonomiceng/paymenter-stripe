@@ -16,6 +16,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 trait CheckoutIntent
 {
     private const RETURN_HOLD = 'A payment return is unresolved. Check the invoice payment history or contact support before paying again.';
+    private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
     private const LOCK_WITHOUT_WAIT = ' nowait';
 
     private bool $paymentStripeUnavailable = false;
@@ -27,7 +28,7 @@ trait CheckoutIntent
      * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds (PR 1b's check).
      * $resume continues that command only (recovery or a Domains renewal). Returns [command, intent].
      */
-    private function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?array $resume = null, ?array $scan = null): array
+    private function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?array $resume = null): array
     {
         $automated = $resume !== null || !empty($data['renewal_start']) && !isset($data['accepted_amount']);
         for ($round = 0; $round < 4; ++$round) {
@@ -71,15 +72,6 @@ trait CheckoutIntent
             if ($creating) $attempt['intent'] = $intent->id;
             if (!$earlier) return [$attempt, $intent, null];
             if ($creating) continue; // A replayed Create repeats its first answer: read the earlier intent fresh.
-            if (!empty($attempt['action']) && !$fact->lost) {
-                // Finish a claimed cancel whose reply was lost, then read the command again.
-                try { $this->sendPaymentCancellation($invoice, $intent, scan: $scan, automated: $automated); }
-                catch (RequestException | ConnectionException $e) {
-                    $this->paymentStripeUnavailable = true;
-                    $this->paymentPending('We are checking the earlier payment before replacing it.');
-                }
-                continue;
-            }
             $outcome = $this->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
             if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) return [$attempt, $intent, $outcome];
@@ -93,7 +85,8 @@ trait CheckoutIntent
             }
             if ($resume !== null) return [$attempt, $intent, $outcome];
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
-            if (isset($attempt['confirmation'])) $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
+            // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
+            if (isset($attempt['confirmation']) && empty($attempt['retire'])) $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
             if ($automated) $this->paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }
@@ -157,7 +150,7 @@ trait CheckoutIntent
             if (!empty($data['renewal_start']) && !isset($data['accepted_amount']) && $renewal) $this->paymentPending();
             if (!empty($attempt['state'])) $this->paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
-            $idle = $paused && !empty($attempt['elements']) && !isset($attempt['confirmation']) && empty($attempt['action']);
+            $idle = $paused && !empty($attempt['elements']) && !isset($attempt['confirmation']);
             if ($attempt && !$idle) return [$attempt, true, Attempt::automatic($attempt, $renewal)];
             if ($held) $this->paymentPending(self::RETURN_HOLD);
             // A legacy row without an intent never confirmed: confirmation needed its recorded intent.
@@ -181,8 +174,9 @@ trait CheckoutIntent
                 $command['customer_payment'] = true; // Only an explicit customer takeover removes automatic authority.
             } elseif (!empty($data['renewal_start']) && empty($command['customer_payment'])
                 && $renewalServices !== null && !$renewal) {
-                // Without authority the row still marks the debit as the renewal's own, and its Confirm refuses.
-                Attempt::start($user, $current, $this->nativeRenewal($user, $current, (int) $data['agreement_id'], $renewalServices));
+                // A renewal without authority is refused here, before a row is written or Stripe is called.
+                Attempt::start($user, $current, $this->nativeRenewal($user, $current, (int) $data['agreement_id'], $renewalServices)
+                    ?? throw new DisplayException(self::AUTO_PAY_STOPPED));
                 $renewal = Attempt::schedule($user, $current);
             }
             $this->writePaymentAttempt($user, $current, $command);
@@ -224,8 +218,7 @@ trait CheckoutIntent
                     : (isset($stored['auto_pay_agreement']) && (int) ($this->autoPayDefault($user, true)['agreement_id'] ?? 0) !== $stored['auto_pay_agreement']
                         ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
             }
-            if ($notice !== null && $current->status === 'pending' && $this->paymentBalance($current) > 0) $this->queueRefusalNotice($current, $notice, $stored['key']);
-            $this->endPaymentAttempt($user, $current, $stored, retiredWithoutFunds: $notice === null);
+            $this->endCanceledAttempt($user, $current, $stored, $notice);
         });
     }
 
@@ -426,11 +419,10 @@ trait CheckoutIntent
             $retiredWithoutFunds && !isset($attempt['confirmation']));
     }
 
-    private function storePaymentAttempt($invoice, array $attempt, array $values, bool $confirmationOnly = false): bool
+    private function storePaymentAttempt($invoice, array $attempt, array $values): bool
     {
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $values, $confirmationOnly) {
+        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $values) {
             $stored = $this->readPaymentAttempt($user, $current);
-            if ($confirmationOnly && !$this->samePaymentCommand($stored, $attempt)) return false;
             if (($stored['key'] ?? null) !== $attempt['key']) return false;
             $this->writePaymentAttempt($user, $current, array_replace($stored, $values));
             return true;
@@ -470,8 +462,7 @@ trait CheckoutIntent
                         && ($elements ? $phase === null && isset($params['confirmation_token'])
                             : $phase === null || $phase === 'sending' && $recovering),
                 };
-                if (($stored['intent'] ?? null) !== $intent->id || !$claimable
-                    || !empty($stored['action']) || !empty($stored['retire'])
+                if (($stored['intent'] ?? null) !== $intent->id || !$claimable || !empty($stored['retire'])
                     || $read === Outcome::Released && !$this->verifiedPaymentCancellation($intent, $user, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) $this->paymentPending('Payment changed. Refresh the invoice to check its status.');
                 if ($read !== Outcome::Pending) return $intent; // Nothing to send: the read below already decides.
@@ -481,8 +472,8 @@ trait CheckoutIntent
                 if ($renewing) {
                     $authority = $renewal->renewal === 'active' ? $this->renewalAuthority($user, $current, $renewal) : false;
                     if ($authority === null) $this->paymentPending();
-                    if (!$authority) $revoked = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
-                    if (!$authority && $phase !== 'sending' && $renewal->renewal) Attempt::move($current, ['renewal' => 'stopped']);
+                    if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
+                    if (!$authority && $phase !== 'sending') Attempt::move($current, ['renewal' => 'stopped']);
                 }
                 if (isset($stored['auto_pay_agreement'])
                     && (int) ($this->autoPayDefault($user, true)['agreement_id'] ?? 0) !== $stored['auto_pay_agreement']) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
@@ -527,7 +518,7 @@ trait CheckoutIntent
                     $refusal = $e;
                 }
             } elseif ($send instanceof DisplayException && ($command['confirmation']['phase'] ?? null) === 'sending') {
-                // A revoked claimed send: its cancel ends the command and sends this reason.
+                // A revoked claimed send: its verified cancel ends the command and sends this reason.
                 $result = $this->sendPaymentCancellation($invoice, $intent, ['reason' => $send->getMessage()] + $command, scan: $scan, automated: true);
             } elseif ($send instanceof DisplayException) {
                 // Nothing was sent. Retire this unsent command before the customer retries.
