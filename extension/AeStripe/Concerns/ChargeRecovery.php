@@ -2,15 +2,14 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, BillingAgreement, Gateway, Invoice, User};
+use App\Models\{Audit, BillingAgreement, Invoice, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -18,8 +17,6 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 trait ChargeRecovery
 {
-    private const SEND_ANSWER_SECONDS = 600;
-
     public function retryChargeAttempts(): void
     {
         $collect = Bundled::gatewayEnabled();
@@ -81,18 +78,6 @@ trait ChargeRecovery
     }
 
     /**
-     * Automatic callers leave a send alone until its answer is overdue: Stripe answers or times out within seconds, so
-     * after ten minutes the send was interrupted. A row already retiring was ruled on, and no Confirm can claim it.
-     */
-    private function canCancelAttemptAutomatically(object $stored, ?array $scan): bool
-    {
-        if ($scan !== null && !Attempt::same($stored, $scan['attempt'])) return false;
-        if ($stored->state === 'retiring') return true;
-        return ($scan === null || $stored->state === $scan['attempt']->state)
-            && ($stored->state !== 'sent' || $stored->sent_at < time() - self::SEND_ANSWER_SECONDS);
-    }
-
-    /**
      * Recovery sends an unsent native command's first Confirm, or replays a claimed send. Authentication is the customer's.
      * $domains: the frozen Domains authority when the command is that renewal's own.
      */
@@ -111,50 +96,6 @@ trait ChargeRecovery
         }
         $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $stored->key,
             expectedRenewalKey: $domains ? $stored->key : null, recovering: true, scan: $scan);
-    }
-
-    private function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void
-    {
-        try {
-            PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
-                $stored = Attempt::find($user, $current);
-                if ($stored && $stored->key !== $eventKey) return; // A successor owns the balance.
-                if ($current->status === 'pending' && Ledger::paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
-            });
-        } catch (\Throwable $e) { report($e); }
-    }
-
-    private function queueRefusalNotice($invoice, string $reason, string $eventKey): void
-    {
-        $key = hash('sha256', $eventKey . ':' . $reason);
-        $audit = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
-            ->where('event', 'ae_stripe_payment_refused')->where('new_values->notice_key', $key)->first();
-        $audit ??= Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
-            'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => $key, 'notice_source' => $eventKey]]);
-        Outbox::queuePaymentNotices($audit, [['user_id' => $invoice->user_id, 'title' => 'Payment not completed',
-            'body' => $reason, 'url' => route('invoices.show', $invoice)]]);
-    }
-
-    private function notifyPaymentAccessRefusal(): void
-    {
-        DB::afterCommit(function () {
-            try {
-                $id = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
-                ExtensionLocks::transaction('gateway', function () use ($id) {
-                    $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
-                    $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));
-                    $audit = Audit::where('auditable_type', $gateway->getMorphClass())->where('auditable_id', $gateway->id)
-                        ->where('event', 'ae_stripe_access_refused')->where('new_values->key_fingerprint', $fingerprint)->first();
-                    $audit ??= Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
-                        'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
-                    Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('gateway', [
-                        'title' => 'Stripe access needs attention',
-                        'body' => 'Stripe refused payment checks. Check the API key and its permissions.',
-                        'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
-                    ]));
-                });
-            } catch (\Throwable $e) { report($e); }
-        });
     }
 
     public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
@@ -177,7 +118,7 @@ trait ChargeRecovery
             if (!$release || $e->response->status() !== 404) throw $e;
             throw new DisplayException(Attempt::MISSING);
         }
-        if ($release && $heldIntent && $this->canCancelPayment($intent)) {
+        if ($release && $heldIntent && Rules::canCancelPayment($intent)) {
             $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
@@ -187,24 +128,24 @@ trait ChargeRecovery
             if ($accountedEvidence !== '') {
                 if ($attempt->intent_id !== $intent->id || !in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
-                $this->endAttempt($user, $current);
+                $this->refusals->endAttempt($user, $current);
             } elseif (!$release) {
                 if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
                     && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value, 409);
                 Attempt::bind($user, $current, $attempt, $intent->id);
             } else {
-                if ($heldIntent && !$this->verifiedPaymentCancellation($intent, $user, $current, $attempt))
+                if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $user, $current, $attempt))
                     throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
                 Reviews::requireNoFundsToRelease($current, $attempt);
-                $this->endAttempt($user, $current);
+                $this->refusals->endAttempt($user, $current);
             }
             $resolution = Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'payment_intent_id' => $intent?->id, 'evidence' => $accountedEvidence ?: $evidence,
                     'funds_accounted' => $accountedEvidence !== '', 'checked_confirm_key' => $checkedConfirmKey ?: null,
                 ]]);
-            if ($release || $accountedEvidence !== '') DB::afterCommit(fn () => $this->notifyUnpaidInvoice($current,
+            if ($release || $accountedEvidence !== '') DB::afterCommit(fn () => $this->refusals->notifyUnpaidInvoice($current,
                 'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $resolution->id));
         });
     }

@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
@@ -53,12 +53,12 @@ trait InvoicePayments
             }
             $attempt = Attempt::find($user, $current);
             if ($expectedAttemptKey !== null && $attempt?->key !== $expectedAttemptKey) return false;
-            if ($attempt && (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)
+            if ($attempt && (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)
                 || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt))) return false;
             // A schedule with no debit ends here once nothing is owed, and so does a command with no recorded intent, a
             // paused Pay too: creation never confirms, so it cannot have charged.
             if (!$attempt?->intent_id) {
-                $this->endAttempt($user, $current, unfunded: true);
+                $this->refusals->endAttempt($user, $current, unfunded: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
             // A held row stays held, and funds on the way are only read: neither is marked retiring. An observed quote
@@ -79,7 +79,7 @@ trait InvoicePayments
             if ($e->response->status() !== 404) throw $e;
             $fact = IntentFact::missing($attempt->intent_id);
         }
-        if (!$fact->lost && $this->canCancelPayment($intent)) {
+        if (!$fact->lost && Rules::canCancelPayment($intent)) {
             try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated), $attempt->intent_id); }
             catch (PaymentPendingException $e) { return false; }
             catch (\Illuminate\Http\Client\RequestException $refusal) {
@@ -88,15 +88,15 @@ trait InvoicePayments
             }
         }
         // A success is posted, funds wait, and lost or partly funded payments go to staff: none of them frees the invoice.
-        $outcome = $this->observeIntent($invoice, $fact);
+        $outcome = $this->intents->observeIntent($invoice, $fact);
         if ($refusal && in_array($outcome, [Outcome::Action, Outcome::Pending, Outcome::Declined], true)) throw $refusal;
         if ($outcome !== Outcome::Released) return false;
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact, $forCredit) {
             if ($forCredit) abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             if ($forCredit && $current->status !== 'pending') return false;
             $stored = Attempt::find($user, $current);
-            if ($stored?->key !== $attempt->key || !$this->verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
-            $this->endCanceledAttempt($user, $current, $stored);
+            if ($stored?->key !== $attempt->key || !Rules::verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
+            $this->refusals->endCanceledAttempt($user, $current, $stored);
             return !$this->lockedPaymentOpen($user, $current);
         });
     }

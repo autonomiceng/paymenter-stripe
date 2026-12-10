@@ -2,14 +2,11 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Settlement};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 
 use App\Exceptions\DisplayException;
@@ -19,7 +16,6 @@ use App\Models\Invoice;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 
 trait Checkout
 {
@@ -32,31 +28,31 @@ trait Checkout
                 Attempt::find($user, $current),
                 (object) ['amount' => Ledger::paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
-            if ($quote->hold && !$attempt?->intent_id) $this->paymentPending(self::RETURN_HOLD);
+            if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(self::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
             $accessRefused = $e instanceof RequestException && in_array($e->response->status(), [401, 403], true);
-            $this->paymentPending($accessRefused ? $this->paymentRefusalReason($e, $invoice)
+            Rules::paymentPending($accessRefused ? Rules::paymentRefusalReason($e, $invoice)
                 : 'We are checking the earlier payment. Refresh the invoice for its status.');
         } catch (\Throwable $e) {
             if (!PaymentLock::lockConflict($e)) throw $e;
             \Illuminate\Support\Facades\Log::warning('AeStripe Pay lock conflict', ['invoice_id' => $invoice->id]);
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
-        if ($intent && !$this->paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) $this->paymentPending();
-        $outcome = $intent ? $this->observeIntent($invoice, IntentFact::of($intent, $attempt->intent_id)) : null;
-        if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
+        if ($intent && !Rules::paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) Rules::paymentPending();
+        $outcome = $intent ? $this->intents->observeIntent($invoice, IntentFact::of($intent, $attempt->intent_id)) : null;
+        if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : 'Payment pending. Refresh the invoice to check its status.']);
         }
         if ($outcome === Outcome::Pending && $attempt->step !== null) {
-            $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
+            Rules::paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
         }
         // Only an authentication the customer still owes continues the earlier payment.
         if ($outcome !== Outcome::Action) $intent = null;
-        if ($quote->hold && !$intent) $this->paymentPending(self::RETURN_HOLD);
+        if ($quote->hold && !$intent) Rules::paymentPending(self::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
             $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
@@ -66,7 +62,7 @@ trait Checkout
             ]);
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
-        if ($intent && $intent->customer !== $customer->id) $this->paymentPending();
+        if ($intent && $intent->customer !== $customer->id) Rules::paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.
         // https://docs.stripe.com/api/customer_sessions/create
         // Removal is disabled: native agreements may still reference a removed method.
@@ -93,7 +89,7 @@ trait Checkout
         return view('gateways.ae-stripe::pay', [
             'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
             'resuming' => $intent !== null,
-            'paymentAmount' => $this->paymentAmountLabel($intent ?? $quote, $invoice),
+            'paymentAmount' => Rules::paymentAmountLabel($intent ?? $quote, $invoice),
             'autoPayDates' => Account::invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
@@ -101,16 +97,6 @@ trait Checkout
             'businessName' => $this->settings->stripeBusinessName(),
             'autoPay' => Account::autoPayOffered($invoice->user) ? Account::autoPayConsent() : null,
         ]);
-    }
-
-    private function checkoutPaymentData($invoice, int $amount, string $customer): array
-    {
-        return [
-            'description' => __('invoices.payment_for_invoice', ['number' => $invoice->number ?? $invoice->id]),
-            'amount' => $amount, 'currency' => $invoice->currency_code,
-            'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1'],
-            'customer' => $customer,
-        ];
     }
 
     public function confirmPayment(Request $request)
@@ -153,10 +139,10 @@ trait Checkout
                 abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id
                     && $intent->customer === $customer && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
                 $fact = IntentFact::of($intent);
-                $outcome = $this->observeIntent($invoice, $fact);
+                $outcome = $this->intents->observeIntent($invoice, $fact);
                 if ($outcome === Outcome::Declined) {
                     throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
-                        $this->paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null));
+                        Rules::paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null));
                 }
                 // Only a saved card's own Confirm after authentication is still owed here.
                 $owed = $outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual';
@@ -165,7 +151,7 @@ trait Checkout
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
                 if ($owed) $intent = $this->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
             }
-            if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
+            if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
                 'client_secret' => $outcome === Outcome::Action ? $intent->client_secret : null]);
@@ -214,13 +200,13 @@ trait Checkout
                     default => 'Payment pending. Open the invoice to check its status.',
                 });
             }
-            $outcome = $this->observeIntent($invoice, $fact);
+            $outcome = $this->intents->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual') {
                 // The observed native return claims the second Confirm with the command's frozen card and amount.
                 $intent = $this->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
                     ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'], outcome: $outcome);
             }
-            if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
+            if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             if (in_array($outcome, [Outcome::Declined, Outcome::Released, Outcome::Pending], true)) throw new DisplayException('This payment was not completed. Choose another payment method on the invoice.');
             if ($outcome === Outcome::Action) throw new DisplayException('This payment still needs authentication. Open the invoice to finish it.');
@@ -236,57 +222,5 @@ trait Checkout
         }
         return view('gateways.ae-stripe::payment-return', ['message' => $message,
             'invoiceUrl' => $invoice ? route('invoices.show', $invoice) : route('invoices')]);
-    }
-
-    private function recordIntentPayment($intent, $status, bool $prepareMethod = true, ?string $subscriptionInvoiceId = null)
-    {
-        $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        $owned = ExtensionLocks::holds('user:' . $invoice->user_id);
-        if (DB::transactionLevel() > 0 && !$owned) {
-            DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
-            return;
-        }
-        if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
-            // Settlement names each return step where it becomes due. Registered there, it runs after commit and before the enroll step.
-            $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
-            if ($status === 'succeeded') {
-                Settlement::capture($user, $current, $intent, $subscriptionInvoiceId, $returns);
-                DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
-                return;
-            }
-            if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;
-            $attempt = Attempt::find($user, $current);
-            if ($attempt?->intent_id !== $intent->id) return;
-            $outcome = Attempt::observe($user, $current, IntentFact::of($intent, refused: $status === 'failed'));
-            if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($current);
-            // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
-            // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
-            if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
-                $this->renewalRefused($user, $current, $attempt, $intent);
-                $this->endAttempt($user, $current);
-            } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $current, $attempt)) {
-                $this->endAttempt($user, $current, unfunded: true);
-            }
-        });
-    }
-
-    /**
-     * The amount being authorised, in the store's own price style ("$120.00") when the charge is in the invoice
-     * currency and that currency has a symbol, otherwise with its code ("120.00 USD").
-     */
-    private function paymentAmountLabel($intent, $invoice): string
-    {
-        $value = Money::fromMinorUnits($intent->amount, $intent->currency);
-        $decimals = Money::currencyDecimals($intent->currency);
-        $currency = strtolower((string) ($invoice->currency_code ?? '')) === strtolower((string) $intent->currency)
-            ? ($invoice->currency ?? null) : null;
-        if (!$currency || ((string) ($currency->prefix ?? '') === '' && (string) ($currency->suffix ?? '') === '')) {
-            return number_format($value, $decimals, '.', '') . ' ' . strtoupper($intent->currency);
-        }
-        [$point, $thousands] = match ($currency->format ?? null) {
-            '1.000,00' => [',', '.'], '1 000,00' => [',', ' '], '1 000.00' => ['.', ' '], default => ['.', ','],
-        };
-        return $currency->prefix . number_format($value, $decimals, $point, $thousands) . $currency->suffix;
     }
 }

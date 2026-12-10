@@ -34,11 +34,11 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\ChargeRecovery;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
@@ -61,7 +61,6 @@ require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
 require_once __DIR__ . '/Concerns/InvoicePayments.php';
 require_once __DIR__ . '/Concerns/Webhooks.php';
-require_once __DIR__ . '/Concerns/TransactionMethod.php';
 
 #[ExtensionMeta(
     name: 'AE Stripe',
@@ -72,7 +71,7 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\RenewalRetry, Concerns\InvoicePayments, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\RenewalRetry, Concerns\InvoicePayments, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, Webhooks;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -91,6 +90,8 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Cards\Setup $setup;
     private AutoPay\Inheritance $inheritance;
     private Receipts\Returns $returns;
+    private Payments\Refusals $refusals;
+    private Payments\Intents $intents;
 
     public function __construct($config = [])
     {
@@ -110,6 +111,8 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
         $this->returns = new Receipts\Returns($this->client, $this->fees);
+        $this->refusals = new Payments\Refusals($this->settings);
+        $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
     }
 
     public function installed()
@@ -815,8 +818,8 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
     {
         $renewalStart = app()->runningInConsole();
-        if ($renewalStart && $this->retainedRenewalInvoice($invoice)) {
-            if ($acceptedAmount === null) $this->paymentPending(); // Domains owns first dispatch.
+        if ($renewalStart && Renewals::retainedRenewalInvoice($invoice)) {
+            if ($acceptedAmount === null) Rules::paymentPending(); // Domains owns first dispatch.
             $renewalStart = false;
         }
         $this->paymentRetryReserved = false;
@@ -825,7 +828,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
         }
         try {
-            $data = $this->checkoutPaymentData($invoice, Money::toMinorUnits($amount, $invoice->currency_code), $customer)
+            $data = Rules::checkoutPaymentData($invoice, Money::toMinorUnits($amount, $invoice->currency_code), $customer)
                 + ['agreement_id' => $billingAgreement->id, 'renewal_start' => $renewalStart];
             if ($acceptedAmount !== null) {
                 $data['accepted_amount'] = $acceptedAmount;
@@ -836,14 +839,14 @@ class AeStripe extends Gateway implements ReceiptOwner
             if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
             if (!Bundled::gatewayEnabled()) {
                 $this->reserveCommand($invoice, $data, paused: true);
-                $this->paymentPending('Payments are paused. We will check this payment when payments resume.');
+                Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
             [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data);
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
             if ($outcome === null) $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command->key, outcome: $outcome);
             if ($outcome === Outcome::Paid) return true;
-            if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
-            if ($outcome === Outcome::Funds) $this->paymentPending();
+            if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
+            if ($outcome === Outcome::Funds) Rules::paymentPending();
             if ($outcome === Outcome::Action) throw new DisplayException('This payment needs authentication. Use the one-time payment option to finish it.');
             throw new DisplayException('Your bank declined this card. Try a different card, or contact your bank.');
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
@@ -852,7 +855,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             if (!$this->paymentRetryReserved) throw $e;
             report($e);
             if (app()->runningInConsole()) return true;
-            $this->paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
+            Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
         } catch (PaymentPendingException $e) {
             // Core cron ignores the bool and emails failure for every thrown exception.
             if (app()->runningInConsole()) return true;

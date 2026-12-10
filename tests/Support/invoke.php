@@ -22,9 +22,13 @@ function invoke(object $gateway, string $method, mixed ...$args): mixed
         }
     }
     $targets = method_exists($gateway, $method) ? [$gateway] : [];
-    foreach ((new ReflectionObject($gateway))->getProperties() as $property) {
-        $value = $property->isInitialized($gateway) ? $property->getValue($gateway) : null;
-        if (is_object($value) && str_starts_with($value::class, $prefix) && method_exists($value, $method)) $targets[] = $value;
+    // A test subclass of the gateway does not list the gateway's private objects, so each class in the chain is read.
+    for ($class = new ReflectionObject($gateway); $class; $class = $class->getParentClass()) {
+        foreach ($class->getProperties() as $property) {
+            if ($property->class !== $class->name) continue;
+            $value = $property->isInitialized($gateway) ? $property->getValue($gateway) : null;
+            if (is_object($value) && str_starts_with($value::class, $prefix) && method_exists($value, $method)) $targets[] = $value;
+        }
     }
     array_push($targets, ...$statics[$method] ?? []);
     if (count($targets) !== 1) {
