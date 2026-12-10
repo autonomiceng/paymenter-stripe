@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
@@ -150,7 +151,7 @@ trait ReceiptReturns
         if ($this->receiptHeaders()->where('intent_id', $paymentIntentId)->exists()) return null;
 
         $intent = $this->request('get', '/payment_intents/' . $paymentIntentId);
-        abort_unless(($intent->id ?? null) === $paymentIntentId && ($intent->status ?? null) === 'succeeded'
+        abort_unless(($intent->id ?? null) === $paymentIntentId && IntentRead::classify($intent) === IntentRead::Succeeded
             && is_string($intent->customer ?? null) && $intent->customer !== ''
             && is_string($intent->currency ?? null) && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
         return ['invoice_id' => (int) $invoice->id, 'user_id' => (int) $invoice->user_id, 'payment_intent_id' => $paymentIntentId,
@@ -372,7 +373,7 @@ trait ReceiptReturns
                         foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
                             abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                         }
-                        abort_unless(($intent->id ?? null) === $id && ($intent->status ?? null) === 'succeeded'
+                        abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
                             && !empty($receipt['customer']) && $receipt['customer'] === $user->properties()->where('key', 'stripe_id')->first()?->value
                             && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
                             && ($intent->amount_received ?? null) === $receipt['received_minor']

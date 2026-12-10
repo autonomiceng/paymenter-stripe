@@ -4,14 +4,14 @@
 
     </div>
     <label class="mt-4 flex items-center gap-2">
-        <input type="checkbox" id="save-card" @checked(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
+        <input type="checkbox" id="save-card" @checked($resuming && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
         {{ __('Save this card') }}
     </label>
     {{-- Offered only while Auto Pay is off. Its line is the consent, so it shows before the tick and never moves. --}}
     @if($autoPay)
     <div id="auto-pay-choice" class="mt-2">
         <label class="flex items-center gap-2">
-            <input type="checkbox" id="auto-pay" aria-describedby="auto-pay-terms" @checked(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true) && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
+            <input type="checkbox" id="auto-pay" aria-describedby="auto-pay-terms" @checked($resuming && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
             {{ $autoPay['label'] }}
         </label>
         {{-- An inline indent lines the line up under the label in themes built without a padding class for it. --}}
@@ -60,7 +60,7 @@ async function initializePaymentForm() {
     }
     const form = paymentForm;
     form.addEventListener('submit', (event) => event.preventDefault());
-    const resuming = @js(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true));
+    const resuming = @js($resuming);
     const savedConsent = @js(($intent->metadata->ae_stripe_consent ?? null) === '1');
     const savedAutoPay = @js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '');
     let intentId = @js($intent?->id);

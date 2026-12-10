@@ -34,7 +34,7 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace('@js($customerSessionSecret)', 'null')
         .replace('@js($linkDisplay)', JSON.stringify(linkDisplay))
         .replace('@js($businessName)', JSON.stringify(businessName))
-        .replace("@js(in_array($intent?->status, ['requires_action', 'requires_confirmation'], true))", JSON.stringify(resuming))
+        .replace('@js($resuming)', JSON.stringify(resuming))
         .replaceAll('@js($quote->amount)', JSON.stringify(amount)).replaceAll("@js($quote->currency)", "'usd'")
         .replace("@js(($intent->metadata->ae_stripe_consent ?? null) === '1')", JSON.stringify(savedConsent))
         .replace(/@checked\([^\n]+? disabled/, resuming && savedConsent ? 'checked disabled' : 'disabled')

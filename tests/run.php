@@ -110,7 +110,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
         'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
-        'receipt-claim', 'reversal-history', 'transport' => [$suite],
+        'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
@@ -320,6 +320,7 @@ require __DIR__ . '/converted-metadata.php';
 require __DIR__ . '/settings.php';
 require __DIR__ . '/views.php';
 require __DIR__ . '/amounts.php';
+require __DIR__ . '/intent-read.php';
 require __DIR__ . '/handlers.php';
 require __DIR__ . '/retries.php';
 require __DIR__ . '/subscription-attempts.php';

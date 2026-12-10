@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 trait InvoicePayments
 {
@@ -76,10 +77,11 @@ trait InvoicePayments
                 if ($e->response->status() !== 400) throw $e;
                 $cancelReply = false;
                 $intent = $this->request('get', '/payment_intents/' . $intent->id);
-                if (!in_array($intent->status, ['processing', 'requires_capture', 'succeeded', 'canceled'], true)) throw $e;
+                $read = IntentRead::classify($intent);
+                if (!$read->paidOrPending() && $read !== IntentRead::Canceled) throw $e;
             }
         }
-        if (!$cancelReply && $intent->status === 'succeeded') {
+        if (!$cancelReply && IntentRead::classify($intent) === IntentRead::Succeeded) {
             if (($intent->metadata->invoice_id ?? null) != $invoice->id || $intent->id !== $attempt['intent']) return false;
             $this->recordIntentPayment($intent, 'succeeded');
             return false;
@@ -93,7 +95,7 @@ trait InvoicePayments
                 $this->endPaymentAttempt($user, $current, $stored, retiredWithoutFunds: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
-            return !$cancelReply && ($intent->amount_received ?? 0) > 0 && !in_array($intent->status, ['processing', 'requires_capture', 'succeeded'], true)
+            return !$cancelReply && ($intent->amount_received ?? 0) > 0 && !IntentRead::classify($intent)->paidOrPending()
                 ? $this->deferInvoiceRetirement($current, $attempt, 'Stripe received part of this payment. Check the funds before applying credit.') : false;
         });
     }

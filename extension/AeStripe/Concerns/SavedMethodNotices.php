@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Exceptions\DisplayException;
 use App\Models\{Gateway, Invoice, Property, User};
@@ -269,7 +270,7 @@ trait SavedMethodNotices
                     continue;
                 }
                 $intent = $this->request('get', '/payment_intents/' . $notice['intent_id']);
-                $confirmed = ($intent->id ?? null) === $notice['intent_id'] && ($intent->metadata->invoice_id ?? null) == $invoice->id && ($intent->status ?? null) === 'succeeded';
+                $confirmed = ($intent->id ?? null) === $notice['intent_id'] && ($intent->metadata->invoice_id ?? null) == $invoice->id && IntentRead::classify($intent) === IntentRead::Succeeded;
                 if ($confirmed) {
                     $saving = true;
                     $this->savePaidMethod($intent, $property);

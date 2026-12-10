@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
@@ -47,19 +48,20 @@ trait Checkout
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
         if ($intent && !$this->paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) $this->paymentPending();
-        if ($intent?->status === 'succeeded') {
+        $read = IntentRead::classify($intent);
+        if ($read === IntentRead::Succeeded) {
             $this->recordIntentPayment($intent, 'succeeded');
             if (!$this->invoicePaymentSucceeded($invoice, $intent->id)) $this->paymentReconcileMessage();
             return view('gateways.ae-stripe::payment-status', ['message' => 'Payment received. Refresh the invoice to check its status.']);
         }
-        if (in_array($intent?->status, ['processing', 'requires_capture'], true)) {
+        if ($read->fundsPending()) {
             return view('gateways.ae-stripe::payment-status', ['message' => 'Payment pending. Refresh the invoice to check its status.']);
         }
         $phase = $attempt['confirmation']['phase'] ?? null;
-        if ($phase === 'observed' && $intent?->status === 'requires_confirmation' || $phase === 'sending' && empty($intent->last_payment_error)) {
+        if ($phase === 'observed' && $read === IntentRead::NeedsConfirmation || $phase === 'sending' && empty($intent->last_payment_error)) {
             $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
         }
-        $intent = $phase === 'observed' && $intent?->status === 'requires_action' ? $intent : null;
+        $intent = $phase === 'observed' && $read === IntentRead::NeedsAction ? $intent : null;
         if ($quote->hold && !$intent) $this->paymentPending(self::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
@@ -96,6 +98,7 @@ trait Checkout
 
         return view('gateways.ae-stripe::pay', [
             'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
+            'resuming' => IntentRead::classify($intent)->resumable(),
             'paymentAmount' => $this->paymentAmountLabel($intent ?? $quote, $invoice),
             'autoPayDates' => $this->invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
@@ -165,7 +168,7 @@ trait Checkout
                         'ae_stripe_consent_version' => $save ? self::SAVE_CONSENT : '',
                     ] + $this->autoPayIntentConsent($invoice->user, $autoPay)];
                 [$command, $intent] = $this->checkoutIntent($invoice, $data, elements: true);
-                if (in_array($intent->status, ['requires_payment_method', 'requires_confirmation'], true)) {
+                if (IntentRead::classify($intent)->confirmable()) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
                     $intent = $this->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
                         'payment_method_options' => ['card' => $options, 'link' => $options]], $command['key']);
@@ -173,30 +176,32 @@ trait Checkout
             } else {
                 abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id
                     && $intent->customer === $customer && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
-                if (in_array($intent->status, ['requires_payment_method', 'canceled'], true)) {
+                $read = IntentRead::classify($intent);
+                if ($read->notCompleted()) {
                     if (!isset($intent->amount_received)) $this->paymentPending();
                     $refusal = $intent->last_payment_error ?? null;
                     if ($intent->amount_received === 0 && ($refusal || $invoice->transactions()
                         ->where('transaction_id', $intent->id)->where('status', 'failed')->exists())) {
-                        if ($intent->status === 'requires_payment_method' && $refusal) $this->recordIntentPayment($intent, 'failed');
+                        if ($read === IntentRead::NeedsPaymentMethod && $refusal) $this->recordIntentPayment($intent, 'failed');
                         throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
                             $this->paymentFailureReason($refusal->code ?? null, $refusal->decline_code ?? null));
                     }
-                    if ($intent->status === 'canceled') throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
+                    if ($read === IntentRead::Canceled) throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
                 }
-                abort_unless(in_array($intent->status, ['requires_action', 'requires_confirmation', 'processing', 'succeeded'], true), 409);
+                abort_unless($read->resumable() || $read === IntentRead::Processing || $read === IntentRead::Succeeded, 409);
                 abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1')
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
-                if ($intent->status === 'requires_confirmation' && ($intent->confirmation_method ?? null) === 'manual') {
+                if ($read === IntentRead::NeedsConfirmation && ($intent->confirmation_method ?? null) === 'manual') {
                     $intent = $this->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency);
                 }
             }
-            if ($intent->status === 'succeeded') {
+            $read = IntentRead::classify($intent);
+            if ($read === IntentRead::Succeeded) {
                 $this->recordIntentPayment($intent, 'succeeded');
                 $noticeToken = $this->saveConsentedMethod($intent, $noticeToken);
             }
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
-                'client_secret' => $intent->status === 'requires_action' ? $intent->client_secret : null]);
+                'client_secret' => $read === IntentRead::NeedsAction ? $intent->client_secret : null]);
         } catch (DisplayException $e) {
             return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null,
                 'declined' => $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException], 409);
@@ -232,26 +237,28 @@ trait Checkout
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
             $invoice = $owner;
             $secret = $request->input('payment_intent_client_secret');
+            $read = IntentRead::classify($intent);
             if (!is_string($secret) || !is_string($intent->client_secret ?? null) || !hash_equals($intent->client_secret, $secret)) {
                 // A link without Stripe's redirect binding may read status, but cannot change it.
-                throw new DisplayException(match ($intent->status) {
-                    'succeeded' => 'Payment received. Open the invoice to check its status.',
-                    'requires_action', 'requires_confirmation' => 'This payment is not finished. Open the invoice to continue.',
-                    'requires_payment_method', 'canceled' => 'This payment was not completed. Choose another payment method on the invoice.',
+                throw new DisplayException(match (true) {
+                    $read === IntentRead::Succeeded => 'Payment received. Open the invoice to check its status.',
+                    $read->resumable() => 'This payment is not finished. Open the invoice to continue.',
+                    $read->notCompleted() => 'This payment was not completed. Choose another payment method on the invoice.',
                     default => 'Payment pending. Open the invoice to check its status.',
                 });
             }
-            if ($intent->status === 'requires_confirmation' && ($intent->confirmation_method ?? null) === 'manual') {
+            if ($read === IntentRead::NeedsConfirmation && ($intent->confirmation_method ?? null) === 'manual') {
                 // The observed native return claims the second Confirm with the command's frozen card and amount.
                 $intent = $this->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
                     ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true']);
+                $read = IntentRead::classify($intent);
             }
-            if ($intent->status === 'succeeded') {
+            if ($read === IntentRead::Succeeded) {
                 $this->recordIntentPayment($intent, 'succeeded');
                 $noticeToken = $this->saveConsentedMethod($intent, $noticeToken);
             }
-            if (in_array($intent->status, ['requires_payment_method', 'canceled'], true)) throw new DisplayException('This payment was not completed. Choose another payment method on the invoice.');
-            if ($intent->status === 'requires_action') throw new DisplayException('This payment still needs authentication. Open the invoice to finish it.');
+            if ($read->notCompleted()) throw new DisplayException('This payment was not completed. Choose another payment method on the invoice.');
+            if ($read === IntentRead::NeedsAction) throw new DisplayException('This payment still needs authentication. Open the invoice to finish it.');
             return redirect()->to($this->savedMethodDestination($invoice, $noticeToken));
         } catch (DisplayException $e) {
             $message = $e->getMessage();
@@ -352,16 +359,17 @@ trait Checkout
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
         $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
+        $read = IntentRead::classify($intent);
         if ($status === 'succeeded') $this->endSettledAttempt($user, $invoice, $intent->id);
         elseif (($attempt['intent'] ?? null) !== $intent->id) return;
         elseif ($status === 'processing') $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['retry' => true, 'funds_pending' => true]));
-        elseif (!empty($attempt['elements']) && $intent->status === 'requires_payment_method') {
+        elseif (!empty($attempt['elements']) && $read === IntentRead::NeedsPaymentMethod) {
             // An earlier Stripe.js tab may still have this intent's secret. Keep the slot until verified cancellation.
             $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['retry' => true]));
         }
-        elseif (($intent->amount_received ?? null) === 0 && ($intent->status !== 'canceled' || $this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt))) {
+        elseif (($intent->amount_received ?? null) === 0 && ($read !== IntentRead::Canceled || $this->verifiedPaymentCancellation($intent, $user, $invoice, $attempt))) {
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again.
-            $this->endPaymentAttempt($user, $invoice, $this->renewalRefused($invoice, $attempt, $intent), $intent->status === 'canceled');
+            $this->endPaymentAttempt($user, $invoice, $this->renewalRefused($invoice, $attempt, $intent), $read === IntentRead::Canceled);
         }
     }
 
