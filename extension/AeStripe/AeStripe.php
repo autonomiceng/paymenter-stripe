@@ -27,7 +27,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Reversals};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -184,12 +184,14 @@ class AeStripe extends Gateway implements ReceiptOwner
         FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
+            Disputes::billPaid($event->invoice);
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
                 try { $this->cancellation->cancelInvoicePayments($event->invoice); }
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
             });
         });
         Service::updating(fn ($service) => $this->inheritance->invalidatePendingAutoPay($service));
+        Service::updating(fn ($service) => Disputes::resumed($service));
         Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->inheritance->applyNewServiceAutoPay($event->service));
         // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
         if (!Bundled::bundledInactive(requireAbsent: true)) {
@@ -393,6 +395,11 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
     {
         return $this->returns->lostDisputes($afterAt, $afterKey, $limit);
+    }
+
+    public function accountDisputes(User $user): array
+    {
+        return Disputes::accountDisputes((int) $user->id);
     }
 
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array

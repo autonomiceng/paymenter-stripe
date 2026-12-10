@@ -106,7 +106,7 @@ final class Settings
                 'name' => 'stripe_create_customers',
                 'label' => 'Send address and phone to Stripe',
                 'type' => 'checkbox',
-                'description' => 'Sent once, when the customer is first created in Stripe. Stripe prints them on receipts.',
+                'description' => 'Sent once with the company name, when the customer is first created in Stripe. Stripe prints them on receipts.',
                 'required' => false,
             ],
             [

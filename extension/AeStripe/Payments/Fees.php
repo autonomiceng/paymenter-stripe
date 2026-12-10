@@ -124,7 +124,7 @@ final class Fees
                 return;
             }
             try {
-                $fee = $balance ? $this->paymentFeeAmount($balance, $invoice->currency_code) : null;
+                $fee = $balance ? self::paymentFeeAmount($balance, $invoice->currency_code) : null;
             } catch (\InvalidArgumentException $e) {
                 report($e);
                 return;
@@ -136,7 +136,8 @@ final class Fees
         return true;
     }
 
-    private function paymentFeeAmount($balance, string $currency): float
+    /** A balance transaction's fee in the invoice currency. Throws on a fee or rate Stripe should never send. */
+    public static function paymentFeeAmount($balance, string $currency): float
     {
         if (!is_int($balance->fee ?? null) || $balance->fee < 0
             || !is_string($balance->currency ?? null) || !preg_match('/^[a-z]{3}$/i', $balance->currency)) {

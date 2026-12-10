@@ -17,6 +17,7 @@ interface ReceiptOwner
     public function receiptLedgerProjection(Invoice $invoice): array;
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array;
     public function lostDisputes(int $afterAt, string $afterKey, int $limit): array;
+    public function accountDisputes(User $user): array;
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool;
     public function invoicePaymentOpen(Invoice $invoice): bool;
     public function chargeDomainsRenewal(Invoice $invoice): bool;

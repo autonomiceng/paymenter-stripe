@@ -47,6 +47,16 @@ final class Outbox
         });
     }
 
+    /** One customer email that belongs to no audit, stored in the caller's transaction and delivered after it commits. */
+    public static function queueMail(array $identity, array $notice): void
+    {
+        self::storePaymentNotices($identity, [$notice]);
+        DB::afterCommit(function () use ($identity) {
+            foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
+                ->where('kind', $identity['kind'] . ':customer')->get() as $row) self::deliverPaymentNotices($row->id);
+        });
+    }
+
     public static function storePaymentNotices(array $identity, array $notices): void
     {
         foreach ($notices as $notice) DB::table('ae_stripe_outbox')->insertOrIgnore([
@@ -72,7 +82,7 @@ final class Outbox
                 $notice = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
                 // Account mail (Auto Pay is on) belongs to no invoice; the recipient alone decides delivery.
                 $accountMail = str_starts_with($row->kind, 'ae_stripe_auto_pay_mail:');
-                $isMail = $accountMail || str_starts_with($row->kind, 'ae_stripe_return_mail:');
+                $isMail = $accountMail || str_starts_with($row->kind, 'ae_stripe_return_mail:') || str_starts_with($row->kind, 'ae_stripe_dispute_mail:');
                 if ($isMail && !$sendMail) {
                     // Acceptance by the queue does not complete delivery. A lost enqueue keeps this entry pending.
                     DB::afterCommit(fn () => Queue::push(new DeliverReturnMail($id)));

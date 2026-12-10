@@ -1839,7 +1839,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 }
             };
             $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-            check(str_contains($message, 'confirm this payment'), '402 action-required explains authentication rather than a decline');
+            check(str_contains($message, 'needs you to confirm this payment'), '402 action-required explains authentication rather than a decline');
             $view = $gateway->pay($invoice, 20);
             check($view['data']['intent']->id === 'pi_test1' && count($stripe->intents) === 1, 'Checkout resumes the same 3DS intent');
             $stripe->intents['pi_test1']->status = 'requires_confirmation';

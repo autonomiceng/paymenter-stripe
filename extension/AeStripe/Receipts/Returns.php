@@ -523,8 +523,7 @@ final class Returns
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
             : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? ' Submit evidence in Stripe before the deadline.'
-                : ($kind === 'dispute' && $state === 'lost' ? ' Collect it from the customer or accept the loss. Then mark it resolved.'
-                    : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.')));
+                : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.'));
         $bellText = ($kind === 'refund' ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
@@ -537,14 +536,15 @@ final class Returns
         if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($current, $receipt, $latest->amount);
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        Settlement::project($current, $receipt);
+        $plan = Settlement::project($current, $receipt);
+        $facts = $kind === 'dispute' ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key] ?? null) : [];
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $this->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
         }
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
-            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
+            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $facts]);
         Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
             'title' => $failedReview ? 'Refund failed' : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
