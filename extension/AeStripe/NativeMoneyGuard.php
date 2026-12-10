@@ -19,18 +19,17 @@ use Filament\Actions\{Action, DeleteBulkAction};
 use Filament\Actions\Events\ActionCalling;
 use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
-use Filament\Tables\Columns\TextColumn;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\{DB, Event, Gate};
 
 final class NativeMoneyGuard
 {
-    private const INVOICE = 'This invoice has AE Stripe payments. Its customer and currency cannot change and it cannot be deleted. To correct the bill, use a credit note to waive it and issue a new invoice.';
-    private const USER = 'This customer has AE Stripe payments and cannot be deleted. Keep the account for payment history.';
-    private const CURRENCY = 'This currency cannot be deleted because AE Stripe payments use it. Keep it for payment history and refunds; use another currency for new invoices.';
-    public const STALE = 'The invoice status changed while you were editing. Refresh the invoice and review its payments before saving again.';
-    private const TRANSACTION = 'AE Stripe payments cannot be edited, deleted or refunded here; the panel has no refund action for them yet. Correct invoices with credit notes.';
+    private const INVOICE = 'An invoice with a Stripe payment cannot be deleted. Its customer and currency cannot change. To correct it, waive it with a credit note and issue a new invoice.';
+    private const USER = 'A customer with Stripe payments cannot be deleted. Their payment history must stay.';
+    private const CURRENCY = 'Stripe payments use this currency, so it cannot be deleted. Stop using it for new invoices instead.';
+    public const STALE = 'The invoice status changed while you were editing. Refresh the page and try again.';
+    private const TRANSACTION = 'Stripe payments cannot be changed here, refunds included. Correct the invoice with a credit note.';
 
     private static ?\Closure $settlementFactory = null;
     private static ?\Closure $invoiceUpdating = null;
@@ -96,10 +95,10 @@ final class NativeMoneyGuard
             $current = self::lockedInvoice($invoice->id);
             $message = null;
             if ($current->status === Invoice::STATUS_CANCELLED && $invoice->status !== Invoice::STATUS_CANCELLED && $current->total <= 0) {
-                $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
+                $message = 'This cancelled invoice owes nothing, so it cannot reopen. Edit its credit note or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
                 && !Settlement::funded($current)) {
-                $message = 'Available payments could not be verified to cover this invoice. Review its refunds and disputes, then record any remaining payment or credit note.';
+                $message = 'Payments do not cover this invoice. Check Refunds and disputes, then record the missing payment or a credit note.';
             }
             if ($message) self::refuseStatus($message);
         });
@@ -115,7 +114,7 @@ final class NativeMoneyGuard
             // Native credit payment debits the account before recording its payment in the same transaction.
             if (!$transaction->exists && !$transaction->gateway_id && !$transaction->transaction_id
                 && $transaction->is_credit_transaction && $transaction->amount <= 0) {
-                throw new \App\Exceptions\DisplayException('There is no positive amount to pay with credit. Refresh the invoice or contact support to check its payment history.');
+                throw new \App\Exceptions\DisplayException('Nothing is left to pay on this invoice. Refresh the page.');
             }
             if (!self::owns($transaction)) return;
             abort_if($transaction->isDirty('refunded_amount') && ($transaction->exists || (float) $transaction->refunded_amount !== 0.0), 403, self::TRANSACTION);
@@ -129,7 +128,7 @@ final class NativeMoneyGuard
         Event::listen(ActionCalling::class, function (Action $action) {
             if ($action->getName() === 'refund' && $action->getLivewire() instanceof TransactionsRelationManager
                 && !empty($action->getData()['refund_via_gateway'])) {
-                Notification::make()->title('Refund not sent')->body('Send the refund in the provider dashboard, then record it locally.')->danger()->send();
+                Notification::make()->title('Refund not sent')->body('Send the refund in the provider\'s dashboard, then record it here.')->danger()->send();
                 $action->halt(true);
             }
             if ($action instanceof DeleteBulkAction && in_array($model = $action->getModel(), [Currency::class, InvoiceTransaction::class], true)) {
@@ -139,12 +138,6 @@ final class NativeMoneyGuard
                 ) ? $notification->body($notification->getBody() . '<p>' . e($model === Currency::class ? self::CURRENCY : self::TRANSACTION) . '</p>') : $notification);
             }
         });
-        \Filament\Support\Facades\FilamentView::registerRenderHook(\Filament\View\PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function () {
-            $page = \Livewire\Livewire::current();
-            $reason = ($page instanceof EditInvoice || $page instanceof EditUser) ? Gate::inspect('delete', $page->getRecord())->message() : null;
-            return in_array($reason, [self::INVOICE, self::USER], true) ? '<p class="text-sm">' . e($reason) . '</p>' : '';
-        });
-        TextColumn::configureUsing(fn ($column) => $column->getName() === 'transaction_id' ? $column->description(fn ($record) => $record instanceof InvoiceTransaction && self::owns($record) ? self::TRANSACTION : null) : null);
         // Livewire rehydrates models from the database; retain the status the staff form was actually opened with.
         $openedStatus = new \WeakMap;
         app(\Livewire\EventBus::class)->on('hydrate', function ($page, $memo) use ($openedStatus) {
@@ -184,7 +177,7 @@ final class NativeMoneyGuard
         app(\Livewire\EventBus::class)->on('exception', function ($page, $error, $stop) {
             if ($page instanceof TransactionsRelationManager && $error instanceof \Symfony\Component\HttpKernel\Exception\HttpException
                 && $error->getStatusCode() === 403 && $error->getMessage() === self::TRANSACTION) {
-                $message = $page->getMountedAction()?->getName() === 'create' ? 'AE Stripe cannot be assigned to manual payments. Check Transactions for a payment already saved before trying again without AE Stripe.' : self::TRANSACTION;
+                $message = $page->getMountedAction()?->getName() === 'create' ? 'Manual payments cannot use AE Stripe. Check Transactions first in case Stripe already recorded it. Then save it with another gateway.' : self::TRANSACTION;
             } elseif ($error instanceof QueryException && ($error->errorInfo[0] ?? null) === '23000'
                 && ($page instanceof EditInvoice || $page instanceof EditUser || $page instanceof EditCurrency)) {
                 $record = $page->getRecord(); $detail = $error->errorInfo[2] ?? '';

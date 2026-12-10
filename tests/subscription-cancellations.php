@@ -126,7 +126,7 @@ $cases['file-recovery'] = function () {
         $draft = subscriptionDraft($service);
         $before = count($GLOBALS['stripeCalls']);
         rejects(fn () => subscriptionWorker()->webhook(eventRequest($draft, type: 'invoice.created')),
-            'Stripe updates need a shared cache store. Contact support.');
+            'Stripe changes cannot run right now. Open a ticket.');
         check(count($GLOBALS['stripeCalls']) === $before, 'Local cache refuses finalization before any HTTP');
         $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Fixture outage');
         endOfPeriod($service);

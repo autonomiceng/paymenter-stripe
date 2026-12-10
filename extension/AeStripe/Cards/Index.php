@@ -17,7 +17,7 @@ final class Index
     {
         $driver = config('cache.stores.' . config('cache.default') . '.driver');
         if (!in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true)) {
-            throw new SavedMethodRetryException('Saved payment method changes need a shared cache store. Contact support.');
+            throw new SavedMethodRetryException('Payment methods cannot change right now. Open a ticket.');
         }
         return Cache::lock('ae-stripe-save-method-' . $userId, 600);
     }

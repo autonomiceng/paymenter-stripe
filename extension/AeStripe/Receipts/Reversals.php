@@ -124,22 +124,20 @@ final class Reversals
     }
 
     /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
-    public static function failedRefundWords($user, $current, array $receipt, string $refundId, int $amountMinor): array
+    public static function failedRefundWords($current, array $receipt, int $amountMinor): array
     {
-        $amount = Money::fromMinorUnits($amountMinor, $receipt['currency']);
-        $steps = ' A payment return on this invoice was cancelled, so the customer may not have been paid back.'
-            . ' Check this refund in Stripe, then retry the refund or add account credit, and resolve this review on the invoice with a note. Nothing is returned automatically.';
-        return ['Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $receipt['payment_intent_id']
-            . ': refund ' . $refundId . ' failed, ' . $amount . ' ' . strtoupper($receipt['currency']) . '.' . $steps,
-            $current->formattedTotal->format($amount) . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
+        $amount = $current->formattedTotal->format(Money::fromMinorUnits($amountMinor, $receipt['currency']));
+        $steps = ' The customer may not have their money. Retry the refund in Stripe or add account credit. Then mark it resolved.';
+        return ['Refund of ' . $amount . ' failed after its return was cancelled.' . $steps,
+            $amount . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
     }
 
     /** A return voided after an outside refund failed: each such refund now needs review, with one notice. */
-    public static function flagFailedRefunds($user, $current, array $receipt): void
+    public static function flagFailedRefunds($current, array $receipt): void
     {
         foreach (Ledger::receiptObservations($receipt['payment_intent_id']) as $row) {
             if ($row->kind !== 'refund' || $row->state !== 'failed') continue;
-            [$reason, $bellText] = self::failedRefundWords($user, $current, $receipt, $row->refund_id, (int) $row->amount_minor);
+            [$reason, $bellText] = self::failedRefundWords($current, $receipt, (int) $row->amount_minor);
             $review = self::reversalReview($current, $row, $receipt);
             // Staff are told once: an earlier audit of this failed refund under review already carries these steps.
             if (!$review['needs_review'] || Reviews::invoiceAuditExists($current, 'ae_stripe_receipt_reversal',
@@ -151,7 +149,7 @@ final class Reversals
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
                     'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
-            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => 'Failed Stripe refund needs review',
+            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => 'Refund failed',
                 'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $reason)]));
         }
     }

@@ -32,10 +32,10 @@ final class TurnOn
     {
         $result = ['enabled' => false, 'invoices' => [], 'message' => null];
         if ($version !== Account::AUTO_PAY_CONSENT || !$invoices) {
-            return ['message' => 'Refresh the page and try again.'] + $result;
+            return ['message' => 'Auto Pay did not turn on. Refresh the page and try again.'] + $result;
         }
         if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) {
-            return ['message' => 'Payments are paused. Please check back later.'] + $result;
+            return ['message' => 'Payments are paused. Try again later or open a ticket.'] + $result;
         }
         [$first, $amount] = $invoices[0];
         $key = Account::AUTO_PAY_CONSENT_KEY . $first->id;
@@ -87,7 +87,7 @@ final class TurnOn
         }
         if ($state === 'changed') return ['message' => 'The payment went through. Auto Pay was changed in another window, so that choice stays.'] + $result;
         if ($state === 'paid') return ['message' => 'The payment went through. Auto Pay turns on in a few minutes.'] + $result;
-        if ($state === 'failed') return ['message' => 'The payment went through, but this card is no longer saved, so Auto Pay is still off. Add a card in Payment methods to turn it on.'] + $result;
+        if ($state === 'failed') return ['message' => 'The payment went through. Auto Pay is off because this card is no longer saved. Add a card in Payment methods to turn it on.'] + $result;
         if ($state === 'charging' && $paid['status'] === 'processing') return ['message' => 'The payment is processing. Auto Pay turns on once it goes through.'] + $result;
         if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
         // Ended without this payment: it failed, or another payment paid the invoice first.

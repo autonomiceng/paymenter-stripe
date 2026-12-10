@@ -26,7 +26,7 @@ final class ExtensionLocks
         $driver = config('cache.stores.' . config('cache.default') . '.driver');
         $shared = in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true);
         if (!$shared && !($cancellation && in_array($driver, ['file', 'array'], true))) {
-            throw new \App\Exceptions\DisplayException('Stripe updates need a shared cache store. Contact support.');
+            throw new \App\Exceptions\DisplayException('Stripe changes cannot run right now. Open a ticket.');
         }
         abort_unless(DB::transactionLevel() === 0, 409);
         // These stores cannot finalize invoices. Only deletion may proceed without their provider mutex.

@@ -204,7 +204,7 @@ try {
             const clearsBefore = await page.evaluate(() => clears);
             await page.locator('#submit').click();
             const expected = failure === 'decline' ? 'Your card was declined.' : failure === 'server-decline' ? 'Server decline wording.' : failure === 'consent'
-                ? (name === 'pay' ? 'Could not record payment preferences. Refresh the invoice.' : 'Could not record your agreement. Try again.') : fallback;
+                ? (name === 'pay' ? 'Could not record payment preferences. Refresh the invoice.' : 'Could not save your payment method. Try again.') : fallback;
             await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
             await page.evaluate(() => window.clearChange);
             assert.equal(await page.locator('[role=alert]').textContent(), expected, `${name}: ${failure}`);
@@ -255,7 +255,7 @@ try {
                 const before = await page.evaluate(() => confirms);
                 await confirmLink();
                 assert.equal(await page.locator('[role=alert]').textContent(), failure === 'consent'
-                    ? 'Could not record your agreement. Try again.' : fallback);
+                    ? 'Could not save your payment method. Try again.' : fallback);
                 if (failure !== 'confirmation') assert.equal(await page.evaluate(() => confirms), before);
                 assert.equal(await page.locator('#submit').isEnabled(), true, `Setup Link retries after ${failure}`);
             }

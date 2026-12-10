@@ -173,7 +173,7 @@ final class Settlement
         abort_unless($payment, 409);
         $entries = ExtensionLocks::currentRead(Ledger::receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
         $plan = Ledger::receiptPostingPlan($id, $receipt['received_minor'], $entries);
-        if ($plan['invalid']) abort(409, 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another return.');
+        if ($plan['invalid']) abort(409, 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.');
         $refunded = $plan['refunded'];
         if (Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([

@@ -283,7 +283,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             check($extension->settingValues->values['stripe_secret_key'] === 'rk_test_replacement', 'A refused credential edit restores the accepted key');
         }
         $extension->settingValues->values['stripe_webhook_secret'] = '';
-        rejects(fn () => $gateway->updated($extension), "Copy this endpoint's signing secret from Stripe, then save again. Its existing deliveries have been preserved.");
+        rejects(fn () => $gateway->updated($extension), "Copy this endpoint's signing secret from Stripe, then save again. Its deliveries were kept.");
         check($extension->settingValues->values['stripe_webhook_secret'] === 'whsec_second_rotation', 'Clearing the signing secret preserves the old accepted secret and endpoint');
         $endpoint->url = 'https://old.example.invalid/extensions/ae-stripe/webhook';
         $extension->settingValues->values['stripe_publishable_key'] = 'pk_test_site_moved';
@@ -411,7 +411,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         // Stripe signs endpoint deliveries with the endpoint's own secret, never the CLI one.
         $endpoints = [$endpoint]; $cliBefore = json_decode($extension->settingValues->values[$stateKey], true);
         $extension->settingValues->values['stripe_revoke_previous_secrets'] = true;
-        rejects(fn () => $gateway->updated($extension), 'Copy this endpoint\'s signing secret from Stripe, then save again. Its existing deliveries have been preserved.');
+        rejects(fn () => $gateway->updated($extension), 'Copy this endpoint\'s signing secret from Stripe, then save again. Its deliveries were kept.');
         check(json_decode($extension->settingValues->values[$stateKey], true) === $cliBefore,
             'A new endpoint cannot inherit the CLI forwarding secret');
         $extension->settingValues->values['stripe_webhook_secret'] = 'whsec_endpoint_new';

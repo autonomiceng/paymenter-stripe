@@ -106,7 +106,7 @@ final class Settings
                 'name' => 'stripe_create_customers',
                 'label' => 'Send address and phone to Stripe',
                 'type' => 'checkbox',
-                'description' => 'Copy the customer\'s address, phone and company to Stripe when their Stripe customer is first created. Used on Stripe receipts. Later profile changes are not sent.',
+                'description' => 'Sent once, when the customer is first created in Stripe. Stripe prints them on receipts.',
                 'required' => false,
             ],
             [

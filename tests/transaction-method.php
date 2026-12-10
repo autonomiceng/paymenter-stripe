@@ -49,7 +49,7 @@ $fixtures = [
     'invalidemail' => ['type' => 'link', 'link' => ['email' => 'invalid']],
     'oversized' => ['type' => str_repeat('w', 256)],
 ];
-$expected = ['card' => 'Visa **** 4242', 'link' => 'Link · p***@example.com',
+$expected = ['card' => 'Visa **** 4242', 'link' => 'Link (p***@example.com)',
     'bank' => 'US Bank Account **** 6789', 'unknown' => 'Future wallet', 'missing' => null, 'missingtype' => null, 'emptytype' => null, 'invalidtype' => null, 'incomplete' => null,
     'invalidlast4' => null, 'missingbank' => null, 'missingideal' => null, 'missingbancontact' => null,
     'missingsofort' => null, 'invalidemail' => 'Link', 'oversized' => null];

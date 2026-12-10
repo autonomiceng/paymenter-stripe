@@ -268,16 +268,16 @@ $setup = (object) ['id' => 'seti_test', 'metadata' => (object) ['user_id' => 7, 
 $gateway->webhook(eventRequest($setup, type: 'setup_intent.succeeded'));
 $gateway->setupAgreement(new Request(['setup_intent' => 'seti_test']));
 check(count(ExtensionHelper::$agreements) === 2, 'Setup webhook plus redirect retry creates one agreement');
-check(ExtensionHelper::$agreements['pm_link']['name'] === 'Link · s***@example.com', 'Native setup labels Link truthfully');
+check(ExtensionHelper::$agreements['pm_link']['name'] === 'Link (s***@example.com)', 'Native setup labels Link truthfully');
 check((bool) array_filter(Http::$calls, fn ($call) => $call[0] === 'post' && $call[1] === '/payment_methods/pm_link' && $call[2] === ['allow_redisplay' => 'always']), 'Account setup grants redisplay after authorization');
 Auth::$id = 99;
 rejects(fn () => $gateway->setupAgreement(new Request(['setup_intent' => 'seti_test'])), 'HTTP 403');
 Auth::$id = 7;
 
 $link = (object) ['type' => 'link', 'link' => (object) ['email' => 'link@example.com']];
-check(invoke($gateway, 'getPaymentDetails', $link)['name'] === 'Link · l***@example.com', 'Stripe Link email');
+check(invoke($gateway, 'getPaymentDetails', $link)['name'] === 'Link (l***@example.com)', 'Stripe Link email');
 $link = (object) ['type' => 'link', 'billing_details' => (object) ['email' => 'bill@example.com']];
-check(invoke($gateway, 'getPaymentDetails', $link)['name'] === 'Link · b***@example.com', 'Stripe billing email fallback');
+check(invoke($gateway, 'getPaymentDetails', $link)['name'] === 'Link (b***@example.com)', 'Stripe billing email fallback');
 check(invoke($gateway, 'getPaymentDetails', (object) ['type' => 'link'])['name'] === 'Link', 'Missing email never invented');
 
 require __DIR__ . '/transport.php';

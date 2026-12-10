@@ -173,7 +173,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($setup, $new) {
 };
 $start = count($GLOBALS['stripeCalls']);
 $result = setupReturn($gateway, $setup);
-check($result['message'] === 'Payment method added successfully.' && isset(agreements()['pm_new']),
+check($result['message'] === 'Payment method added.' && isset(agreements()['pm_new']),
     'A deleted comparison card does not prevent saving a valid new card');
 check(!array_filter($calls($start), fn ($call) => str_ends_with($call[1], '/detach')), 'A missing comparison card never authorizes a detach');
 

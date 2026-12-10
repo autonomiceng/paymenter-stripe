@@ -203,7 +203,7 @@ class Charges
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
-            if ($outcome === Outcome::Action) throw new DisplayException('This payment needs authentication. Use the one-time payment option to finish it.');
+            if ($outcome === Outcome::Action) throw new DisplayException('Your bank needs you to confirm this payment. Pay with the card form to finish it.');
             throw new DisplayException('Your bank declined this card. Try a different card, or contact your bank.');
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.

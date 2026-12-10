@@ -20,7 +20,7 @@ check(count($reversals) === 1 && $reversals[0]['id'] === $foreign->id && !$rever
 $notice = notices()[0]; $audit = audits()[0];
 check($notice['body'] === '$1.00 refunded on invoice INV-12.'
     && $notice['user_id'] === 99
-    && str_contains($audit['new_values']['next_step'], 'cus_owner'),
+    && $audit['new_values']['customer'] === 'cus_owner',
     'Refund bell uses the invoice number while the invoice audit retains reconciliation details');
 $storedKey = 'pi_return:stripe:refund:'.$foreign->id;
 check($returns()[$storedKey]['provider_created_at'] === 1793400000,
@@ -43,8 +43,8 @@ $auditCount = count(audits()); $gateway->webhook($request); // Old succeeded del
 $failedWork = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 $notices = notices(); $notice = end($notices); $audits = audits(); $audit = end($audits)['new_values'];
 check($failedWork['review_status'] === 'needs_review' && $audit['needs_review'] && $notice['user_id'] === 99
-    && $notice['title'] === 'Failed Stripe refund needs review' && str_starts_with($notice['body'], '$1.00 refund failed on invoice INV-12.')
-    && str_contains($notice['body'], 'may not have been paid back') && str_contains($audit['next_step'], $foreign->id . ' failed, 1 USD.')
+    && $notice['title'] === 'Refund failed' && str_starts_with($notice['body'], '$1.00 refund failed on invoice INV-12.')
+    && str_contains($notice['body'], 'may not have their money') && str_starts_with($audit['next_step'], 'Refund of $1.00 failed')
     && !credits() && !$s->posts && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
     'A failed outside refund on a payment with a voided return needs review of its own amount, moves no money, and a stale success event cannot reopen it');
 check($returns()[$storedKey]['provider_created_at'] === 1793400000,
@@ -74,11 +74,11 @@ $before = array_column($gateway->receiptReversalProjection($i, 'pi_return'), 're
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:late', 500);
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:later', 200);
 $work = array_column($gateway->receiptReversalProjection($i, 'pi_return'), null, 'id');
-$flagged = array_map(fn ($n) => explode(' refund failed', $n['body'])[0], array_filter(notices(), fn ($n) => $n['title'] === 'Failed Stripe refund needs review'));
+$flagged = array_map(fn ($n) => explode(' refund failed', $n['body'])[0], array_filter(notices(), fn ($n) => $n['title'] === 'Refund failed' && str_contains($n['body'], 'mark it resolved')));
 sort($flagged);
 check($before == ['re_early' => 'cleared', 're_split' => 'cleared'] && $returns()['pi_return:domains:later']['state'] === 'void'
     && $work['re_early']['review_status'] === 'needs_review' && $work['re_split']['review_status'] === 'needs_review'
-    && str_contains($work['re_early']['next_step'], 're_early failed, 5 USD.') && str_contains($work['re_split']['next_step'], 're_split failed, 3 USD.')
+    && str_starts_with($work['re_early']['next_step'], 'Refund of $5.00 failed') && str_starts_with($work['re_split']['next_step'], 'Refund of $3.00 failed')
     && $flagged === ['$3.00', '$5.00'] && !array_filter(notices(), fn ($n) => $n['user_id'] !== 99) && !credits() && !$s->posts,
     'A return voided after outside refunds failed puts each failed refund under review with one staff notice of its own amount');
 $resolve($i, $work['re_early'], 'Added account credit after checking Stripe.');
@@ -114,7 +114,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
         && $summary['totals'] === ['refunded' => $expected === 'refunded' ? 5.0 : 0.0,
             'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => $expected === 'refunded' ? 15.0 : 20.0]
         && count(audits()) === 1 && count(notices()) === 1 && !$s->posts
-        && notices()[0]['title'] === 'Stripe reversal cleared'
+        && notices()[0]['title'] === ($expected === 'refunded' ? 'Refund sent' : 'Refund failed')
         && [payments(), moneyRows(), credits()] === $settled,
         'Delayed ' . $older . ' refund response preserves the committed ' . $newer . ' observation, cash totals and single notice');
 }
@@ -142,7 +142,7 @@ $audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
 check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
     'Invoice reversal audits retain the full Stripe ID without the native integer ID cast, while receipt readers keep id');
 check(!str_contains(end($notices)['body'], 'cus_owner')
-    && str_contains($audit['next_step'], '10 USD'),
+    && $audit['credited_minor'] === 1000,
     'Staff reconciliation details stay in the invoice audit rather than the bell');
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;

@@ -17,7 +17,7 @@ final class Details
             $linkEmail = null;
         }
         $name = match ($paymentMethod->type) {
-            'link' => $linkEmail ? 'Link · ' . $linkEmail : 'Link',
+            'link' => $linkEmail ? 'Link (' . $linkEmail . ')' : 'Link',
             'card' => match ($paymentMethod->card->brand) {
                 'amex' => 'American Express',
                 'diners' => 'Diners Club',
