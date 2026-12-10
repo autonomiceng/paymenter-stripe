@@ -1,24 +1,28 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use App\Models\Gateway;
 use App\Models\Invoice;
-use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
-trait Checkout
+/** The customer pay page: the payment form, its confirmation and the bank return. */
+final class Checkout
 {
+    public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
+
     public function pay($invoice, $total)
     {
         abort_unless(Bundled::gatewayEnabled(), 409);
@@ -28,7 +32,7 @@ trait Checkout
                 Attempt::find($user, $current),
                 (object) ['amount' => Ledger::paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
-            if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(self::RETURN_HOLD);
+            if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(Commands::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
@@ -52,7 +56,7 @@ trait Checkout
         }
         // Only an authentication the customer still owes continues the earlier payment.
         if ($outcome !== Outcome::Action) $intent = null;
-        if ($quote->hold && !$intent) Rules::paymentPending(self::RETURN_HOLD);
+        if ($quote->hold && !$intent) Rules::paymentPending(Commands::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
             $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
@@ -129,10 +133,10 @@ trait Checkout
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay)];
-                [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data, elements: true);
+                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, elements: true);
                 if ($outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
-                    $intent = $this->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
+                    $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
                         'payment_method_options' => ['card' => $options, 'link' => $options]], $command->key, outcome: $outcome);
                 }
             } else {
@@ -149,7 +153,7 @@ trait Checkout
                 if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
                 abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1')
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
-                if ($owed) $intent = $this->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
+                if ($owed) $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
             }
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
@@ -159,9 +163,9 @@ trait Checkout
             return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null,
                 'declined' => $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException], 409);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
-            if (!$token || !$this->paymentRetryReserved && !PaymentLock::lockConflict($e)) throw $e;
+            if (!$token || !$this->commands->paymentRetryReserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
-            return response()->json(['message' => $this->paymentRetryReserved
+            return response()->json(['message' => $this->commands->paymentRetryReserved
                 ? 'We are checking this payment automatically. Refresh the invoice for its status.'
                 : 'Could not prepare your payment. Try again.'], 409);
         } catch (RequestException | ConnectionException $e) {
@@ -203,7 +207,7 @@ trait Checkout
             $outcome = $this->intents->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual') {
                 // The observed native return claims the second Confirm with the command's frozen card and amount.
-                $intent = $this->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
+                $intent = $this->commands->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
                     ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'], outcome: $outcome);
             }
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();

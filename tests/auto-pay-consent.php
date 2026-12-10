@@ -282,6 +282,13 @@ $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key'
         return $this->chargeAccepted($invoice, $amount, $agreement, true);
     }
 };
+// TurnOn charges through its Charges: a stand-in sends both charges to the overrides above.
+(new ReflectionProperty(AeStripe::class, 'turnOn'))->setValue($payer, new \Paymenter\Extensions\Gateways\AeStripe\AutoPay\TurnOn(
+    new class($payer) extends \Paymenter\Extensions\Gateways\AeStripe\Payments\Charges {
+        public function __construct(private AeStripe $payer) {}
+        public function chargeAccepted(...$args) { return $this->payer->chargeAccepted(...$args); }
+        public function chargeAutoPayAccepted(...$args) { return $this->payer->chargeAutoPayAccepted(...$args); }
+    }));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 Service::$row = $existing; $existing->billing_agreement_id = 55;
 ExtensionHelper::$agreements['pm_turn_on'] = ['id' => 94, 'user_id' => 7, 'gateway_id' => $gatewayId,
