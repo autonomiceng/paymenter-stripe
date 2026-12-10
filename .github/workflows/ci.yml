@@ -97,10 +97,11 @@ jobs:
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
-      - name: Run isolated native pending integration (public default theme)
+      - name: Run isolated native pending integration (public default theme, one worker per runner core)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
           PAY_PENDING_MATRIX: '1'
+          PAY_TEST_JOBS: '4'
           PAY_TEST_ENTERED: ${{ runner.temp }}/entered/native.txt
           TMPDIR: ${{ runner.temp }}
         run: php -d memory_limit=256M tests/run.php
