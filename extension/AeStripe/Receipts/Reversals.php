@@ -171,16 +171,14 @@ final class Reversals
         return $reviews;
     }
 
-    /** Lost disputes on any of the customer's invoices that staff have not resolved, oldest invoice first. Read-only.
+    /** Lost disputes on any of the customer's invoices whose bill is unpaid, oldest invoice first. Read-only.
      * @return list<array{amount: string, invoice: string, url: string}> */
     public static function customerLostDisputes(int $userId): array
     {
         $lost = [];
-        foreach (Ledger::receiptRows()->where('user_id', $userId)->where('kind', 'dispute')->where('state', 'lost')->orderBy('invoice_id')->orderBy('allocation_key')->get()->groupBy('invoice_id') as $invoiceId => $rows) {
-            if (!$invoice = Invoice::find($invoiceId)) continue;
-            $reviews = self::invoiceReversalReviews($invoice);
-            foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
-                'amount' => $invoice->formattedTotal->format(Money::fromMinorUnits((int) $row->amount_minor, Ledger::receiptRow($row)->currency)),
+        foreach (Disputes::accountDisputes($userId) as $dispute) {
+            if ($dispute['state'] !== 'lost' || !$invoice = Invoice::find($dispute['invoice_id'])) continue;
+            $lost[] = ['amount' => $invoice->formattedTotal->format(Money::fromMinorUnits($dispute['amount_minor'], $invoice->currency_code)),
                 'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
         }
         return $lost;
@@ -259,7 +257,8 @@ final class Reversals
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:refund:') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
-        $cleared = in_array($row->state, ['won', 'cleared'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        // A lost dispute closes through its bill, so it is never a review of its own.
+        $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
         $resolution = null;
         if (!$cleared && ($locked || Schema::hasTable('audits'))) {
             $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)

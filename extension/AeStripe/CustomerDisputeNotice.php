@@ -14,8 +14,8 @@ use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\Sheet;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Reversals;
 
-/** A lost dispute on any of the customer's invoices, under the native customer page head until staff resolve its invoice
- * review. The same page notice as the Domains account hold, through a public, page-scoped render hook. Staff only. */
+/** A lost dispute on any of the customer's invoices, under the native customer page head until its bill is paid or
+ * cancelled. The same page notice as the Domains account hold, through a public, page-scoped render hook. Staff only. */
 final class CustomerDisputeNotice
 {
     public static function boot(): void
@@ -26,7 +26,7 @@ final class CustomerDisputeNotice
             $rows = [];
             foreach (Reversals::customerLostDisputes((int) $page->getRecord()->getKey()) as $i => $lost) {
                 $value = Value::state(State::NeedsReview, Reader::Staff, $lost['amount'] . ' on invoice ' . $lost['invoice']
-                    . ' was lost to a bank dispute. Check it in Stripe, then mark it resolved under Refunds and disputes on the invoice.');
+                    . ' was lost to a bank dispute.');
                 $open = Sheet::button(Action::make('open_lost_dispute_' . $i)->label('Open invoice')->url($lost['url']));
                 $rows[] = $i === 0 ? Row::notice('lost-dispute', $value, $open) : Row::make('Lost dispute', $value)->key('row-lost-dispute-' . $i)->actions($open);
             }

@@ -523,8 +523,7 @@ final class Returns
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
             : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? ' Submit evidence in Stripe before the deadline.'
-                : ($kind === 'dispute' && $state === 'lost' ? ' Collect it from the customer or accept the loss. Then mark it resolved.'
-                    : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.')));
+                : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.'));
         $bellText = ($kind === 'refund' ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
