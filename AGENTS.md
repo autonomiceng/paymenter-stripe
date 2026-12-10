@@ -53,8 +53,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
 - Help: tell customers to open a ticket (`Payments/Rules.php`).
-- Stripe errors (arriving with `Stripe/ErrorRead.php`): read status, code and decline code there once.
-- Amounts people see (arriving with the `Stripe/Money.php` label): format them there with the actual currency.
+- Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to reasons.
+- Amounts people see: format them in `Stripe/Money.php` with the actual currency.
 - `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, and `Cache::lock`, persistent notifications or `StripeRequest` outside the owners.
 
