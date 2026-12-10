@@ -58,7 +58,7 @@ final class Reversals
         return [array_values($result), $plans];
     }
 
-    /** Gross Stripe cash position, before fees. Each payment has its own deduction ceiling. */
+    /** Gross Stripe cash position, before fees, and the dispute fees recorded on loss rows. Each payment has its own deduction ceiling. */
     public static function invoiceReversalSummary(Invoice $invoice): array
     {
         [$rows, $plans] = self::reversalHistory($invoice);
@@ -90,8 +90,11 @@ final class Reversals
             $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
+        $losses = array_merge([], ...array_map(fn ($plan) => array_column($plan['dispute_losses'], 'key'), array_values($plans)));
+        $fees = $losses ? $invoice->transactions()->whereIn('transaction_id', $losses)->get()
+            ->sum(fn ($loss) => Money::toMinorUnits($loss->fee ?? 0, $invoice->currency_code)) : 0;
         return ['rows' => $rows, 'totals' => array_map(fn ($amount) => Money::fromMinorUnits($amount, $invoice->currency_code), $totals),
-            'overlap' => $overlap];
+            'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits($fees, $invoice->currency_code)];
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */

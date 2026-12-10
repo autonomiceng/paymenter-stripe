@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 use App\Models\{BillingAgreement, Gateway, Service, User};
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{Auth, DB};
+use Illuminate\Support\Facades\Auth;
 
 /** Turning Auto Pay on, off or to another card, and the email that confirms each change. */
 final class Enrollment
@@ -64,6 +64,25 @@ final class Enrollment
     }
 
     /**
+     * Off for the account, by the customer's switch or an opened dispute: stops waiting renewal retries, keeps the card
+     * choice, deletes the consent record and unlinks every service, including links set per service. The caller holds
+     * the user lock.
+     */
+    public static function disableAutoPay(User $user): void
+    {
+        $card = Account::autoPayDefault($user, lock: true)['agreement_id'] ?? null;
+        if ($card) self::rememberAutoPayCard($user, $card);
+        Attempt::stopWaiting($user);
+        // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
+        self::nextAutoPayGeneration($user);
+        $user->properties()->where('key', Account::AUTO_PAY_PROPERTY)->delete();
+        foreach (Account::autoPayServices($user) as $service) {
+            $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+            if ($service->billing_agreement_id) $service->update(['billing_agreement_id' => null]);
+        }
+    }
+
+    /**
      * Authenticated account switch, independent of paying any invoice. Off needs no consent. On links every recurring
      * service to the chosen card; off unlinks them all, including links set per service before the account switch.
      * Open invoices are never charged by this: native renewal charges happen only when an invoice is issued, and either
@@ -91,16 +110,7 @@ final class Enrollment
                 return response()->json(['ok' => true]);
             }
             if (!$request->boolean('enabled')) {
-                $card = Account::autoPayDefault($user, lock: true)['agreement_id'] ?? null;
-                if ($card) self::rememberAutoPayCard($user, $card);
-                Attempt::stopWaiting($user);
-                // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
-                self::nextAutoPayGeneration($user);
-                $user->properties()->where('key', Account::AUTO_PAY_PROPERTY)->delete();
-                foreach (Account::autoPayServices($user) as $service) {
-                    $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
-                    if ($service->billing_agreement_id) $service->update(['billing_agreement_id' => null]);
-                }
+                self::disableAutoPay($user);
                 return response()->json(['ok' => true, 'enabled' => false]);
             }
             abort_unless($request->boolean('consent') && $request->input('version') === Account::AUTO_PAY_CONSENT, 422);
@@ -196,13 +206,9 @@ final class Enrollment
     private static function queueAutoPayMail(User $user, string $kind, int $generation, string $title, string $body): void
     {
         $identity = ['kind' => 'ae_stripe_auto_pay_mail:' . $kind, 'source' => 'user_' . $user->id . '_' . $kind . '_' . $generation];
-        Outbox::storePaymentNotices($identity, [[
+        Outbox::queueMail($identity, [
             'user_id' => (int) $user->id, 'title' => $title, 'body' => $body,
             'url' => route('account.payment-methods'), 'link_label' => __('Open Payment methods'),
-        ]]);
-        DB::afterCommit(function () use ($identity) {
-            foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-                ->where('kind', $identity['kind'] . ':customer')->get() as $row) Outbox::deliverPaymentNotices($row->id);
-        });
+        ]);
     }
 }

@@ -1,7 +1,9 @@
 <?php
 // Reuse the return fixture: these events must never create a second return or debit.
-use App\Models\{Credit, Gateway, InvoiceTransaction, Role, User};
+use App\Models\{BillingAgreement, Credit, Gateway, InvoiceTransaction, Product, Role, Server, Service, User};
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Disputes;
 
 // batch3-click/stripe-replay-open.json: invoice 47 received 1099, external refund 100 USD cents.
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
@@ -146,6 +148,7 @@ check(!str_contains(end($notices)['body'], 'cus_owner')
     'Staff reconciliation details stay in the invoice audit rather than the bell');
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;
+$s->dispute->balance_transactions = [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]];
 foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
@@ -156,6 +159,9 @@ check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'los
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
 check($returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at'] === 1793400001,
     'Dispute provider creation date survives a later loss');
+$s->dispute->balance_transactions[0]->fee = 2000; $gateway->webhook($closed);
+check((float) DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $s->dispute->id))->value('fee') === 15.0
+    && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0, 'A lost dispute records the dispute fee once, on its loss row and in the summary');
 // The owner's admin page shows the lost dispute to staff who can open invoices, linked to the invoice, until staff resolve its review.
 $staffRole->update(['permissions' => [...$staffRole->permissions, 'admin.users.viewAny', 'admin.users.view', 'admin.users.update']]); $staff->unsetRelation('role');
 $usersOnly = User::forceCreate(['first_name' => 'Users', 'last_name' => 'Only', 'email' => 'users-only@example.test', 'password' => 'synthetic',
@@ -333,9 +339,26 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
 }
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
+// The paid invoice bills hosting on Auto Pay, a service suspended before the dispute, and a domain.
+$card = BillingAgreement::create(['user_id' => 7, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_dispute']);
+$owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
+[$hosting, $held, $domain] = [nativeService(null, [$i]), nativeService(null), nativeService(null)];
+$hosting->update(['billing_agreement_id' => $card->id]); $held->update(['status' => 'suspended']);
+$registrar = Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
+$domain->update(['product_id' => Product::create(['category_id' => $hosting->product->category_id, 'name' => 'Domain', 'slug' => 'dispute-domain', 'server_id' => $registrar->id])->id]);
+foreach ([$held, $domain] as $service) $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $service->id]);
+$marked = fn ($service) => $service->properties()->where('key', Disputes::SUSPENDED)->exists();
+$mails = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:open:customer')->count();
 $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
-$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$opened = eventRequest($s->dispute, type: 'charge.dispute.created');
+$gateway->webhook($opened); $gateway->webhook($opened);
+$audits = audits();
+check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status] === ['suspended', 'suspended', 'active']
+    && $marked($hosting) && !$marked($held) && !$marked($domain) && end($audits)['new_values']['suspended'] === $hosting->label && $mails() === 1,
+    'Open suspends the invoice\'s active hosting but not its domain and queues one email, which a replay does not repeat');
+check(!$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $hosting->fresh()->billing_agreement_id === null,
+    'Open turns Auto Pay off for the account and unlinks its services');
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:disputed', 500);
 check($return['state'] === 'void' && !$s->posts && !credits(),
     'An observed dispute prevents a return even if the charge snapshot has not caught up');
@@ -344,6 +367,9 @@ $auditCount = count(audits()); $noticeCount = count(notices());
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && count(audits()) === $auditCount + 1
     && count(notices()) === $noticeCount + 1, 'A won dispute clears an existing work item and tells staff once');
+check([$hosting->fresh()->status, $held->fresh()->status] === ['active', 'suspended'] && !$marked($hosting)
+    && !$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $mails() === 1,
+    'Won unsuspends only what open suspended, leaves Auto Pay off and sends no second email');
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',

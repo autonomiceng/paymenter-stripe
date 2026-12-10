@@ -163,8 +163,8 @@ final class Settlement
         Attempt::end($user, $invoice, $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0);
     }
 
-    /** Native record of one receipt. Allocation workflow state is not proof of cash movement. */
-    public static function project(Invoice $invoice, array $receipt): void
+    /** Native record of one receipt, returning its posting plan. Allocation workflow state is not proof of cash movement. */
+    public static function project(Invoice $invoice, array $receipt): array
     {
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
             && $receipt['currency'] === strtolower($invoice->currency_code), 409);
@@ -183,6 +183,7 @@ final class Settlement
         foreach ($plan['movements'] as $key => [$minor, $credit]) {
             if ($minor !== null) self::postReceiptMovement($invoice, $receipt, $key, $minor, $credit);
         }
+        return $plan;
     }
 
     private static function postReceiptMovement(Invoice $invoice, array $receipt, string $key, int $minor, bool $credit): void
