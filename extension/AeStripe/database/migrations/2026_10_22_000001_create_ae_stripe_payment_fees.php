@@ -10,14 +10,9 @@ return new class extends Migration
     {
         try {
             Schema::create('ae_stripe_payment_fees', function (Blueprint $table) {
+                // A row is a fee not yet on the native transaction; recording or review deletes it.
                 $table->string('payment_intent_id')->primary();
-                $table->unsignedBigInteger('invoice_id');
-                $table->string('charge_id')->nullable();
-                $table->string('balance_transaction_id')->nullable();
-                $table->string('state')->default('pending')->index();
-                $table->unsignedInteger('attempts')->default(0);
                 $table->unsignedBigInteger('created_at');
-                $table->string('last_error')->nullable();
             });
         } catch (\Throwable $error) {
             if (!Schema::hasTable('ae_stripe_payment_fees')) throw $error;

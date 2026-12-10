@@ -535,13 +535,12 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
     $invoice = nativeInvoice(490, 10);
     $invoice->update(['status' => $closedStatus]);
     $intent = (object) ['id' => 'pi_fee_' . $closedStatus, 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
-        'currency' => 'usd', 'customer' => 'cus_owner', 'latest_charge' => (object) ['id' => 'ch_fee', 'disputed' => false],
+        'currency' => 'usd', 'customer' => 'cus_owner', 'latest_charge' => (object) ['id' => 'ch_fee', 'disputed' => false, 'balance_transaction' => (object) ['fee' => 60, 'currency' => 'usd']],
         'metadata' => (object) ['invoice_id' => 490, 'ae_stripe_gateway' => '1']];
     $refund = null; $posts = 0;
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$refund, &$posts) {
         if ($path === '/payment_intents/' . $intent->id) return $intent;
         if ($path === '/charges/ch_fee') return ['id' => 'ch_fee', 'payment_intent' => $intent->id, 'customer' => 'cus_owner', 'currency' => 'usd'];
-        if ($path === '/balance_transactions/bt_fee') return ['fee' => 60, 'currency' => 'usd'];
         if ($path === '/refunds' && $verb === 'get') return ['data' => $refund ? [$refund] : [], 'has_more' => false];
         if ($path === '/refunds' && $verb === 'post') {
             ++$posts;

@@ -45,6 +45,7 @@ function intentOf(int $invoiceId, string $status, int $received = 0): object
     return (object) ['id' => 'pi_' . $invoiceId, 'object' => 'payment_intent', 'status' => $status, 'amount' => 2000, 'amount_received' => $received,
         'currency' => 'usd', 'customer' => 'cus_' . $invoice->user_id, 'confirmation_method' => 'manual', 'payment_method_types' => ['card'],
         'client_secret' => 'pi_secret', 'metadata' => (object) ['invoice_id' => (string) $invoiceId, 'ae_stripe_gateway' => '1'], 'latest_charge' => (object) ['id' => 'ch_' . $invoiceId, 'disputed' => false,
+            'balance_transaction' => (object) ['id' => 'txn_' . $invoiceId, 'fee' => 50, 'currency' => 'usd'],
             'payment_method_details' => (object) ['type' => 'card', 'card' => (object) ['brand' => 'visa', 'last4' => '4242']]]];
 }
 /** Settle an invoice's PaymentIntent as its succeeded webhook does, and any receipt return it queues after commit. */
@@ -70,7 +71,7 @@ function paidSubscription(int $invoiceId): object
     return (object) ['id' => 'in_' . $invoiceId, 'currency' => 'usd', 'amount_paid' => 2000, 'metadata' => (object) ['ae_stripe_invoice_id' => (string) $invoiceId],
         'parent' => (object) ['type' => 'subscription_details', 'subscription_details' => (object) ['subscription' => 'sub_' . $invoiceId]]];
 }
-// Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit, a confirmation of pi_401 is declined, and each charge's fee is 0.50 USD.
+// Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit, and a confirmation of pi_401 is declined. Each charge's fee is 0.50 USD (intentOf).
 $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     static $declined = false;
     if ($verb === 'get' && preg_match('#^/customers/(cus_\d+)$#', $path, $id)) return ['id' => $id[1]];
@@ -91,7 +92,6 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     }
     if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . ($id[2] === '401' ? 7 : $id[2]),
         'type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242', 'fingerprint' => 'card_' . $id[2], 'exp_year' => 2030, 'exp_month' => 5]];
-    if ($verb === 'get' && preg_match('#^/balance_transactions/(txn_\d+)$#', $path, $id)) return ['id' => $id[1], 'fee' => 50, 'currency' => 'usd'];
     if ($verb === 'get' && $path === '/refunds') return ['has_more' => false, 'data' => []];
     if ($verb === 'get' && preg_match('#^/refunds/re_(\d+)$#', $path, $id)) return ['id' => 're_' . $id[1], 'payment_intent' => 'pi_' . $id[1],
         'currency' => 'usd', 'amount' => 2000, 'status' => 'succeeded', 'created' => time()];
@@ -662,12 +662,9 @@ $cases = [
     // Two customers' charge fees are recorded at once, each on a settled payment with no fee row yet.
     'fee-fee' => ['seed' => function () use ($gateway) { customerInvoice(7, 701); customerInvoice(8, 702); settle($gateway, 701); settle($gateway, 702); },
         'pause' => '/^insert into `ae_stripe_payment_fees`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordChargeFee', (object) ['payment_intent' => 'pi_701', 'paid' => true, 'status' => 'succeeded',
-            'id' => 'ch_701', 'balance_transaction' => 'txn_701']),
-        'b' => fn ($gateway) => invoke($gateway, 'recordChargeFee', (object) ['payment_intent' => 'pi_702', 'paid' => true, 'status' => 'succeeded',
-            'id' => 'ch_702', 'balance_transaction' => 'txn_702']),
-        'check' => fn () => DB::table('ae_stripe_payment_fees')->orderBy('payment_intent_id')->get(['payment_intent_id', 'state'])
-            ->map(fn ($row) => [$row->payment_intent_id, $row->state])->all() === [['pi_701', 'completed'], ['pi_702', 'completed']]
+        'a' => fn ($gateway) => invoke($gateway, 'recordChargeFee', (object) ['payment_intent' => 'pi_701', 'paid' => true, 'status' => 'succeeded']),
+        'b' => fn ($gateway) => invoke($gateway, 'recordChargeFee', (object) ['payment_intent' => 'pi_702', 'paid' => true, 'status' => 'succeeded']),
+        'check' => fn () => DB::table('ae_stripe_payment_fees')->count() === 0
             && DB::table('invoice_transactions')->where('fee', 0.5)->count() === 2],
     // Two customers overpay neighbouring invoices; Stripe refuses each refund, so each excess becomes account credit. Another customer's finished return sorts between their payments in the receipt index, as in a used ledger.
     'receipt-returns' => ['seed' => function () {

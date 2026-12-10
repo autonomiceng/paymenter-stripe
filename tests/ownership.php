@@ -66,7 +66,7 @@ check(invoke($gateway, 'ownsWebhookObject', $owned, 'payment_intent.succeeded'),
 Gateway::$bundled = true;
 
 $oldHandler = Http::$handler;
-Http::$handler = fn () => ['fee' => 10, 'currency' => 'usd'];
+Http::$handler = feeIntentReply(['fee' => 10, 'currency' => 'usd']);
 ExtensionHelper::$payments['12:pi_foreign'] = ['gateway' => 'Stripe', 'status' => 'succeeded'];
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_foreign', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));

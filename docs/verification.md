@@ -387,16 +387,18 @@ Payments and Balance Transactions. Check the full [Stripe API permissions](setti
 with the configured restricted key in the sandbox.
 
 Fee recovery uses the `ae_stripe_payment_fees` extension table, created on install
-or upgrade, with a fallback on the first fee operation. Keep Paymenter's scheduler running every minute. The hourly
-recovery task checks pending fees in batches of 100, ordered by attempt count.
-A missing balance transaction, missing fee data or invalid conversion rate stays pending.
+or upgrade. Keep Paymenter's scheduler running every minute. A row is a fee not yet
+on the native transaction: it holds only the PaymentIntent and when the fee was first
+seen. A fee on the native transaction, zero included, is final and ends the row.
+The hourly recovery task checks the oldest 100 pending fees. Each check reads the
+PaymentIntent once, with its latest charge and balance transaction expanded.
+A missing balance transaction, missing fee data or invalid conversion rate stays pending; errors go to the application log.
 Pending funds already have a final fee. No rate is estimated.
-Stripe lookups finish before user and invoice locks serialize webhook and task writes. Completed records remain
-as replay guards. After 24 attempts or 72 hours, the record moves to `review`.
-Staff receive one native inbox notice per recipient. The invoice Audit Log and
-System > Audits retain a `ae_stripe_fee_review` entry with the identifiers and error.
-Deleted payments also move to review without blocking the next fee.
-Resolve these records manually against Stripe; do not delete completed records.
+Stripe lookups finish before user and invoice locks serialize webhook and task writes.
+After 72 hours without a fee, staff receive one native inbox notice per recipient,
+the invoice Audit Log keeps a `ae_stripe_fee_review` entry with the PaymentIntent and
+next step, and the row ends. Record the verified fee on the original transaction.
+A payment staff delete drops its pending fee without blocking the next fee.
 Existing webhook endpoints may keep `charge.updated`; new endpoints also include
 `charge.succeeded`. A charge belonging to this gateway and awaiting native settlement returns 409 for retry.
 Foreign charges, refused payments and subscriptions held for review are acknowledged.
