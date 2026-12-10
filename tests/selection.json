@@ -14,10 +14,13 @@
       "jobs": ["native", "browser", "mariadb"]
     },
     {
-      "area": "transport",
+      "area": "transport: native and MariaDB assert request keys and signature rotation, so only browser is skipped",
       "paths": ["extension/AeStripe/StripeRequest.php", "extension/AeStripe/Concerns/Signature.php", "tests/transport.php"],
       "offline": ["transport"],
-      "jobs": []
+      "jobs": [
+    "native",
+    "mariadb"
+   ]
     },
     {
       "area": "panel",
