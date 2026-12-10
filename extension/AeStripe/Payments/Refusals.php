@@ -105,7 +105,7 @@ final class Refusals
             && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
         Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $next]);
         if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
-            Rules::paymentFailureReason($intent->last_payment_error->code ?? null)
+            Rules::paymentFailureReason($error->code ?? null, $error->decline_code ?? null)
             . ($willRetry ? ' We will try this card again in two days, before the renewal due date. To pay now with another card, open the invoice.'
                 . ' Changing your Auto Pay card applies to future renewals and stops these retries.'
                 : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
