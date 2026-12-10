@@ -4,7 +4,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead};
+
+require_once __DIR__ . '/../Stripe/RefundRead.php';
+require_once __DIR__ . '/../Stripe/DisputeRead.php';
 
 trait ReceiptReversals
 {
@@ -185,10 +188,11 @@ trait ReceiptReversals
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
             && strtolower($latest->currency ?? '') === $receipt['currency'] && is_int($latest->amount ?? null)
             && $latest->amount > 0 && $latest->amount <= $receipt['received_minor'], 409);
-        $state = $kind === 'refund'
-            ? match ($latest->status ?? '') { 'succeeded' => 'refunded', 'failed', 'canceled' => 'failed', default => 'open' }
-            : match ($latest->status ?? '') { 'won' => 'won', 'lost' => 'lost', 'warning_closed' => 'cleared',
-                'warning_needs_response', 'warning_under_review' => 'inquiry', default => 'open' };
+        $read = RefundRead::classify($latest);
+        $state = match (true) {
+            $kind === 'dispute' => DisputeRead::classify($latest)->value,
+            $read === RefundRead::Succeeded => 'refunded', $read->failed() => 'failed', default => 'open',
+        };
         $key = 'stripe:' . $kind . ':' . $id;
         $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
@@ -206,7 +210,7 @@ trait ReceiptReversals
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
             'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
-        $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null, 'recheck' => false]), $credit);
+        $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $money = fn ($amount) => $this->fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
@@ -230,9 +234,10 @@ trait ReceiptReversals
         $values['reason'] = $auditStep;
         $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $this->projectReceipt($current, $receipt);
-        // A completed return must be rechecked for a failed or different outside refund.
-        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id || $a['state'] === 'refunded')) $this->recheckReceiptReturn($user, $current, $receipt, $return,
-            $state === 'failed' || $a['refund_id'] !== $id ? $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []) : null);
+        // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
+            $this->holdReceiptReturn($user, $current, $receipt, $return, $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []));
+        }
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
@@ -260,7 +265,9 @@ trait ReceiptReversals
             if ($row->kind !== 'refund' || $row->state !== 'failed') continue;
             [$reason, $bellText] = $this->failedRefundWords($user, $current, $receipt, $row->refund_id, (int) $row->amount_minor);
             $review = $this->reversalReview($current, $row, $receipt);
-            if ($row->reason === $reason || !$review['needs_review']) continue;
+            // Staff are told once: an earlier audit of this failed refund under review already carries these steps.
+            if (!$review['needs_review'] || $this->invoiceAuditExists($current, 'ae_stripe_receipt_reversal',
+                ['stripe_id' => $row->refund_id, 'status' => 'failed', 'needs_review' => true])) continue;
             // Only the reason changes: the refund's review evidence stays as recorded.
             $this->receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'refund')
                 ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);

@@ -72,10 +72,10 @@ trait ReversalReview
         $evidence = []; $refunds = []; $void = $own = false;
         foreach ($rows as $key => $sibling) {
             $evidence[$key] = array_intersect_key((array) $sibling, array_flip([
-                'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'recheck', 'updated_at',
+                'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'updated_at',
             ]));
             $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
-            $evidence[$key]['recheck'] = (bool) $sibling->recheck;
+            $evidence[$key]['recheck'] = false; // Returns no longer set the flag; the constant keeps resolved keys until the column is dropped.
             // Allocation retry/notification touches are not new financial evidence.
             if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
             ksort($evidence[$key]);
@@ -88,9 +88,9 @@ trait ReversalReview
                 elseif ($sibling->state !== 'failed') $safe = false;
             } else {
                 $void = $void || $sibling->state === 'void';
-                $own = $own || $sibling->refund_id === $row->refund_id; // Our or matched refund: its return is rechecked.
+                $own = $own || $sibling->refund_id === $row->refund_id; // Our or matched refund: its return is held instead.
                 // Even a spent credit with zero pooled balance still needs attribution by staff.
-                if ($sibling->credit_id || $sibling->state !== 'refunded' || $sibling->recheck || !$sibling->refund_id) $safe = false;
+                if ($sibling->credit_id || $sibling->state !== 'refunded' || !$sibling->refund_id) $safe = false;
                 elseif (isset($refunds[$sibling->refund_id]) && $refunds[$sibling->refund_id] !== (int) $sibling->amount_minor) $safe = false;
                 else $refunds[$sibling->refund_id] = (int) $sibling->amount_minor;
             }
