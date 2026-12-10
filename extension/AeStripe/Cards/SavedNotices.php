@@ -97,7 +97,7 @@ final class SavedNotices
                 if (!$current || ($current['user_id'] ?? null) != $user->id || ($current['invoice_id'] ?? null) != $component->invoice->id
                     || ($current['consumed'] ?? false) || empty($current['notice'])) return;
                 $component->notify($current['notice']['message'], $current['notice']['type']);
-                $current['consumed'] = true; $current['consumed_at'] = now()->timestamp;
+                $current['consumed'] = true; $current['consumed_at'] = time();
                 if (isset($current['receipt_key'])) {
                     $receipt = json_decode($user->properties()->where('key', $current['receipt_key'])->first()?->value ?? 'null', true);
                     if (is_array($receipt)) $user->properties()->updateOrCreate(['key' => $current['receipt_key']], ['value' => json_encode(array_replace($receipt, ['notice_consumed' => true]), JSON_THROW_ON_ERROR)]);
@@ -167,12 +167,12 @@ final class SavedNotices
         foreach ($this->savedNoticeBatch('prune') as $property) {
             $snapshot = json_decode($property->value, true);
             $created = $this->savedNoticeCreatedAt(is_array($snapshot) ? $snapshot : [], $property);
-            if ($created !== null && $created >= now()->timestamp - 30 * 86400) continue;
+            if ($created !== null && $created >= time() - 30 * 86400) continue;
             try { $this->changeSavedNotice($property, function ($user, $notice, $current) {
                 $created = $this->savedNoticeCreatedAt($notice, $current);
                 // Unknown legacy age starts a retention period once; it cannot discard consented work.
-                if ($created === null) return array_replace($notice, ['created_at' => now()->timestamp]);
-                if ($created >= now()->timestamp - 30 * 86400) return $notice;
+                if ($created === null) return array_replace($notice, ['created_at' => time()]);
+                if ($created >= time() - 30 * 86400) return $notice;
                 if (isset($notice['receipt_key'])) {
                     $receipt = json_decode($user->properties()->where('key', $notice['receipt_key'])->first()?->value ?? 'null', true);
                     if (is_array($receipt)) $user->properties()->updateOrCreate(['key' => $notice['receipt_key']],
@@ -185,15 +185,15 @@ final class SavedNotices
         foreach ($this->savedNoticeBatch('orphans') as $property) {
             $notice = json_decode($property->value, true);
             $created = $this->savedNoticeCreatedAt(is_array($notice) ? $notice : [], $property);
-            if ($created !== null && $created >= now()->timestamp - 30 * 86400) continue;
+            if ($created !== null && $created >= time() - 30 * 86400) continue;
             try { ExtensionLocks::transaction('user:' . $property->model_id, function () use ($property, $notice) {
                 if (User::where('id', $property->model_id)->exists()) return;
                 $current = Property::where('id', $property->id)->where('model_type', $property->model_type)
                     ->where('model_id', $property->model_id)->lockForUpdate()->first();
                 if (!$current || $current->value !== $property->value) return;
                 $created = $this->savedNoticeCreatedAt(is_array($notice) ? $notice : [], $current);
-                if ($created !== null && $created >= now()->timestamp - 30 * 86400) return;
-                if ($created === null) $current->update(['value' => json_encode(array_replace(is_array($notice) ? $notice : [], ['created_at' => now()->timestamp]), JSON_THROW_ON_ERROR)]);
+                if ($created !== null && $created >= time() - 30 * 86400) return;
+                if ($created === null) $current->update(['value' => json_encode(array_replace(is_array($notice) ? $notice : [], ['created_at' => time()]), JSON_THROW_ON_ERROR)]);
                 else $current->delete(); // Only expired notice metadata; never saving or payment receipts.
             }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retention storage unavailable', $property, 'local'); }
         }
@@ -206,7 +206,7 @@ final class SavedNotices
             // Only the intent's own missing/mismatched/non-success state consumes its budget.
             $attempts = ($notice['attempts'] ?? 0) + (int) $consumeAttempt;
             $backoff = min(6, ($notice['backoff'] ?? 0) + 1);
-            $next = ['backoff' => $backoff, 'retry_at' => now()->timestamp + ($delay ?? min(3600, 60 * 2 ** ($consumeAttempt ? min($attempts, 6) : $backoff - 1)))];
+            $next = ['backoff' => $backoff, 'retry_at' => time() + ($delay ?? min(3600, 60 * 2 ** ($consumeAttempt ? min($attempts, 6) : $backoff - 1)))];
             if ($consumeAttempt) {
                 $next += ['attempts' => $attempts, 'state' => $attempts >= 20 ? 'failed' : 'pending'];
                 if ($attempts === 20) DB::afterCommit(fn () => $this->noticeWarning('AeStripe saved method confirmation recovery exhausted; ' . ($missingIntent ? 'check Stripe account access or missing intent' : 'intent did not succeed or match'),

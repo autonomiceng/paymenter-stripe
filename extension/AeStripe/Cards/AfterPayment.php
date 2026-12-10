@@ -24,7 +24,7 @@ final class AfterPayment
         try {
             if (($intent->metadata->ae_stripe_gateway ?? null) !== '1' || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
                 || empty($intent->id) || empty($intent->payment_method)
-                || isset($intent->created) && $intent->created < now()->timestamp - 30 * 86400) return null;
+                || isset($intent->created) && $intent->created < time() - 30 * 86400) return null;
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
             if ($invoice->user_id != Auth::id() || ($intent->customer ?? null) !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
@@ -46,7 +46,7 @@ final class AfterPayment
                 if ($receipt['notice_consumed'] ?? false) return null;
                 $user->properties()->updateOrCreate(['key' => $this->savedNotices->savedNoticeKey($token)], ['value' => json_encode([
                     'user_id' => (int) $user->id, 'invoice_id' => (int) $invoice->id, 'intent_id' => $intent->id,
-                    'token' => $token, 'receipt_key' => $receiptKey, 'created_at' => now()->timestamp, 'consumed' => false, 'state' => 'pending',
+                    'token' => $token, 'receipt_key' => $receiptKey, 'created_at' => time(), 'consumed' => false, 'state' => 'pending',
                 ], JSON_THROW_ON_ERROR)]);
                 return $token;
             });
@@ -131,7 +131,7 @@ final class AfterPayment
                     $this->savedNotices->changeSavedNotice($property, fn () => null);
                     continue;
                 }
-                if (($notice['retry_at'] ?? 0) > now()->timestamp) {
+                if (($notice['retry_at'] ?? 0) > time()) {
                     continue;
                 }
                 $intent = $this->client->request('get', '/payment_intents/' . $notice['intent_id']);

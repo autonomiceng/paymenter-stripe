@@ -23,6 +23,7 @@ foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_rep
     putenv($key . '=' . $value); $_ENV[$key] = $_SERVER[$key] = $value;
 }
 require $release . '/vendor/autoload.php';
+require_once __DIR__ . '/fixtures/native-clock.php';
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 // The console bootstrap renders uncaught errors and exits 0; a failed check must fail the run.

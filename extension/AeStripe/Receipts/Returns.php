@@ -53,7 +53,7 @@ final class Returns
         $key = DB::connection()->getDriverName() === 'sqlite'
             ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
         return Ledger::receiptRows()->where('kind', 'dispute')->where('state', 'lost')
-            ->where('updated_at', '<=', now()->timestamp - 300)
+            ->where('updated_at', '<=', time() - 300)
             ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
                 ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
             ->orderBy('updated_at')->orderByRaw($key)->limit($limit)

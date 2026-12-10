@@ -21,6 +21,7 @@ foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_rep
     putenv($key . '=' . $value); $_ENV[$key] = $_SERVER[$key] = $value;
 }
 $loader = require $release . '/vendor/autoload.php';
+require_once __DIR__ . '/fixtures/native-clock.php';
 if ($themeRoot) $loader->addPsr4('Paymenter\\Extensions\\Others\\', dirname($themeRoot) . '/extensions/');
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();

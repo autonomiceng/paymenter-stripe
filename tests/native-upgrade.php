@@ -72,9 +72,21 @@ try {
 // php_strip_whitespace works under php -n without the optional tokenizer extension.
 // Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so only the
 // panel kit keeps traits; views are templates. Payments/Settlement.php is the only native money writer, and every
-// namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock.
+// namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock. Epoch
+// deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all (Subscriptions/
+// keeps its own clock for now). Each owner below is the one way AGENTS.md "Decisions" names.
 $extension = realpath(__DIR__ . '/../extension/AeStripe');
 $moneyWriters = $clockReaders = [];
+$owners = [
+    // Cache mutexes have two wait policies: the saved-card lock and the provider lock.
+    'Cache::lock' => [['Cards/Index.php', 'ExtensionLocks.php'], '/\bCache::(?:store\([^)]*\)->)?lock\s*\(/'],
+    // The outbox stores a staff or customer bell once per event, after commit.
+    'a persistent notification' => [['Notices/Outbox.php'],
+        '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
+    // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
+    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+];
+$misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
     $path = substr($file->getPathname(), strlen($extension) + 1);
     if ($file->getExtension() !== 'php' || str_starts_with($path, 'Panel/') || str_starts_with($path, 'resources/')) continue;
@@ -87,7 +99,12 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
         || preg_match('/DB::table\(\s*[\x27"]invoice_transactions[\x27"]/', $code))) $moneyWriters[] = $path;
     if (preg_match('/(?<![\w\\\\>:$])time\s*\(/', $source) && preg_match('/\bnamespace\s+([\w\\\\]+)\s*;/', $source, $namespace))
         $clockReaders[$namespace[1]] = $path;
+    if (!str_starts_with($path, 'Subscriptions/') && preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
+        $misplaced[] = $path . ' reads epoch time from now()->timestamp or \\time(); use time()';
+    foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
+        $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
 }
+check($misplaced === [], implode('; ', $misplaced));
 check($moneyWriters === [], 'Only Payments/Settlement.php may add payments, credit or invoice_transactions rows: ' . implode(', ', $moneyWriters));
 preg_match_all('/namespace\s+([\w\\\\]+)\s*\{\s*function time\(/', file_get_contents(__DIR__ . '/fakes.php'), $fakes);
 $unfaked = array_diff_key($clockReaders, array_flip($fakes[1]));
