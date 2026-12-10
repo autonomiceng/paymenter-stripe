@@ -17,14 +17,13 @@ use Illuminate\Support\Facades\{DB, Http};
         check(!DB::$locked, 'Fee requests run before settlement locks: ' . $path);
         return match (true) {
             $verb === 'get' && $path === '/payment_intents/pi_review' => $intent,
-            $verb === 'get' && $path === '/charges/ch_review' => ['payment_intent' => 'pi_review', 'balance_transaction' => 'bt_review'],
+            $verb === 'get' && str_starts_with($path, '/payment_intents/pi_batch') => ['id' => basename($path), 'latest_charge' => ['balance_transaction' => $balance]],
             $verb === 'get' && in_array($path, ['/invoices/in_review', '/invoices/in_bound'], true) => $boundInvoice,
             $verb === 'get' && $path === '/invoice_payments' => (function () use ($data, &$invoicePayments) {
                 check($data === ['payment' => ['type' => 'payment_intent', 'payment_intent' => 'pi_review'],
                     'status' => 'paid', 'limit' => 2], 'Basil invoice payments filter uses this PaymentIntent and paid status');
                 return $invoicePayments;
             })(),
-            $verb === 'get' && $path === '/balance_transactions/bt_review' => $balance,
             default => throw new RuntimeException('Unexpected fee request: ' . $verb . ' ' . $path),
         };
     };
@@ -109,18 +108,16 @@ use Illuminate\Support\Facades\{DB, Http};
             && count(Http::$calls) === $calls, 'Unsettled charge cannot create a terminal fee record');
     }
     $charge->paid = true; $charge->status = 'succeeded';
+    $intent->latest_charge = (object) ['balance_transaction' => (object) $balance];
     $deliver();
-    check(DB::$tables['ae_stripe_payment_fees']['pi_review']['state'] === 'completed', 'Pending balance funds have a final fee');
-    DB::$tables['ae_stripe_payment_fees'] = [];
-    $charge->balance_transaction = null;
-    $deliver();
-    $pending = DB::$tables['ae_stripe_payment_fees']['pi_review'];
-    $pending['state'] = 'pending'; $pending['attempts'] = 0;
+    check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_review']) && ExtensionHelper::$fees['pi_review'] === 0.42, 'Pending balance funds have a final fee');
+    $pending = ['payment_intent_id' => 'pi_review', 'created_at' => time()];
     $seed = function ($count = 2) use ($pending) {
         DB::$tables['ae_stripe_payment_fees'] = []; DB::$tables['ae_stripe_outbox'] = [];
         for ($i = 0; $i < $count; ++$i) {
             $id = 'pi_batch' . $i;
             ExtensionHelper::$payments['12:' . $id] = ['gateway' => 'AeStripe', 'amount' => 20.0, 'status' => 'succeeded'];
+            unset(ExtensionHelper::$fees[$id]);
             DB::$tables['ae_stripe_payment_fees'][$id] = array_merge($pending, ['payment_intent_id' => $id]);
         }
     };
@@ -128,59 +125,27 @@ use Illuminate\Support\Facades\{DB, Http};
     DB::$beforeUserLock = fn () => throw new RuntimeException('Lock wait timeout');
     $reports = count($GLOBALS['reportedErrors'] ?? []);
     $gateway->retryPaymentFees();
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] === 1
-        && str_contains(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['last_error'], 'RuntimeException')
-        && DB::$tables['ae_stripe_payment_fees']['pi_batch1']['state'] === 'completed'
-        && count($GLOBALS['reportedErrors']) === $reports + 1, 'Failed row records an attempt and does not abort the batch');
-    $seed();
-    DB::$beforeUserLock = function () {
-        FeeQuery::$beforeRead = function () { DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] = 'completed'; };
-        throw new RuntimeException('Lock wait timeout');
-    };
-    $gateway->retryPaymentFees();
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] === 0, 'Failure accounting respects a concurrently completed record');
-    $seed();
-    $user = User::$row; User::$row = null;
-    $gateway->retryPaymentFees(); User::$row = $user;
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] === 1
-        && DB::$tables['ae_stripe_payment_fees']['pi_batch1']['attempts'] === 1, 'Deleted user still advances every row attempt');
-    foreach (['attempts', 'age'] as $limit) {
-        $seed();
-        DB::$tables['ae_stripe_payment_fees']['pi_batch0'][$limit === 'attempts' ? 'attempts' : 'created_at'] =
-            $limit === 'attempts' ? 23 : time() - 73 * 3600;
-        User::$row = null; $notices = count(Notification::$rows);
-        $gateway->retryPaymentFees(); $gateway->retryPaymentFees(); User::$row = $user;
-        check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] === 'review'
-            && count(Notification::$rows) === $notices + 1, 'Repeated missing-user failures reach review once: ' . $limit);
-    }
-    $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] = 23;
+    check(isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && !isset(ExtensionHelper::$fees['pi_batch0'])
+        && !isset(DB::$tables['ae_stripe_payment_fees']['pi_batch1']) && ExtensionHelper::$fees['pi_batch1'] === 0.42
+        && count($GLOBALS['reportedErrors']) === $reports + 1, 'A failed row is reported and does not abort the batch');
+    $user = User::$row;
+    $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
+    User::$row = null; $notices = count(Notification::$rows);
+    $gateway->retryPaymentFees(); $gateway->retryPaymentFees(); User::$row = $user;
+    check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && isset(DB::$tables['ae_stripe_payment_fees']['pi_batch1'])
+        && count(Notification::$rows) === $notices + 1, 'Repeated missing-user failures reach review once, after 72 hours');
+    $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
     unset(DB::$tables['ae_stripe_payment_fees']['pi_batch1']);
     User::$row = null; $notices = count(Notification::$rows);
-    FeeQuery::$beforeRead = function () {
-        FeeQuery::$beforeRead = function () { DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] = 'completed'; };
-    };
+    FeeQuery::$beforeRead = function () { unset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']); };
     $gateway->retryPaymentFees(); User::$row = $user;
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] === 'completed'
-        && count(Notification::$rows) === $notices, 'Failure escalation respects a completed record');
-    $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] = 24;
-    Notification::$fail = true;
+    check(count(Notification::$rows) === $notices, 'Failure escalation respects a fee recorded meanwhile');
+    $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
+    Notification::$fail = true; $auditCount = count(Audit::$rows);
     $gateway->retryPaymentFees(); Notification::$fail = false;
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['attempts'] === 24
-        && DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] === 'review'
-        && DB::$tables['ae_stripe_payment_fees']['pi_batch1']['state'] === 'completed', 'Failed notice does not roll back later fees');
-    $seed(101);
-    foreach (DB::$tables['ae_stripe_payment_fees'] as &$row) $row['attempts'] = 10;
-    unset($row);
-    DB::$tables['ae_stripe_payment_fees']['pi_batch100']['attempts'] = 0;
-    $gateway->retryPaymentFees();
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch100']['state'] === 'completed', 'Less attempted rows cannot be starved by the first hundred');
-    $seed();
-    DB::$beforeUserLock = function () { DB::$tables['ae_stripe_payment_fees']['pi_batch0']['balance_transaction_id'] = 'bt_new'; };
-    $writes = ExtensionHelper::$feeWrites;
-    $gateway->retryPaymentFees();
-    check(DB::$tables['ae_stripe_payment_fees']['pi_batch0']['balance_transaction_id'] === 'bt_new'
-        && DB::$tables['ae_stripe_payment_fees']['pi_batch0']['state'] === 'pending'
-        && ExtensionHelper::$feeWrites === $writes + 1, 'Changed identifiers cannot accept a stale remote snapshot');
+    check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && count(Audit::$rows) === $auditCount + 1
+        && ExtensionHelper::$fees['pi_batch1'] === 0.42, 'Failed notice does not roll back later fees');
+    unset(ExtensionHelper::$fees['pi_review']);
     $other = clone Invoice::$row; $other->id = 13; Invoice::$rows[13] = $other;
     DB::$tables['ae_stripe_payment_fees'] = [];
     DB::$beforeUserLock = function () {

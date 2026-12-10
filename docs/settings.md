@@ -21,7 +21,7 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 | Resource | Read | Write |
 | --- | --- | --- |
 | Accounts (migration) | `/account` | None |
-| Balance transactions | `/balance_transactions/{id}` | None |
+| Balance transactions | Expanded on `/payment_intents/{id}` | None |
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |
 | Customers | `/customers/{id}` | `/customers`, `/customers/{id}` |

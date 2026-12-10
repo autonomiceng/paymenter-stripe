@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Invoice, InvoiceTransaction};
+use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 
 trait PaymentFees
@@ -29,43 +29,25 @@ trait PaymentFees
     public function retryPaymentFees(): void
     {
         if (!$this->gatewayEnabled()) return;
-        foreach ($this->feeRows()->where('state', 'pending')->orderBy('attempts')->orderBy('created_at')->limit(100)->get() as $row) {
+        foreach ($this->feeRows()->orderBy('created_at')->limit(100)->get() as $row) {
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();
-                if (!$transaction || !$transaction->invoice || ($transaction->gateway->extension ?? null) !== 'AeStripe') {
-                    ExtensionLocks::transaction('gateway', function () use ($row) {
-                        $current = $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->lockForUpdate()->first();
-                        if (($current->state ?? null) !== 'pending') return;
-                        $current->last_error = 'Payment transaction unavailable';
-                        $this->stopPaymentFee($current, null);
-                    });
+                if (!$transaction?->invoice || ($transaction->gateway->extension ?? null) !== 'AeStripe') {
+                    // Staff removed the payment, so there is no transaction to hold its fee.
+                    $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->delete();
                     continue;
                 }
-                $this->recordChargeFee((object) [
-                    'payment_intent' => $row->payment_intent_id, 'id' => $row->charge_id,
-                    'balance_transaction' => $row->balance_transaction_id, 'paid' => true, 'status' => 'succeeded',
-                ]);
+                $this->recordChargeFee((object) ['payment_intent' => $row->payment_intent_id, 'paid' => true, 'status' => 'succeeded']);
             } catch (\Throwable $e) {
                 report($e);
-                // The failed transaction rolled back. Count this attempt separately.
+                if (time() - $row->created_at < 72 * 3600) continue;
+                // The failed transaction rolled back. Past the deadline, staff record the fee.
                 try {
-                    $failed = ExtensionLocks::transaction('gateway', function () use ($row, $e) {
+                    ExtensionLocks::transaction('gateway', function () use ($row) {
                         $current = $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->lockForUpdate()->first();
-                        if (($current->state ?? null) !== 'pending') return;
-                        $current->attempts++;
-                        $current->last_error = 'Fee recovery failed: ' . get_class($e);
-                        $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->update([
-                            'attempts' => $current->attempts, 'last_error' => $current->last_error,
-                        ]);
-                        return $current;
+                        $invoice = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first()?->invoice;
+                        if ($current && $invoice) $this->stopPaymentFee($row->payment_intent_id, $invoice);
                     });
-                    if ($failed && ($failed->attempts >= 24 || time() - $failed->created_at >= 72 * 3600)) {
-                        ExtensionLocks::transaction('gateway', function () use ($failed) {
-                            $current = $this->feeRows()->where('payment_intent_id', $failed->payment_intent_id)->lockForUpdate()->first();
-                            if (($current->state ?? null) !== 'pending') return;
-                            $this->stopPaymentFee($current, null);
-                        });
-                    }
                 } catch (\Throwable $failure) { report($failure); }
             }
         }
@@ -110,25 +92,23 @@ trait PaymentFees
             return false;
         }
         if (($transaction->gateway->extension ?? null) !== 'AeStripe') return false;
-        $snapshot = $this->feeRows()->where('payment_intent_id', $paymentId)->get()[0] ?? null;
-        if ($snapshot && $snapshot->state !== 'pending') return true;
-        $balanceId = $charge->balance_transaction ?? $snapshot?->balance_transaction_id;
-        $chargeId = $charge->id ?? $snapshot?->charge_id;
+        // A recorded native fee, zero included, is final; a pending row is the only other fee state.
+        if ($transaction->fee !== null) {
+            $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
+            return true;
+        }
+        $pending = $this->feeRows()->where('payment_intent_id', $paymentId)->get()[0] ?? null;
         $balance = null;
-        $error = 'Balance transaction unavailable';
-        if (!$snapshot || ($snapshot->attempts < 24 && time() - $snapshot->created_at < 72 * 3600)) {
+        if (!$pending || time() - $pending->created_at < 72 * 3600) {
             try {
-                if (!$balanceId && $chargeId) {
-                    $latest = $this->request('get', '/charges/' . $chargeId);
-                    abort_unless(($latest->payment_intent ?? null) === $paymentId, 409);
-                    $balanceId = $latest->balance_transaction ?? null;
-                }
-                if ($balanceId) $balance = $this->request('get', '/balance_transactions/' . $balanceId);
+                $intent = $this->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
+                abort_unless(($intent->id ?? null) === $paymentId, 409);
+                $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) {
-                $error = 'Balance transaction lookup failed';
+                report($e);
             }
         }
-        $this->withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $snapshot, $balanceId, $chargeId, $balance, $error) {
+        $this->withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
             $current = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
             abort_unless(($current->gateway->extension ?? null) === 'AeStripe'
                 && $current->invoice->id === $invoice->id, 409);
@@ -136,40 +116,28 @@ trait PaymentFees
             // A locking read of a missing key locks the gap two payments then insert into, and they deadlock.
             $row = $this->feeRows()->where('payment_intent_id', $paymentId)->first()
                 ? $this->feeRows()->where('payment_intent_id', $paymentId)->lockForUpdate()->first() : null;
-            if ($row && $row->state !== 'pending') return;
-            if ($row && ($row->charge_id !== ($snapshot ? $snapshot->charge_id : $chargeId)
-                || $row->balance_transaction_id !== ($snapshot ? $snapshot->balance_transaction_id : $balanceId))) return;
-            if (!$row) {
-                $this->feeRows()->insert([
-                    'payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id,
-                    'charge_id' => $chargeId, 'balance_transaction_id' => $balanceId,
-                    'state' => 'pending', 'attempts' => 0, 'created_at' => time(), 'last_error' => null,
-                ]);
-                $row = $this->feeRows()->where('payment_intent_id', $paymentId)->first();
-            }
-            if ($row->attempts >= 24 || time() - $row->created_at >= 72 * 3600) {
-                $this->stopPaymentFee($row, $invoice);
+            if ($current->fee !== null) {
+                if ($row) $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
                 return;
             }
-            $fee = null;
+            if (!$row) {
+                $row = (object) ['payment_intent_id' => $paymentId, 'created_at' => time()];
+                $this->feeRows()->insert((array) $row);
+            }
+            if (time() - $row->created_at >= 72 * 3600) {
+                $this->stopPaymentFee($paymentId, $invoice);
+                return;
+            }
             try {
-                if ($balance) $fee = $this->paymentFeeAmount($balance, $invoice->currency_code);
+                $fee = $balance ? $this->paymentFeeAmount($balance, $invoice->currency_code) : null;
             } catch (\InvalidArgumentException $e) {
-                $error = 'Fee conversion unavailable';
+                report($e);
+                return;
             }
-            $values = [
-                'charge_id' => $chargeId, 'balance_transaction_id' => $balanceId,
-                'attempts' => $row->attempts + 1, 'last_error' => $fee === null ? $error : null,
-            ];
-            if ($fee !== null) {
-                // Fees do not change the balance, including a reopened invoice with a held receipt.
-                $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPaymentFee($paymentId, $fee), true);
-                $values['state'] = 'completed';
-            }
-            $this->feeRows()->where('payment_intent_id', $paymentId)->update($values);
-            if ($fee === null && $values['attempts'] >= 24) {
-                $this->stopPaymentFee((object) array_merge((array) $row, $values), $invoice);
-            }
+            if ($fee === null) return;
+            // Fees do not change the balance, including a reopened invoice with a held receipt.
+            $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPaymentFee($paymentId, $fee), true);
+            $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
         });
         return true;
     }
@@ -189,22 +157,20 @@ trait PaymentFees
         return $this->fromMinorUnits($this->toMinorUnits($fee / $rate, $currency), $currency);
     }
 
-    private function stopPaymentFee($row, $invoice): void
+    private function stopPaymentFee(string $paymentId, $invoice): void
     {
         $audit = Audit::create([
-            'event' => 'ae_stripe_fee_review', 'auditable_type' => $invoice?->getMorphClass() ?? Invoice::class,
-            'auditable_id' => $row->invoice_id, 'old_values' => [], 'new_values' => array_merge((array) $row, ['state' => 'review',
-                'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.']),
+            'event' => 'ae_stripe_fee_review', 'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
+            'old_values' => [], 'new_values' => ['payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id,
+                'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.'],
         ]);
-        $this->queuePaymentNotices($audit, $this->staffPaymentNotices($invoice ? 'invoice' : 'audit', [
-                'title' => 'Stripe payment fee needs review',
-                'url' => $invoice ? $this->adminInvoiceUrl($invoice) : url('/admin/audits'),
-                'body' => !$invoice ? 'Stripe fee missing for invoice ' . $row->invoice_id . ', PaymentIntent ' . $row->payment_intent_id
-                    . '. Check System > Audits and the balance transaction in Stripe.' : $this->invoiceNoticeBody('fee',
-                    'Fee missing on invoice ' . $this->invoiceLabel($invoice) . '.',
-                    'Stripe fee missing for invoice ' . $this->invoiceLabel($invoice) . ', PaymentIntent ' . $row->payment_intent_id
-                        . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
-            ]));
-        $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->update(['state' => 'review', 'last_error' => $row->last_error]);
+        $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
+            'title' => 'Stripe payment fee needs review',
+            'url' => $this->adminInvoiceUrl($invoice),
+            'body' => $this->invoiceNoticeBody('fee', 'Fee missing on invoice ' . $this->invoiceLabel($invoice) . '.',
+                'Stripe fee missing for invoice ' . $this->invoiceLabel($invoice) . ', PaymentIntent ' . $paymentId
+                    . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
+        ]));
+        $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
     }
 }
