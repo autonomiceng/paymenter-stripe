@@ -104,7 +104,7 @@ trait Webhooks
                 // If it's a billing agreement, call setupBillingAgreement
                 if (($setupIntent->metadata->is_billing_agreement ?? null) === '1') {
                     try {
-                        $this->setupBillingAgreement($setupIntent);
+                        $this->saving->setupBillingAgreement($setupIntent);
                     } catch (DisplayException $e) {
                         \Illuminate\Support\Facades\Log::warning('AeStripe saved method refused', ['setup_intent_id' => $setupIntent->id ?? null, 'reason' => $e->getMessage()]);
                     }

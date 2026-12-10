@@ -89,4 +89,26 @@ final class Details
             default => 'This payment was declined.',
         };
     }
+
+    public static function savedMethodIdentity($method): ?string
+    {
+        $linkEmail = strtolower(trim((string) ($method->link->email ?? '')));
+        $identity = match ($method->type ?? null) {
+            'card' => empty($method->card->fingerprint) ? null : $method->card->fingerprint,
+            // Only Stripe's Link account email identifies the account. Billing contact email does not.
+            'link' => filter_var($linkEmail, FILTER_VALIDATE_EMAIL) ? $linkEmail : null,
+            default => null,
+        };
+        return $identity === null ? null : hash('sha256', $method->type . ':' . $identity);
+    }
+
+    public static function methodCustomerMatches($user, $method): bool
+    {
+        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        if (!$customer || ($method->customer ?? null) !== $customer) {
+            \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
+            return false;
+        }
+        return true;
+    }
 }
