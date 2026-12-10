@@ -20,12 +20,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
-require_once __DIR__ . '/ReceiptReturns.php';
-
 trait Checkout
 {
-    use ReceiptReturns;
-
     public function pay($invoice, $total)
     {
         abort_unless(Bundled::gatewayEnabled(), 409);
@@ -252,7 +248,7 @@ trait Checkout
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
             // Settlement names each return step where it becomes due. Registered there, it runs after commit and before the enroll step.
-            $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->processReceiptReturns($current, $intent->id, $key));
+            $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
                 Settlement::capture($user, $current, $intent, $subscriptionInvoiceId, $returns);
                 DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));

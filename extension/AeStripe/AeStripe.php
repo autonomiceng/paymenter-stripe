@@ -45,6 +45,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -64,8 +65,6 @@ require_once __DIR__ . '/Concerns/PaymentActions.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
 require_once __DIR__ . '/Concerns/InvoicePayments.php';
-require_once __DIR__ . '/Concerns/ReceiptReversals.php';
-require_once __DIR__ . '/Concerns/ReversalReview.php';
 require_once __DIR__ . '/Concerns/SetupConsent.php';
 require_once __DIR__ . '/Concerns/AutoPayInheritance.php';
 require_once __DIR__ . '/Concerns/SavedMethodNotices.php';
@@ -82,7 +81,7 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -94,6 +93,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Stripe\Client $client;
     private Stripe\Endpoint $endpoint;
     private Payments\Fees $fees;
+    private Receipts\Returns $returns;
 
     public function __construct($config = [])
     {
@@ -104,6 +104,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->client = new Stripe\Client($this->settings);
         $this->endpoint = new Stripe\Endpoint($this->settings);
         $this->fees = new Payments\Fees($this->client);
+        $this->returns = new Receipts\Returns($this->client, $this->fees);
     }
 
     public function installed()
@@ -134,7 +135,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function boot()
     {
         NativeMoneyGuard::boot();
-        CustomerDisputeNotice::boot($this);
+        CustomerDisputeNotice::boot();
         $this->configureStaffAutoPay();
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {
@@ -150,7 +151,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 $this->retrySavedMethodNotices();
             })
                 ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryReceiptReturns())
+            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->returns->retryReceiptReturns())
                 ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->fees->retryPaymentFees())
                 ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
@@ -946,6 +947,76 @@ class AeStripe extends Gateway implements ReceiptOwner
         if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
         // Ended without this payment: it failed, or another payment paid the invoice first.
         return ['message' => $paid['status'] === 'paid' ? 'This invoice was already paid, so Auto Pay was not turned on.' : 'This payment was not completed.'] + $result;
+    }
+
+    public function withReceiptScope(int $ownerId, callable $callback): mixed
+    {
+        return $this->returns->withReceiptScope($ownerId, $callback);
+    }
+
+    public function prepareReceiptReturn(Invoice $invoice, string $paymentIntentId): ?array
+    {
+        return $this->returns->prepareReceiptReturn($invoice, $paymentIntentId);
+    }
+
+    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
+    {
+        return $this->returns->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt);
+    }
+
+    public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
+    {
+        return Ledger::receiptPostingFacts($invoice, $locked);
+    }
+
+    public function receiptLedger(Invoice $invoice): array
+    {
+        return $this->returns->receiptLedger($invoice);
+    }
+
+    public function receiptLedgerProjection(Invoice $invoice): array
+    {
+        return $this->returns->receiptLedgerProjection($invoice);
+    }
+
+    public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
+    {
+        return Reversals::receiptReversalProjection($invoice, $paymentIntentId);
+    }
+
+    public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
+    {
+        return $this->returns->lostDisputes($afterAt, $afterKey, $limit);
+    }
+
+    public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
+    {
+        return $this->returns->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
+    }
+
+    public function retryReceiptReturns(): void
+    {
+        $this->returns->retryReceiptReturns();
+    }
+
+    public function invoiceReversalHistory(Invoice $invoice): array
+    {
+        return Reversals::invoiceReversalHistory($invoice);
+    }
+
+    public function invoiceReversalSummary(Invoice $invoice): array
+    {
+        return Reversals::invoiceReversalSummary($invoice);
+    }
+
+    public function invoiceReversalReviews(Invoice $invoice): array
+    {
+        return Reversals::invoiceReversalReviews($invoice);
+    }
+
+    public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
+    {
+        Reversals::resolveReceiptReversal($invoice, $paymentId, $id, $kind, $reviewKey, $note);
     }
 
     /**
