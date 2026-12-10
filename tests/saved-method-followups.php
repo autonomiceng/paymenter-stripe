@@ -41,7 +41,7 @@ $save = fn ($id = 'pm_new', $source = 'seti_followup') => invoke($gateway, 'pers
 $remove = fn ($id = 'pm_old') => $gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements[$id]));
 $case = $followupCase ?? getenv('PAY_FOLLOWUP_CASE');
 if (in_array($case, ['pending', 'removed-replay'], true)) {
-    $fail = ['post', '/payment_methods/pm_old'];
+    $fail = ['post', '/payment_methods/pm_new'];
     try { $save(); throw new RuntimeException('Expected pending save'); } catch (RequestException $e) {}
     $fail = null;
     check($remove(), 'Removing an agreement with an unfinished incoming save succeeds');
@@ -110,12 +110,12 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         'Verified unrelated receipt-only methods add no Stripe reads or writes');
     $unknown = 'pm_unknown';
     $methods[$unknown] = $card($unknown);
-    $user->props->values['ae_stripe_saved_unknown'] = json_encode(['incoming' => $unknown, 'reference' => 'pm_old', 'consent' => ['user_id' => 7]]);
-    $methods['pm_fresh'] = $card('pm_fresh');
+    $user->props->values['ae_stripe_saved_unknown'] = json_encode(['incoming' => $unknown, 'consent' => ['user_id' => 7]]);
+    $methods['pm_fresh'] = $card('pm_fresh'); // pm_alias was detached by its own save.
     $before = count(Http::$calls);
     invoke($gateway, 'persistAgreement', $user, $methods['pm_fresh'], ['source' => 'seti_unknown', 'user_id' => 7, 'accepted_at' => 1794071700]);
-    check(count(array_filter(array_slice(Http::$calls, $before), fn ($c) => $c[1] === '/payment_methods/' . $unknown)) === 1 && $methods[$unknown]->customer === null,
-        'Unknown receipt-only identity is remotely verified and its matching copy is detached');
+    check(count(array_filter(array_slice(Http::$calls, $before), fn ($c) => $c[1] === '/payment_methods/' . $unknown)) === 2,
+        'Unknown receipt-only identity is remotely verified and matching copies are refreshed');
 } elseif ($case === 'cleanup-lock') {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
     $handler = Http::$handler;

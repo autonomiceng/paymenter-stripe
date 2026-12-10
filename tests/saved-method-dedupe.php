@@ -60,8 +60,9 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && DB::$tables === $tables,
             'A repeat save leaves one attached payment method, the saved one, and never changes Auto Pay');
         if ($type === 'card') check(ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-06-30', 'The saved expiry is refreshed');
-        $save();
-        check(count(ExtensionHelper::$agreements) === 1, 'Repeated delivery stays idempotent');
+        $lost = '/payment_methods/pm_new'; // A finished save answers from its receipt, with no read of its detached copy.
+        check(is_array($save()) && $lost !== null && count(ExtensionHelper::$agreements) === 1, 'Repeated delivery stays idempotent');
+        $lost = null;
         check(!in_array(true, $heldLocks, true), 'Saving never performs HTTP under the owner lock');
     }
     if (!getenv('PAY_DEDUPE_PR69_CASE') || getenv('PAY_DEDUPE_PR69_CASE') === 'brands') {
@@ -91,19 +92,32 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             $intent->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
             $setup->metadata->ae_stripe_setup_consent_at = $intent->metadata->ae_stripe_consent_at = '1794071700';
             $save = $entry === 'setup' ? fn () => $gateway->setupAgreement(new Request(['setup_intent' => $setup->id])) : fn () => invoke($gateway, 'savePaidMethod', $intent);
-            $lost = '/payment_methods/pm_new/detach';
+            $lost = '/payment_methods/pm_new/detach'; // Its copy stays attached, as one saved before saving detached.
             $saved = $save();
-            check(str_contains($saved['message'] ?? '', 'already saved') && !isset(ExtensionHelper::$agreements['pm_new']) && $methods['pm_new']->customer === 'cus_owner',
-                "$entry keeps the save when the detach answer is lost, and the copy stays attached with no local agreement");
+            check(is_array($saved) && !isset(ExtensionHelper::$agreements['pm_new']) && $methods['pm_new']->customer === 'cus_owner',
+                "$entry keeps the save when the detach answer is lost; the attached copy has no local agreement");
+            // A Stripe subscription can retain this attached reference independently of the local agreement.
+            $subscriptionMethod = 'pm_new';
             $methods['pm_fresh'] = $card('pm_fresh', 6);
             $setup->id = 'seti_alias_refresh_' . $entry;
             $intent->id = 'pi_alias_refresh_' . $entry;
             $setup->payment_method = $intent->payment_method = 'pm_fresh';
             $setup->metadata->ae_stripe_setup_consent_at = $intent->metadata->ae_stripe_consent_at = '1794071800';
             $save();
-            check($methods['pm_new']->customer === null && $methods['pm_fresh']->customer === null && $methods['pm_old']->customer === 'cus_owner',
-                "$entry: the next save of the card finishes the lost detach and leaves one attached payment method");
+            check($methods[$subscriptionMethod]->card->exp_month === 6, "$entry refreshes the receipt-only method a Stripe subscription can still charge");
             check(count(ExtensionHelper::$agreements) === 1 && ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-06-30', 'Alias refresh retains one local agreement');
+            $latest = json_decode($user->props->values['ae_stripe_method_pm_new'], true);
+            check($latest['consent']['accepted_at'] === 1794071800, 'The receipt-only copy records its refreshed consent');
+            $methods['pm_new']->card->exp_month = 7;
+            $user->props->values['ae_stripe_method_pm_new'] = json_encode(array_replace($latest, ['consent' => ['accepted_at' => 1794071900, 'sequence' => 99]]));
+            $methods['pm_later'] = $card('pm_later', 8);
+            $setup->id = 'seti_alias_order_' . $entry;
+            $intent->id = 'pi_alias_order_' . $entry;
+            $setup->payment_method = $intent->payment_method = 'pm_later';
+            $setup->metadata->ae_stripe_setup_consent_at = $intent->metadata->ae_stripe_consent_at = '1794071850';
+            $save();
+            check($methods['pm_new']->card->exp_month === 7 && json_decode($user->props->values['ae_stripe_method_pm_new'], true)['consent']['accepted_at'] === 1794071900,
+                'Receipt-only copies preserve their own newer consent and expiry');
         }
         // Restore the shared source fixture for the remaining lifecycle checks.
         $setup->payment_method = $intent->payment_method = 'pm_new';

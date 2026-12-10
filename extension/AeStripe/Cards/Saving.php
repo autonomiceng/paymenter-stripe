@@ -60,6 +60,15 @@ final class Saving
         }
     }
 
+    /** A finished save's answer from its receipt, with no read of its incoming copy, which may be detached. Null while unfinished. */
+    public function finishedSave($user, string $source, string $incomingId)
+    {
+        $receipt = json_decode($user->properties()->where('key', self::receiptKey($source, $incomingId))->first()?->value ?? 'null', true);
+        return isset($receipt['reference']) ? $this->persistAgreement($user, (object) ['id' => $incomingId], ['source' => $source]) : null;
+    }
+
+    private static function receiptKey(string $source, string $incomingId): string { return 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId); }
+
     public function persistAgreement($user, $method, array $consent = [])
     {
         if (empty($method->id)) return false;
@@ -83,7 +92,7 @@ final class Saving
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
-        $key = 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId);
+        $key = self::receiptKey($source, $incomingId);
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
         [$customer, $rows, $receipt, $receipts] = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
@@ -216,22 +225,20 @@ final class Saving
         foreach ($matches as $match) $targets[$match->external_reference] = $match;
         $localReferences = [];
         foreach ($rows as $row) $localReferences[$row->external_reference] = true;
-        // Hidden copies: attached Stripe copies of this card with no local row, by their save receipt key. Services,
-        // Auto Pay, consents, renewals and payment attempts all name a local row, so nothing charges them.
-        $hidden = $reference !== $incomingId && !isset($localReferences[$incomingId]) ? [$incomingId => $key] : [];
+        // This save's own new Stripe copy binds to an older local row, so no service, Auto Pay, consent, renewal or
+        // payment attempt names it. Copies saved before saving detached stay attached for Stripe references.
+        $detach = $reference !== $incomingId && !isset($localReferences[$incomingId]);
         if ($identity !== null) foreach ($receipts as $property) {
             $stored = json_decode($property->value, true);
             $incoming = $stored['incoming'] ?? null;
-            // A finished save whose detach failed, or one from before saving detached, left its copy attached. An
-            // unfinished save detaches its own copy when it is retried.
-            if (!$incoming || !isset($stored['reference']) || array_key_exists($incoming, $targets) || isset($localReferences[$incoming])
+            if (!$incoming || array_key_exists($incoming, $targets) || isset($localReferences[$incoming])
                 || ($stored['removed'] ?? false) || ($stored['consent']['user_id'] ?? null) != $user->id) continue;
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
             $remote = $this->readSavedMethod($incoming);
             if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
-                && Details::savedMethodIdentity($remote) === $identity) [$targets[$incoming], $hidden[$incoming]] = [null, $property->key];
+                && Details::savedMethodIdentity($remote) === $identity) $targets[$incoming] = null;
         }
         $references = array_keys($targets);
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate, $references) {
@@ -246,12 +253,12 @@ final class Saving
                 && [($latest['consent']['accepted_at'] ?? 0), ($latest['consent']['sequence'] ?? 0)] > [$consent['accepted_at'], $consent['sequence']];
             $updates[$target] = ['older' => $older, 'data' => $older && $row
                 ? ['name' => $row->name, 'type' => $row->type, 'expiry' => $row->expiry] : $data];
-            if (isset($hidden[$target])) continue;
             $update = ['allow_redisplay' => 'always'];
             if (!$older && $target !== $incomingId && ($method->type ?? null) === 'card') {
                 $update['card'] = ['exp_month' => $method->card->exp_month, 'exp_year' => $method->card->exp_year];
             }
-            // Every local copy can still be used by Auto Pay or a service. Update them all without the database owner lock.
+            // Every retained copy can still be used by Auto Pay, a service or a Stripe subscription.
+            // Update them all without holding the database owner lock.
             $this->client->request('post', '/payment_methods/' . $target, $update);
         }
         $data = $updates[$reference]['data'];
@@ -288,9 +295,9 @@ final class Saving
             return $this->persistSavedMethod($user, $method, $consent, true);
         }
         try {
-            // The card is bound to its local row: detach hidden copies, with a send key frozen by their receipt. A failed
-            // or unknown answer leaves the copy attached with its receipt, so the next save of this card or its removal finishes it.
-            foreach ($hidden as $copy => $receiptKey) $this->client->request('post', '/payment_methods/' . $copy . '/detach', [], $receiptKey . '_detach');
+            // The card is bound to its local row: detach this save's copy, with a send key frozen by its receipt. A failed
+            // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
+            if ($detach) $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key . '_detach');
         } catch (ConnectionException | RequestException $e) {
             Log::warning('ae_stripe_saved_copy_detach_failed', ['error' => get_class($e)]);
         }
@@ -323,6 +330,7 @@ final class Saving
 
     private function getActualPaymentMethod($setupIntent)
     {
+        // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
         $latestAttempt = $setupIntent->latest_attempt;
 
         // Check if the payment method was converted to another type
@@ -331,11 +339,11 @@ final class Saving
 
             if (in_array($details->type, ['ideal', 'bancontact', 'sofort'])) {
                 // These payment methods can be converted to SEPA Direct Debit
-                return $this->client->request('get', '/payment_methods/' . $details->{$details->type}->generated_sepa_debit);
+                return (object) ['id' => $details->{$details->type}->generated_sepa_debit];
             }
         }
 
         // If no conversion, use the original payment method
-        return $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
+        return (object) ['id' => $setupIntent->payment_method];
     }
 }

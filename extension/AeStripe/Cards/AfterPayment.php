@@ -103,6 +103,8 @@ final class AfterPayment
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['invoice_id' => $invoice->id]);
             return;
         }
+        $finished = $this->saving->finishedSave($invoice->user, $intent->id, $intent->payment_method);
+        if ($finished !== null) return $finished;
         $method = $this->client->request('get', '/payment_methods/' . $intent->payment_method);
         if (!in_array($method->type, ['card', 'link'])) {
             return; // The checkout opt-in authorizes saving a card or Link only.
