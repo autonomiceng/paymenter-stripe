@@ -627,8 +627,8 @@ $cases = [
             return invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']);
         }, 'check' => fn () => App\Models\BillingAgreement::count() === 1 && App\Models\BillingAgreement::first()->external_reference === 'pm_7'
             && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 1],
-    // Two customers submit Pay on invoices with no stored attempt; each reserves its attempt row in the properties index.
-    'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `properties`/',
+    // Two customers submit Pay on invoices with no stored attempt; each reserves its own attempt row.
+    'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `ae_stripe_attempts`/',
         'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
         'b' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(302), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
         'check' => fn () => $attempt(7, 301)['intent_id'] === 'pi_301' && $attempt(8, 302)['intent_id'] === 'pi_302'],
