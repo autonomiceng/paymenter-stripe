@@ -11,7 +11,7 @@ mode: set them up in test mode first, then again in live mode.
 
 ## Webhook
 
-- [ ] Enable the gateway, then check that **Developers > Webhooks** lists
+- [ ] Enable the gateway, then check that the **Webhooks** tab in Workbench (**Developers > Workbench > Webhooks**) lists
   `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-11-18.endive` and the
   events below. The site must answer over HTTPS. Without these events, payments finished after a bank check, Auto Pay
   renewals, and refunds or disputes made in the Dashboard never reach Paymenter.
@@ -38,39 +38,45 @@ the message says how to replace it.
 In the **Customer emails** settings:
 
 - [ ] Turn off **Successful payments**. Paymenter already emails the customer when an invoice is paid, so they would
-  get two receipts.
+  get two receipts. AE Stripe sets no `receipt_email`, which would make Stripe send a receipt anyway.
 - [ ] Leave **Refunds** on. AE Stripe emails the customer only about refunds it sends itself (an overpayment returned
   automatically). A refund you make in the Dashboard reaches the customer only through this email.
 
 ## Statement descriptor
 
 - [ ] In the **Public details** settings, set a statement descriptor and a shortened descriptor that customers
-  recognize, plus a support phone or URL. Every charge shows these. A charge the customer does not recognize is a
-  common cause of fraud disputes. Payments for invoices with a domain add the suffix `DOMAIN` to the shortened
-  descriptor, which the dispute rule below reads.
+  recognize, plus a support phone and support site URL. Card statements show the descriptor, and Stripe's email
+  receipts show the support details. A charge the customer does not recognize is a common cause of fraud disputes.
+  Payments for invoices with a domain add the suffix `DOMAIN` to the shortened descriptor (the statement shows
+  `PREFIX* DOMAIN`).
 
-## Radar and disputes
+## 3D Secure
 
-- [ ] In **Radar > Rules**, add:
+- [ ] Keep **Require 3D Secure for domain purchases** on in the gateway settings. A customer paying for a domain
+  registration or transfer is then asked for 3D Secure; renewals and Auto Pay charges are not. A registered domain
+  cannot be taken back, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer instead
+  of you. Stripe does not promise this, and other dispute reasons, such as product not received, are not covered. In
+  the US, asking for 3D Secure can lower approval rates, which is why it stays on purchases only.
+- Optional: a Radar rule such as `Request 3D Secure if :risk_level: != 'normal'` covers other payments, but custom rules
+  need Radar Plus or Pro, billed per screened payment (stripe.com/radar/pricing).
 
-  ```
-  Request 3D Secure if :risk_level: != 'normal' and not :is_off_session:
-  ```
+## Dispute prevention (optional)
 
-  A fraud dispute on a payment that passed 3D Secure usually becomes the card issuer's loss instead of yours (Stripe
-  does not promise it for every payment). Only riskier payments get the extra step. Auto Pay renewals run without the
-  customer present and cannot show it, so the rule skips them. Custom rules need a Radar plan that includes them.
+Each resolution costs as much as a dispute fee or more ($15 Visa, $29 Mastercard on standard US pricing, against the $15
+dispute fee) and always refunds the payment. Resolved disputes do not count toward your dispute rate, so this suits a
+host that must lower that rate; otherwise contest disputes with evidence.
 
-- [ ] Enroll in dispute prevention in the **Disputes** settings, then add one resolution rule in **Radar > Rules**:
+- [ ] Enroll in the **Dispute settings**, then add a resolution rule in **Radar > Rules** with a cap you choose:
 
   ```
   Resolve dispute if :amount_in_usd: <= 20.00 and not (:statement_descriptor: INCLUDES 'DOMAIN')
   ```
 
-  A resolved dispute is refunded before it becomes a chargeback, with no dispute fee, though Stripe charges a fee
-  for each resolution. The amount cap keeps automatic refunds to small payments; contest larger
-  ones with evidence. Domain registrations are left out because a registered domain cannot be taken back, so a refund
-  loses its cost; contest those with the registration record.
+  Check the rule in test mode first: Stripe does not document whether `:statement_descriptor:` includes the `DOMAIN`
+  suffix, so open a test dispute on a domain payment and backtest the rule. Domains are left out because the registrar
+  is already paid; contest those with the registration record. Resolution covers only Visa and Mastercard, full-amount
+  disputes on payments not yet refunded, and disputes opened after you enroll.
 
-  AE Stripe records the refund, turns Auto Pay off so the same card is not charged again, and emails the customer
-  once. The service is not suspended and runs to its paid-through date.
+  AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
+  and emails the customer once. The service keeps its paid-through date, so Paymenter terminates it by your
+  termination setting unless staff unsuspend it.
