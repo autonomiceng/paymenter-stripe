@@ -9,7 +9,6 @@ use App\Attributes\ExtensionMeta;
 use App\Classes\Extension\Gateway;
 use App\Events\Service\Updated;
 use App\Events\ServiceCancellation\Created;
-use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
 use App\Models\BillingAgreement;
 use App\Models\Extension;
@@ -28,17 +27,13 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\Checkout;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\CheckoutIntent;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\ChargeRecovery;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Rules};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
@@ -52,14 +47,8 @@ spl_autoload_register(function (string $class): void {
     if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
-require_once __DIR__ . '/Concerns/Checkout.php';
 require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
 require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
-require_once __DIR__ . '/Concerns/CheckoutIntent.php';
-require_once __DIR__ . '/Concerns/PaymentActions.php';
-require_once __DIR__ . '/Concerns/ChargeRecovery.php';
-require_once __DIR__ . '/Concerns/RenewalRetry.php';
-require_once __DIR__ . '/Concerns/InvoicePayments.php';
 require_once __DIR__ . '/Concerns/Webhooks.php';
 
 #[ExtensionMeta(
@@ -71,7 +60,7 @@ require_once __DIR__ . '/Concerns/Webhooks.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\RenewalRetry, Concerns\InvoicePayments, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, Webhooks;
+    use SubscriptionAttempt, SubscriptionPayments, Webhooks;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -92,6 +81,11 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Receipts\Returns $returns;
     private Payments\Refusals $refusals;
     private Payments\Intents $intents;
+    private Payments\Cancellation $cancellation;
+    private Payments\Commands $commands;
+    private Payments\Charges $charges;
+    private Payments\Checkout $checkout;
+    private AutoPay\TurnOn $turnOn;
 
     public function __construct($config = [])
     {
@@ -113,6 +107,11 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->returns = new Receipts\Returns($this->client, $this->fees);
         $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
+        $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
+        $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation);
+        $this->charges = new Payments\Charges($this->commands, $this->cancellation);
+        $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
+        $this->turnOn = new AutoPay\TurnOn($this->charges);
     }
 
     public function installed()
@@ -155,7 +154,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => Consent::retryAutoPayConsents())
                 ->name('ae-stripe:auto-pay-consents')->everyMinute()->onOneServer()->withoutOverlapping(5));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
-                $this->retryChargeAttempts();
+                $this->charges->retryChargeAttempts();
                 $this->afterPayment->retrySavedMethodNotices();
             })
                 ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
@@ -202,7 +201,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
-                try { $this->cancelInvoicePayments($event->invoice); }
+                try { $this->cancellation->cancelInvoicePayments($event->invoice); }
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
             });
         });
@@ -651,82 +650,9 @@ class AeStripe extends Gateway implements ReceiptOwner
         return Account::invoiceAutoPayDates($invoice);
     }
 
-    /**
-     * Turn on and pay, from the one consent in the Turn on dialog. The consent is stored before any charge, bound to
-     * this payment: user, invoice, card, words, time, the Auto Pay choice count and a random id that goes on the
-     * PaymentIntent. Only recordIntentPayment() decides what it is worth: a success of that exact intent with that
-     * card marks it paid, and its failure, or another payment of the invoice, ends it. Auto Pay turns on from a paid
-     * consent only (enrollPaidAutoPayConsent), never from the invoice's status. Once it is on, the other invoices
-     * are paid as Auto Pay payments, each under the gateway's Auto Pay card check. The caller checks that each
-     * invoice is the customer's own, open, and at the amount shown.
-     *
-     * @param  array<int, array{0: Invoice, 1: string}>  $invoices  invoice and accepted amount, oldest first
-     * @return array{enabled: bool, invoices: array<int, array{id: int, status: string, message?: string}>, message: ?string}
-     */
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
     {
-        $result = ['enabled' => false, 'invoices' => [], 'message' => null];
-        if ($version !== Account::AUTO_PAY_CONSENT || !$invoices) {
-            return ['message' => 'Refresh the page and try again.'] + $result;
-        }
-        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) {
-            return ['message' => 'Payments are paused. Please check back later.'] + $result;
-        }
-        [$first, $amount] = $invoices[0];
-        $key = Account::AUTO_PAY_CONSENT_KEY . $first->id;
-        // The dialog was offered while Auto Pay was off; a choice made since then is newer than this consent.
-        $consent = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $agreement, $first, $key) {
-            $locked = User::where('id', $user->id)->firstOrFail();
-            if (Account::autoPayOn($locked, lock: true)) return null;
-            $consent = ['id' => 'apc_' . bin2hex(random_bytes(12)), 'user_id' => (int) $locked->id, 'invoice_id' => (int) $first->id,
-                'agreement_id' => (int) $agreement->id, 'version' => Account::AUTO_PAY_CONSENT, 'accepted_at' => time(),
-                'generation' => Account::autoPayGeneration($locked, lock: true), 'state' => 'charging', 'intent' => null];
-            $locked->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($consent, JSON_THROW_ON_ERROR)]);
-            return $consent;
-        });
-        if (!$consent) return ['message' => 'Auto Pay changed. Refresh the invoice before paying.'] + $result;
-        $pay = function (Invoice $invoice, string $amount, bool $autoPay, ?string $consentId = null) use ($agreement): array {
-            try {
-                $autoPay ? $this->chargeAutoPayAccepted($invoice, $amount, $agreement) : $this->chargeAccepted($invoice, $amount, $agreement, false, $consentId);
-            } catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {
-                return ['id' => (int) $invoice->id, 'status' => 'processing'];
-            } catch (\App\Exceptions\DisplayException $e) {
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
-            } catch (\Throwable $e) {
-                report($e);
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or contact support.'];
-            }
-            return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];
-        };
-        $paid = $pay($first, $amount, false, $consent['id']);
-        $result['invoices'][] = ['id' => $paid['id'], 'status' => $paid['status']];
-        // The settlement already acted on this consent; only its record says whether this payment turned Auto Pay on.
-        Consent::enrollPaidAutoPayConsent((int) $user->id, $key, $consent['id']);
-        $state = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $paid) {
-            $locked = User::where('id', $user->id)->firstOrFail();
-            $stored = json_decode(PaymentLock::lockedUserProperty($locked, $key)?->value ?? 'null', true);
-            if (($stored['id'] ?? null) !== $consent['id']) return 'ended';
-            // A paid consent stays for retryAutoPayConsents() when this enrollment could not finish.
-            if (in_array($stored['state'], ['enrolled', 'changed', 'failed'], true) || $stored['state'] === 'charging' && $paid['status'] !== 'processing') {
-                $locked->properties()->where('key', $key)->delete();
-            }
-            return $stored['state'];
-        });
-        if ($state === 'enrolled') {
-            $result['enabled'] = true;
-            foreach (array_slice($invoices, 1) as [$invoice, $amount]) {
-                // A later invoice that is not paid keeps its own reason.
-                $result['invoices'][] = array_intersect_key($pay($invoice, $amount, true), array_flip(['id', 'status', 'message']));
-            }
-            return $result;
-        }
-        if ($state === 'changed') return ['message' => 'The payment went through. Auto Pay was changed in another window, so that choice stays.'] + $result;
-        if ($state === 'paid') return ['message' => 'The payment went through. Auto Pay turns on in a few minutes.'] + $result;
-        if ($state === 'failed') return ['message' => 'The payment went through, but this card is no longer saved, so Auto Pay is still off. Add a card in Payment methods to turn it on.'] + $result;
-        if ($state === 'charging' && $paid['status'] === 'processing') return ['message' => 'The payment is processing. Auto Pay turns on once it goes through.'] + $result;
-        if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
-        // Ended without this payment: it failed, or another payment paid the invoice first.
-        return ['message' => $paid['status'] === 'paid' ? 'This invoice was already paid, so Auto Pay was not turned on.' : 'This payment was not completed.'] + $result;
+        return $this->turnOn->turnOnAutoPayAndPay($user, $agreement, $invoices, $version);
     }
 
     public function withReceiptScope(int $ownerId, callable $callback): mixed
@@ -799,75 +725,65 @@ class AeStripe extends Gateway implements ReceiptOwner
         Reversals::resolveReceiptReversal($invoice, $paymentId, $id, $kind, $reviewKey, $note);
     }
 
-    /**
-     * A customer's saved-method payment of the amount they accepted. Unlike charge(), which always confirms today's
-     * balance, confirmation refuses a different balance under the payment lock, so a raised invoice is never charged.
-     */
     public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
     {
-        return $this->charge($invoice, $amount, $billingAgreement, Money::toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
+        return $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
     }
 
-    /** Pay the open-invoice offer only while its accepted card is still the account Auto Pay card. */
     public function chargeAutoPayAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement)
     {
-        return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
+        return $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
     }
 
-    /** $autoPayConsent: a turn-on and pay's consent id. The attempt keeps it and every confirmation puts it on the PaymentIntent. */
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
     {
-        $renewalStart = app()->runningInConsole();
-        if ($renewalStart && Renewals::retainedRenewalInvoice($invoice)) {
-            if ($acceptedAmount === null) Rules::paymentPending(); // Domains owns first dispatch.
-            $renewalStart = false;
-        }
-        $this->paymentRetryReserved = false;
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer) {
-            throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
-        }
-        try {
-            $data = Rules::checkoutPaymentData($invoice, Money::toMinorUnits($amount, $invoice->currency_code), $customer)
-                + ['agreement_id' => $billingAgreement->id, 'renewal_start' => $renewalStart];
-            if ($acceptedAmount !== null) {
-                $data['accepted_amount'] = $acceptedAmount;
-                $data['accepted_currency'] = strtolower($acceptedCurrency ?? $invoice->currency_code);
-            }
-            if ($requireAutoPay) $data['auto_pay_agreement'] = (int) $billingAgreement->id;
-            // Kept with the payment attempt, so every confirmation of it, recovered or not, carries the consent.
-            if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
-            if (!Bundled::gatewayEnabled()) {
-                $this->reserveCommand($invoice, $data, paused: true);
-                Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
-            }
-            [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data);
-            // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($outcome === null) $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command->key, outcome: $outcome);
-            if ($outcome === Outcome::Paid) return true;
-            if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-            if ($outcome === Outcome::Funds) Rules::paymentPending();
-            if ($outcome === Outcome::Action) throw new DisplayException('This payment needs authentication. Use the one-time payment option to finish it.');
-            throw new DisplayException('Your bank declined this card. Try a different card, or contact your bank.');
-        } catch (\PDOException | \Illuminate\Database\QueryException $e) {
-            // Before reservation there is no durable retry: let core surface that failure.
-            // Afterwards even a lost DB connection may follow a landed Stripe confirm.
-            if (!$this->paymentRetryReserved) throw $e;
-            report($e);
-            if (app()->runningInConsole()) return true;
-            Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
-        } catch (PaymentPendingException $e) {
-            // Core cron ignores the bool and emails failure for every thrown exception.
-            if (app()->runningInConsole()) return true;
-            throw $e;
-        } catch (DisplayException $e) {
-            if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
-            if (app()->runningInConsole() && isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
-                return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
-                    && Reviews::invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
-            })) return false; // This renewal refusal already has its linked notice; core must not send another.
-            throw $e;
-        }
+        return $this->charges->charge($invoice, $amount, $billingAgreement, $acceptedAmount, $requireAutoPay, $acceptedCurrency, $autoPayConsent);
+    }
+
+    public function pay($invoice, $total)
+    {
+        return $this->checkout->pay($invoice, $total);
+    }
+
+    public function confirmPayment(Request $request)
+    {
+        return $this->checkout->confirmPayment($request);
+    }
+
+    public function finishPayment(Request $request)
+    {
+        return $this->checkout->finishPayment($request);
+    }
+
+    public function retryChargeAttempts(): void
+    {
+        $this->charges->retryChargeAttempts();
+    }
+
+    public function chargeDomainsRenewal(Invoice $invoice): bool
+    {
+        return $this->charges->chargeDomainsRenewal($invoice);
+    }
+
+    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
+    {
+        $this->cancellation->resolveChargeAttempt($invoice, $intentId, $evidence, $accountedEvidence, $checkedConfirmKey);
+    }
+
+    public function invoicePaymentOpen(Invoice $invoice): bool
+    {
+        return $this->cancellation->invoicePaymentOpen($invoice);
+    }
+
+    /** The PaymentIntent of the invoice's current payment attempt, for callers outside the gateway. */
+    public function invoicePaymentIntent(Invoice $invoice): ?string
+    {
+        return Attempt::find($invoice->user, $invoice)?->intent_id;
+    }
+
+    public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
+    {
+        return $this->cancellation->cancelInvoicePayments($invoice, $forCredit, $expectedAttemptKey, $scan, $automated);
     }
 
 }

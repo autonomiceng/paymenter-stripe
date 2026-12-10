@@ -1,26 +1,31 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use App\Exceptions\DisplayException;
-use App\Models\BillingAgreement;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
-trait CheckoutIntent
+use App\Exceptions\DisplayException;
+use App\Models\BillingAgreement;
+use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Illuminate\Support\Facades\DB;
+
+/** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
+final class Commands
 {
-    private const RETURN_HOLD = 'A payment return is unresolved. Check the invoice payment history or contact support before paying again.';
+    public const RETURN_HOLD = 'A payment return is unresolved. Check the invoice payment history or contact support before paying again.';
     private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
 
-    private bool $paymentStripeUnavailable = false;
-    private bool $paymentRetryReserved = false;
+    public bool $paymentStripeUnavailable = false;
+    public bool $paymentRetryReserved = false;
+
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation) {}
+
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
@@ -28,7 +33,7 @@ trait CheckoutIntent
      * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds (PR 1b's check).
      * $resume continues that command only (recovery or a Domains renewal). Returns [command, intent].
      */
-    private function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null): array
+    public function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null): array
     {
         $automated = $resume !== null || !empty($data['renewal_start']) && !isset($data['accepted_amount']);
         for ($round = 0; $round < 4; ++$round) {
@@ -101,7 +106,7 @@ trait CheckoutIntent
      * command for this caller ([command, false]); the third value tells whether it is the automatic renewal's own. A
      * hold and an unrecorded processing debit keep Pay and renewal pending until settlement or staff release.
      */
-    private function reserveCommand($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null, bool $paused = false): array
+    public function reserveCommand($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null, bool $paused = false): array
     {
         $this->paymentRetryReserved = false;
         [$command, $earlier, $renewing] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
@@ -167,7 +172,7 @@ trait CheckoutIntent
      */
     private function cancelPaymentCommand($invoice, object $command, $intent, ?string $notice = null, bool $recovered = false): void
     {
-        try { $answer = $this->sendPaymentCancellation($invoice, $intent, closing: $command); }
+        try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
         catch (RequestException | ConnectionException $e) {
             $this->paymentStripeUnavailable = true;
             Rules::paymentPending('We are checking the earlier payment before replacing it.');
@@ -186,7 +191,7 @@ trait CheckoutIntent
     }
 
     /** A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. */
-    private function newCommand($invoice, array $data, int $amount, bool $elements = false): array
+    public function newCommand($invoice, array $data, int $amount, bool $elements = false): array
     {
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
@@ -209,7 +214,7 @@ trait CheckoutIntent
      * Sends a command's one Confirm on its own intent, as `<key>_c`, or `<key>_c2` after authentication. Attempt::step
      * says which Confirm this caller may claim, and the claim under the lock is what sends it.
      */
-    private function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null, ?Outcome &$outcome = null)
+    public function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null, ?Outcome &$outcome = null)
     {
         $refusal = $result = $command = $renewing = null;
         try {
@@ -274,7 +279,7 @@ trait CheckoutIntent
                 }
             } elseif ($send instanceof DisplayException && $command->state === 'sent') {
                 // A revoked claimed send: its verified cancel ends the command and sends this reason.
-                $result = $this->sendPaymentCancellation($invoice, $intent, $command, scan: $scan, automated: true, reason: $send->getMessage());
+                $result = $this->cancellation->sendPaymentCancellation($invoice, $intent, $command, scan: $scan, automated: true, reason: $send->getMessage());
             } elseif ($send instanceof DisplayException) {
                 // Nothing was sent. Retire this unsent command before the customer retries.
                 if ($command->step === null) {
