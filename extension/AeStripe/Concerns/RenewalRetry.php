@@ -117,7 +117,7 @@ trait RenewalRetry
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
             catch (\Throwable $e) { report($e); return null; }
         }
-        if (!empty($renewal['revoked']) || ($renewal['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
+        if (($renewal['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
         if ((empty($renewal['overdue_once']) && $renewal['cutoff'] <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal['cutoff']) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal['services']) return false;
@@ -136,7 +136,7 @@ trait RenewalRetry
     }
 
     /** Called for a declined read only: a fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
-    private function renewalRefused($invoice, array $attempt, $intent): array
+    private function renewalRefused($user, $invoice, array $attempt, $intent): array
     {
         if (($attempt['renewal']['state'] ?? null) !== 'active') return $attempt;
         $error = $intent->last_payment_error ?? null;
@@ -147,12 +147,15 @@ trait RenewalRetry
         $willRetry = $retryable && $attempt['renewal']['retries'] < self::RENEWAL_RETRIES
             && (isset($attempt['renewal'][DomainsRenewal::CONTEXT])
                 ? $attempt['renewal']['next_at'] < $attempt['renewal'][DomainsRenewal::CONTEXT]['cutoff']
-                : date('Y-m-d', $attempt['renewal']['next_at']) < $attempt['renewal']['cutoff']);
+                : date('Y-m-d', $attempt['renewal']['next_at']) < $attempt['renewal']['cutoff'])
+            // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
+            && $this->renewalAuthority($user, $invoice, $attempt['renewal']) !== false;
         $attempt['renewal']['state'] = $willRetry ? 'waiting' : 'stopped';
         if ($invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
             $this->paymentFailureReason($intent->last_payment_error->code ?? null)
-            . ' Open the invoice to pay now, or change the Auto Pay card in Payment methods.'
-            . ($willRetry ? ' We may retry in two days, before the renewal due date.' : ' Automatic retries have stopped.'),
+            . ($willRetry ? ' We will try this card again in two days, before the renewal due date. To pay now with another card, open the invoice.'
+                . ' Changing your Auto Pay card applies to future renewals and stops these retries.'
+                : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
             $attempt['key']);
         return $attempt;
     }

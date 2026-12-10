@@ -84,9 +84,8 @@ $run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gate
     $stripe->beforeConfirm = null;
     $stripe->status = 'succeeded';
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-    check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled'
-        && $invoice->status === 'pending' && !$gateway->invoicePaymentOpen($invoice),
-        'Clearing and selecting the same service card cancels the old send and leaves the invoice payable');
+    check(count($stripe->charges) === 1 && count($stripe->confirms) === 1,
+        'Clearing and selecting the same service card lets the old send charge the card the customer chose');
 });
 $dueRetry = function () {
     $invoice = \App\Models\Invoice::$rows[920];
@@ -168,7 +167,8 @@ try {
     $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe); $initialRefusal($invoice);
         $first = checkoutCommand($invoice);
-        check(count(Notification::$rows) === 1, 'The initial renewal decline sends one notice');
+        check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'We will try this card again in two days'),
+            'The initial renewal decline sends one notice that promises the planned retry');
         $dueRetry(); $gateway->retryChargeAttempts();
         $second = checkoutCommand($invoice);
         check($first['key'] !== $second['key'] && count($stripe->intents) === 2,
@@ -583,6 +583,22 @@ try {
             check(count($GLOBALS['reportedErrors'] ?? []) === $errors, 'A Domains denial is an answer, not a reported failure');
         } finally { TestDomainsAutoPay::$context = null; TestDomainsAutoPay::$ownerOn = true; }
     });
+    foreach (['native', 'domains'] as $kind) {
+        $run('renewal-decline-after-card-switch-' . $kind, function ($invoice, $stripe) use ($gateway, $renewalFixture, $cutoverFixture, $initialRefusal, $kind) {
+            $kind === 'native' ? $renewalFixture($invoice, $stripe) : $cutoverFixture($invoice, $stripe);
+            // The customer picks another card for the service while the charge on the old card is in flight.
+            $stripe->beforeConfirm = function ($intent) {
+                Service::$row->billing_agreement_id = 5;
+                $intent->last_payment_error = (object) ['code' => 'card_declined'];
+            };
+            try {
+                $kind === 'native' ? $initialRefusal($invoice) : $gateway->chargeDomainsRenewal($invoice);
+                check((checkoutCommand($invoice)['renewal']['state'] ?? null) === 'stopped' && count(Notification::$rows) === 1
+                    && str_contains(Notification::$rows[0]['body'], 'We will not try this card again'),
+                    'A decline after a card switch stops the renewal and its one notice promises no retry: ' . $kind);
+            } finally { TestDomainsAutoPay::$context = null; }
+        });
+    }
     $run('renewal-domains-agreement-cleared', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
         $cutoverFixture($invoice, $stripe);
         $service = Service::$row;

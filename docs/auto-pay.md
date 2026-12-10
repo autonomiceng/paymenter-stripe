@@ -128,7 +128,8 @@ each 48 hours after the preceding refusal, before the original renewal due date
 problems clear within a seven-day renewal window; it is fixed, with no staff setting.
 Only temporary card refusals are retried; hard declines, expired cards and explicit
 no-retry advice stop collection. The customer gets a refusal notice with an invoice
-payment link and retry guidance.
+payment link. It promises a retry only when the retry checks below still pass at the
+decline, so a card changed during the charge gets a notice that this card will not be tried again.
 No old failed invoice is enrolled retrospectively. A newly issued renewal already due
 today or earlier gets one debit at that billing run and no retries. All other authorization
 checks still apply; a missing due date fails closed. Renewals first charged before their
