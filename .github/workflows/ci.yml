@@ -55,8 +55,8 @@ jobs:
       - name: Run offline behavior tests
         env:
           DOMAINS_SRC: ${{ runner.temp }}/domains
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/offline.txt
-        run: php -n tests/run.php
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+        run: tools/ci.sh offline
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -65,12 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Lint PHP files
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r -d '' source; do
-            php -n -l "$source"
-          done < <(find extension tests -type f -name '*.php' -print0)
+        run: tools/ci.sh lint
   native-pending:
     needs: select
     if: needs.select.outputs.native == 'true'
@@ -100,11 +95,10 @@ jobs:
       - name: Run isolated native pending integration (public default theme, one worker per runner core)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
-          PAY_PENDING_MATRIX: '1'
           PAY_TEST_JOBS: '4'
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/native.txt
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M tests/run.php
+        run: tools/ci.sh native
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -150,11 +144,10 @@ jobs:
       - name: Run browser checks (payment errors, setup modal, notice polling)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
-          PAY_PENDING_MATRIX: browser
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/stripe-browser/node_modules/playwright
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/browser.txt
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M tests/run.php
+        run: tools/ci.sh browser
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -202,9 +195,9 @@ jobs:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
           PAY_MARIADB_PORT: '3306'
           PAY_MARIADB_PASSWORD: locks
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/mariadb.txt
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M -d auto_prepend_file=tests/entered.php tests/mariadb-locks.php
+        run: tools/ci.sh mariadb
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -232,13 +225,18 @@ jobs:
           pattern: entered-*
           merge-multiple: true
           path: ${{ runner.temp }}/entered
-      - name: Require every selected job to pass and load its test files
+      - name: Require every needed job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          JOBS: ${{ needs.select.outputs.jobs }}
         shell: bash
         run: |
-          set -euo pipefail
           case " $RESULTS " in *' failure '*|*' cancelled '*) echo "A needed job did not pass: $RESULTS" >&2; exit 1;; esac
-          php -n tests/ci-coverage.php "$RUNNER_TEMP/entered" $JOBS
-          python3 tools/select_tests.py --evidence "$RUNNER_TEMP/entered"
+      - name: Require every selected job to load its test files
+        env:
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+          PAY_CI_JOBS: ${{ needs.select.outputs.jobs }}
+        run: tools/ci.sh coverage
+      - name: Require each loaded test file to map to its job in tests/selection.json
+        env:
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+        run: tools/ci.sh evidence
