@@ -64,7 +64,7 @@ final class Checkout
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
             ]);
-            throw new DisplayException('Could not prepare your payment. Try again.');
+            throw $e instanceof DisplayException ? $e : new DisplayException('Could not prepare your payment. Try again.');
         }
         if ($intent && $intent->customer !== $customer->id) Rules::paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.

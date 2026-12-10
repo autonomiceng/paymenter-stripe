@@ -690,6 +690,21 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
         } catch (Throwable $e) { $failures[] = $case . ': ' . $e->getMessage(); }
     }
     check(!$failures, implode('; ', $failures));
+    // A profile Stripe refuses drops the claim, so the corrected profile is sent on the next try.
+    $owner = $customer(120, null);
+    $owner->properties()->create(['key' => 'country', 'value' => 'United States']);
+    $sent = [];
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use (&$sent) {
+        $sent[] = $data['address']['country'] ?? null;
+        if (count($sent) === 1) throw new StripeFixtureError(400, ['error' => ['type' => 'invalid_request_error', 'param' => 'address[country]']]);
+        return ['id' => 'cus_corrected'];
+    };
+    try { invoke($gateway, 'createOrGetStripeCustomer', $owner, true); $refusal = null; } catch (Throwable $e) { $refusal = $e; }
+    $dropped = !$owner->properties()->where('key', 'ae_stripe_customer_create')->exists();
+    $owner->properties()->where('key', 'country')->update(['value' => 'US']);
+    $result = invoke($gateway, 'createOrGetStripeCustomer', $owner, true);
+    check($refusal instanceof App\Exceptions\DisplayException && $dropped && $sent === ['United States', 'US'] && $result->id === 'cus_corrected'
+        && $owner->properties()->where('key', 'stripe_id')->value('value') === 'cus_corrected', 'A refused customer profile drops its claim and the corrected profile is sent next: ' . json_encode($sent));
 })();
 
 // Staff creation and delivery must both preserve invoice permissions, including an empty authorized audience.
