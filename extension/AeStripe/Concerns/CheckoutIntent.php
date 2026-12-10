@@ -8,9 +8,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait CheckoutIntent
 {
@@ -65,7 +65,7 @@ trait CheckoutIntent
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
             if ($creating && $fact->lost) {
-                $this->storePaymentHold($invoice, $attempt, 'Stripe returned a different payment ID. Link the verified payment before continuing.');
+                Reviews::storePaymentHold($invoice, $attempt, 'Stripe returned a different payment ID. Link the verified payment before continuing.');
                 $this->paymentReconcileMessage();
             }
             // The request that reserved this command owns it; a replaced reservation leaves only an unconfirmed orphan.
@@ -102,7 +102,7 @@ trait CheckoutIntent
     {
         $outcome = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($fact) {
             $outcome = Attempt::observe($user, $current, $fact);
-            if ($outcome === Outcome::Hold) $this->sendAttemptReview($current);
+            if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($current);
             $attempt = Attempt::find($user, $current);
             // A refusal or release closes only a row this intent is bound to.
             return in_array($outcome, [Outcome::Declined, Outcome::Released], true) && $attempt && $attempt->intent_id === $fact->id
@@ -119,7 +119,7 @@ trait CheckoutIntent
         if ($this->invoicePaymentSucceeded($invoice, $fact->id)) return $outcome;
         $attempt = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
         if ($attempt?->intent_id === $fact->id && InvoiceTransaction::where('transaction_id', $fact->id)->where('status', 'succeeded')->exists()) {
-            $this->storePaymentHold($invoice, $attempt, 'This Stripe payment was recorded on another invoice. Check its invoice before continuing.');
+            Reviews::storePaymentHold($invoice, $attempt, 'This Stripe payment was recorded on another invoice. Check its invoice before continuing.');
         }
         return Outcome::Hold;
     }
@@ -138,7 +138,7 @@ trait CheckoutIntent
             if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
                 $renewalServices = PaymentLock::lockPaymentServices($ids);
             }
-            $amount = $this->paymentBalance($current, $held);
+            $amount = Ledger::paymentBalance($current, $held);
             $attempt = Attempt::find($user, $current);
             $renewal = Attempt::schedule($user, $current);
             if ($held && !$attempt?->intent_id) $this->paymentPending(self::RETURN_HOLD);
@@ -205,7 +205,7 @@ trait CheckoutIntent
             if (!Attempt::same($stored, $command)) return; // Already ended.
             if (!$this->verifiedPaymentCancellation($answer, $user, $current, $stored)) $this->paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
-                $notice = (int) $stored->amount_minor !== $this->paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
+                $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
                     : ($stored->needs_auto_pay && (int) ($this->autoPayDefault($user, true)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
                         ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
             }
@@ -238,19 +238,12 @@ trait CheckoutIntent
         return $command + ['request' => $params];
     }
 
-    private function paymentBalance($invoice, ?bool &$held = null): int
-    {
-        $funding = $this->invoiceFunding($invoice);
-        $held = $funding['hold'];
-        return Money::toMinorUnits($funding['remaining'], $invoice->currency_code);
-    }
-
     /** Retire this command, returning whether its linked refusal notice was queued under the same lock. */
     private function endCommand($invoice, object $command, bool $unfunded = false, ?string $notice = null): bool
     {
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $unfunded, $notice) {
             if (!Attempt::same(Attempt::find($user, $current), $command)) return false;
-            $notified = $notice !== null && $current->status === 'pending' && $this->paymentBalance($current) > 0;
+            $notified = $notice !== null && $current->status === 'pending' && Ledger::paymentBalance($current) > 0;
             if ($notified) $this->queueRefusalNotice($current, $notice, $command->key);
             $this->endAttempt($user, $current, $unfunded);
             return $notified;
@@ -260,7 +253,7 @@ trait CheckoutIntent
     /** Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. */
     private function endAttempt($user, $invoice, bool $unfunded = false): void
     {
-        Attempt::end($user, $invoice, $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0, $unfunded);
+        Attempt::end($user, $invoice, $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0, $unfunded);
     }
 
     /**
@@ -305,7 +298,7 @@ trait CheckoutIntent
                     $params = ['payment_method' => $card] + $params;
                 }
                 if ($revoked !== null) return new DisplayException($revoked);
-                $amount = $this->paymentBalance($current, $held);
+                $amount = Ledger::paymentBalance($current, $held);
                 if ($held) $this->paymentPending(self::RETURN_HOLD);
                 // Currency before any replay: equal minor units in another currency are another debit.
                 $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;

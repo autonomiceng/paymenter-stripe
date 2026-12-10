@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingExcept
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait RenewalRetry
 {
@@ -35,7 +36,7 @@ trait RenewalRetry
                 if (!$this->renewalAuthority($user, $current, $renewal, $services)) return null;
                 $customer = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
-                $amount = $this->paymentBalance($current, $held);
+                $amount = Ledger::paymentBalance($current, $held);
                 if ($held) return null;
                 $attempt = Attempt::admit($user, $current, $this->newCommand($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount));
                 Attempt::start($user, $current, $renewal);
@@ -110,7 +111,7 @@ trait RenewalRetry
                 $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal->agreement_id) return false;
-                if ($this->paymentBalance($invoice) <= 0) return false;
+                if (Ledger::paymentBalance($invoice) <= 0) return false;
                 $agreement = BillingAgreement::where('id', $renewal->agreement_id)->lockForUpdate()->first();
                 if (!$agreement || $agreement->user_id != $invoice->user_id
                     || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
@@ -124,7 +125,7 @@ trait RenewalRetry
             || $invoice->due_at?->format('Y-m-d') !== $renewal->cutoff) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;
         $services ??= PaymentLock::lockPaymentServices($renewal->authority['services']);
-        if ($this->paymentBalance($invoice) <= 0) return false;
+        if (Ledger::paymentBalance($invoice) <= 0) return false;
         foreach ($renewal->authority['services'] as $id) {
             $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'
@@ -153,7 +154,7 @@ trait RenewalRetry
             // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
             && $this->renewalAuthority($user, $invoice, $renewal) !== false;
         Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $next]);
-        if ($invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
+        if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
             $this->paymentFailureReason($intent->last_payment_error->code ?? null)
             . ($willRetry ? ' We will try this card again in two days, before the renewal due date. To pay now with another card, open the invoice.'
                 . ' Changing your Auto Pay card applies to future renewals and stops these retries.'
@@ -188,7 +189,7 @@ trait RenewalRetry
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if ($attempt?->step !== null || $attempt?->agreement_id !== null) return $attempt;
             if ($attempt || $this->lockedPaymentOpen($user, $current)) return null;
-            $data = $this->checkoutPaymentData($current, $this->paymentBalance($current),
+            $data = $this->checkoutPaymentData($current, Ledger::paymentBalance($current),
                 $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
                 + ['agreement_id' => $renewal->agreement_id];
             [$next] = $this->reserveCommand($current, $data);

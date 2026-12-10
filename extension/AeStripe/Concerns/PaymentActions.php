@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait PaymentActions
 {
@@ -60,7 +61,7 @@ trait PaymentActions
     private function endCanceledAttempt($user, $invoice, object $attempt, ?string $notice = null): void
     {
         $notice ??= $attempt->state === 'retiring' ? $attempt->reason : null;
-        if ($notice !== null && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
+        if ($notice !== null && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
         $this->endAttempt($user, $invoice, unfunded: $notice === null);
     }
 }

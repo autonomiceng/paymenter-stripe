@@ -8,6 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 /** Review decisions only. Canonical reversals and money-return guards are never changed here. */
 trait ReversalReview
@@ -17,9 +18,9 @@ trait ReversalReview
     {
         if (!$invoice->exists) return [];
         $reviews = [];
-        foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
+        foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency_code', $invoice->currency_code)->whereIn('kind', ['refund', 'dispute'])->get() as $row) {
-            $row = $this->receiptRow($row);
+            $row = Ledger::receiptRow($row);
             $reviews[substr($row->allocation_key, strlen('stripe:'))] = $this->reversalReview($invoice, $row, (array) $row, false);
         }
         return $reviews;
@@ -30,11 +31,11 @@ trait ReversalReview
     public function customerLostDisputes(int $userId): array
     {
         $lost = [];
-        foreach ($this->receiptRows()->where('user_id', $userId)->where('kind', 'dispute')->where('state', 'lost')->orderBy('invoice_id')->orderBy('allocation_key')->get()->groupBy('invoice_id') as $invoiceId => $rows) {
+        foreach (Ledger::receiptRows()->where('user_id', $userId)->where('kind', 'dispute')->where('state', 'lost')->orderBy('invoice_id')->orderBy('allocation_key')->get()->groupBy('invoice_id') as $invoiceId => $rows) {
             if (!$invoice = Invoice::find($invoiceId)) continue;
             $reviews = $this->invoiceReversalReviews($invoice);
             foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
-                'amount' => $invoice->formattedTotal->format(Money::fromMinorUnits((int) $row->amount_minor, $this->receiptRow($row)->currency)),
+                'amount' => $invoice->formattedTotal->format(Money::fromMinorUnits((int) $row->amount_minor, Ledger::receiptRow($row)->currency)),
                 'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
         }
         return $lost;
@@ -48,9 +49,9 @@ trait ReversalReview
         abort_unless($note !== '' && strlen($note) <= 1000, 422);
         abort_unless(in_array($kind, ['refund', 'dispute'], true) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
-            $receipt = $this->readReceipt($user, $paymentId);
+            $receipt = Ledger::readReceipt($user, $paymentId);
             abort_unless($receipt && $receipt['invoice_id'] === $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
-            $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', 'stripe:' . $kind . ':' . $id);
+            $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', 'stripe:' . $kind . ':' . $id);
             $row = ExtensionLocks::currentRead($entry)->first();
             abort_unless($row, 409);
             $review = $this->reversalReview($current, $row, $receipt);
@@ -65,7 +66,7 @@ trait ReversalReview
 
     private function reversalReview(Invoice $invoice, object $row, array $receipt, bool $locked = true): array
     {
-        $query = $this->receiptEntries()->where('payment_intent_id', $row->payment_intent_id);
+        $query = Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id);
         $rows = [];
         foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
             $rows[$sibling->allocation_key] = $sibling;
@@ -80,11 +81,11 @@ trait ReversalReview
             ]));
             $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
             // Allocation retry/notification touches are not new financial evidence.
-            if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
+            if (!Ledger::isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
             ksort($evidence[$key]);
             if (str_starts_with($key, 'stripe:dispute:')) {
                 if (!in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
-            } elseif ($this->isReceiptObservation($key)) {
+            } elseif (Ledger::isReceiptObservation($key)) {
                 if (isset($refunds[$sibling->refund_id]) && ($sibling->state !== 'refunded'
                     || $refunds[$sibling->refund_id] !== (int) $sibling->amount_minor)) $safe = false;
                 if ($sibling->state === 'refunded') $refunds[$sibling->refund_id] = (int) $sibling->amount_minor;
