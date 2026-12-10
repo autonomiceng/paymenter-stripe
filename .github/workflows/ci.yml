@@ -142,10 +142,11 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
+      # The checks launch headless, which needs only the headless shell; the runner image has its system libraries.
       - name: Install pinned Playwright Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.58.2
-          "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --only-shell chromium
       - name: Run browser checks (payment errors, setup modal, notice polling)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
