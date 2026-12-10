@@ -211,7 +211,7 @@ if ($case === 'followup-staff-race') {
     Livewire::withCookies(['cart' => $cart->ulid])->test(App\Livewire\Cart::class)->set('tos', true)->call('checkout');
     $assert(App\Models\Order::count() === 1, 'Resubmission of the cleared cart cannot duplicate an order.');
     $user->properties()->where('key', 'ae_stripe_duplicate_pm_old')->delete();
-    $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Later recovery completes the committed setup once.');
 } elseif ($case === 'followup-retention') {
     $receipt = $user->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => json_encode(['payment' => 'pi_retained', 'notice_consumed' => false])]);
@@ -234,8 +234,8 @@ if ($case === 'followup-staff-race') {
     try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
     $assert($pending($service), 'Fixture has pending work.');
     if ($case === 'followup-contention') {
-        $lock->get(); try { for ($i = 0; $i < 15; ++$i) $gateway->retryAutoPayInheritance(); } finally { $lock->release(); }
-        $gateway->retryAutoPayInheritance();
+        $lock->get(); try { for ($i = 0; $i < 15; ++$i) invoke($gateway, 'retryAutoPayInheritance'); } finally { $lock->release(); }
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Ordinary cache contention cannot exhaust valid setup.');
     } elseif (str_starts_with($case, 'followup-stopped')) {
         $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($record + ['retry' => ['attempts' => 10, 'state' => 'stopped']])]);
@@ -246,7 +246,7 @@ if ($case === 'followup-staff-race') {
         elseif ($change === 'plan') $service->update(['plan_id' => $product->plans()->create(['name' => 'Once', 'type' => 'one-time'])->id]);
         else $service->update(['subscription_id' => 'sub_existing']);
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         foreach ([App\Livewire\Services\Show::class => ['service' => $service->fresh()], App\Livewire\Invoices\Show::class => ['invoice' => $invoice->fresh()]] as $class => $parameters) {
             $assert(!$delivered(Livewire::test($class, $parameters)), 'Ineligible stopped work does not advertise unusable manual selection.');
         }
@@ -262,13 +262,13 @@ if ($case === 'followup-staff-race') {
             $assert(!$delivered($page), 'Malformed metadata produces no misleading pending instruction.');
             $assert(count($delivered(Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]))) === 1, 'Malformed metadata cannot hide a healthy invoice service.');
         }
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === null && $healthy->fresh()->billing_agreement_id === $old->id, 'Malformed metadata never authorizes binding; healthy work still completes.');
     } elseif ($case === 'followup-transfer-rollback') {
         $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
         try { DB::transaction(function () use ($service, $otherUser) { $service->update(['user_id' => $otherUser->id]); throw new RuntimeException('Rollback'); }); } catch (RuntimeException $e) {}
         $assert($service->fresh()->user_id === $user->id && $pending($service), 'Rolled-back transfer preserves original owner and pending work together.');
-        $gateway->retryAutoPayInheritance(); $assert($service->fresh()->billing_agreement_id === $old->id, 'Original consent remains usable after rollback.');
+        invoke($gateway, 'retryAutoPayInheritance'); $assert($service->fresh()->billing_agreement_id === $old->id, 'Original consent remains usable after rollback.');
     } elseif ($case === 'followup-transfer') {
         $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
         $interrupted = false;
@@ -277,12 +277,12 @@ if ($case === 'followup-staff-race') {
             $interrupted = true; throw new RuntimeException('Synthetic interruption after owner SQL');
         });
         try { $service->update(['user_id' => $otherUser->id]); } catch (RuntimeException $e) {}
-        $service->refresh()->update(['user_id' => $user->id]); $gateway->retryAutoPayInheritance();
+        $service->refresh()->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
         $assert($interrupted && $service->fresh()->billing_agreement_id === null, 'Interrupted ownership round trip cannot revive old work.');
     } else {
         $fail = true;
         DB::listen(function ($query) use (&$fail) { if ($fail && str_contains($query->sql, 'properties') && in_array('ae_stripe_notice_%', $query->bindings, true)) throw new RuntimeException('Synthetic pruning error'); });
-        try { $gateway->retryAutoPayInheritance(); } catch (Throwable $e) { $assert(false, 'Notice pruning failure must not block inheritance.'); }
+        try { invoke($gateway, 'retryAutoPayInheritance'); } catch (Throwable $e) { $assert(false, 'Notice pruning failure must not block inheritance.'); }
         $fail = false;
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Pending setup proceeds despite notice pruning failure.');
     }

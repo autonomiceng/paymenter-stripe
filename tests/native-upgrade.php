@@ -70,9 +70,14 @@ try {
 }
 
 // php_strip_whitespace works under php -n without the optional tokenizer extension.
-// Ignore comments and quoted strings when checking for non-class declarations.
-foreach (glob(__DIR__ . '/../extension/AeStripe/*.php') as $file) {
-    $source = preg_replace('/\x27(?:[^\x27\\\\]|\\\\.)*\x27|"(?:[^"\\\\]|\\\\.)*"/s', '', php_strip_whitespace($file));
-    check(preg_match('/\b(?:trait|interface|enum)\s+[A-Za-z_]/', $source) === 0,
-        basename($file) . ': native uploader root may declare only classes');
+// Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so only the
+// panel kit keeps traits; views are templates.
+$extension = realpath(__DIR__ . '/../extension/AeStripe');
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
+    $path = substr($file->getPathname(), strlen($extension) + 1);
+    if ($file->getExtension() !== 'php' || str_starts_with($path, 'Panel/') || str_starts_with($path, 'resources/')) continue;
+    $source = preg_replace('/\x27(?:[^\x27\\\\]|\\\\.)*\x27|"(?:[^"\\\\]|\\\\.)*"/s', '', php_strip_whitespace($file->getPathname()));
+    if (!str_contains($path, '/')) check(preg_match('/\b(?:trait|interface|enum)\s+[A-Za-z_]/', $source) === 0,
+        $path . ': native uploader root may declare only classes');
+    else check(preg_match('/\btrait\s+[A-Za-z_]/', $source) === 0, $path . ': only Panel/ may declare traits');
 }

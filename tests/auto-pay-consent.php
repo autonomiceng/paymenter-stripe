@@ -398,19 +398,19 @@ $due = function (int $invoice) use ($user, $consentKey) {
 };
 $sweptMails = $onMails();
 $tries = json_decode($user->props->values[$consentKey(42)], true)['tries'];
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check($tries >= 1 && json_decode($user->props->values[$consentKey(42)], true)['tries'] === $tries, 'The sweep waits out the backoff after a failed try');
 $due(42);
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check($payer->autoPayDefault($user) === null && json_decode($user->props->values[$consentKey(42)] ?? 'null', true)['state'] === 'paid',
     'A sweep while the lock is still busy changes nothing and keeps the paid consent');
 unset(\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-' . $user->id]);
 $due(42);
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check(($payer->autoPayDefault($user)['agreement_id'] ?? null) === 94 && $existing->billing_agreement_id === 94
     && json_decode($user->props->values[$consentKey(42)], true)['state'] === 'enrolled' && $onMails() === $sweptMails + 1
     && $payer->charges === [[42, '20.00', 94, false]], 'After the lock clears, the sweep turns Auto Pay on, links services and queues one email, without a charge');
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check($onMails() === $sweptMails + 1 && $payer->charges === [[42, '20.00', 94, false]], 'Another sweep adds no email and no charge');
 // A process lost between settlement and enrollment leaves a paid consent; the sweep enrolls it, unless a choice came since.
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
@@ -419,7 +419,7 @@ $lost = ['id' => 'apc_lost', 'user_id' => 7, 'invoice_id' => 56, 'agreement_id' 
 $user->props->values[$consentKey(56)] = json_encode(array_replace($lost, ['generation' => $lost['generation'] - 1]));
 $user->props->values[$consentKey(57)] = json_encode(array_replace($lost, ['id' => 'apc_lost_2', 'invoice_id' => 57]));
 $sweptMails = $onMails();
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check(json_decode($user->props->values[$consentKey(56)], true)['state'] === 'changed'
     && json_decode($user->props->values[$consentKey(57)], true)['state'] === 'enrolled'
     && ($payer->autoPayDefault($user)['agreement_id'] ?? null) === 94 && $existing->billing_agreement_id === 94 && $onMails() === $sweptMails + 1,
@@ -436,7 +436,7 @@ $sweptMails = $onMails();
 for ($try = 1; $try <= 11; $try++) {
     DB::$beforeUserLock = fn () => throw new RuntimeException('SQLSTATE[40001]: Deadlock found when trying to get lock');
     $due(58);
-    $payer->retryAutoPayConsents();
+    invoke($payer, 'retryAutoPayConsents');
     DB::$beforeUserLock = null;
     $stored = json_decode($user->props->values[$consentKey(58)], true);
     if ($try === 9) check($stored['state'] === 'paid' && $outbox('ae_stripe_auto_pay_consent:retrying:staff') === 0, 'Nine deadlocks keep the consent paid without a staff notice yet');
@@ -446,7 +446,7 @@ for ($try = 1; $try <= 11; $try++) {
 check($stored['state'] === 'paid' && $stored['tries'] === 11 && $outbox('ae_stripe_auto_pay_consent:retrying:staff') === 1
     && $payer->autoPayDefault($user) === null, 'Retries continue past ten without a second staff notice');
 $due(58);
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 check(json_decode($user->props->values[$consentKey(58)], true)['state'] === 'enrolled' && ($payer->autoPayDefault($user)['agreement_id'] ?? null) === 94
     && $existing->billing_agreement_id === 94 && $onMails() === $sweptMails + 1 && $payer->charges === [],
     'Once the deadlocks clear, the sweep enrolls the consent with one email and no charge');
@@ -456,8 +456,8 @@ $gone = array_replace($deadlockConsent, ['id' => 'apc_gone', 'invoice_id' => 59,
     'generation' => $payer->autoPayGeneration($user)]);
 $user->props->values[$consentKey(59)] = json_encode($gone);
 $sweptMails = $onMails();
-$payer->retryAutoPayConsents();
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
+invoke($payer, 'retryAutoPayConsents');
 invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_59', intentId: 'pi_gone');
 $failedMail = array_values(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:failed:customer'));
 check(json_decode($user->props->values[$consentKey(59)], true)['state'] === 'failed' && $payer->autoPayDefault($user) === null
@@ -479,7 +479,7 @@ $gateway->saveAutoPayDefault(new Request(['agreement_id' => 94]));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 unset(ExtensionHelper::$agreements['pm_superseded']);
 $quiet = [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')];
-$payer->retryAutoPayConsents();
+invoke($payer, 'retryAutoPayConsents');
 invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_60', intentId: 'pi_superseded');
 check(json_decode($user->props->values[$consentKey(60)], true)['state'] === 'changed' && $payer->autoPayDefault($user) === null
     && [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')] === $quiet,
@@ -507,18 +507,18 @@ $mailCount = count($mails());
 $choice = array_replace($choice, ['agreement_id' => 94]);
 ExtensionHelper::$agreements['pm_elsewhere'] = ['id' => 95, 'user_id' => 7, 'gateway_id' => $gatewayId,
     'external_reference' => 'pm_elsewhere', 'deleted_at' => null];
-check($gateway->autoPayOffered($user) === true, 'The pay dialog offers Auto Pay while it is off');
+check(invoke($gateway, 'autoPayOffered', $user) === true, 'The pay dialog offers Auto Pay while it is off');
 $linked = Service::$row; $saved = [$linked->billing_agreement_id, $linked->status, $linked->plan->type, $linked->subscription_id, $linked->user_id];
 [$linked->billing_agreement_id, $linked->status, $linked->plan->type, $linked->subscription_id, $linked->user_id] = [95, 'active', 'recurring', null, 7];
-check($gateway->autoPayOffered($user) === false, 'A renewing service linked to a saved card here counts as Auto Pay on, so no box');
+check(invoke($gateway, 'autoPayOffered', $user) === false, 'A renewing service linked to a saved card here counts as Auto Pay on, so no box');
 check($payer->autoPayCoversInvoice($open) === false, 'Services linked one by one still get the invoice reason line');
 $linked->status = Service::STATUS_CANCELLED;
-check($gateway->autoPayOffered($user) === true, 'A cancelled linked service leaves Auto Pay off');
+check(invoke($gateway, 'autoPayOffered', $user) === true, 'A cancelled linked service leaves Auto Pay off');
 [$linked->billing_agreement_id, $linked->status, $linked->plan->type, $linked->subscription_id, $linked->user_id] = $saved;
 $gateway->saveAutoPayDefault(new Request($choice));
 check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account_v2' && count($mails()) === $mailCount + 1
     && json_decode($mails()[$mailCount]['payload'], true)['user_id'] === 7, 'The switch stores the v2 record and queues one Auto Pay is on email');
-check($gateway->autoPayOffered($user) === false, 'The pay dialog offers no Auto Pay box while it is on');
+check(invoke($gateway, 'autoPayOffered', $user) === false, 'The pay dialog offers no Auto Pay box while it is on');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check(count($mails()) === $mailCount + 1, 'Turning Auto Pay off sends no email');
 $user->props->values['ae_stripe_auto_pay_default'] = json_encode(['version' => 'auto_pay_account_v1', 'user_id' => 7,
@@ -598,7 +598,7 @@ check($gateway->autoPayDefault($user) === null && (json_decode($user->props->val
     'A new-card payment whose turn-on meets a busy lock keeps its Auto Pay choice as a paid consent');
 unset(\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-' . $user->id]);
 $due(65);
-$gateway->retryAutoPayConsents();
+invoke($gateway, 'retryAutoPayConsents');
 check(($gateway->autoPayDefault($user)['agreement_id'] ?? null) === 94 && count($mails()) === $mailCount + 1
     && json_decode($user->props->values[$consentKey(65)], true)['state'] === 'enrolled', 'The sweep then turns Auto Pay on with one email');
 $afterPay($busy);

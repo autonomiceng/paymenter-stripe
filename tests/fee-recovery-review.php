@@ -124,25 +124,25 @@ use Illuminate\Support\Facades\{DB, Http};
     $seed();
     DB::$beforeUserLock = fn () => throw new RuntimeException('Lock wait timeout');
     $reports = count($GLOBALS['reportedErrors'] ?? []);
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && !isset(ExtensionHelper::$fees['pi_batch0'])
         && !isset(DB::$tables['ae_stripe_payment_fees']['pi_batch1']) && ExtensionHelper::$fees['pi_batch1'] === 0.42
         && count($GLOBALS['reportedErrors']) === $reports + 1, 'A failed row is reported and does not abort the batch');
     $user = User::$row;
     $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
     User::$row = null; $notices = count(Notification::$rows);
-    $gateway->retryPaymentFees(); $gateway->retryPaymentFees(); User::$row = $user;
+    invoke($gateway, 'retryPaymentFees'); invoke($gateway, 'retryPaymentFees'); User::$row = $user;
     check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && isset(DB::$tables['ae_stripe_payment_fees']['pi_batch1'])
         && count(Notification::$rows) === $notices + 1, 'Repeated missing-user failures reach review once, after 72 hours');
     $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
     unset(DB::$tables['ae_stripe_payment_fees']['pi_batch1']);
     User::$row = null; $notices = count(Notification::$rows);
     FeeQuery::$beforeRead = function () { unset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']); };
-    $gateway->retryPaymentFees(); User::$row = $user;
+    invoke($gateway, 'retryPaymentFees'); User::$row = $user;
     check(count(Notification::$rows) === $notices, 'Failure escalation respects a fee recorded meanwhile');
     $seed(); DB::$tables['ae_stripe_payment_fees']['pi_batch0']['created_at'] = time() - 73 * 3600;
     Notification::$fail = true; $auditCount = count(Audit::$rows);
-    $gateway->retryPaymentFees(); Notification::$fail = false;
+    invoke($gateway, 'retryPaymentFees'); Notification::$fail = false;
     check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && count(Audit::$rows) === $auditCount + 1
         && ExtensionHelper::$fees['pi_batch1'] === 0.42, 'Failed notice does not roll back later fees');
     unset(ExtensionHelper::$fees['pi_review']);

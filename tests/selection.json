@@ -29,7 +29,26 @@
       "jobs": ["native"]
     },
     {
-      "area": "gateway and money paths: one class shares every trait, so a change runs every job",
+      "area": "Stripe subscriptions: the native subscription suite and the MariaDB subscription cases run them; no browser check creates or bills a subscription",
+      "paths": ["extension/AeStripe/Subscriptions/**"],
+      "offline": ["all"],
+      "jobs": ["native", "mariadb"]
+    },
+    {
+      "area": "customer views: native and browser render them; the MariaDB cases read only the view data",
+      "paths": ["extension/AeStripe/resources/views/**"],
+      "offline": ["all"],
+      "jobs": ["native", "browser"]
+    },
+    {
+      "area": "money, card, Auto Pay, notice, adoption and Stripe folders: the browser case reaches them through the invoice and notice hooks and the MariaDB cases through locks, settlement and the webhook, so a change runs every job",
+      "paths": ["extension/AeStripe/Adoption/**", "extension/AeStripe/AutoPay/**", "extension/AeStripe/Cards/**", "extension/AeStripe/Notices/**",
+        "extension/AeStripe/Payments/**", "extension/AeStripe/Receipts/**", "extension/AeStripe/Stripe/**"],
+      "offline": ["all"],
+      "jobs": ["native", "browser", "mariadb"]
+    },
+    {
+      "area": "the gateway, root classes, contracts, migrations and any file no folder rule names: a change runs every job",
       "paths": ["extension/**"],
       "offline": ["all"],
       "jobs": ["native", "browser", "mariadb"]
@@ -42,7 +61,7 @@
     },
     {
       "area": "shared harness and fixtures",
-      "paths": ["tests/run.php", "tests/entered.php", "tests/temporary-root.php", "tests/fixtures/**", "tests/Support/**"],
+      "paths": ["tests/run.php", "tests/entered.php", "tests/temporary-root.php", "tests/fakes.php", "tests/fixtures/**", "tests/Support/**"],
       "offline": ["all"],
       "jobs": ["native", "browser", "mariadb"]
     },
@@ -52,7 +71,7 @@
         "tests/adoption-store.php", "tests/adoption.php", "tests/agreement-persistence.php", "tests/amounts.php", "tests/auto-pay-consent.php",
         "tests/card-expiry.php", "tests/charge-attempts.php", "tests/checkout-followups.php", "tests/checkout-owner.php", "tests/ci-coverage.php",
         "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/converted-metadata.php", "tests/domains-boundary.php", "tests/failures.php",
-        "tests/fakes.php", "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
+        "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/panel-sync.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
         "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",

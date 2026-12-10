@@ -8,11 +8,9 @@ use App\Attributes\ExtensionMeta;
 use App\Classes\Extension\Gateway;
 use App\Events\Service\Updated;
 use App\Events\ServiceCancellation\Created;
-use App\Helpers\ExtensionHelper;
 use App\Models\BillingAgreement;
 use App\Models\Extension;
 use App\Models\Invoice;
-use App\Models\InvoiceTransaction;
 use App\Models\Service;
 use App\Models\User;
 use Exception;
@@ -22,7 +20,6 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
@@ -114,11 +111,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function upgraded($oldVersion = null)
     {
         app(\Illuminate\Database\Migrations\Migrator::class)->run(base_path('extensions/Gateways/AeStripe/database/migrations'));
-    }
-
-    public function retryPaymentFees(): void
-    {
-        $this->fees->retryPaymentFees();
     }
 
     public function config($key)
@@ -273,11 +265,6 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $this->schedules->cancelSubscription($service);
     }
 
-    public function retrySubscriptionCancellations(): void
-    {
-        $this->schedules->retrySubscriptionCancellations();
-    }
-
     public function supportsBillingAgreements(): bool
     {
         return true;
@@ -303,11 +290,6 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $this->duplicates->deduplicateCards($apply, $report);
     }
 
-    public function retryAutoPayInheritance(): void
-    {
-        $this->inheritance->retryAutoPayInheritance();
-    }
-
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
     {
         return $this->removal->cancelBillingAgreement($billingAgreement);
@@ -321,11 +303,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function autoPayConsent(?string $card = null): array
     {
         return Account::autoPayConsent($card);
-    }
-
-    public function autoPayOffered(User $user): bool
-    {
-        return Account::autoPayOffered($user);
     }
 
     public function autoPayGeneration(User $user, bool $lock = false): int
@@ -356,11 +333,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function autoPayCardLabel(BillingAgreement $agreement): string
     {
         return Account::autoPayCardLabel($agreement);
-    }
-
-    public function retryAutoPayConsents(): void
-    {
-        Consent::retryAutoPayConsents();
     }
 
     public function autoPayDates(Service $service): array
@@ -426,11 +398,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
     {
         return $this->returns->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
-    }
-
-    public function retryReceiptReturns(): void
-    {
-        $this->returns->retryReceiptReturns();
     }
 
     public function invoiceReversalHistory(Invoice $invoice): array

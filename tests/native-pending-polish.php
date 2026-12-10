@@ -25,12 +25,12 @@ if (str_starts_with($case, 'polish-staff')) {
     if ($case === 'polish-staff-select') {
         $page->set('data.billing_agreement_id', $old->id)->call('save');
         $assert(!$pending($service), 'Explicit staff card selection cancels pending inheritance before retry.');
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Worker preserves explicit staff selection.');
         echo "PASS: $checks pending polish checks ($case, $theme)\n"; return;
     }
     if ($case === 'polish-staff-delayed') {
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Callback can finish before the delayed staff click.');
     }
     if ($case === 'polish-staff-subscription') {
@@ -49,7 +49,7 @@ if (str_starts_with($case, 'polish-staff')) {
     }
     $page->call('mountAction', 'aeStripeAutoPayOff', [], ['schemaComponent' => 'form.billing_agreement_id'])->call('callMountedAction');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === null, 'Staff None action cancels pending setup immediately.');
-    $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Repeated callbacks cannot restore staff opt-out.');
     $service->update(['expires_at' => now()->addDay()]);
     Illuminate\Support\Facades\Artisan::call('app:cron-job');
@@ -59,7 +59,7 @@ if (str_starts_with($case, 'polish-staff')) {
     $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
     $service->update(['user_id' => $otherUser->id]);
     $assert(!$pending($service), 'Actual ownership transition cancels old pending setup immediately.');
-    $service->update(['user_id' => $user->id]); $gateway->retryAutoPayInheritance();
+    $service->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Ownership round trip cannot restore old pending consent.');
     $lock->get();
     try {
@@ -67,7 +67,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $service->update(['quantity' => 2]);
         $assert($pending($service), 'A fresh pending request after transfer survives unchanged-owner edits.');
     } finally { $lock->release(); }
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id, 'Fresh authorized work after transfer can complete.');
 } elseif ($case === 'polish-owner-callback') {
     $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
@@ -89,7 +89,7 @@ if (str_starts_with($case, 'polish-staff')) {
     $bundled = null;
     if (str_contains($case, 'disabled')) $native->update(['enabled' => false]);
     else $bundled = App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
-    $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($pending($service) && $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value === $beforePause, 'Operational pause preserves the exact near-cap retry budget.');
     $invalidate = preg_match('/-(off|removed|subscription|owner)$/', $case, $match) ? $match[1] : null;
     if ($invalidate === 'off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
@@ -97,33 +97,33 @@ if (str_starts_with($case, 'polish-staff')) {
     elseif ($invalidate === 'subscription') $service->update(['subscription_id' => 'sub_existing']);
     elseif ($invalidate === 'owner') { $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']); $service->update(['user_id' => $otherUser->id]); }
     if ($invalidate) {
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert(!$pending($service), 'Revocation and invalid eligibility are cancelled even during operational pause.');
     }
     if ($bundled) $bundled->update(['enabled' => false]); else $native->update(['enabled' => true]);
     if (str_ends_with($case, '-failure')) {
         $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $retry = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value, true)['retry'];
         $assert($retry === ['attempts' => 10, 'state' => 'stopped'], 'First genuine failure after resume consumes exactly the remaining attempt.');
-        $reservation->delete(); $gateway->retryAutoPayInheritance();
+        $reservation->delete(); invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === null, 'A stopped request is not automatically revived.');
         $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => true, 'agreement_id' => $old->id, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
         $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Explicit account On replaces stopped work.');
         echo "PASS: $checks pending polish checks ($case, $theme)\n"; return;
     }
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === ($invalidate ? null : $old->id), 'Resume revalidates and completes pending setup.');
 } elseif ($case === 'polish-exhausted') {
     $stoppedLogs = 0; Illuminate\Support\Facades\Log::listen(function ($event) use (&$stoppedLogs) { if ($event->message === 'ae_stripe_auto_pay_binding_stopped') ++$stoppedLogs; });
     $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
     for ($i = 1; $i <= 10; ++$i) {
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $retry = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value, true)['retry'];
         $assert($retry === ['attempts' => $i, 'state' => $i < 10 ? 'pending' : 'stopped'], 'Genuine failure has the exact ninth/tenth boundary.');
     }
     $reservation->delete();
-    for ($i = 0; $i < 15; ++$i) $gateway->retryAutoPayInheritance();
+    for ($i = 0; $i < 15; ++$i) invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Exhausted setup stops automatic retries after the lock clears.');
     $assert($stoppedLogs === 1, 'Only exhaustion logs once; repeated retries do not log forever.');
     $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]);
@@ -151,7 +151,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $assert($payments === 1, 'Invoice payment continues exactly once after choosing a recurring card.');
     }
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $selected->id, 'Explicit selection cancels pending setup synchronously.');
-    $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $selected->id, 'Repeated workers preserve the explicit replacement.');
 } elseif (str_starts_with($case, 'polish-inflight-')) {
     $fired = false;
@@ -161,7 +161,7 @@ if (str_starts_with($case, 'polish-staff')) {
         if ($case === 'polish-inflight-off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
         else Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()])->call('clearBillingAgreement');
     });
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert($fired && !$pending($service) && $service->fresh()->billing_agreement_id === null, 'An in-flight worker cannot restore an explicit opt-out.');
 } elseif (str_starts_with($case, 'polish-poll')) {
     $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
@@ -198,7 +198,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $native->update(['enabled' => true]);
         $newPage = Livewire::test($class, $parameters);
         $assert(count($delivered($newPage)) === 1, 'A new page explains pending work independently.');
-        $gateway->retryAutoPayInheritance(); $page->call('$refresh');
+        invoke($gateway, 'retryAutoPayInheritance'); $page->call('$refresh');
         $assert(!$delivered($page), 'Completed setup has no pending warning.');
         $service->refresh()->update(['billing_agreement_id' => null]);
         $lock->get();
@@ -309,7 +309,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $page = Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
         $assert(count($delivered($page)) === 1, 'Fixture has consumed a real notice.');
         Illuminate\Support\Carbon::setTestNow(now()->addDays(31));
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert(!$user->properties()->where('key', 'ae_stripe_notice_' . hash('sha256', $token))->exists(), 'Used notice property is pruned after retention.');
         $save($intent, $token);
         $page = Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);

@@ -897,8 +897,8 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 'A recovered success that meets a busy lock keeps its paid consent');
             unset(\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-7']);
             User::$row->props->values['ae_stripe_auto_pay_consent_920'] = json_encode(array_replace($stored(), ['next_at' => 0])); // Its backoff is over.
-            $gateway->retryAutoPayConsents();
-            $gateway->retryAutoPayConsents();
+            invoke($gateway, 'retryAutoPayConsents');
+            invoke($gateway, 'retryAutoPayConsents');
             check(($stored()['state'] ?? null) === 'enrolled' && ($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4
                 && $mails() === $mailsBefore + 1 && count($stripe->charges) === 1, 'Once the lock clears the sweep turns Auto Pay on with one email and no new charge');
         });
@@ -2102,7 +2102,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             Notification::$fail = false;
             dueOutbox();
             unset($audit);
-            $gateway->retryReceiptReturns();
+            invoke($gateway, 'retryReceiptReturns');
             $gateway->retryChargeAttempts();
             check(count(Notification::$rows) === 1 && count($stripe->refunds) === 1, 'Scheduled recovery retries the failed return notice without repeating its refund');
         });
