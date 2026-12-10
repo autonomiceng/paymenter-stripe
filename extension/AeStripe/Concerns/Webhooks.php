@@ -88,12 +88,12 @@ trait Webhooks
             case 'refund.created':
             case 'refund.failed':
             case 'refund.updated':
-                if (!$this->advanceReturnOnRefund($object)) $this->recordReceiptReversalEvent($object, 'refund');
+                if (!$this->returns->advanceReturnOnRefund($object)) $this->returns->recordReceiptReversalEvent($object, 'refund');
                 break;
             case 'charge.dispute.created':
             case 'charge.dispute.updated':
             case 'charge.dispute.closed':
-                $this->recordReceiptReversalEvent($object, 'dispute');
+                $this->returns->recordReceiptReversalEvent($object, 'dispute');
                 break;
             case 'charge.succeeded':
             case 'charge.updated':

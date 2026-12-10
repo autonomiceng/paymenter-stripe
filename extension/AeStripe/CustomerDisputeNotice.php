@@ -12,18 +12,19 @@ use Paymenter\Extensions\Gateways\AeStripe\Panel\{Row, Value};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\{Reader, State};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\Sheet;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Reversals;
 
 /** A lost dispute on any of the customer's invoices, under the native customer page head until staff resolve its invoice
  * review. The same page notice as the Domains account hold, through a public, page-scoped render hook. Staff only. */
 final class CustomerDisputeNotice
 {
-    public static function boot(AeStripe $gateway): void
+    public static function boot(): void
     {
-        FilamentView::registerRenderHook(PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function () use ($gateway): string {
+        FilamentView::registerRenderHook(PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function (): string {
             $page = Livewire::current(); $staff = auth()->user();
             if (!$page instanceof \App\Admin\Resources\UserResource\Pages\EditUser || !$staff || !Staff::canOpen($staff, 'invoice')) return '';
             $rows = [];
-            foreach ($gateway->customerLostDisputes((int) $page->getRecord()->getKey()) as $i => $lost) {
+            foreach (Reversals::customerLostDisputes((int) $page->getRecord()->getKey()) as $i => $lost) {
                 $value = Value::state(State::NeedsReview, Reader::Staff, $lost['amount'] . ' on invoice ' . $lost['invoice']
                     . ' was lost to a bank dispute. Check it in Stripe, then mark it resolved under Refunds and disputes on the invoice.');
                 $open = Sheet::button(Action::make('open_lost_dispute_' . $i)->label('Open invoice')->url($lost['url']));

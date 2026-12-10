@@ -130,7 +130,7 @@ trait SubscriptionPayments
                 return;
             }
             Settlement::capture($user, $invoice, $intent, $stripeInvoice->id,
-                fn (?string $key = null) => DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $paymentId, $key)));
+                fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($invoice, $paymentId, $key)));
             DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
         }, missingInvoice: fn () => Reviews::recordSubscriptionReview($stripeInvoice, 'Invoice missing'));
     }
