@@ -42,7 +42,8 @@ final class Index
         try { return $change(); } finally { $lock->release(); }
     }
 
-    // Call under the shared lock and user transaction, before changing any binding or consent.
+    // Call under the user transaction, before changing any binding or consent, and under the shared lock. Settlement turning
+    // Auto Pay on binds under the user lock alone, like a charge claim: every holder that moves bindings marks the card here first.
     public static function assertSavedMethodBindable($user, $agreement): void
     {
         $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;

@@ -1098,6 +1098,31 @@ $cases['subscription-core-upgrade'] = [
         && DB::table('ae_stripe_receipts')->count() === 1 && DB::table('ae_stripe_receipt_entries')->count() === 0,
 ];
 
+// The same core upgrade against a turn-on and pay's settlement, which relinks the customer's services to its card: both
+// commit without a deadlock, the payment is recorded and Auto Pay is on with one email.
+$cases['auto-pay-settlement-core-upgrade'] = array_replace($cases['subscription-core-upgrade'], [
+    'seed' => function () use ($cases) {
+        $cases['subscription-core-upgrade']['seed']();
+        App\Models\Service::query()->update(['subscription_id' => null]);
+        App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
+            'external_reference' => 'pm_946', 'name' => 'Visa **** 4242', 'type' => 'card']);
+    }, 'b' => function ($gateway) {
+        $intent = intentOf(946, 'succeeded', 2000);
+        $intent->payment_method = 'pm_946';
+        $intent->metadata = (object) ['invoice_id' => '946', 'ae_stripe_gateway' => '1', 'ae_stripe_auto_pay' => 'auto_pay_account_v2',
+            'ae_stripe_auto_pay_at' => (string) time(), 'ae_stripe_auto_pay_gen' => '0'];
+        invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
+        return 'settled';
+    }, 'check' => function ($r) use ($rows) {
+        $card = App\Models\BillingAgreement::where('external_reference', 'pm_946')->value('id');
+        $record = json_decode(User::findOrFail(7)->properties()->where('key', 'ae_stripe_auto_pay_default')->value('value') ?? 'null', true);
+        return $r['a']['ok'] === 'upgraded' && $r['b']['ok'] === 'settled'
+            && App\Models\Service::firstOrFail()->product->slug === 'upgrade' && App\Models\Service::firstOrFail()->billing_agreement_id === $card
+            && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($record['agreement_id'] ?? null) === $card
+            && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_auto_pay_mail:on:customer')->where('recipient_id', 7)->count() === 1;
+    },
+]);
+
 // Ledger fixtures use only local rows. No settlement, allocation or provider calls are needed.
 $ledgerRow = function (int $invoice, string $payment, string $key, string $state, int $at): void {
     DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $payment, 'invoice_id' => $invoice,

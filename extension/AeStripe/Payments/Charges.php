@@ -159,7 +159,7 @@ class Charges
      * A customer's saved-method payment of the amount they accepted. Unlike charge(), which always confirms today's
      * balance, confirmation refuses a different balance under the payment lock, so a raised invoice is never charged.
      */
-    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
+    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return $this->charge($invoice, $amount, $billingAgreement, Money::toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
     }
@@ -170,8 +170,8 @@ class Charges
         return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
     }
 
-    /** $autoPayConsent: a turn-on and pay's consent id. The attempt keeps it and every confirmation puts it on the PaymentIntent. */
-    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
+    /** $autoPayConsent: a turn-on and pay's consent (Account::autoPayIntentConsent), frozen in the attempt's PaymentIntent metadata. */
+    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         $renewalStart = app()->runningInConsole();
         if ($renewalStart && Renewals::retainedRenewalInvoice($invoice)) {

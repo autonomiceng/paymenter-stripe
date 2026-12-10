@@ -225,7 +225,7 @@ final class Commands
             $card = BillingAgreement::where('id', $data['agreement_id'])->first()?->external_reference;
             if (!$card) throw new DisplayException('This payment method was removed. Choose another payment method.');
             $params += ['confirmation_method' => 'manual', 'payment_method' => $card];
-            if (isset($data['auto_pay_consent'])) $params['metadata']['ae_stripe_auto_pay_consent'] = $data['auto_pay_consent'];
+            if (isset($data['auto_pay_consent'])) $params['metadata'] += $data['auto_pay_consent'];
             $command = ['agreement_id' => $data['agreement_id'], 'card' => $card, 'needs_auto_pay' => isset($data['auto_pay_agreement'])] + $command;
         }
         return $command + ['request' => $params];

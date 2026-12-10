@@ -428,7 +428,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         Reversals::resolveReceiptReversal($invoice, $paymentId, $id, $kind, $reviewKey, $note);
     }
 
-    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
+    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
     }
@@ -438,7 +438,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
     }
 
-    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
+    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         return $this->charges->charge($invoice, $amount, $billingAgreement, $acceptedAmount, $requireAutoPay, $acceptedCurrency, $autoPayConsent);
     }

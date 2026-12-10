@@ -289,7 +289,7 @@ final class Saving
             }
             $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt + ['reference' => $reference, 'message' => $message], JSON_THROW_ON_ERROR)]);
             // The card is saved with Auto Pay on, or neither; a finished save's retries return above and turn nothing on.
-            if ($autoPay) Enrollment::enableFromPayment($user, $agreement, $autoPay);
+            if ($autoPay) Enrollment::enableFromPayment($user, $reference, $autoPay);
             return $message ? ['message' => $message] : true;
         }); } catch (UniqueConstraintViolationException $e) {
             // A duplicate may have been committed after this transaction's snapshot. Roll back first, then validate
