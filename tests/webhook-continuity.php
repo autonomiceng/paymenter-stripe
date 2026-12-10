@@ -169,7 +169,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $endpoints = [$endpoint];
         $gateway->upgraded();
         Http::$calls = [];
-        $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns');
         check(!array_filter(Http::$calls, fn ($call) => str_starts_with($call[1], '/webhook_endpoints')),
             'The receipt-return sweep makes no webhook endpoint requests when an unbound endpoint matches the gateway URL');
 

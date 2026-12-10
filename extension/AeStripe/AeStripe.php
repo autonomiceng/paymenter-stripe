@@ -2,41 +2,30 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
 
 use App\Attributes\ExtensionMeta;
 use App\Classes\Extension\Gateway;
 use App\Events\Service\Updated;
 use App\Events\ServiceCancellation\Created;
-use App\Helpers\ExtensionHelper;
 use App\Models\BillingAgreement;
 use App\Models\Extension;
 use App\Models\Invoice;
-use App\Models\InvoiceTransaction;
 use App\Models\Service;
 use App\Models\User;
-use Carbon\Carbon;
 use Exception;
 use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Reversals};
 
@@ -47,9 +36,6 @@ spl_autoload_register(function (string $class): void {
     if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
-require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
-require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
-require_once __DIR__ . '/Concerns/Webhooks.php';
 
 #[ExtensionMeta(
     name: 'AE Stripe',
@@ -60,11 +46,8 @@ require_once __DIR__ . '/Concerns/Webhooks.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use SubscriptionAttempt, SubscriptionPayments, Webhooks;
-
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
-    private const API_VERSION = StripeRequest::API_VERSION;
 
     private Stripe\Settings $settings;
     private Stripe\Client $client;
@@ -86,6 +69,9 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Payments\Charges $charges;
     private Payments\Checkout $checkout;
     private AutoPay\TurnOn $turnOn;
+    private Subscriptions\Schedules $schedules;
+    private Subscriptions\Invoices $invoices;
+    private Webhook $webhook;
 
     public function __construct($config = [])
     {
@@ -112,6 +98,9 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->charges = new Payments\Charges($this->commands, $this->cancellation);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
+        $this->schedules = new Subscriptions\Schedules($this->client);
+        $this->invoices = new Subscriptions\Invoices($this->client, $this->returns);
+        $this->webhook = new Webhook($this->settings, $this->client, $this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->intents, $this->schedules, $this->invoices);
     }
 
     public function installed()
@@ -122,11 +111,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function upgraded($oldVersion = null)
     {
         app(\Illuminate\Database\Migrations\Migrator::class)->run(base_path('extensions/Gateways/AeStripe/database/migrations'));
-    }
-
-    public function retryPaymentFees(): void
-    {
-        $this->fees->retryPaymentFees();
     }
 
     public function config($key)
@@ -147,7 +131,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {
             // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retrySubscriptionCancellations())
+            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->schedules->retrySubscriptionCancellations())
                 ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
                 ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
@@ -219,7 +203,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             }
             if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
                 try {
-                    $this->updateSubscription($event->service);
+                    $this->schedules->updateSubscription($event->service);
                 } catch (Exception $e) {
                     \Illuminate\Support\Facades\Log::warning('AeStripe subscription sync failed', ['service_id' => $event->service->id]);
                 }
@@ -227,7 +211,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             // Check if the service is canceled
             if ($event->service->isDirty('status') && $event->service->status === Service::STATUS_CANCELLED) {
                 $id = $event->service->id;
-                \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->attemptSubscriptionCancellation($id));
+                \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->schedules->attemptSubscriptionCancellation($id));
             }
         });
 
@@ -238,7 +222,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 return;
             }
             $id = $service->id;
-            \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->attemptSubscriptionCancellation($id));
+            \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->schedules->attemptSubscriptionCancellation($id));
         });
     }
 
@@ -271,283 +255,14 @@ class AeStripe extends Gateway implements ReceiptOwner
         if ($gateway->enabled && $gateway->wasChanged('enabled')) Bundled::disableEmptyBundled();
     }
 
-    private function setupSubscription($setupIntent)
-    {
-        $invoice = Invoice::findOrFail($setupIntent->metadata->invoice_id);
-        $user = $invoice->user;
-        $stripeCustomerId = $user->properties->where('key', 'stripe_id')->first();
-        // Create customer if not exists
-        if (!$stripeCustomerId) {
-            throw new \Exception('Stripe customer not found');
-        } else {
-            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId->value);
-        }
-
-        if (($setupIntent->customer ?? null) !== $customer->id) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe subscription setup customer mismatch', ['invoice_id' => $invoice->id]);
-            return;
-        }
-        $method = $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
-        if (!Details::methodCustomerMatches($user, $method)) return;
-
-        // Make payment method default
-        $paymentMethod = $this->client->request('post', '/customers/' . $customer->id, [
-            'invoice_settings' => ['default_payment_method' => $setupIntent->payment_method],
-        ]);
-
-        // Create subscription
-        foreach ($invoice->items as $item) {
-            if ($item->reference_type !== Service::class) {
-                continue;
-            }
-            $service = $item->reference;
-            if ($service->status === Service::STATUS_CANCELLED) continue;
-            if ($service->subscription_id) {
-                $service->properties()->updateOrCreate(['key' => 'has_stripe_subscription'], ['value' => true]);
-                continue;
-            }
-            $product = $service->product;
-
-            // Check if the service->product already exists in Stripe
-            $stripeProduct = $this->client->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
-
-            if (empty($stripeProduct->data)) {
-                // Create product
-                $stripeProduct = $this->client->request('post', '/products', [
-                    'name' => $product->name,
-                    'metadata' => ['product_id' => $product->id],
-                ]);
-            } else {
-                $stripeProduct = $stripeProduct->data[0];
-            }
-
-            $phases = [];
-            // Check if current invoice item price is bigger then service price (then we have a setup fee)
-            if ($item->price != $service->price) {
-                $phases[] = [
-                    'items' => [
-                        [
-                            'price_data' => [
-                                'currency' => $invoice->currency_code,
-                                'product' => $stripeProduct->id,
-                                'unit_amount' => Money::toMinorUnits($item->price, $invoice->currency_code),
-                                'recurring' => [
-                                    'interval' => $service->plan->billing_unit,
-                                    'interval_count' => $service->plan->billing_period,
-                                ],
-                            ],
-                            'quantity' => 1,
-                        ],
-                    ],
-                    'duration' => [
-                        'interval' => $service->plan->billing_unit,
-                        'interval_count' => $service->plan->billing_period,
-                    ],
-                    'metadata' => [
-                        'service_id' => $service->id, 'ae_stripe_gateway' => '1',
-                    ],
-                    'proration_behavior' => 'none',
-                ];
-            }
-            $phases[] = [
-                'items' => [
-                    [
-                        'price_data' => [
-                            'currency' => $invoice->currency_code,
-                            'product' => $stripeProduct->id,
-                            'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $invoice->currency_code),
-                            'recurring' => [
-                                'interval' => $service->plan->billing_unit,
-                                'interval_count' => $service->plan->billing_period,
-                            ],
-                        ],
-                        'quantity' => 1,
-                    ],
-                ],
-                'metadata' => [
-                    'service_id' => $service->id, 'ae_stripe_gateway' => '1',
-                ],
-                'proration_behavior' => 'none',
-            ];
-
-            $subscriptionId = $this->subscriptionAttempt($user, $setupIntent, $service, [
-                'customer' => $customer->id,
-                'start_date' => 'now',
-                'billing_mode' => ['type' => 'classic'],
-                'phases' => $phases,
-                'metadata' => ['service_id' => $service->id, 'ae_stripe_gateway' => '1'],
-            ]);
-
-            // Update service with subscription id
-            $service->update(['subscription_id' => $subscriptionId]);
-            $service->properties()->updateOrCreate(['key' => 'has_stripe_subscription'], ['value' => true]);
-        }
-    }
-
     public function updateSubscription(Service $service)
     {
-        // Grab the schedule from Stripe
-        $scheduleId = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
-
-        if ($service->isDirty('price')) {
-            if ($scheduleId->schedule) {
-
-                $oldPhases = $this->client->request('get', '/subscription_schedules/' . $scheduleId->schedule)->phases;
-                // Overwrite phase 2 item 0 with the new price
-                $phases = [];
-                // Only keep items and end, start date
-                foreach ($oldPhases as $phase) {
-                    $phases[] = [
-                        'items' => $phase->items,
-                        'end_date' => $phase->end_date,
-                        'start_date' => $phase->start_date,
-                    ];
-                }
-                // Check if the service->product already exists in Stripe
-                $product = $service->product;
-                $stripeProduct = $this->client->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
-
-                if (empty($stripeProduct->data)) {
-                    // Create product
-                    $stripeProduct = $this->client->request('post', '/products', [
-                        'name' => $product->name,
-                        'metadata' => ['product_id' => $product->id],
-                    ]);
-                } else {
-                    $stripeProduct = $stripeProduct->data[0];
-                }
-                // Latest phase is the current one
-                $key = count($phases) - 1;
-                $phases[$key]['items'][0]->price_data = [
-                    'currency' => $service->currency->code,
-                    'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
-                    'product' => $stripeProduct->id,
-                    'recurring' => [
-                        'interval' => $service->plan->billing_unit,
-                        'interval_count' => $service->plan->billing_period,
-                    ],
-                ];
-                $phases[$key]['items'][0]->price = null;
-                $phases[$key]['items'][0]->plan = null;
-
-                // Update the schedule
-                $this->client->request('post', '/subscription_schedules/' . $scheduleId->schedule, [
-                    'phases' => $phases,
-                    'proration_behavior' => 'none',
-                ]);
-            } else {
-                // Get subscription
-                $subscription = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
-                // Get first item
-                $item = $subscription->items->data[0];
-                // Update price
-                $this->client->request('post', '/subscription_items/' . $item->id, [
-                    'price_data' => [
-                        'currency' => $service->currency->code,
-                        'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
-                        'product' => $item->price->product,
-                        'recurring' => [
-                            'interval' => $service->plan->billing_unit,
-                            'interval_count' => $service->plan->billing_period,
-                        ],
-                    ],
-                    'proration_behavior' => 'none',
-                ]);
-            }
-        }
-
-        if ($service->isDirty('expires_at')) {
-            $periodEnd = $scheduleId->items->data[0]->current_period_end ?? null;
-            if ($periodEnd === null) {
-                throw new \UnexpectedValueException('Stripe subscription item has no period end');
-            }
-            $subDate = Carbon::createFromTimestamp($periodEnd)->startOfDay();
-            // Check if current date is before the end date of the subscription
-            if ($subDate == $service->expires_at || $service->expires_at <= $subDate) {
-                return;
-            }
-
-            if ($scheduleId->schedule) {
-                // As phases are only used for the setup fee, we can remove the phases
-                $this->client->request('post', '/subscription_schedules/' . $scheduleId->schedule . '/release', []);
-
-                // Get subscription
-                $subscription = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
-                // Get first item
-                $item = $subscription->items->data[0];
-                // Update price
-                $this->client->request('post', '/subscription_items/' . $item->id, [
-                    'price_data' => [
-                        'currency' => $service->currency->code,
-                        'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
-                        'product' => $item->price->product,
-                        'recurring' => [
-                            'interval' => $service->plan->billing_unit,
-                            'interval_count' => $service->plan->billing_period,
-                        ],
-                    ],
-                    'proration_behavior' => 'none',
-                ]);
-            }
-            // Update the subscription
-            $this->client->request('post', '/subscriptions/' . $service->subscription_id, [
-                'trial_end' => $service->expires_at->timestamp,
-                'proration_behavior' => 'none',
-            ]);
-        }
+        return $this->schedules->updateSubscription($service);
     }
 
     public function cancelSubscription(Service $service)
     {
-        if (!$service->subscription_id) {
-            return;
-        }
-        return ExtensionLocks::provider('subscription:' . $service->user_id, function () use ($service) {
-            $subscription = ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service) {
-                $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
-                abort_unless($fresh->user_id === $service->user_id, 409);
-                return $fresh->subscription_id;
-            });
-            if (!$subscription) return;
-            try { $cancelled = $this->client->request('delete', '/subscriptions/' . $subscription); }
-            catch (\Illuminate\Http\Client\ConnectionException | RequestException $e) {
-                // A lost DELETE response or a repeated DELETE is not proof. Retrieve the same subscription.
-                $cancelled = $this->client->request('get', '/subscriptions/' . $subscription);
-            }
-            abort_unless(($cancelled->id ?? null) === $subscription && ($cancelled->status ?? null) === 'canceled', 409);
-            ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service, $subscription) {
-                $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
-                if ($fresh->user_id !== $service->user_id || $fresh->subscription_id !== $subscription) return;
-                $fresh->update(['subscription_id' => null]);
-                $fresh->properties()->where('key', 'has_stripe_subscription')->delete();
-            });
-            return true;
-        }, cancellation: true);
-    }
-
-    private function attemptSubscriptionCancellation(int $id): void
-    {
-        try {
-            if (!Bundled::bundledInactive(requireAbsent: true)) return;
-            $service = Service::where('id', $id)->first();
-            if (!$service || !$service->subscription_id
-                || $service->properties()->where('key', 'has_stripe_subscription')->first()?->value !== '1'
-                || ($service->status !== Service::STATUS_CANCELLED && !$service->cancellation()->exists())) return;
-            $this->cancelSubscription($service);
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe subscription cancellation will retry', ['service_id' => $id]);
-        }
-    }
-
-    public function retrySubscriptionCancellations(): void
-    {
-        if (!Bundled::bundledInactive(requireAbsent: true)) return;
-        Service::whereNotNull('subscription_id')
-            ->whereHas('properties', fn ($query) => $query->where('key', 'has_stripe_subscription')->where('value', '1'))
-            ->where(fn ($query) => $query->where('status', Service::STATUS_CANCELLED)->orWhereHas('cancellation'))
-            ->chunkById(100, function ($services) {
-                foreach ($services as $service) $this->attemptSubscriptionCancellation($service->id);
-            });
+        return $this->schedules->cancelSubscription($service);
     }
 
     public function supportsBillingAgreements(): bool
@@ -575,11 +290,6 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $this->duplicates->deduplicateCards($apply, $report);
     }
 
-    public function retryAutoPayInheritance(): void
-    {
-        $this->inheritance->retryAutoPayInheritance();
-    }
-
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
     {
         return $this->removal->cancelBillingAgreement($billingAgreement);
@@ -593,11 +303,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function autoPayConsent(?string $card = null): array
     {
         return Account::autoPayConsent($card);
-    }
-
-    public function autoPayOffered(User $user): bool
-    {
-        return Account::autoPayOffered($user);
     }
 
     public function autoPayGeneration(User $user, bool $lock = false): int
@@ -628,11 +333,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function autoPayCardLabel(BillingAgreement $agreement): string
     {
         return Account::autoPayCardLabel($agreement);
-    }
-
-    public function retryAutoPayConsents(): void
-    {
-        Consent::retryAutoPayConsents();
     }
 
     public function autoPayDates(Service $service): array
@@ -698,11 +398,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
     {
         return $this->returns->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
-    }
-
-    public function retryReceiptReturns(): void
-    {
-        $this->returns->retryReceiptReturns();
     }
 
     public function invoiceReversalHistory(Invoice $invoice): array
@@ -784,6 +479,11 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
     {
         return $this->cancellation->cancelInvoicePayments($invoice, $forCredit, $expectedAttemptKey, $scan, $automated);
+    }
+
+    public function webhook(Request $request)
+    {
+        return $this->webhook->webhook($request);
     }
 
 }

@@ -11,12 +11,12 @@ function invoke(object $gateway, string $method, mixed ...$args): mixed
     static $statics;
     $prefix = 'Paymenter\\Extensions\\Gateways\\AeStripe\\';
     if ($statics === null) {
-        // Class files only (PSR-4 paths start upper case); the gateway and its traits are reached through the gateway.
+        // Class files only (PSR-4 paths start upper case); the gateway is reached directly.
         $root = dirname(__DIR__, 2) . '/extension/AeStripe/';
         $statics = [];
         foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
             $path = substr($file->getPathname(), strlen($root));
-            if (!preg_match('#\A[A-Z]\w*(?:/[A-Z]\w*)*\.php\z#', $path) || $path === 'AeStripe.php' || str_starts_with($path, 'Concerns/')) continue;
+            if (!preg_match('#\A[A-Z]\w*(?:/[A-Z]\w*)*\.php\z#', $path) || $path === 'AeStripe.php') continue;
             preg_match_all('/\bstatic\s+function\s+(\w+)\s*\(/', file_get_contents($file->getPathname()), $names);
             foreach ($names[1] as $name) $statics[$name][] = $prefix . strtr(substr($path, 0, -4), '/', '\\');
         }

@@ -207,7 +207,7 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
         $i->fresh()->update(['due_at' => '2030-01-01']);
         check($i->fresh()->due_at->format('Y-m-d') === '2030-01-01', 'Unrelated invoice edit saves');
         $staffRole->update(['permissions' => $permissions]);
-        current($s->refunds)->status = $outcome; $gateway->retryReceiptReturns();
+        current($s->refunds)->status = $outcome; invoke($gateway, 'retryReceiptReturns');
         if ($outcome === 'failed') {
             $posting = InvoiceTransaction::where('is_credit_transaction', true)->sole();
             rejects(fn () => $posting->delete(), 'HTTP 403');
@@ -396,7 +396,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         current($s->refunds)->status = 'succeeded';
         // Keep the provider fixture on the original receipt for the return poll.
         if ($path === 'ae') { $s->intent->id = 'pi_return'; $s->intent->amount = $s->intent->amount_received = 6000; }
-        $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns');
         check($i->fresh()->remaining === 20.0 && $i->fresh()->status === 'pending', 'Return leaves the held invoice with its actual debt: ' . $path);
         $writes = 0;
         beforeWrite('invoices', function ($values) use (&$writes, $path) {
@@ -577,7 +577,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 $edit()->set('data.status', 'pending')->call('save');
                 check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 10.0, 'Corrected debt can be reopened for review');
                 ExtensionHelper::addPayment($i, null, 10);
-                current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns();
+                current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
                 check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 100.0 && $activations === $before,
                     'A corrected reopened bill cannot spend a wholly reserved closed receipt');
             }
@@ -595,7 +595,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $itemKey = array_key_first($page->get('data.items'));
         $page->set('data.items.' . $itemKey . '.price', 130)->set('data.status', 'pending')->call('save');
         ExtensionHelper::addPayment($i, null, 10);
-        current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns();
+        current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
         check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0 && $activations === $before,
             'Paid capture reserved for return cannot settle increased reopened debt');
         auth()->login($owner);
@@ -641,7 +641,7 @@ foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {
     });
     try {
         if ($releasePath === 'webhook') $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
-        else $gateway->retryReceiptReturns();
+        else invoke($gateway, 'retryReceiptReturns');
     } catch (RuntimeException $e) {
         if ($e->getMessage() !== 'Native Paid write refused') throw $e;
     } finally { beforeWrite('invoices', null); }
@@ -671,12 +671,12 @@ if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund
             }
             return $answer;
         };
-        $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns');
         $GLOBALS['stripeHandler'] = $normal;
         check($interleaved && $status($i)['state'] === ($order === 'before' ? 'credited' : 'refunded'),
             'An older successful refund read cannot undo a failure applied before it, and completes the return when it is applied first');
         if ($order === 'after') $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
-        $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
         check($status($i)['state'] === 'credited' && credits()['7:usd'] === 10.0 && count($s->posts) === 1
             && count(payments()) === 2 && moneyRows()['credits'] === ['7:usd' => 1],
             'A failure applied ' . $order . ' the older successful read restores the customer money exactly once without another refund');
@@ -684,7 +684,7 @@ if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund
 }
 if (getenv('PAY_PR95_CASE')) return;
 
-[$i, $s] = $setup(); $before = $activations; $deliver($s); $deliver($s); $gateway->retryReceiptReturns();
+[$i, $s] = $setup(); $before = $activations; $deliver($s); $deliver($s); invoke($gateway, 'retryReceiptReturns');
 check($i->fresh()->status === 'paid' && $activations === $before + 1, 'A funded excess settles the invoice exactly once');
 $a = $status($i);
 check($a['provider_created_at'] === 1793400000, 'Owned refund response supplies its provider creation date');
@@ -722,24 +722,24 @@ check($status($i)['state'] === 'review' && count($s->posts) === 1 && !credits() 
 [$i, $s] = $setup(); $s->lose = true; $deliver($s);
 check($status($i)['state'] === 'review' && count($s->refunds) === 1 && !credits(), 'A lost refund response cannot create spendable credit');
 $setReturn('pi_return:excess', ['sent_at' => time() - 3 * 86400]);
-$gateway->retryReceiptReturns(); $deliver($s);
+invoke($gateway, 'retryReceiptReturns'); $deliver($s);
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count($s->refunds) === 1, 'Refund metadata recovers a lost response even after key expiry without another send');
 
 [$i, $s] = $setup(); $s->drop = true; $deliver($s);
-$key = $status($i)['key']; $s->drop = false; $gateway->retryReceiptReturns();
+$key = $status($i)['key']; $s->drop = false; invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[0][0] === $key && $s->posts[1][0] === $key,
     'An unsent refund retries the exact payment, amount and idempotency key');
 
 [$i, $s] = $setup(); $s->drop = true; $deliver($s);
 $setReturn('pi_return:excess', ['sent_at' => time() - 86400]);
-$s->drop = false; $gateway->retryReceiptReturns();
+$s->drop = false; invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'review' && count($s->posts) === 1 && !credits(), 'An expired unknown send stops with a resolution path instead of a duplicate refund or credit');
 
-[$i, $s] = $setup(); $s->status = 'pending'; $deliver($s); $gateway->retryReceiptReturns();
+[$i, $s] = $setup(); $s->status = 'pending'; $deliver($s); invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'pending' && !credits() && count($s->posts) === 1, 'A pending refund never becomes account credit');
 current($s->refunds)->status = 'failed';
 current($s->refunds)->created = 1793489520;
-$gateway->retryReceiptReturns(); $deliver($s);
+invoke($gateway, 'retryReceiptReturns'); $deliver($s);
 check($status($i)['state'] === 'credited' && credits()['7:usd'] === 10.0 && count($s->posts) === 1,
     'A proven failed refund becomes account credit exactly once');
 check($status($i)['provider_created_at'] === 1793400000, 'A later failed refund response cannot move the stored creation date');
@@ -761,7 +761,7 @@ foreach (['succeeded', 'failed'] as $remoteStatus) {
         'Interrupted settlement keeps the exact first-send marker committed before the ' . $remoteStatus . ' refund');
     // A fixed older marker cannot match a rewrite made in the same second.
     $setReturn('pi_return:excess', ['sent_at' => $marker = $marker - 60]);
-    $gateway->retryReceiptReturns(); $deliver($s);
+    invoke($gateway, 'retryReceiptReturns'); $deliver($s);
     check(count($s->posts) === 1 && count(payments()) === ($remoteStatus === 'failed' ? 2 : 1)
         && $refunded() === ($remoteStatus === 'failed' ? 0.0 : 10.0)
         && ($remoteStatus === 'failed' ? credits()['7:usd'] === 10.0 : !credits()),
@@ -779,7 +779,7 @@ foreach (['succeeded', 'failed'] as $remoteStatus) {
         beforeWrite('ae_stripe_receipt_entries', null);
         afterNextCommit(fn () => throw new PDOException('Lost commit acknowledgement'));
     });
-    $deliver($s); $gateway->retryReceiptReturns(); $deliver($s);
+    $deliver($s); invoke($gateway, 'retryReceiptReturns'); $deliver($s);
     check($status($i)['state'] === ($remoteStatus === 'failed' ? 'credited' : 'refunded')
         && count($s->posts) === 1 && count(payments()) === ($remoteStatus === 'failed' ? 2 : 1)
         && $refunded() === ($remoteStatus === 'failed' ? 0.0 : 10.0)
@@ -790,7 +790,7 @@ foreach (['succeeded', 'failed'] as $remoteStatus) {
         'A lost commit acknowledgement stores one raw adjustment row and at most one credit row');
 }
 
-[$i, $s] = $setup(); $s->intent->latest_charge->disputed = true; $deliver($s); $gateway->retryReceiptReturns();
+[$i, $s] = $setup(); $s->intent->latest_charge->disputed = true; $deliver($s); invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'review' && !$s->posts && !credits() && count(notices()) === 2,
     'A disputed receipt surfaces the invoice and Stripe path without refunding or crediting it');
 
@@ -810,7 +810,7 @@ $outsideRefund = function ($s, $id, $amount) use ($gateway) {
         'amount' => $amount, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
     $s->intent->latest_charge->amount_refunded = $amount;
     $gateway->webhook(eventRequest($s->refunds[$id], type: 'refund.created'));
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns');
 };
 [$i, $s] = $heldClosedReturn(); $outsideRefund($s, 're_whole', 2000);
 $a = $status($i);
@@ -851,7 +851,7 @@ foreach (['before', 'listed', 'after', 'listed after', 'listed after its webhook
         $answer = $normal($verb, $path, $data, $request);
         if (!$interleaved && $listedAfter && $verb === 'get' && $path === '/refunds') {
             // Another retry that read the refund as succeeded settles first; this retry's list shows the failure.
-            $interleaved = true; $gateway->retryReceiptReturns(); $fail();
+            $interleaved = true; invoke($gateway, 'retryReceiptReturns'); $fail();
             // As above, defer the failure's processor to see what the observation commit itself changed.
             beforeWrite('ae_stripe_receipt_entries', function ($values) {
                 if (($values['state'] ?? null) !== 'review') return;
@@ -862,7 +862,7 @@ foreach (['before', 'listed', 'after', 'listed after', 'listed after its webhook
         } elseif (!$interleaved && $order !== 'after' && $verb === 'get' && $path === '/refunds') {
             // The retry has read the refund as succeeded; the failure commits before its settlement lock.
             $interleaved = true; $answer = unserialize(serialize($answer)); $fail();
-            if ($order === 'listed') $gateway->retryReceiptReturns();
+            if ($order === 'listed') invoke($gateway, 'retryReceiptReturns');
             elseif ($order === 'before') $gateway->webhook(eventRequest($s->refunds['re_late'], type: 'refund.failed'));
             else {
                 $s->refunds['re_second'] = (object) (['id' => 're_second', 'status' => 'succeeded'] + (array) $s->refunds['re_late']);
@@ -871,11 +871,11 @@ foreach (['before', 'listed', 'after', 'listed after', 'listed after its webhook
             }
         } elseif (!$interleaved && $order === 'after' && $path === '/refunds/re_late') {
             // The failure event has missed the unmatched ID; the retry settles before the failure is recorded.
-            $interleaved = true; $gateway->retryReceiptReturns(); $fail(); $answer = $s->refunds['re_late'];
+            $interleaved = true; invoke($gateway, 'retryReceiptReturns'); $fail(); $answer = $s->refunds['re_late'];
         }
         return $answer;
     };
-    if ($order !== 'after') $gateway->retryReceiptReturns();
+    if ($order !== 'after') invoke($gateway, 'retryReceiptReturns');
     else $gateway->webhook(eventRequest((object) (['status' => 'failed'] + (array) $s->refunds['re_late']), type: 'refund.failed'));
     $GLOBALS['stripeHandler'] = $normal;
     check($interleaved && $status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$s->posts && !credits()
@@ -906,11 +906,11 @@ foreach (['matched', 'listed', 'interrupted'] as $seen) {
                     beforeWrite('ae_stripe_receipt_entries', null);
                     throw new RuntimeException('Commit interrupted after remote refund');
                 });
-                $gateway->retryReceiptReturns();
+                invoke($gateway, 'retryReceiptReturns');
             }
             $s->refunds['re_stale']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0;
             if ($seen === 'matched') $gateway->webhook(eventRequest($s->refunds['re_stale'], type: 'refund.failed'));
-            elseif ($seen === 'listed') $gateway->retryReceiptReturns();
+            elseif ($seen === 'listed') invoke($gateway, 'retryReceiptReturns');
         });
     });
     $deliver($s); beforeWrite('ae_stripe_receipt_entries', null);
@@ -1008,7 +1008,7 @@ foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
             'Remote-only ' . $reversal . ' holds the reservation until it is recorded; a refund list records a foreign refund like its webhook');
         $gateway->webhook($event);
         if (in_array($reversal, ['lost', 'open'], true)) $s->intent->latest_charge->disputed = false;
-        $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns');
         $a = $status($i, $key);
         $observations = $gateway->receiptReversalProjection($i, 'pi_return');
         check(count($observations) === 1 && $observations[0]['status'] === ($reversal === 'foreign' ? 'refunded' : $reversal)
@@ -1017,7 +1017,7 @@ foreach (['lost', 'won', 'open', 'foreign'] as $reversal) {
             && count($s->posts) === (int) $sent && !credits() && count(payments()) === ($reversal === 'lost' ? 2 : 1), 'Reversal ' . $reversal . ' voids only an unsent caller allocation');
         if ($sent) continue;
         $calls = count($GLOBALS['stripeCalls']);
-        $gateway->retryReceiptReturns();
+        invoke($gateway, 'retryReceiptReturns');
         check($gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000) === $a && count($GLOBALS['stripeCalls']) === $calls
             && $returns()['pi_return:' . $key]['due_at'] === null, 'Void is terminal across sweep, status and same-key allocation');
         $replacement = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:replacement', 2000);
@@ -1038,7 +1038,7 @@ $a = $gateway->allocateReceiptReturn($i, 'pi_return', $key, 2000);
 check($a['state'] === 'review' && $returns()['pi_return:' . $key]['due_at'] !== null && !$s->posts && !credits()
     && count($gateway->receiptReversalProjection($i, 'pi_return')) === 2, 'Recorded refunds, one recorded from the refund list, cannot stand in for an unrecorded dispute');
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-$gateway->retryReceiptReturns();
+invoke($gateway, 'retryReceiptReturns');
 check($status($i, $key)['state'] === 'void' && count($gateway->receiptReversalProjection($i, 'pi_return')) === 3 && !$s->posts && !credits(),
     'Void leaves all the recorded reversals visible to the caller');
 
@@ -1061,7 +1061,7 @@ check($interleaved && $a['state'] === 'refunded' && count($s->posts) === 2 && !c
 [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
 // Deliberately corrupt the binding outside database constraints to exercise recovery.
 Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'EUR'])); $i->refresh();
-current($s->refunds)->status = 'failed'; $gateway->retryReceiptReturns();
+current($s->refunds)->status = 'failed'; invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1,
     'A changed native currency cannot credit or adjust the wrong currency');
 
@@ -1071,11 +1071,11 @@ $GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $path === '/re
 $deliver($s);
 check($status($i)['state'] === 'review' && $status($i)['sent_at'] === null && !$s->posts && !credits(),
     'Incomplete history cannot start the replay timer, send money or create credit');
-$GLOBALS['stripeHandler'] = $normal; $gateway->retryReceiptReturns();
+$GLOBALS['stripeHandler'] = $normal; invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1, 'Restoring readable history automatically returns the reserved excess');
 
 [$i, $s] = $setup(); $inboxDown(); $deliver($s); $inboxUp();
-$gateway->retryReceiptReturns();
+invoke($gateway, 'retryReceiptReturns');
 $gateway->retryChargeAttempts();
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count(notices()) === 1,
     'Notification failure retries the notice without repeating the completed return');
@@ -1084,10 +1084,10 @@ check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count(not
 // The invoice row is unavailable to the sweep, then restored with the same identity.
 $invoiceRow = (array) DB::table('invoices')->where('id', $i->id)->first();
 Schema::disableForeignKeyConstraints(); DB::table('invoices')->where('id', $i->id)->delete();
-$gateway->retryReceiptReturns();
+invoke($gateway, 'retryReceiptReturns');
 $held = $returns()['pi_return:excess'];
 DB::table('invoices')->insert($invoiceRow); Schema::enableForeignKeyConstraints();
-$deliver($s); $gateway->retryReceiptReturns(); $gateway->retryChargeAttempts();
+$deliver($s); invoke($gateway, 'retryReceiptReturns'); $gateway->retryChargeAttempts();
 check(credits()['7:usd'] === 10.0 && $held['state'] === 'credited' && $held['due_at'] === null
     && $status($i)['state'] === 'credited' && count($s->posts) === 1 && count(notices()) === 1,
     'An unavailable invoice cannot erase completed credit or add it twice when its binding is restored');
@@ -1095,8 +1095,8 @@ check(credits()['7:usd'] === 10.0 && $held['state'] === 'credited' && $held['due
 foreach (['succeeded', 'failed'] as $later) {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
     current($s->refunds)->status = $later; $inboxDown();
-    $gateway->retryReceiptReturns(); $inboxUp();
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns'); $inboxUp();
+    invoke($gateway, 'retryReceiptReturns');
     $gateway->retryChargeAttempts();
     $sent = notices();
     check(count($sent) === 2 && str_contains(end($sent)['body'], $later === 'failed' ? 'account credit' : 'original payment method'),
@@ -1117,7 +1117,7 @@ check($a['state'] === 'credited' && $a['key'] === $firstKey && credits()['7:usd'
     'An already-notified successful refund can later fail and become credit once, with the same adjustment');
 check(payments()['810:' . $firstKey]['is_credit_transaction'] && $refunded() === 0.0 && $i->fresh()->remaining === 0.0, 'Credit fallback posts a keyed credit transfer');
 $owner->properties()->updateOrCreate(['key' => 'ae_stripe_receipt_pi_return'], ['value' => json_encode(['allocations' => ['excess' => ['state' => 'pending']]])]);
-$gateway->retryReceiptReturns(); $deliver($s);
+invoke($gateway, 'retryReceiptReturns'); $deliver($s);
 check(credits()['7:usd'] === 10.0 && count($s->posts) === 1,
     'A stale stock-admin property write cannot overwrite the authoritative credit-once row');
 $owner->properties()->where('key', 'ae_stripe_receipt_pi_return')->delete();
@@ -1131,7 +1131,7 @@ check($cash() === 20.0, 'Later account-credit spending does not double-count cas
 check($refunded() === 10.0 && count(payments()) === 1 && $cash() === 10.0, 'A cash refund is recorded on the original receipt and lowers cash revenue');
 current($s->refunds)->status = 'failed'; current($s->refunds)->failure_reason = 'charge_for_pending_refund_disputed';
 $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
-$gateway->retryReceiptReturns();
+invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1 && $refunded() === 0.0,
     'A later disputed refund is held and surfaced without credit or a second adjustment');
 
@@ -1140,7 +1140,7 @@ $before = $activations;
 $deliver($s); $i->update(['status' => 'pending']); $deliver($s);
 check(count(payments()) === 1 && $refunded() === 0.0 && $i->refresh()->status === 'pending' && $activations === $before,
     'Reopening an invoice cannot spend a closed receipt already reserved for a whole return');
-current($s->refunds)->status = 'succeeded'; $gateway->retryReceiptReturns(); $deliver($s);
+current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns'); $deliver($s);
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count(payments()) === 1
     && $net() === 0.0 && $i->refresh()->status === 'pending'
     && $activations === $before, 'A reopened invoice retains one whole return without paid processing');
@@ -1151,7 +1151,7 @@ foreach (['succeeded', 'failed'] as $outcome) {
     $deliver($s); $deliver($s);
     check($status($i)['amount_minor'] === 2000 && $status($i)['state'] === 'pending' && count(payments()) === 1 && $refunded() === 0.0
         && !credits() && $i->refresh()->status === 'cancelled', 'Closed-invoice gross receipt is recorded while its full return is pending');
-    current($s->refunds)->status = $outcome; $gateway->retryReceiptReturns(); $deliver($s); $gateway->retryChargeAttempts();
+    current($s->refunds)->status = $outcome; invoke($gateway, 'retryReceiptReturns'); $deliver($s); $gateway->retryChargeAttempts();
     check($status($i)['state'] === ($outcome === 'failed' ? 'credited' : 'refunded') && $net() === 0.0 && $i->fresh()->remaining === 0.0
         && count(payments()) === ($outcome === 'failed' ? 2 : 1) && count($s->posts) === 1 && $i->refresh()->status === 'cancelled'
         && $activations === $before, 'Whole closed-invoice receipt returns once without native paid events, activation or Domains late-money funding');
@@ -1169,10 +1169,10 @@ foreach ([401, 503] as $outageStatus) {
         && count(audits()) === 1 && count(notices()) === 1 && notices()[0]['user_id'] === 99,
         'HTTP ' . $outageStatus . ': a Stripe access outage records the return audit and staff alert without a customer attention notice');
     $GLOBALS['stripeHandler'] = $normal; $s->intent->customer = 'cus_other'; // Access returns, but verification still holds the same review reason.
-    $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
     check($status($i)['state'] === 'review' && $status($i)['reason'] === $a['reason'] && count($customerNotices()) === 1,
         'A staff-only outage notice cannot suppress the customer notice when access returns with the same review state');
-    $s->intent->customer = 'cus_owner'; $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
+    $s->intent->customer = 'cus_owner'; invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
     check($status($i)['state'] === 'refunded' && count($customerNotices()) === 2,
         'A later return state change sends its customer completion notice exactly once');
 }
@@ -1183,7 +1183,7 @@ foreach ([new ConnectionException('Offline'), new StripeFixtureError(401), new S
     $setReturn('pi_return:excess', ['due_at' => 1]);
     $setReturn('pi_return:domains:outage', ['due_at' => 2]);
     $calls = 0; $GLOBALS['stripeHandler'] = function () use (&$calls, $outage) { ++$calls; throw $outage; };
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns');
     check($calls === 1 && $returns()['pi_return:domains:outage']['due_at'] === 2,
         'Receipt sweep stops its indexed due batch after the first connection or authentication failure');
 }
@@ -1282,7 +1282,7 @@ $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Provider tem
 rejects(fn () => $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated')), 'Provider temporarily unreachable');
 check($status($i)['state'] === 'review', 'A replay during an outage is refused for Stripe to send again and retains the temporary review state');
 $GLOBALS['stripeHandler'] = $normal;
-$gateway->retryReceiptReturns(); $drainReturnMail();
+invoke($gateway, 'retryReceiptReturns'); $drainReturnMail();
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 1
     && $mailRows()->count() === 1,
@@ -1299,7 +1299,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
     $baseline = count(notices());
     current($s->refunds)->status = 'requires_action';
-    $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
     $sent = array_slice(notices(), $baseline);
     check(array_column($sent, 'user_id') === [99],
         'Changed same-state return instructions reach staff once per detail without repeating the customer notice');

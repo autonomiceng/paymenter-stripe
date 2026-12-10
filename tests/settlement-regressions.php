@@ -57,14 +57,14 @@ $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
     check($returnStatus() !== null && $returnStatus()['amount_minor'] === 1250 && count(payments()) === 1 && payments()['113:' . $intent->id]['amount'] === 12.5 && !$posts,
         'Bound closed subscription records its gross receipt and reserves the whole return before interrupted recovery');
     $available = true; $remote->metadata->ae_stripe_invoice_id = 999;
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns');
     check($returnStatus()['state'] === 'review' && !$posts && !credits(),
         'Closed subscription recovery refuses a changed remote invoice binding');
     $remote->metadata->ae_stripe_invoice_id = 113; $member = 'pi_unrelated';
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns');
     check($returnStatus()['state'] === 'review' && !$posts, 'Closed subscription recovery verifies exact current invoice payment membership');
-    $member = $intent->id; $gateway->retryReceiptReturns();
-    $deliver(); $gateway->webhook(eventRequest($intent)); $gateway->retryReceiptReturns();
+    $member = $intent->id; invoke($gateway, 'retryReceiptReturns');
+    $deliver(); $gateway->webhook(eventRequest($intent)); invoke($gateway, 'retryReceiptReturns');
     check($returnStatus()['state'] === 'refunded' && $posts === 1 && count($refunds) === 1
         && count(payments()) === 1 && (float) DB::table('invoice_transactions')->where('invoice_id', 113)->value('refunded_amount') === 12.5,
         'Duplicate subscription and metadata-free intent deliveries plus sweep return the whole receipt once');
@@ -525,7 +525,7 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
         && $invoice->fresh()->status === $closedStatus && $activations === $before && $settlementEvents === $events,
         'Fee-only update cannot settle a nonpending invoice with a held return');
     $refund->status = 'succeeded';
-    $gateway->retryReceiptReturns();
+    invoke($gateway, 'retryReceiptReturns');
     check($return()['state'] === 'refunded' && $posts === 1 && $invoice->fresh()->status === $closedStatus
         && $activations === $before && $settlementEvents === $events, 'Whole return completes without triggering native settlement');
 }

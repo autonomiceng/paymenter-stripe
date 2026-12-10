@@ -22,7 +22,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         $assert($fired && $refused && $service->fresh()->user_id === $user->id, 'A missed pending cancellation refuses the ownership write.');
         $service->refresh()->update(['user_id' => $otherUser->id]);
     } else $assert(array_slice($order, 0, 3) === ['user', 'service', 'property'], 'Transfer invalidation locks user then service then pending property.');
-    $service->refresh()->update(['user_id' => $user->id]); $gateway->retryAutoPayInheritance();
+    $service->refresh()->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null && !$pending($service), 'A retry race cannot restore old pending consent after an ownership round trip.');
 } elseif (preg_match('/\Afinal-method-(\d+|connection)\z/', $case)) {
     $key = $notice($token, ['attempts' => 19]); $methodError = substr($case, strlen('final-method-'));

@@ -45,7 +45,7 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     check(array_slice(DB::$modelLocks, $locks, 4) === ['ae_stripe_locks:user:7', User::class, Invoice::class, App\Models\InvoiceTransaction::class],
         'Fee worker uses the settlement lock order');
     $calls = count(Http::$calls);
-    $deliver(); $gateway->retryPaymentFees();
+    $deliver(); invoke($gateway, 'retryPaymentFees');
     check(count(Http::$calls) === $calls, 'Recorded fee replays do not repeat remote lookups');
     check(ExtensionHelper::$feeWrites === $writes + 1 && !$pending(), 'Recorded native fee blocks webhook and task replays');
 
@@ -59,15 +59,15 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
         'Missing balance transaction remains pending without a zero fee');
     $balance = ['fee' => 100, 'currency' => 'jpy', 'exchange_rate' => 150, 'status' => 'available'];
     $intentId = 'pi_wrong';
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check($pending() && ExtensionHelper::$feeWrites === $writes, 'A different PaymentIntent cannot supply a fee');
     $intentId = 'pi_recovery';
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(!$pending() && ExtensionHelper::$feeWrites === $writes + 1, 'Task retrieves a later charge balance transaction');
     $reset(); $balance = ['fee' => 0, 'currency' => 'usd'];
     $deliver();
     check(!$pending() && ExtensionHelper::$fees['pi_recovery'] === 0.0, 'A zero fee is recorded as zero');
-    $calls = count(Http::$calls); $deliver(); $gateway->retryPaymentFees();
+    $calls = count(Http::$calls); $deliver(); invoke($gateway, 'retryPaymentFees');
     check(count(Http::$calls) === $calls && !$pending(), 'A recorded zero fee is final');
     $reset(); $balance = ['fee' => 100, 'currency' => 'jpy', 'exchange_rate' => 150, 'status' => 'pending'];
     $deliver();
@@ -76,13 +76,13 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     $balance['status'] = 'available';
     $writes = ExtensionHelper::$feeWrites;
     // Start the task between the webhook snapshot and lock acquisition.
-    DB::$beforeUserLock = fn () => $gateway->retryPaymentFees();
+    DB::$beforeUserLock = fn () => invoke($gateway, 'retryPaymentFees');
     $deliver();
     check(!$pending() && ExtensionHelper::$feeWrites === $writes + 1, 'Task wins concurrent webhook delivery without a duplicate fee');
     $reset(); $balance['exchange_rate'] = null; $deliver(); $balance['exchange_rate'] = 150;
     $writes = ExtensionHelper::$feeWrites;
     DB::$beforeUserLock = $deliver;
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(ExtensionHelper::$feeWrites === $writes + 1, 'Webhook wins concurrent task delivery without a duplicate fee');
     $reset(); $balance['exchange_rate'] = null; $deliver();
     FeeQuery::$readLocks = [];
@@ -96,14 +96,14 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     DB::$tables['ae_stripe_payment_fees']['pi_recovery']['created_at'] = time() - 72 * 3600;
     $notices = count(Notification::$rows); $audits = count(Audit::$rows); $calls = count(Http::$calls);
     Notification::$fail = true;
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(count(Http::$calls) === $calls, '72 hour deadline prevents another remote attempt');
     check(!$pending() && count(Audit::$rows) === $audits + 1 && count(pendingOutbox()) === 1 && count(Notification::$rows) === $notices,
         'Notice failure preserves the committed review and pending delivery');
     Notification::$fail = false;
     dueOutbox();
     invoke($gateway, 'retryPaymentNotices');
-    $gateway->retryPaymentFees(); $deliver(); $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees'); $deliver(); invoke($gateway, 'retryPaymentFees');
     check(count(Notification::$rows) === $notices + 1 && count(Audit::$rows) === $audits + 1,
         'Give up retains one audit and one staff inbox notice');
     check(end(Notification::$rows)['body'] === 'Fee missing on invoice INV-12.'
@@ -127,11 +127,11 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     check($deliver()['status'] === 200 && $pending() && count($GLOBALS['reportedErrors']) === $reports + 1,
         'Missing remote balance is reported and stays pending');
     Http::$handler = $oldHandler; $balance = ['fee' => 42, 'currency' => 'usd'];
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(!$pending(), 'Remote balance recovers after lookup failure');
     $reset();
     $balance = ['fee' => 42, 'currency' => 'jpy']; $deliver();
-    Gateway::$enabled = false; $calls = count(Http::$calls); $gateway->retryPaymentFees();
+    Gateway::$enabled = false; $calls = count(Http::$calls); invoke($gateway, 'retryPaymentFees');
     check(count(Http::$calls) === $calls && $pending(), 'Disabled task performs no recovery');
     Gateway::$enabled = true; $reset();
     $gateway->webhook(eventRequest((object) ['id' => 'ch_no_intent'], type: 'charge.updated'));
@@ -144,7 +144,7 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     $reset(); $balance['exchange_rate'] = null; $deliver();
     DB::$tables['ae_stripe_payment_fees']['pi_deleted'] = ['payment_intent_id' => 'pi_deleted', 'created_at' => time() - 1];
     $balance = ['fee' => 42, 'currency' => 'usd']; $notices = count(Notification::$rows);
-    $gateway->retryPaymentFees();
+    invoke($gateway, 'retryPaymentFees');
     check(!isset(DB::$tables['ae_stripe_payment_fees']['pi_deleted']) && count(Notification::$rows) === $notices
         && !$pending() && ExtensionHelper::$fees['pi_recovery'] === 0.42,
         'A removed payment drops its pending fee without blocking other fee records');

@@ -20,7 +20,7 @@ $cases = ['transaction', 'checkout', 'pending-retry', 'polish-staff', 'polish-st
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-off', '-removed', '-subscription', '-owner', '-failure'] as $suffix) $cases[] = 'polish-paused-' . $state . $suffix;
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-noconsent', '-nocard'] as $suffix) $cases[] = 'paused-create-' . $state . $suffix;
 foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup-stopped-' . $state;
-// 401 takes the warning and stop of 403, 429 those of 503 (Concerns/SavedMethodNotices.php), so neither has its own case.
+// 401 takes the warning and stop of 403, 429 those of 503 (Cards/AfterPayment.php), so neither has its own case.
 foreach (['403', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;
 foreach (['transfer-race', 'transfer-order', 'method-404', 'orphans', 'retention', 'rotation', 'row-400', 'row-402', 'row-409', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
     'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'method-row-402', 'method-row-409', 'logging', 'clean-log', 'backoff-fresh', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;

@@ -353,7 +353,7 @@ $cases = [
         App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => false]);
         $queries = 0;
         DB::listen(function ($query) use (&$queries) { if (str_contains($query->sql, 'ae_stripe_outbox')) ++$queries; });
-        $gateway->retryChargeAttempts(); $gateway->retryReceiptReturns(); $gateway->retryPaymentFees();
+        $gateway->retryChargeAttempts(); invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
         check($queries > 0 && DB::table('notifications')->count() === 1, 'Paused collection still delivers retained notices');
         pausePoint('paused-notices-checked');
         return 'paused';
@@ -364,7 +364,7 @@ $cases = [
         customerInvoice(7, 591); customerInvoice(8, 592);
         pendingNotice('ae_stripe_attempt_review');
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
-        $gateway->retryReceiptReturns(); $gateway->retryPaymentFees();
+        invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
         check(DB::table('notifications')->count() === 0, 'Receipt and fee schedulers leave queued notices to charge recovery');
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         return 'retried';

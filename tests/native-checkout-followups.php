@@ -56,9 +56,9 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
             $assert((bool) array_filter($events, fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'Auto Pay setup is pending')), 'The customer sees pending Auto Pay and an automatic retry explanation.');
         } finally { $lock->release(); }
         $retryGateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
-        $retryGateway->retryAutoPayInheritance();
+        invoke($retryGateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'The scheduler retries after contention clears.');
-        $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Repeated retry does not alter the completed binding.');
     }
 } elseif ($case === 'pending-survivor') {
@@ -69,18 +69,18 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $methods['pm_new']['customer'] = null;
     $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_new', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_old'])]);
     $assert($gateway->deduplicateCards(true, fn ($line) => null) === 0, 'Interrupted cleanup moves the same consent to its verified survivor.');
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Pending inheritance follows the verified survivor without losing the original consent.');
 } elseif ($case === 'pending-reserved') {
     $setDefault();
     $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
     $service = DB::transaction(fn () => $create());
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert($pending($service) && $service->fresh()->billing_agreement_id === null, 'A reserved card leaves inheritance pending even after the cache lock is free.');
     $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600);
     $assert($lock->get(), 'Failed binding releases its acquired card lock.'); $lock->release();
     $user->properties()->where('key', 'ae_stripe_duplicate_pm_old')->delete();
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Resolved reservation lets pending inheritance finish.');
 } elseif (str_starts_with($case, 'paused-create-')) {
     // A service ordered during a pause or while bundled Stripe is active waits for AE Stripe card payments.
@@ -95,11 +95,11 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $notices = fn ($page) => array_filter($delivered($page), fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'Auto Pay setup'));
     $pause();
     $service = DB::transaction(fn () => $create());
-    $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Nothing is linked while card payments are paused.');
     if ($missing) {
         $assert(!$pending($service), 'Without consent or a card no pending setup is recorded.');
-        $resume(); $gateway->retryAutoPayInheritance();
+        $resume(); invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === null && $binds === 0, 'Resume links nothing without consent or a card.');
     } else {
         $assert($pending($service), 'A service ordered while paused keeps pending Auto Pay setup.');
@@ -109,11 +109,11 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
             $assert(count($shown) === 1 && str_contains($shown[0]['params'][0]['message'], 'paused. We will retry when card payments resume'), 'Service and invoice explain the paused setup: ' . json_encode($shown));
         }
         $resume();
-        $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+        invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service) && $binds === 1, 'Resume links the service exactly once: ' . $binds);
         $assert(!$notices(Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()])), 'The notice ends once Auto Pay is linked.');
-        $pause(); $gateway->retryAutoPayInheritance(); $resume();
-        $gateway->retryAutoPayInheritance(); $gateway->retryAutoPayInheritance();
+        $pause(); invoke($gateway, 'retryAutoPayInheritance'); $resume();
+        invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id && $binds === 1, 'A repeated resume does not link again.');
     }
     $assert(Http::recorded()->isEmpty() && App\Models\InvoiceTransaction::count() === 0, 'Linking makes no provider request and no charge.');
@@ -129,7 +129,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     elseif ($case === 'pending-owner') { $otherUser = App\Models\User::create(['email' => 'other@example.com', 'password' => 'synthetic']); $service->update(['user_id' => $otherUser->id]); }
     else throw new RuntimeException('Unknown pending case');
     if (in_array($case, ['pending-off', 'pending-clear'], true)) $assert(!$pending($service), 'Explicit opt-out cancels pending work before any worker runs.');
-    $gateway->retryAutoPayInheritance();
+    invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null && !$pending($service), 'Pending retry never overrides later consent, ownership, removal, subscription or service opt-out.');
 } elseif ($case === 'removal-partial') {
     $service = $create(['billing_agreement_id' => $old->id]);
