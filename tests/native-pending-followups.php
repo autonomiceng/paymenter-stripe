@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\{Cache, DB, Http, Log};
 use Livewire\Livewire;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
-$invoke = fn ($method, ...$args) => (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args);
+$invoke = fn ($method, ...$args) => invoke($gateway, $method, ...$args);
 $intent = json_decode(json_encode(['id' => 'pi_followup', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
     'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
     'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
@@ -86,7 +86,7 @@ if ($case === 'followup-staff-race') {
     try { $response = $gateway->webhook($request); } catch (Throwable $e) { $assert(false, 'Notice-only storage failures must not fail a settled webhook.'); }
     $assert($response->getStatusCode() === 200, 'Settled webhook acknowledges notice-only outage.');
     if ($case === 'followup-webhook-discard-log') $assert($refusalLogs === 1, 'The post-settlement refusal log actually failed.');
-    $armed = false; $invoke = fn ($method, ...$args) => (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args);
+    $armed = false; $invoke = fn ($method, ...$args) => invoke($gateway, $method, ...$args);
     $invoke('retrySavedMethodNotices');
     $state = json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true);
     $assert(str_contains($case, 'discard') ? $state === null : ($state['state'] ?? null) === 'ready', 'Original notice recovers or safely retires after storage returns.');

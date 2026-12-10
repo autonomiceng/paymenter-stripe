@@ -174,7 +174,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $intent = json_decode(json_encode(['id' => 'pi_notice', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
         'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
-    $token = (new ReflectionMethod($gateway, 'saveConsentedMethod'))->invoke($gateway, $intent, str_repeat('a', 32));
+    $token = invoke($gateway, 'saveConsentedMethod', $intent, str_repeat('a', 32));
     $sessionSnapshot = session()->all();
     if ($case === 'notice-tab') {
         request()->query->remove('saved_notice');
@@ -187,7 +187,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
             public function notify($message, $type = 'success', $redirect = false) { throw new RuntimeException('Synthetic delivery failure'); }
         };
         $broken->invoice = $invoice;
-        try { (new ReflectionMethod($gateway, 'deliverSavedMethodNotice'))->invoke($gateway, $broken); throw new RuntimeException('Expected delivery failure'); }
+        try { invoke($gateway, 'deliverSavedMethodNotice', $broken); throw new RuntimeException('Expected delivery failure'); }
         catch (RuntimeException $e) { $assert($e->getMessage() === 'Synthetic delivery failure', 'Notice delivery failure is observable.'); }
         $state = json_decode($user->properties()->where('key', 'ae_stripe_notice_' . hash('sha256', $token))->firstOrFail()->value, true);
         $assert(!$state['consumed'], 'Failed delivery rolls back its claim so the same tab can retry.');
@@ -198,7 +198,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
         $foreign = new Invoice(['user_id' => 999, 'currency_code' => 'USD', 'due_at' => now()->addWeek(), 'status' => 'pending']);
         // Invoke only the guard so native invoice routing does not reject ownership before it runs.
         $component = new App\Livewire\Invoices\Show; $component->invoice = $foreign;
-        (new ReflectionMethod($gateway, 'deliverSavedMethodNotice'))->invoke($gateway, $component);
+        invoke($gateway, 'deliverSavedMethodNotice', $component);
         $original = $user->properties()->where('key', 'like', 'ae_stripe_notice_%')->first();
         $assert($original !== null, 'Foreign invoice delivery does not consume the intended notice.');
         $saved = json_decode($original->value, true); $wrong = $saved; $wrong['user_id'] = 999;
@@ -212,7 +212,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     session()->replace($sessionSnapshot);
     $page = Livewire::withQueryParams(['saved_notice' => $token ?? str_repeat('a', 32)])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
     $assert(!$delivered($page), 'Two requests with the same loaded session cannot deliver one notice twice.');
-    (new ReflectionMethod($gateway, 'saveConsentedMethod'))->invoke($gateway, $intent, $token);
+    invoke($gateway, 'saveConsentedMethod', $intent, $token);
     $page = Livewire::withQueryParams(['saved_notice' => $token ?? str_repeat('a', 32)])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
     $assert(!$delivered($page), 'Repeated confirmation with the same checkout token cannot restore a consumed notice.');
 } else throw new RuntimeException('Unknown native checkout follow-up case');

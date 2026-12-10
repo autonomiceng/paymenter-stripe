@@ -73,7 +73,7 @@ function paymentStops($callback) {
     try { $callback(); } catch (\App\Exceptions\DisplayException $e) { check(true, 'Payment stops without a false success or an unsafe retry'); return $e->getMessage(); }
     throw new RuntimeException('Expected a payment status message');
 }
-function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
+require_once __DIR__ . '/Support/invoke.php';
 /** Stripe's reply to the fee read: the PaymentIntent with its latest charge and balance transaction expanded. */
 function feeIntentReply(array $balance): Closure {
     return fn ($verb, $path) => ['id' => basename($path), 'latest_charge' => ['balance_transaction' => $balance]];
@@ -211,6 +211,9 @@ check(isset(Event::$listeners[App\Events\Service\Updated::class], Event::$listen
     'Standalone fork registers legacy subscription callbacks');
 Gateway::$bundled = true;
 if ($suite === 'boot-routes') { echo "PASS: $count boot-route assertions\n"; return; }
+// The shared invoke helper refuses a method it cannot find, and one found both on the gateway and on a static class.
+rejects(fn () => invoke($gateway, 'noSuchMethod'), 'invoke: noSuchMethod matches none');
+rejects(fn () => invoke(new class { private function start() {} }, 'start'), 'invoke: start matches 2');
 $view = $gateway->pay($invoice, 20);
 check($view['data']['customerSessionSecret'] === 'cuss_test_secret', 'Session secret passed to Elements');
 $calls = Http::$calls;

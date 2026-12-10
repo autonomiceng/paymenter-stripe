@@ -68,6 +68,7 @@ foreach ([$invoice, $other] as $bill) $bill->items()->create(['quantity' => 1, '
 $native = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
 $user->properties()->create(['key' => 'stripe_id', 'value' => 'cus_fixture']);
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require_once __DIR__ . '/Support/invoke.php';
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
 $gateway->boot();
 $checks = 0;
@@ -119,7 +120,7 @@ foreach (['first', 'duplicate'] as $case) {
     $intent = json_decode(json_encode(['id' => 'pi_notice_' . $case, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
         'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
-    $noticeToken = (new ReflectionMethod($gateway, 'saveConsentedMethod'))->invoke($gateway, $intent);
+    $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
     // Finish the JSON response and one unrelated session request before loading the destination.
     session()->save(); session()->start(); session()->save(); session()->start();
     $unrelated = Livewire\Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $other->fresh()]);

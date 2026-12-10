@@ -172,7 +172,7 @@ function rejects($callback, $message) {
     }
     throw new RuntimeException('Expected: ' . $message);
 }
-function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
+require_once __DIR__ . '/Support/invoke.php';
 function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
     if (str_starts_with($type, 'charge.') && !str_starts_with($type, 'charge.dispute.')) $object = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $object);
     // Consumers sign events with the same fixture, so every native suite proves the webhook accepts it.

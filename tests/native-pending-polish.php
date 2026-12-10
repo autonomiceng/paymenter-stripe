@@ -63,7 +63,7 @@ if (str_starts_with($case, 'polish-staff')) {
     $assert($service->fresh()->billing_agreement_id === null, 'Ownership round trip cannot restore old pending consent.');
     $lock->get();
     try {
-        (new ReflectionMethod($gateway, 'applyNewServiceAutoPay'))->invoke($gateway, $service->fresh());
+        invoke($gateway, 'applyNewServiceAutoPay', $service->fresh());
         $service->update(['quantity' => 2]);
         $assert($pending($service), 'A fresh pending request after transfer survives unchanged-owner edits.');
     } finally { $lock->release(); }
@@ -78,7 +78,7 @@ if (str_starts_with($case, 'polish-staff')) {
             $service->update(['user_id' => $otherUser->id]);
             $service->properties()->updateOrCreate(['key' => 'ae_stripe_auto_pay_pending'], ['value' => json_encode($newRecord)]);
         });
-        (new ReflectionMethod($gateway, 'applyNewServiceAutoPay'))->invoke($gateway, $service->fresh());
+        invoke($gateway, 'applyNewServiceAutoPay', $service->fresh());
     });
     $value = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->firstOrFail()->value, true);
     $assert($value === $newRecord && $service->fresh()->billing_agreement_id === null, 'Old after-commit callback cannot bind or delete the new owner pending request.');
@@ -175,7 +175,7 @@ if (str_starts_with($case, 'polish-staff')) {
             foreach ([$service, $second] as $fixture) {
                 $fixture->refresh()->update(['billing_agreement_id' => null]);
                 $lock->get();
-                try { (new ReflectionMethod($gateway, 'applyNewServiceAutoPay'))->invoke($gateway, $fixture->fresh()); } finally { $lock->release(); }
+                try { invoke($gateway, 'applyNewServiceAutoPay', $fixture->fresh()); } finally { $lock->release(); }
                 $assert($pending($fixture), 'Each page scenario starts with both independent pending services.');
             }
         }
@@ -202,7 +202,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $assert(!$delivered($page), 'Completed setup has no pending warning.');
         $service->refresh()->update(['billing_agreement_id' => null]);
         $lock->get();
-        try { (new ReflectionMethod($gateway, 'applyNewServiceAutoPay'))->invoke($gateway, $service->fresh()); } finally { $lock->release(); }
+        try { invoke($gateway, 'applyNewServiceAutoPay', $service->fresh()); } finally { $lock->release(); }
         $assert($pending($service), 'Fixture has new pending work after completion.');
         $page->call('$refresh');
         $assert(count($delivered($page)) === 1, 'Later pending work on the same page explains its new state.');
@@ -217,7 +217,7 @@ if (str_starts_with($case, 'polish-staff')) {
         'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000,
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
         'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
-    $save = fn ($object, $token) => (new ReflectionMethod($gateway, 'saveConsentedMethod'))->invoke($gateway, $object, $token);
+    $save = fn ($object, $token) => invoke($gateway, 'saveConsentedMethod', $object, $token);
     $token = str_repeat('b', 32);
     if (str_starts_with($case, 'polish-deferred')) {
         $factory = Illuminate\Support\Facades\Http::getFacadeRoot();
@@ -244,7 +244,7 @@ if (str_starts_with($case, 'polish-staff')) {
                 foreach ($methods as $id => &$remote) if (str_ends_with($request->url(), '/payment_methods/' . $id)) return Illuminate\Support\Facades\Http::response($remote);
                 throw new RuntimeException('Unexpected notice recovery request');
             });
-            (new ReflectionMethod($gateway, 'retrySavedMethodNotices'))->invoke($gateway);
+            invoke($gateway, 'retrySavedMethodNotices');
         } else {
             $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
             $signature = 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture');
