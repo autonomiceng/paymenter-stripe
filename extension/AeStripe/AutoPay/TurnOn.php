@@ -59,7 +59,7 @@ final class TurnOn
                 return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
             } catch (\Throwable $e) {
                 report($e);
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or contact support.'];
+                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or open a ticket.'];
             }
             return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];
         };

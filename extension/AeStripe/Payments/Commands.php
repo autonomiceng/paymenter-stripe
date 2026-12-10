@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
@@ -54,20 +54,20 @@ final class Commands
                 $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
                     : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
             } catch (RequestException | ConnectionException $e) {
-                $refused = $e instanceof RequestException && Rules::definitePaymentRefusal($e);
-                if ($refused && $creating && !in_array($e->response->status(), [401, 403], true)) {
-                    $reason = Rules::paymentRefusalReason($e, $invoice);
+                $error = ErrorRead::ofRequest($e);
+                if (!$error->unknown && $creating && !$error->accessRefused()) {
+                    $reason = Rules::paymentFailureReason($error, $invoice);
                     $notified = $this->refusals->endCommand($invoice, $attempt, notice: $automated ? $reason : null);
                     throw $notified ? new PaymentRefusalNotifiedException($reason) : new DisplayException($reason);
                 }
-                if (!$creating && $refused && $e->response->status() === 404) {
+                if (!$creating && $error->status === 404) {
                     // Entry gates refuse without changing the earlier command. Recovery observes the loss: hold and alert.
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
                     $this->paymentStripeUnavailable = true;
-                    if ($refused) $this->refusals->notifyPaymentAccessRefusal();
-                    Rules::paymentPending($refused ? Rules::paymentRefusalReason($e, $invoice) : 'Stripe is unavailable. We will check this payment automatically.');
+                    if (!$error->unknown) $this->refusals->notifyPaymentAccessRefusal();
+                    Rules::paymentPending($error->unknown ? 'Stripe is unavailable. We will check this payment automatically.' : Rules::paymentFailureReason($error, $invoice));
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
@@ -88,7 +88,7 @@ final class Commands
                 if ($outcome === Outcome::Released || $attempt->agreement_id === null) $this->cancelPaymentCommand($invoice, $attempt, $intent, recovered: $resume !== null);
                 if ($outcome === Outcome::Released && Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
                 if ($outcome === Outcome::Declined && $resume !== null && !$renewing) {
-                    $this->refusals->notifyUnpaidInvoice($invoice, Rules::paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null), $attempt->key);
+                    $this->refusals->notifyUnpaidInvoice($invoice, Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice), $attempt->key);
                 }
             }
             if ($resume !== null) return [$attempt, $intent, $outcome];
@@ -273,9 +273,9 @@ final class Commands
                 try { $result = $this->client->request('post', '/payment_intents/' . $intentId . '/confirm',
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
-                    if (!Rules::definitePaymentRefusal($e)) throw $e;
+                    $refusal = ErrorRead::ofRequest($e);
+                    if ($refusal->unknown) throw $e;
                     $result = $this->client->request('get', '/payment_intents/' . $intentId);
-                    $refusal = $e;
                 }
             } elseif ($send instanceof DisplayException && $command->state === 'sent') {
                 // A revoked claimed send: its verified cancel ends the command and sends this reason.
@@ -291,7 +291,7 @@ final class Commands
             $this->paymentStripeUnavailable = true;
             Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
         }
-        $fact = IntentFact::of($result, $intentId, refused: $refusal?->response->status() === 402);
+        $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }
         catch (\Throwable $e) {
             // The sent Confirm never reruns: a lock conflict leaves its claim, and this outcome, to recovery.
@@ -305,8 +305,7 @@ final class Commands
             throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
         }
         // A refusal is this intent's own outcome: it ends the command, and the intent is never confirmed again.
-        $reason = $refusal ? Rules::paymentRefusalReason($refusal, $invoice, $fact->error->code ?? null, $fact->error->decline_code ?? null)
-            : Rules::paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null);
+        $reason = Rules::paymentFailureReason($refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error), $invoice);
         if ($outcome === Outcome::Declined) {
             if ($recovering && !$renewing) $this->refusals->notifyUnpaidInvoice($invoice, $reason, $command->key);
             throw new PaymentDeclinedException($reason);

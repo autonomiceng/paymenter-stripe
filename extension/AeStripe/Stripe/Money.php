@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
-/** Stripe's integer minor units for an amount and currency. Pure. */
+/** Stripe's integer minor units for an amount and currency, and the one way people see such an amount. Pure. */
 final class Money
 {
     // UGX and ISK forbid fractions but retain a two-decimal API representation.
@@ -39,5 +39,23 @@ final class Money
     {
         return $amount / (!in_array(strtolower($currency), ['isk', 'ugx'], true)
             && in_array(strtolower($currency), self::ZERO_DECIMAL, true) ? 1 : 100);
+    }
+
+    /**
+     * An amount for people, at its currency's own decimals: the store's price style ("$120.00") when it is in the
+     * invoice currency and that currency has a symbol, otherwise with its code ("120.00 USD").
+     */
+    public static function display(int $minor, string $currency, $invoice = null): string
+    {
+        $value = self::fromMinorUnits($minor, $currency);
+        $decimals = self::currencyDecimals($currency);
+        $store = strtolower((string) ($invoice->currency_code ?? '')) === strtolower($currency) ? ($invoice->currency ?? null) : null;
+        if (!$store || ((string) ($store->prefix ?? '') === '' && (string) ($store->suffix ?? '') === '')) {
+            return number_format($value, $decimals, '.', '') . ' ' . strtoupper($currency);
+        }
+        [$point, $thousands] = match ($store->format ?? null) {
+            '1.000,00' => [',', '.'], '1 000,00' => [',', ' '], '1 000.00' => ['.', ' '], default => ['.', ','],
+        };
+        return $store->prefix . number_format($value, $decimals, $point, $thousands) . $store->suffix;
     }
 }

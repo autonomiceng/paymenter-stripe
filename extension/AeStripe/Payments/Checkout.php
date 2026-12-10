@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -36,8 +36,8 @@ final class Checkout
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
-            $accessRefused = $e instanceof RequestException && in_array($e->response->status(), [401, 403], true);
-            Rules::paymentPending($accessRefused ? Rules::paymentRefusalReason($e, $invoice)
+            $error = ErrorRead::ofRequest($e);
+            Rules::paymentPending($error->accessRefused() ? Rules::paymentFailureReason($error, $invoice)
                 : 'We are checking the earlier payment. Refresh the invoice for its status.');
         } catch (\Throwable $e) {
             if (!PaymentLock::lockConflict($e)) throw $e;
@@ -86,14 +86,14 @@ final class Checkout
             ]);
         } catch (RequestException | ConnectionException $e) {
             \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', [
-                'invoice_id' => $invoice->id, 'http_status' => $e instanceof RequestException ? $e->response->status() : null,
+                'invoice_id' => $invoice->id, 'http_status' => ErrorRead::ofRequest($e)->status,
             ]);
         }
 
         return view('gateways.ae-stripe::pay', [
             'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
             'resuming' => $intent !== null,
-            'paymentAmount' => Rules::paymentAmountLabel($intent ?? $quote, $invoice),
+            'paymentAmount' => Money::display(($intent ?? $quote)->amount, ($intent ?? $quote)->currency, $invoice),
             'autoPayDates' => Account::invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
@@ -146,7 +146,7 @@ final class Checkout
                 $outcome = $this->intents->observeIntent($invoice, $fact);
                 if ($outcome === Outcome::Declined) {
                     throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
-                        Rules::paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null));
+                        Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice));
                 }
                 // Only a saved card's own Confirm after authentication is still owed here.
                 $owed = $outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual';

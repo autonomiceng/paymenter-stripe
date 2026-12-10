@@ -2,6 +2,9 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
+
 use Carbon\Carbon;
 
 /** What a payment method is called: a saved method's name, type and expiry, a payment row's label and its decline reason. */
@@ -79,15 +82,7 @@ final class Details
 
     public static function transactionFailureReason($intent): string
     {
-        return match ($intent->last_payment_error->decline_code ?? $intent->last_payment_error->code ?? null) {
-            'insufficient_funds' => 'Insufficient funds.',
-            'expired_card' => 'This card has expired.',
-            'incorrect_cvc', 'invalid_cvc' => 'The card security code is incorrect.',
-            'incorrect_zip' => 'The billing postal code is incorrect.',
-            'authentication_required', 'payment_intent_authentication_failure' => 'Card authentication was not completed.',
-            'processing_error', 'issuer_not_available', 'try_again_later' => 'The card issuer could not process this payment.',
-            default => 'This payment was declined.',
-        };
+        return Rules::paymentRowLabel(ErrorRead::ofPayment($intent->last_payment_error ?? null));
     }
 
     public static function savedMethodIdentity($method): ?string

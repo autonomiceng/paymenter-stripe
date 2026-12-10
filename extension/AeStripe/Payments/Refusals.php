@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
 use App\Models\{Audit, Gateway};
@@ -93,10 +93,10 @@ final class Refusals
     {
         $renewal = Attempt::schedule($user, $invoice);
         if ($renewal?->renewal !== 'active') return;
-        $error = $intent->last_payment_error ?? null;
-        $retryable = in_array($error->code ?? null, ['card_declined', 'processing_error'], true)
-            && in_array($error->decline_code ?? null, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
-            && !in_array($error->advice_code ?? null, ['do_not_try_again', 'confirm_card_data'], true);
+        $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
+        $retryable = in_array($error->code, ['card_declined', 'processing_error'], true)
+            && in_array($error->decline, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
+            && !in_array($error->advice, ['do_not_try_again', 'confirm_card_data'], true);
         $next = time() + Renewals::RENEWAL_RETRY_SECONDS;
         $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
         $willRetry = $retryable && $renewal->retries < Renewals::RENEWAL_RETRIES
@@ -105,7 +105,7 @@ final class Refusals
             && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
         Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $next]);
         if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
-            Rules::paymentFailureReason($error->code ?? null, $error->decline_code ?? null)
+            Rules::paymentFailureReason($error, $invoice)
             . ($willRetry ? ' We will try this card again in two days. To pay now with another card, open the invoice.'
                 . ' A new Auto Pay card stops these retries.'
                 : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),

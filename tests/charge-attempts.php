@@ -412,7 +412,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             catch (\App\Exceptions\DisplayException $e) { $error = $e; }
             $attempt = checkoutCommand($invoice);
             check($error && !$error instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException
-                && $error->getMessage() === invoke($gateway, 'paymentFailureReason', 'amount_too_small') && ExtensionHelper::$applications === $applications
+                && $error->getMessage() === invoke($gateway, 'paymentFailureReason', invoke($gateway, 'ofPayment', (object) ['code' => 'amount_too_small']), $invoice) && ExtensionHelper::$applications === $applications
                 && !isset($attempt['step']) && count($stripe->confirms) === 1,
                 'A refused successor reports its own reason and never records the earlier decline again');
         });
@@ -1448,7 +1448,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             legacyElementsIntent($gateway, $invoice); $invoice->total = 0.25;
             $stripe->failure = function ($verb, $path) { if ($verb === 'post' && $path === '/payment_intents') throw new RequestException(400, ['error' => ['code' => 'amount_too_small']]); };
             $message = paymentStops(fn () => $gateway->charge($invoice, 0.25, new BillingAgreement));
-            check(str_contains($message, 'minimum') && str_contains($message, 'support') && !str_contains($message, 'unavailable'), 'A below-minimum balance has a real reason and next step');
+            check(str_contains($message, 'minimum') && str_contains($message, 'ticket') && !str_contains($message, 'unavailable'), 'A below-minimum balance has a real reason and next step');
             $attempt = checkoutCommand($invoice);
             check($attempt === null, 'A permanent amount refusal cannot loop through recovery');
         });
@@ -1864,7 +1864,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $result = submitElements($gateway, $invoice);
             $id = $result['data']['intent'];
             check($result['status'] === 409 && !$result['data']['declined']
-                && $result['data']['message'] === 'Stripe refused this payment. Choose another payment method or contact support.',
+                && $result['data']['message'] === 'Stripe refused this payment. Choose another payment method or open a ticket.',
                 'Definite Confirm refusal stays visible during a cancellation outage');
             check((checkoutCommand($invoice)['intent_id'] ?? null) === $id && !$stripe->confirms && !$stripe->charges,
                 'Definite Elements Confirm refusal keeps the command until verified cancellation');

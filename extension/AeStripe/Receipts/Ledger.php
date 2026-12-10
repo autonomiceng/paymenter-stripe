@@ -160,7 +160,7 @@ final class Ledger
     /** Staff evidence for a held return: our own refund, then each recorded Stripe refund and dispute. No manual refund step. */
     public static function heldReturnReason(array $receipt, iterable $reversals, array $own): string
     {
-        $money = fn ($amount) => Money::fromMinorUnits((int) $amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
+        $money = fn ($amount) => Money::display((int) $amount, $receipt['currency']);
         $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
         foreach ($reversals as $row) {
             [, $kind, $id] = explode(':', $row->allocation_key, 3);
