@@ -24,7 +24,7 @@ foreach ([404, 503] as $status) {
             : "Cancellation stops before local removal after a Stripe $status read failure");
     check(count($calls($start)) === 1 && $calls($start)[0][0] === 'get', "Cancellation never detaches after a Stripe $status read failure");
     check($proceeds ? count(warnings()) === $warnings : count(warnings()) === $warnings + 1 && $lastWarning() === [
-        'ae_stripe_cancel_method_read_failed', ['error' => RequestException::class],
+        'AeStripe card removal will retry: Stripe method read failed', ['error' => RequestException::class],
     ], 'Only uncertain cancellation read failures warn, with a fixed code and exception class');
 }
 $GLOBALS['stripeHandler'] = function ($verb, $path) {
@@ -125,7 +125,7 @@ foreach (['read 404', 'read 503', 'retained read', 'finalize read', 'removed rec
         check($apply ? agreements()['pm_after']['deleted_at'] !== null : agreements()['pm_after']['deleted_at'] === null,
             'Cleanup honors apply after a failed row');
         check(count(warnings()) === $warnings + 1 && $lastWarning() === [
-            'ae_stripe_deduplicate_agreement_skipped', ['agreement_id' => 21,
+            'AeStripe duplicate card cleanup skipped', ['agreement_id' => 21,
                 'error' => $case === 'removed receipt' ? App\Exceptions\DisplayException::class : RequestException::class],
         ], 'Cleanup warnings contain only a fixed code, agreement ID and exception class');
     }

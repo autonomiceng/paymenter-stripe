@@ -101,11 +101,11 @@ final class Inheritance
                     $count = ($pending['retry']['attempts'] ?? 0) + 1;
                     $pending['retry'] = ['attempts' => $count, 'state' => $count >= 10 ? 'stopped' : 'pending'];
                     $property->update(['value' => json_encode($pending, JSON_THROW_ON_ERROR)]);
-                    if ($count === 10) Log::warning('ae_stripe_auto_pay_binding_stopped', ['service_id' => $serviceId]);
+                    if ($count === 10) Log::error('AeStripe Auto Pay binding stopped after 10 tries', ['service_id' => $serviceId]);
                 });
             } catch (\Throwable $storageError) {
                 // The original pending record is still eligible for the next scheduled pass.
-                try { Log::warning('ae_stripe_auto_pay_binding_pending', ['service_id' => $serviceId, 'error' => get_class($storageError)]); } catch (\Throwable $ignored) {}
+                try { Log::warning('AeStripe Auto Pay binding will retry', ['service_id' => $serviceId, 'error' => get_class($storageError)]); } catch (\Throwable $ignored) {}
             }
         }
     }

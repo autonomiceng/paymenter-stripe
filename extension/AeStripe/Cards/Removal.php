@@ -52,7 +52,7 @@ final class Removal
                     if (!$remote || (($remote->id ?? null) === $reference && ($remote->customer ?? null) === null)) $previous['detached'][$reference] = true;
                 }
             } catch (ConnectionException | RequestException $e) {
-                Log::warning('ae_stripe_cancel_method_read_failed', ['error' => get_class($e)]);
+                Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             }
             ExtensionLocks::transaction('user:' . $owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, ''));
             return false;
@@ -166,7 +166,7 @@ final class Removal
                 });
             }
         } catch (ConnectionException | RequestException $e) {
-            Log::warning('ae_stripe_cancel_method_read_failed', ['error' => get_class($e)]);
+            Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             if (isset($journal) && is_array($journal)) ExtensionLocks::transaction('user:' . $user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, ''));
             return false;
         }

@@ -44,7 +44,7 @@ final class Saving
                 }
             } catch (ConnectionException | RequestException $e) {
                 // A provider outage must not hide methods or prevent turning Auto Pay off.
-                Log::warning('ae_stripe_method_identity_read_failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
+                Log::warning('AeStripe saved card identity read failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
             }
         }
         return $identities;
@@ -168,7 +168,7 @@ final class Saving
                     $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
                 } catch (RequestException $e) {
                     if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
-                    Log::warning('ae_stripe_duplicate_candidate_missing', ['error' => get_class($e)]);
+                    Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => get_class($e)]);
                     continue;
                 }
             }
@@ -302,7 +302,7 @@ final class Saving
             // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
             if ($detach) $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key . '_detach');
         } catch (ConnectionException | RequestException $e) {
-            Log::warning('ae_stripe_saved_copy_detach_failed', ['error' => get_class($e)]);
+            Log::warning('AeStripe saved card copy detach failed', ['error' => get_class($e)]);
         }
         return $saved;
     }

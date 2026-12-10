@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Adoption;
 
 use Filament\Notifications\Notification;
 use Filament\Facades\Filament;
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\{Auth, Log};
 use Paymenter\Extensions\Gateways\AeStripe\GatewayLifecycle;
 
 /** Whether this gateway or core's bundled Stripe gateway owns payments, and turning the bundled one off. */
@@ -30,7 +30,7 @@ final class Bundled
         if (($metadata->ae_stripe_gateway ?? null) === '1'
             || ($subscriptionMetadata->ae_stripe_gateway ?? null) === '1'
             || self::bundledInactive(requireAbsent: true)) return true;
-        \Illuminate\Support\Facades\Log::info('AeStripe webhook ignored: bundled gateway owns unmarked event', [
+        Log::info('AeStripe webhook ignored: bundled gateway owns unmarked event', [
             'event_type' => $type, 'invoice_id' => $metadata->invoice_id ?? $metadata->ae_stripe_invoice_id ?? null,
         ]);
         return false;

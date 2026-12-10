@@ -116,7 +116,7 @@ final class Duplicates
                 $remote = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
             } catch (RequestException $e) {
                 if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
-                Log::warning('ae_stripe_duplicate_candidate_missing', ['error' => get_class($e)]);
+                Log::warning('AeStripe duplicate card survivor skipped: method missing in Stripe', ['error' => get_class($e)]);
                 continue;
             }
             if (($remote->id ?? null) === $kept->external_reference && ($remote->customer ?? null) === $snapshot['customer']
@@ -219,7 +219,7 @@ final class Duplicates
                 $this->cleanupCard($row, $gateway, $apply, $report);
             } catch (\Throwable $e) {
                 ++$skipped;
-                Log::warning('ae_stripe_deduplicate_agreement_skipped', ['agreement_id' => $row->id, 'error' => get_class($e)]);
+                Log::warning('AeStripe duplicate card cleanup skipped', ['agreement_id' => $row->id, 'error' => get_class($e)]);
                 $report('Saved card #' . $row->id . ($e instanceof SavedMethodRetryException
                     ? ' skipped. ' . $e->getMessage() : ' skipped. Review it manually.'));
             } finally {

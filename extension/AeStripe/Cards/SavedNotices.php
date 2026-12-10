@@ -158,7 +158,7 @@ final class SavedNotices
             if (!Cache::add('ae-stripe-notice-warning-' . hash('sha256', $this->settings->config('stripe_secret_key') . ':' . $reason), true, 3600)) return;
             $notice = json_decode($property->value, true);
             $this->noticeWarning('AeStripe saved method confirmation delayed: ' . $reason,
-                ['invoice_id' => $notice['invoice_id'] ?? null, 'intent_id' => $notice['intent_id'] ?? null, 'stage' => $stage]);
+                ['invoice_id' => $notice['invoice_id'] ?? null, 'stage' => $stage]);
         } catch (\Throwable $e) {} // Diagnostics cannot block saving or payment settlement.
     }
 
@@ -210,7 +210,7 @@ final class SavedNotices
             if ($consumeAttempt) {
                 $next += ['attempts' => $attempts, 'state' => $attempts >= 20 ? 'failed' : 'pending'];
                 if ($attempts === 20) DB::afterCommit(fn () => $this->noticeWarning('AeStripe saved method confirmation recovery exhausted; ' . ($missingIntent ? 'check Stripe account access or missing intent' : 'intent did not succeed or match'),
-                    ['invoice_id' => $notice['invoice_id'] ?? null, 'intent_id' => $notice['intent_id'] ?? null]));
+                    ['invoice_id' => $notice['invoice_id'] ?? null]));
             }
             return array_replace($notice, $next);
         }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retry storage unavailable', $property, 'local'); }

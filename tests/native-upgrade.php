@@ -101,6 +101,8 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
         $clockReaders[$namespace[1]] = $path;
     if (preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
         $misplaced[] = $path . ' reads epoch time from now()->timestamp or \\time(); use time()';
+    if (preg_match('/\b(?:Log::\w+|noticeWarning)\(\s*(?![\x27"]AeStripe )[\x27"]/', $code))
+        $misplaced[] = $path . ' logs a message without the "AeStripe " prefix';
     foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
         $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
 }
