@@ -66,7 +66,7 @@ trait Webhooks
                 if (!isset($paymentIntent->metadata->invoice_id)) {
                     break;
                 }
-                $this->recordIntentPayment($paymentIntent, 'processing');
+                $this->intents->recordIntentPayment($paymentIntent, 'processing');
                 break;
                 // Normal payment
             case 'payment_intent.succeeded':
@@ -74,7 +74,7 @@ trait Webhooks
                 if (!isset($paymentIntent->metadata->invoice_id)) {
                     break;
                 }
-                $this->recordIntentPayment($paymentIntent, 'succeeded');
+                $this->intents->recordIntentPayment($paymentIntent, 'succeeded');
                 try {
                     $this->afterPayment->savePaidMethod($paymentIntent);
                 } catch (DisplayException $e) {
@@ -83,7 +83,7 @@ trait Webhooks
                 break;
             case 'payment_intent.payment_failed':
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
-                $this->recordIntentPayment($object, 'failed');
+                $this->intents->recordIntentPayment($object, 'failed');
                 break;
             case 'refund.created':
             case 'refund.failed':
