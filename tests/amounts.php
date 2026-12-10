@@ -12,6 +12,8 @@ foreach (['BIF','CLP','DJF','GNF','JPY','KMF','KRW','MGA','PYG','RWF','VND','VUV
 }
 check(invoke($gateway, 'fromMinorUnits', 1999, 'usd') === 19.99, 'Reverse cents conversion');
 check(invoke($gateway, 'toMinorUnits', '19.99', 'isk') === 2000, 'ISK API keeps two-decimal representation');
+check(invoke($gateway, 'toMinorUnits', '5.12', 'kwd') === 5120 && invoke($gateway, 'fromMinorUnits', 5120, 'kwd') === 5.12,
+    'Three-decimal currencies go to Stripe in thousandths ending in zero');
 foreach (['isk', 'ugx'] as $currency) {
     check(invoke($gateway, 'toMinorUnits', 500, $currency) === 50000, $currency . ' API retains two-decimal compatibility');
     check(invoke($gateway, 'fromMinorUnits', 50000, $currency) === 500.0, $currency . ' reverses compatibility scale');

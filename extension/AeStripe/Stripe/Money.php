@@ -8,6 +8,8 @@ final class Money
     // UGX and ISK forbid fractions but retain a two-decimal API representation.
     private const ZERO_DECIMAL = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga',
         'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
+    // Stripe counts these in thousandths and requires a last digit of zero; the store prices them to two decimals.
+    private const THREE_DECIMAL = ['bhd', 'jod', 'kwd', 'omr', 'tnd'];
 
     public static function toMinorUnits(string|int|float $amount, string $currency): int
     {
@@ -26,7 +28,7 @@ final class Money
             throw new \InvalidArgumentException('Payment amount too large');
         }
         $minor = (int) $digits + ((int) $fraction[$places] >= 5 ? 1 : 0);
-        $minor *= $compatibility ? 100 : 1;
+        $minor *= $compatibility ? 100 : (in_array(strtolower($currency), self::THREE_DECIMAL, true) ? 10 : 1);
         return $parts[1] === '-' ? -$minor : $minor;
     }
 
@@ -37,6 +39,7 @@ final class Money
 
     public static function fromMinorUnits(int $amount, string $currency): float
     {
+        if (in_array(strtolower($currency), self::THREE_DECIMAL, true)) return $amount / 1000;
         return $amount / (!in_array(strtolower($currency), ['isk', 'ugx'], true)
             && in_array(strtolower($currency), self::ZERO_DECIMAL, true) ? 1 : 100);
     }
