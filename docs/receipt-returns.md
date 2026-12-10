@@ -188,10 +188,10 @@ invoice. Domains must not use funds
 reserved for this return or independently credit or refund the receipt.
 
 Closed subscription receipts retain their Stripe subscription-invoice ID in the
-allocation row. Recovery re-reads that paid invoice, verifies its local binding,
+receipt record. Recovery re-reads that paid invoice, verifies its local binding,
 customer, currency and paid amount, then checks its complete payment list contains
 exactly the retained PaymentIntent and amount. Subscription intents do not need
-checkout `metadata.invoice_id`; checkout receipts still require that binding.
+checkout `metadata.invoice_id`; checkout receipts prove that binding at capture.
 Unbound, changed, split or unreadable subscription funding remains in review with
 a resolution path. No weaker fallback to a guessed invoice is used.
 
