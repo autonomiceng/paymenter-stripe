@@ -7,6 +7,8 @@ use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentPendingException};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 trait RenewalRetry
 {
@@ -17,21 +19,21 @@ trait RenewalRetry
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if ($this->gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
+        if (Bundled::gatewayEnabled() && $this->retainedRenewalInvoice($invoice)
             && ($domains = DomainsRenewal::context($invoice))) {
-            $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($domains) {
+            $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
                 $renewal = $this->renewalEnrollment($agreementId, $domains);
                 if (!$renewal || !$this->retainedRenewalInvoice($current)) return null;
-                $services = $this->lockPaymentServices([$domains['service_id']]);
-                if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || Attempt::find($user, $current)
+                $services = PaymentLock::lockPaymentServices([$domains['service_id']]);
+                if (PaymentLock::lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || Attempt::find($user, $current)
                     || Attempt::schedule($user, $current)) return null;
-                foreach ($this->lockedTransactions($current->transactions()) as $payment) {
+                foreach (PaymentLock::lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
                 if (!$this->renewalAuthority($user, $current, $renewal, $services)) return null;
-                $customer = $this->lockedUserProperty($user, 'stripe_id')?->value;
+                $customer = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
                 if (!$customer) return null;
                 $amount = $this->paymentBalance($current, $held);
                 if ($held) return null;
@@ -46,7 +48,7 @@ trait RenewalRetry
                 catch (PaymentPendingException | DisplayException) {}
             }
         }
-        return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current, includeScheduledRenewal: true));
+        return PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current, includeScheduledRenewal: true));
     }
 
     private function requireDomainsRenewalAttempt(?object $attempt, ?object $renewal, ?string $key): void
@@ -104,7 +106,7 @@ trait RenewalRetry
             try {
                 if (!is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return false;
                 $id = $domains['service_id'];
-                $services ??= $this->lockPaymentServices([$id]);
+                $services ??= PaymentLock::lockPaymentServices([$id]);
                 $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal->agreement_id) return false;
@@ -121,7 +123,7 @@ trait RenewalRetry
         if ((empty($renewal->authority['overdue_once']) && $renewal->cutoff <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal->cutoff) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;
-        $services ??= $this->lockPaymentServices($renewal->authority['services']);
+        $services ??= PaymentLock::lockPaymentServices($renewal->authority['services']);
         if ($this->paymentBalance($invoice) <= 0) return false;
         foreach ($renewal->authority['services'] as $id) {
             $service = $services[$id] ?? null;
@@ -167,7 +169,7 @@ trait RenewalRetry
         if ($scan['schedule']->renewal === 'waiting' && ($scan['schedule']->due_at ?? PHP_INT_MAX) <= time()
             && $before?->state !== 'funds' && $before?->step === null && $before?->agreement_id === null
             && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before?->key, scan: $scan)) return null;
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
             $attempt = Attempt::find($user, $current);
             if ($attempt?->key !== $before?->key) return null;
             $renewal = Attempt::schedule($user, $current);

@@ -8,8 +8,11 @@ use App\Exceptions\DisplayException;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 trait ChargeRecovery
 {
@@ -18,7 +21,7 @@ trait ChargeRecovery
     /** The hold and its staff review notice commit together. */
     private function storePaymentHold($invoice, object $attempt, string $reason): void
     {
-        $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $reason) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $reason) {
             if (Attempt::find($user, $current)?->key !== $attempt->key) return;
             Attempt::hold($current, $reason);
             $this->sendAttemptReview($current);
@@ -27,7 +30,7 @@ trait ChargeRecovery
 
     private function sendAttemptReview($invoice): void
     {
-        $this->withPaymentLock($invoice, function ($user, $current) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) {
             $attempt = Attempt::find($user, $current);
             if ($attempt?->state !== 'hold') return;
             $audit = Audit::where('auditable_type', $current->getMorphClass())->where('auditable_id', $current->id)
@@ -38,26 +41,26 @@ trait ChargeRecovery
                     'confirm_key' => Attempt::confirmKey($attempt),
                     'resolution' => 'Use ae-stripe:resolve-charge to link the verified payment or record proof that it did not charge.',
                 ]]);
-            $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
+            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe payment needs review',
-                'body' => $this->invoiceNoticeBody('payment',
-                    'Payment on invoice ' . $this->invoiceLabel($current) . '.',
-                    'Invoice ' . $this->invoiceLabel($current) . ': ' . $attempt->reason . ' Use ae-stripe:resolve-charge.'),
-                'url' => $this->adminInvoiceUrl($current),
+                'body' => Staff::invoiceNoticeBody('payment',
+                    'Payment on invoice ' . Staff::invoiceLabel($current) . '.',
+                    'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason . ' Use ae-stripe:resolve-charge.'),
+                'url' => Staff::adminInvoiceUrl($current),
             ]));
         });
     }
 
     public function retryChargeAttempts(): void
     {
-        $collect = $this->gatewayEnabled();
-        $this->retryPaymentNotices();
+        $collect = Bundled::gatewayEnabled();
+        Outbox::retryPaymentNotices();
         $this->paymentStripeUnavailable = false;
         foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
             try {
                 $invoice = Invoice::findOrFail($invoiceId);
-                $scan = $this->withPaymentLock($invoice, function ($user, $current) {
+                $scan = PaymentLock::withPaymentLock($invoice, function ($user, $current) {
                     // A schedule with no stored debit is scanned with no command.
                     $attempt = Attempt::find($user, $current);
                     $schedule = Attempt::schedule($user, $current);
@@ -128,7 +131,7 @@ trait ChargeRecovery
     {
         [$attempt, $intent, $outcome] = $this->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt->key : null, resume: $attempt);
         if ($outcome !== Outcome::Action && $outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
-        $stored = $this->withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
+        $stored = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
         if (!Attempt::same($stored, $attempt) || $stored->intent_id !== $intent->id) return;
         // Only the customer can authenticate or return from it; each scan's read recovers a missed webhook.
         if ($stored->state === 'action' || $outcome === Outcome::Action) return;
@@ -144,7 +147,7 @@ trait ChargeRecovery
     private function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void
     {
         try {
-            $this->withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
+            PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
                 $stored = Attempt::find($user, $current);
                 if ($stored && $stored->key !== $eventKey) return; // A successor owns the balance.
                 if ($current->status === 'pending' && $this->paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
@@ -159,7 +162,7 @@ trait ChargeRecovery
             ->where('event', 'ae_stripe_payment_refused')->where('new_values->notice_key', $key)->first();
         $audit ??= Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
             'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => $key, 'notice_source' => $eventKey]]);
-        $this->queuePaymentNotices($audit, [['user_id' => $invoice->user_id, 'title' => 'Payment not completed',
+        Outbox::queuePaymentNotices($audit, [['user_id' => $invoice->user_id, 'title' => 'Payment not completed',
             'body' => $reason, 'url' => route('invoices.show', $invoice)]]);
     }
 
@@ -175,7 +178,7 @@ trait ChargeRecovery
                         ->where('event', 'ae_stripe_access_refused')->where('new_values->key_fingerprint', $fingerprint)->first();
                     $audit ??= Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
                         'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
-                    $this->queuePaymentNotices($audit, $this->staffPaymentNotices('gateway', [
+                    Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('gateway', [
                         'title' => 'Stripe access needs attention',
                         'body' => 'Stripe refused payment checks. Check the API key and its permissions.',
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
@@ -188,7 +191,7 @@ trait ChargeRecovery
     public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
     {
         $release = !$intentId && $accountedEvidence === '';
-        $held = $this->withPaymentLock($invoice, function ($user, $current) use ($release, $evidence) {
+        $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($release, $evidence) {
             $attempt = Attempt::find($user, $current);
             if ($attempt?->state !== 'hold') throw new DisplayException('This payment does not need staff review.');
             if ($release) {
@@ -208,7 +211,7 @@ trait ChargeRecovery
         if ($release && $heldIntent && $this->canCancelPayment($intent)) {
             $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
         }
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
             $attempt = Attempt::find($user, $current);
             if (!Attempt::same($attempt, $held) || $attempt->intent_id !== $heldIntent
                 || $attempt->state !== 'hold') throw new DisplayException('The held payment changed. Check it again.');

@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 
 trait PaymentActions
@@ -19,7 +19,7 @@ trait PaymentActions
         if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
             $this->paymentPending();
         if (!$this->canCancelPayment($intent)) return $intent;
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated, $reason) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated, $reason) {
             $attempt = Attempt::find($user, $current);
             if ($closing !== null && (!Attempt::same($attempt, $closing)
                 || !$this->paymentMatchesAttempt($intent, $user, $current, $attempt)

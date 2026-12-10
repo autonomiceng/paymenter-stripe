@@ -3,9 +3,12 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
@@ -25,15 +28,12 @@ trait Checkout
 {
     use ReceiptReturns;
 
-    // Retry local settlement after rollback. Confirmation retries recording without repeating Stripe writes.
-    private const SETTLEMENT_ATTEMPTS = 3;
-
     public function pay($invoice, $total)
     {
-        abort_unless($this->gatewayEnabled(), 409);
+        abort_unless(Bundled::gatewayEnabled(), 409);
         abort_unless(Auth::id() == $invoice->user_id, 403);
         try {
-            [$attempt, $quote, $status] = $this->withPaymentLock($invoice, fn ($user, $current) => [
+            [$attempt, $quote, $status] = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => [
                 Attempt::find($user, $current),
                 (object) ['amount' => $this->paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
@@ -45,7 +45,7 @@ trait Checkout
             $this->paymentPending($accessRefused ? $this->paymentRefusalReason($e, $invoice)
                 : 'We are checking the earlier payment. Refresh the invoice for its status.');
         } catch (\Throwable $e) {
-            if (!$this->lockConflict($e)) throw $e;
+            if (!PaymentLock::lockConflict($e)) throw $e;
             \Illuminate\Support\Facades\Log::warning('AeStripe Pay lock conflict', ['invoice_id' => $invoice->id]);
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
@@ -118,14 +118,9 @@ trait Checkout
         ];
     }
 
-    private function gatewayEnabled(): bool
-    {
-        return (bool) \App\Models\Gateway::where('extension', 'AeStripe')->first()?->enabled;
-    }
-
     public function confirmPayment(Request $request)
     {
-        abort_unless($this->gatewayEnabled(), 409);
+        abort_unless(Bundled::gatewayEnabled(), 409);
         $request->validate([
             'invoice' => 'required_with:confirmation_token|integer|min:1',
             'intent' => 'required_without:confirmation_token|string|regex:/^pi_[a-zA-Z0-9]+$/|max:255',
@@ -183,7 +178,7 @@ trait Checkout
             return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null,
                 'declined' => $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException], 409);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
-            if (!$token || !$this->paymentRetryReserved && !$this->lockConflict($e)) throw $e;
+            if (!$token || !$this->paymentRetryReserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
             return response()->json(['message' => $this->paymentRetryReserved
                 ? 'We are checking this payment automatically. Refresh the invoice for its status.'
@@ -204,7 +199,7 @@ trait Checkout
             abort_unless(Auth::id() == $invoice->user_id, 403);
         }
         try {
-            if (!$this->gatewayEnabled()) throw new DisplayException('Payments are paused. Please check back later.');
+            if (!Bundled::gatewayEnabled()) throw new DisplayException('Payments are paused. Please check back later.');
             $id = $request->input('payment_intent');
             if (!is_string($id) || !preg_match('/^pi_[a-zA-Z0-9]+$/', $id)) throw new DisplayException('Could not check this payment. Open the invoice to check its status.');
             $intent = $this->client->request('get', '/payment_intents/' . $id);
@@ -257,7 +252,7 @@ trait Checkout
             return;
         }
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
             $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
             if ($status === 'succeeded') DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
         });
@@ -279,12 +274,12 @@ trait Checkout
 
     private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
     {
-        if ($status === 'processing' && $this->lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
+        if ($status === 'processing' && PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
         $this->bindNamedIntent($user, $invoice, $intent);
         // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
         if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)
             && Attempt::find($user, $invoice)?->intent_id !== $intent->id) return;
-        if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
+        if (PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             $this->schedulePaymentReviewAlert($invoice, $intent->id);
             DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
@@ -377,7 +372,7 @@ trait Checkout
             ],
         ]);
         $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intent->id;
-        if (!$this->lockedUserProperty($invoice->user, $key)) {
+        if (!PaymentLock::lockedUserProperty($invoice->user, $key)) {
             $invoice->user->properties()->updateOrCreate(['key' => $key],
                 ['value' => json_encode(['reason' => $reason, 'sent' => false], JSON_THROW_ON_ERROR)]);
         }
@@ -403,11 +398,11 @@ trait Checkout
         if ($alert['sent']) return;
         $audit = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
             ->where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $intentId)->firstOrFail();
-        $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
-            'title' => 'Stripe payment needs review', 'url' => $this->adminInvoiceUrl($invoice),
-            'body' => $this->invoiceNoticeBody('payment',
-                'Payment on invoice ' . $this->invoiceLabel($invoice) . '.',
-                'Invoice ' . $this->invoiceLabel($invoice) . ', payment ' . $intentId . ': ' . $alert['reason']
+        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
+            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => Staff::invoiceNoticeBody('payment',
+                'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
+                'Invoice ' . Staff::invoiceLabel($invoice) . ', payment ' . $intentId . ': ' . $alert['reason']
                     . '. Check Stripe and choose a refund or account credit; this needs your decision.'),
         ]));
         $alert['sent'] = true; // Delivery is now owned by the outbox, independently of this property.

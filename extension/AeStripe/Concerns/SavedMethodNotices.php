@@ -4,6 +4,8 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Exceptions\DisplayException;
 use App\Models\{Gateway, Invoice, Property, User};
@@ -32,21 +34,21 @@ trait SavedMethodNotices
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
             if ($invoice->user_id != Auth::id() || ($intent->customer ?? null) !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
-            $token = $this->withPaymentLock($invoice, function ($user, $invoice) use ($intent, $token) {
-                foreach ($this->lockedUserProperties($user, 'ae_stripe_notice_') as $property) {
+            $token = PaymentLock::withPaymentLock($invoice, function ($user, $invoice) use ($intent, $token) {
+                foreach (PaymentLock::lockedUserProperties($user, 'ae_stripe_notice_') as $property) {
                     $existing = json_decode($property->value, true);
                     if (($existing['intent_id'] ?? null) === $intent->id && ($existing['invoice_id'] ?? null) == $invoice->id
                         && ($existing['user_id'] ?? null) == $user->id && isset($existing['token'])
                         && preg_match('/\A[a-f0-9]{32}\z/', $existing['token']) && $property->key === $this->savedNoticeKey($existing['token'])) return $existing['token'];
                 }
-                while ($property = $this->lockedUserProperty($user, $this->savedNoticeKey($token))) {
+                while ($property = PaymentLock::lockedUserProperty($user, $this->savedNoticeKey($token))) {
                     $existing = json_decode($property->value, true);
                     if (($existing['invoice_id'] ?? null) == $invoice->id && ($existing['intent_id'] ?? null) === $intent->id) return $token;
                     // Stable replacement for a reused token; another intent never overwrites its destination.
                     $token = substr(hash('sha256', $token . ':' . $intent->id . ':' . $invoice->id), 0, 32);
                 }
                 $receiptKey = $this->savedNoticeReceipt($intent);
-                $receipt = json_decode($this->lockedUserProperty($user, $receiptKey)?->value ?? 'null', true);
+                $receipt = json_decode(PaymentLock::lockedUserProperty($user, $receiptKey)?->value ?? 'null', true);
                 if ($receipt['notice_consumed'] ?? false) return null;
                 $user->properties()->updateOrCreate(['key' => $this->savedNoticeKey($token)], ['value' => json_encode([
                     'user_id' => (int) $user->id, 'invoice_id' => (int) $invoice->id, 'intent_id' => $intent->id,
@@ -252,7 +254,7 @@ trait SavedMethodNotices
 
     private function retrySavedMethodNotices(): void
     {
-        if (!$this->gatewayEnabled() || !$this->bundledInactive()) return;
+        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
         foreach ($this->savedNoticeBatch('retry') as $property) {
             $saving = false;
             try {

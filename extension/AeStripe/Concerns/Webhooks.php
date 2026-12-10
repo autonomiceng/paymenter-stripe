@@ -2,6 +2,9 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+
 use App\Exceptions\DisplayException;
 use App\Models\Service;
 use Illuminate\Http\Request;
@@ -9,26 +12,13 @@ use Illuminate\Support\Facades\DB;
 
 trait Webhooks
 {
-    private function ownsWebhookObject($object, string $type): bool
-    {
-        $metadata = $object->metadata ?? null;
-        $subscriptionMetadata = $object->parent->subscription_details->metadata ?? null;
-        if (($metadata->ae_stripe_gateway ?? null) === '1'
-            || ($subscriptionMetadata->ae_stripe_gateway ?? null) === '1'
-            || $this->bundledInactive(requireAbsent: true)) return true;
-        \Illuminate\Support\Facades\Log::info('AeStripe webhook ignored: bundled gateway owns unmarked event', [
-            'event_type' => $type, 'invoice_id' => $metadata->invoice_id ?? $metadata->ae_stripe_invoice_id ?? null,
-        ]);
-        return false;
-    }
-
     public function webhook(Request $request)
     {
         if (!$this->endpoint->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
-        if (!$this->gatewayEnabled()) {
+        if (!Bundled::gatewayEnabled()) {
             \Illuminate\Support\Facades\Log::info('AeStripe webhook deferred: gateway disabled or missing');
             return response()->json(['error' => 'Gateway disabled'], 503);
         }
@@ -49,7 +39,7 @@ trait Webhooks
         $object = $event->data->object;
         if ((str_starts_with($event->type, 'payment_intent.') || $event->type === 'setup_intent.succeeded'
             || in_array($event->type, ['invoice.created', 'invoice.payment_succeeded', 'subscription_schedule.canceled']))
-            && !$this->ownsWebhookObject($object, $event->type)) {
+            && !Bundled::ownsWebhookObject($object, $event->type)) {
             return response()->json(['ignored' => true]);
         }
 
@@ -66,7 +56,7 @@ trait Webhooks
         $object = $event->data->object;
         if (str_starts_with($event->type, 'payment_intent.') && isset($object->metadata->invoice_id, $event->request->idempotency_key)) {
             $invoice = \App\Models\Invoice::findOrFail($object->metadata->invoice_id);
-            $this->withPaymentLock($invoice, fn ($user, $current) => $this->bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
+            PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
         }
 
         // Handle the event

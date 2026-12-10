@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 
 trait InvoicePayments
@@ -13,7 +13,7 @@ trait InvoicePayments
     public function invoicePaymentOpen(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holds('user:' . $invoice->user_id), 409);
-        return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current));
+        return PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current));
     }
 
     /** The PaymentIntent of the invoice's current payment attempt, for callers outside the gateway. */
@@ -28,7 +28,7 @@ trait InvoicePayments
         $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
         if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->renewal === 'waiting'
             && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
-        foreach ($this->lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
+        foreach (PaymentLock::lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;
         }
         return false;
@@ -45,7 +45,7 @@ trait InvoicePayments
             return false;
         }
 
-        $attempt = $this->withPaymentLock($invoice, function ($user, $current) use ($forCredit, $expectedAttemptKey, $scan, $automated) {
+        $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($forCredit, $expectedAttemptKey, $scan, $automated) {
             if ($forCredit) {
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
                 if ($current->status !== 'pending') return false;
@@ -90,7 +90,7 @@ trait InvoicePayments
         $outcome = $this->observeIntent($invoice, $fact);
         if ($refusal && in_array($outcome, [Outcome::Action, Outcome::Pending, Outcome::Declined], true)) throw $refusal;
         if ($outcome !== Outcome::Released) return false;
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact, $forCredit) {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact, $forCredit) {
             if ($forCredit) abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             if ($forCredit && $current->status !== 'pending') return false;
             $stored = Attempt::find($user, $current);
