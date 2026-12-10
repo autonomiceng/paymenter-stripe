@@ -11,6 +11,7 @@ use App\Exceptions\DisplayException;
 final class Settings
 {
     public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+    private const THREE_D_SECURE_OVER = '200';
 
     public function __construct(private \Closure $read, private \Closure $replace) {}
 
@@ -77,10 +78,11 @@ final class Settings
         return (bool) ($this->config('stripe_domain_3ds') ?? true);
     }
 
-    // Empty means off. The number is read in the invoice's own currency.
+    // In the invoice's own currency. A gateway saved before this setting has no value and reads the default; a cleared
+    // field saves as empty, which turns it off.
     public function threeDSecureOver(): ?float
     {
-        $value = $this->config('stripe_3ds_over');
+        $value = $this->config('stripe_3ds_over') ?? self::THREE_D_SECURE_OVER;
         return is_numeric($value) ? (float) $value : null;
     }
 
@@ -143,6 +145,7 @@ final class Settings
                 'label' => 'Require 3D Secure for payments over',
                 'type' => 'number',
                 'min_value' => 0,
+                'default' => self::THREE_D_SECURE_OVER,
                 'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
                 'required' => false,
             ],
@@ -193,8 +196,13 @@ final class Settings
         if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
-            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
+            // The editor fills no default for a setting never saved, so it shows it here and a save keeps it. Core saves a
+            // blank field as null, which reads as the default, so a cleared one saves as empty.
+            if ($count && $name === 'stripe_3ds_over') $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $name) {
+                if ($isAeStripe($record) && !$record->settings()->where('key', $name)->exists()) $component->state(self::THREE_D_SECURE_OVER);
+            })->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
+            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);

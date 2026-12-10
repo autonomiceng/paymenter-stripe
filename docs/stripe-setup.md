@@ -56,8 +56,8 @@ In the **Customer emails** settings:
   registration or transfer is then asked for 3D Secure; renewals and Auto Pay charges are not. A registered domain
   cannot be taken back, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer instead
   of you. Stripe does not promise this, and other dispute reasons, such as product not received, are not covered. In
-  the US, asking for 3D Secure can lower approval rates, which is why it stays on purchases only.
-- Optional: **Require 3D Secure for payments over** asks for it on any payment the customer makes above that amount.
+  the US, asking for 3D Secure can lower approval rates, which is why it stays on domain purchases and larger payments.
+- [ ] Check **Require 3D Secure for payments over**: 200 by default, empty for off. A payment the customer makes above it is asked too.
 - Optional: a Radar rule such as `Request 3D Secure if :risk_level: != 'normal'` covers other payments, but custom rules
   need Radar Plus or Pro, billed per screened payment (stripe.com/radar/pricing).
 
