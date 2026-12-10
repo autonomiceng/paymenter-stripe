@@ -6,7 +6,7 @@ use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -141,7 +141,7 @@ trait ReceiptReversals
         if (!$payment && !$row) {
             // Reuse the gateway's checkout/subscription ownership checks. A reversal can
             // arrive before settlement; retry it rather than discarding owned money.
-            if ($this->feeSettlementExpected((object) ['payment_intent' => $paymentId], $paymentId)) abort(409);
+            if ($this->fees->feeSettlementExpected((object) ['payment_intent' => $paymentId], $paymentId)) abort(409);
             return;
         }
         $invoice = $payment?->invoice ?? Invoice::findOrFail($row->invoice_id);
@@ -165,7 +165,7 @@ trait ReceiptReversals
                 && $payment && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
-                $this->settleReleasedFundingAfterCommit($current);
+                Settlement::release($current);
             }
         }, withCredit: true);
     }
@@ -222,7 +222,7 @@ trait ReceiptReversals
         if ($failedReview) [$auditStep, $bellText] = $this->failedRefundWords($user, $current, $receipt, $id, $latest->amount);
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        $this->projectReceipt($current, $receipt);
+        Settlement::project($current, $receipt);
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $this->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));

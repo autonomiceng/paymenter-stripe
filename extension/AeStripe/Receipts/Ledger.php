@@ -108,6 +108,35 @@ final class Ledger
         return self::receiptWithAllocations((int) $user->id, $row);
     }
 
+    /** Reserves a return on a receipt read under the payment lock: within what is left of it, and at one amount per key. */
+    public static function reserveReceiptReturn(array &$receipt, string $key, int $amount): void
+    {
+        if (isset($receipt['allocations'][$key])) {
+            abort_unless($receipt['allocations'][$key]['amount_minor'] === $amount, 409);
+            return;
+        }
+        $allocated = array_sum(array_column(array_filter($receipt['allocations'], fn ($a) => $a['state'] !== 'void'), 'amount_minor'));
+        abort_unless($amount > 0 && $amount <= $receipt['received_minor'] - $allocated, 409);
+        $receipt['allocations'][$key] = ['amount_minor' => $amount, 'state' => 'reserved', 'refund_id' => null,
+            'key' => self::returnKey($receipt['payment_intent_id'], $key, $amount), 'sent_at' => null];
+    }
+
+    /** Writes one return's row from the receipt. It records the return's state; the native rows are projected from it separately. */
+    public static function writeAllocation($user, string $id, array $receipt, string $key): void
+    {
+        abort_unless((int) $user->id === (int) $receipt['user_id'], 409);
+        $a = $receipt['allocations'][$key];
+        self::receiptEntries()->upsert([
+            'payment_intent_id' => $id, 'kind' => 'allocation', 'allocation_key' => $key,
+            'amount_minor' => $a['amount_minor'], 'state' => $a['state'],
+            'refund_id' => $a['refund_id'], 'cash_status' => $a['cash_status'] ?? null, 'credit_id' => $a['credit_id'] ?? null, 'sent_at' => $a['sent_at'],
+            'provider_created_at' => $a['provider_created_at'] ?? null, 'reason' => $a['reason'] ?? null,
+            // Due means unfinished work: a reserved, pending or review return that has not stopped.
+            'due_at' => in_array($a['state'], ['refunded', 'credited', 'void'], true) ? null : time(),
+            'updated_at' => time(),
+        ], ['payment_intent_id', 'kind', 'allocation_key']);
+    }
+
     public static function receiptWithAllocations(int $ownerId, ?object $row, bool $locked = false): ?array
     {
         if (!$row) return null;

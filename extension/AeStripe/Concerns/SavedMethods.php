@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\{DB, Log};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 trait SavedMethods
@@ -395,7 +396,7 @@ trait SavedMethods
             if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
             return $receipt['message'] ? ['message' => $receipt['message']] : true;
         }
-        $data = $this->getPaymentDetails($method);
+        $data = Details::getPaymentDetails($method);
         $duplicate = $kept !== null;
         $reference = $kept?->external_reference ?? $incomingId;
         $targets = [$incomingId => null];

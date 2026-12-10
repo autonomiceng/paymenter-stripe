@@ -30,7 +30,6 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Checkout;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\CardDuplicates;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\PaymentFees;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\CheckoutIntent;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\ChargeRecovery;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SetupConsent;
@@ -72,7 +71,6 @@ require_once __DIR__ . '/Concerns/AutoPayInheritance.php';
 require_once __DIR__ . '/Concerns/SavedMethodNotices.php';
 require_once __DIR__ . '/Concerns/SetupIntent.php';
 require_once __DIR__ . '/Concerns/Webhooks.php';
-require_once __DIR__ . '/Concerns/PaymentFees.php';
 require_once __DIR__ . '/Concerns/TransactionMethod.php';
 
 #[ExtensionMeta(
@@ -84,7 +82,7 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -95,6 +93,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Stripe\Settings $settings;
     private Stripe\Client $client;
     private Stripe\Endpoint $endpoint;
+    private Payments\Fees $fees;
 
     public function __construct($config = [])
     {
@@ -104,6 +103,22 @@ class AeStripe extends Gateway implements ReceiptOwner
             function (array ...$values) { $this->config = array_replace($this->config, ...$values); });
         $this->client = new Stripe\Client($this->settings);
         $this->endpoint = new Stripe\Endpoint($this->settings);
+        $this->fees = new Payments\Fees($this->client);
+    }
+
+    public function installed()
+    {
+        $this->upgraded();
+    }
+
+    public function upgraded($oldVersion = null)
+    {
+        app(\Illuminate\Database\Migrations\Migrator::class)->run(base_path('extensions/Gateways/AeStripe/database/migrations'));
+    }
+
+    public function retryPaymentFees(): void
+    {
+        $this->fees->retryPaymentFees();
     }
 
     public function config($key)
@@ -118,7 +133,7 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function boot()
     {
-        NativeMoneyGuard::boot($this, $this->settleReleasedFundingAfterCommit(...));
+        NativeMoneyGuard::boot();
         CustomerDisputeNotice::boot($this);
         $this->configureStaffAutoPay();
         $this->settings->configureSecretSettings();
@@ -137,7 +152,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryReceiptReturns())
                 ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryPaymentFees())
+            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->fees->retryPaymentFees())
                 ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
             \Illuminate\Console\Application::starting(function ($artisan) {
                 $artisan->resolve(ResolveChargeCommand::class);
@@ -793,60 +808,6 @@ class AeStripe extends Gateway implements ReceiptOwner
 
         // If no conversion, use the original payment method
         return $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
-    }
-
-    private function getPaymentDetails($paymentMethod)
-    {
-        $linkEmail = $paymentMethod->link->email ?? $paymentMethod->billing_details->email ?? null;
-        if (is_string($linkEmail) && filter_var($linkEmail, FILTER_VALIDATE_EMAIL)) {
-            [$local, $domain] = explode('@', $linkEmail, 2);
-            $linkEmail = substr($local, 0, 1) . '***@' . $domain;
-        } else {
-            $linkEmail = null;
-        }
-        $name = match ($paymentMethod->type) {
-            'link' => $linkEmail ? 'Link · ' . $linkEmail : 'Link',
-            'card' => match ($paymentMethod->card->brand) {
-                'amex' => 'American Express',
-                'diners' => 'Diners Club',
-                'discover' => 'Discover',
-                'jcb' => 'JCB',
-                'mastercard' => 'Mastercard',
-                'unionpay' => 'UnionPay',
-                'visa' => 'Visa',
-                default => ucfirst($paymentMethod->card->brand),
-            } . ' **** ' . $paymentMethod->card->last4,
-
-            'sepa_debit' => 'SEPA Direct Debit **** ' . $paymentMethod->sepa_debit->last4,
-            'ideal' => 'iDEAL **** ' . $paymentMethod->ideal->bank_code,
-            'bancontact' => 'Bancontact **** ' . $paymentMethod->bancontact->bank_code,
-            'sofort' => 'SOFORT **** ' . strtoupper($paymentMethod->sofort->country),
-            'us_bank_account' => 'US Bank Account **** ' . $paymentMethod->us_bank_account->last4,
-            'bacs_debit' => 'Bacs Direct Debit **** ' . $paymentMethod->bacs_debit->last4,
-            'au_becs_debit' => 'BECS Direct Debit **** ' . $paymentMethod->au_becs_debit->last4,
-
-            default => ucfirst(str_replace('_', ' ', $paymentMethod->type)),
-        };
-        $type = match ($paymentMethod->type) {
-            'card' => $paymentMethod->card->brand,
-            // For the others, just return the type as is
-            default => $paymentMethod->type,
-        };
-        $expiry = null;
-        if ($paymentMethod->type === 'card' && isset($paymentMethod->card->exp_year, $paymentMethod->card->exp_month)) {
-            $expiry = Carbon::createFromDate(
-                $paymentMethod->card->exp_year,
-                $paymentMethod->card->exp_month,
-                1
-            )->endOfMonth()->format('Y-m-d');
-        }
-
-        return [
-            'name' => $name,
-            'type' => $type,
-            'expiry' => $expiry,
-        ];
-
     }
 
     public function autoPayConsent(?string $card = null): array

@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 
 use App\Models\{InvoiceTransaction, Service, User};
@@ -129,7 +129,8 @@ trait SubscriptionPayments
                 Reviews::recordPaymentReview($invoice, $intent, 'currency mismatch');
                 return;
             }
-            $this->settleLockedIntent($user, $invoice, $intent, 'succeeded', $stripeInvoice->id);
+            Settlement::capture($user, $invoice, $intent, $stripeInvoice->id,
+                fn (?string $key = null) => DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $paymentId, $key)));
             DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
         }, missingInvoice: fn () => Reviews::recordSubscriptionReview($stripeInvoice, 'Invoice missing'));
     }

@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Settlement;
 
 use App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager;
 use App\Admin\Resources\InvoiceResource\Pages\EditInvoice;
@@ -55,24 +55,23 @@ final class NativeMoneyGuard
         }
     }
 
-    public static function boot(AeStripe $gateway, \Closure $deferSettlement): void
+    public static function boot(): void
     {
         // The native listener is resolved by Laravel for all four payment/note events.
-        app()->bind(InvoiceSettlementListener::class, self::$settlementFactory = fn () => new class($gateway, $deferSettlement) extends InvoiceSettlementListener {
-            public function __construct(private AeStripe $gateway, private \Closure $deferSettlement) {}
+        app()->bind(InvoiceSettlementListener::class, self::$settlementFactory = fn () => new class extends InvoiceSettlementListener {
             public function handle($event): void
             {
                 $record = $event->adjustmentNote ?? $event->invoiceTransaction;
                 // AE's signed rows are return or reversal projections, not received payments.
                 // Never let settlement from their native events roll back the observation.
                 if ($record instanceof InvoiceTransaction && $record->amount < 0 && $record->gateway?->extension === 'AeStripe') {
-                    ($this->deferSettlement)($record->invoice);
+                    Settlement::release($record->invoice);
                     return;
                 }
                 DB::transaction(function () use ($event, $record) {
                     $current = NativeMoneyGuard::lockedInvoice($record->invoice_id);
                     if (in_array($current->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true)
-                        || !NativeMoneyGuard::funded($this->gateway, $current)) return;
+                        || !Settlement::funded($current)) return;
                     $record->setRelation('invoice', $current);
                     parent::handle($event);
                 });
@@ -91,7 +90,7 @@ final class NativeMoneyGuard
                 });
             }
         });
-        Invoice::updating(self::$invoiceUpdating = function (Invoice $invoice) use ($gateway) {
+        Invoice::updating(self::$invoiceUpdating = function (Invoice $invoice) {
             if (!$invoice->isDirty('status') || !DB::transactionLevel()
                 || $invoice->status !== Invoice::STATUS_PAID && $invoice->getRawOriginal('status') !== Invoice::STATUS_CANCELLED) return;
             $current = self::lockedInvoice($invoice->id);
@@ -99,7 +98,7 @@ final class NativeMoneyGuard
             if ($current->status === Invoice::STATUS_CANCELLED && $invoice->status !== Invoice::STATUS_CANCELLED && $current->total <= 0) {
                 $message = 'This cancelled invoice has no debt. Correct its cancellation note while it is cancelled, or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
-                && !self::funded($gateway, $current)) {
+                && !Settlement::funded($current)) {
                 $message = 'Available payments could not be verified to cover this invoice. Review its refunds and disputes, then record any remaining payment or credit note.';
             }
             if ($message) self::refuseStatus($message);
@@ -207,25 +206,6 @@ final class NativeMoneyGuard
             throw (new \Filament\Support\Exceptions\Halt)->rollBackDatabaseTransaction();
         }
         abort(409, $message);
-    }
-
-    /** Recheck under the invoice lock after a ledger update frees previously reserved money. */
-    public static function settleReleasedFunding(AeStripe $gateway, Invoice $invoice): void
-    {
-        // The caller already holds the invoice; a closed bill has no settlement work.
-        if ($invoice->status !== Invoice::STATUS_PENDING) return;
-        $current = self::lockedInvoice($invoice->id);
-        if ($current->status === Invoice::STATUS_PENDING && self::funded($gateway, $current)) {
-            // Use the native Paid transition, including its observer and after-commit processing.
-            $current->update(['status' => Invoice::STATUS_PAID]);
-        }
-    }
-
-    public static function funded(AeStripe $gateway, Invoice $current): bool
-    {
-        if ($current->remaining > 0) return false;
-        $funding = Ledger::invoiceFunding($current);
-        return !$funding['invalid'] && $funding['remaining'] <= 0;
     }
 
     public static function lockedInvoice(int $id): Invoice

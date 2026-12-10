@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Exceptions\DisplayException;
@@ -56,7 +56,7 @@ trait Webhooks
         $object = $event->data->object;
         if (str_starts_with($event->type, 'payment_intent.') && isset($object->metadata->invoice_id, $event->request->idempotency_key)) {
             $invoice = \App\Models\Invoice::findOrFail($object->metadata->invoice_id);
-            PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
+            PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
         }
 
         // Handle the event
@@ -97,7 +97,7 @@ trait Webhooks
                 break;
             case 'charge.succeeded':
             case 'charge.updated':
-                if (!$this->recordChargeFee($object)) return response()->json(['ignored' => true]);
+                if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);
                 break;
             case 'setup_intent.succeeded':
                 $setupIntent = $event->data->object; // contains a StripeSetupIntent

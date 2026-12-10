@@ -1,29 +1,20 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
-use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 
-trait PaymentFees
+/** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row, or handed to staff. */
+final class Fees
 {
-    public function installed()
-    {
-        $this->upgraded();
-    }
-
-    public function upgraded($oldVersion = null)
-    {
-        app(\Illuminate\Database\Migrations\Migrator::class)->run(base_path('extensions/Gateways/AeStripe/database/migrations'));
-    }
+    public function __construct(private Client $client) {}
 
     private function feeRows()
     {
@@ -57,7 +48,7 @@ trait PaymentFees
         }
     }
 
-    private function feeSettlementExpected($charge, string $paymentId): bool
+    public function feeSettlementExpected($charge, string $paymentId): bool
     {
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
@@ -85,7 +76,7 @@ trait PaymentFees
             && isset($invoice->metadata->ae_stripe_invoice_id) && Bundled::ownsWebhookObject($invoice, 'charge.succeeded');
     }
 
-    private function recordChargeFee($charge): bool
+    public function recordChargeFee($charge): bool
     {
         $paymentId = $charge->payment_intent ?? null;
         if (!$paymentId || !($charge->paid ?? false) || ($charge->status ?? null) !== 'succeeded') return false;
@@ -139,8 +130,7 @@ trait PaymentFees
                 return;
             }
             if ($fee === null) return;
-            // Fees do not change the balance, including a reopened invoice with a held receipt.
-            $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPaymentFee($paymentId, $fee), true);
+            Settlement::fee($invoice, $paymentId, $fee);
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
         });
         return true;
