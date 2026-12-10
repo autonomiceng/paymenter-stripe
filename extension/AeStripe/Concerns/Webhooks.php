@@ -76,9 +76,9 @@ trait Webhooks
                 }
                 $this->recordIntentPayment($paymentIntent, 'succeeded');
                 try {
-                    $this->savePaidMethod($paymentIntent);
+                    $this->afterPayment->savePaidMethod($paymentIntent);
                 } catch (DisplayException $e) {
-                    $this->noticeWarning('AeStripe saved method refused', ['payment_intent_id' => $paymentIntent->id ?? null, 'reason' => $e->getMessage()]);
+                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['payment_intent_id' => $paymentIntent->id ?? null, 'reason' => $e->getMessage()]);
                 }
                 break;
             case 'payment_intent.payment_failed':

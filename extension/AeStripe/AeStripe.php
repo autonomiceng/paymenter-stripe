@@ -29,11 +29,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Checkout;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\CardDuplicates;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\CheckoutIntent;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\ChargeRecovery;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\SetupConsent;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\SetupIntent;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
@@ -46,7 +43,6 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
@@ -57,7 +53,6 @@ spl_autoload_register(function (string $class): void {
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Concerns/Checkout.php';
-require_once __DIR__ . '/Concerns/CardDuplicates.php';
 require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
 require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
 require_once __DIR__ . '/Concerns/CheckoutIntent.php';
@@ -65,10 +60,6 @@ require_once __DIR__ . '/Concerns/PaymentActions.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
 require_once __DIR__ . '/Concerns/InvoicePayments.php';
-require_once __DIR__ . '/Concerns/SetupConsent.php';
-require_once __DIR__ . '/Concerns/AutoPayInheritance.php';
-require_once __DIR__ . '/Concerns/SavedMethodNotices.php';
-require_once __DIR__ . '/Concerns/SetupIntent.php';
 require_once __DIR__ . '/Concerns/Webhooks.php';
 require_once __DIR__ . '/Concerns/TransactionMethod.php';
 
@@ -81,7 +72,7 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\RenewalRetry, Concerns\InvoicePayments, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -94,6 +85,11 @@ class AeStripe extends Gateway implements ReceiptOwner
     private Cards\Customers $customers;
     private Cards\Saving $saving;
     private Cards\Removal $removal;
+    private Cards\SavedNotices $savedNotices;
+    private Cards\AfterPayment $afterPayment;
+    private Cards\Duplicates $duplicates;
+    private Cards\Setup $setup;
+    private AutoPay\Inheritance $inheritance;
     private Receipts\Returns $returns;
 
     public function __construct($config = [])
@@ -108,6 +104,11 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->customers = new Cards\Customers($this->client);
         $this->saving = new Cards\Saving($this->client);
         $this->removal = new Cards\Removal($this->client, $this->saving);
+        $this->savedNotices = new Cards\SavedNotices($this->settings);
+        $this->afterPayment = new Cards\AfterPayment($this->client, $this->saving, $this->savedNotices);
+        $this->duplicates = new Cards\Duplicates($this->client);
+        $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
+        $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
         $this->returns = new Receipts\Returns($this->client, $this->fees);
     }
 
@@ -146,13 +147,13 @@ class AeStripe extends Gateway implements ReceiptOwner
             // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retrySubscriptionCancellations())
                 ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryAutoPayInheritance())
+            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
                 ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => Consent::retryAutoPayConsents())
                 ->name('ae-stripe:auto-pay-consents')->everyMinute()->onOneServer()->withoutOverlapping(5));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
                 $this->retryChargeAttempts();
-                $this->retrySavedMethodNotices();
+                $this->afterPayment->retrySavedMethodNotices();
             })
                 ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->returns->retryReceiptReturns())
@@ -174,7 +175,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             });
             app(\Livewire\EventBus::class)->on('render', function ($component) {
                 return function ($html, $replaceHtml) use ($component) {
-                    if ($interval = $this->savedNoticePollInterval($component)) {
+                    if ($interval = $this->savedNotices->savedNoticePollInterval($component)) {
                         // Skip non-element prefixes and respect quoted '>' inside the actual root tag.
                         $root = '/\A(?:\s|<!--.*?-->|<\?.*?\?>|<!DOCTYPE[^>]*>)*<[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/s';
                         $patched = preg_replace_callback($root, fn ($match) => $match[0] . '<span hidden data-ae-stripe-notice-poll wire:key="ae-stripe-notice-poll-' . $interval . '" wire:poll.' . $interval . 's="$refresh"></span>', $html, 1);
@@ -184,8 +185,8 @@ class AeStripe extends Gateway implements ReceiptOwner
             });
             app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) {
                 $this->settings->hideInternalSettings($component);
-                $this->deliverSavedMethodNotice($component, $context);
-                $this->deliverAutoPayPendingNotice($component, $context);
+                $this->savedNotices->deliverSavedMethodNotice($component, $context);
+                $this->inheritance->deliverAutoPayPendingNotice($component, $context);
             });
             app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
                 Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
@@ -202,8 +203,8 @@ class AeStripe extends Gateway implements ReceiptOwner
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
             });
         });
-        Service::updating(fn ($service) => $this->invalidatePendingAutoPay($service));
-        Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->applyNewServiceAutoPay($event->service));
+        Service::updating(fn ($service) => $this->inheritance->invalidatePendingAutoPay($service));
+        Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->inheritance->applyNewServiceAutoPay($event->service));
         // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
         if (!Bundled::bundledInactive(requireAbsent: true)) {
             return;
@@ -554,29 +555,27 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function createBillingAgreement($user)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
-        abort_unless(Auth::id() == $user->id, 403);
-        // Create or fetch a Stripe customer for this user, use detailed info based on setting
-        $includeDetails = (bool) $this->settings->config('stripe_create_customers');
-        $customer = $this->customers->createOrGetStripeCustomer($user, $includeDetails);
+        return $this->setup->createBillingAgreement($user);
+    }
 
-        $setupIntent = $this->accountSetupIntent($user, [
-            'metadata' => [
-                'user_id' => $user->id,
-                'is_billing_agreement' => '1',
-                'ae_stripe_gateway' => '1',
-            ],
-            'usage' => 'off_session',
-            'customer' => $customer->id,
-            // Auto Pay charges a saved card or Link later, so the form offers only those.
-            'allowed_payment_method_types' => ['card', 'link'],
-        ]);
+    public function setupAgreement(Request $request)
+    {
+        return $this->setup->setupAgreement($request);
+    }
 
-        // Return the client secret to the frontend to complete the setup
-        return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
-            'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
-            'saveConsentVersion' => Saving::SAVE_CONSENT,
-            'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
+    public function setupConsent(Request $request)
+    {
+        return $this->setup->setupConsent($request);
+    }
+
+    public function deduplicateCards(bool $apply, callable $report): int
+    {
+        return $this->duplicates->deduplicateCards($apply, $report);
+    }
+
+    public function retryAutoPayInheritance(): void
+    {
+        $this->inheritance->retryAutoPayInheritance();
     }
 
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
@@ -587,44 +586,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function savedMethodIdentities($user, iterable $agreements): array
     {
         return $this->saving->savedMethodIdentities($user, $agreements);
-    }
-
-    public function setupAgreement(Request $request)
-    {
-        abort_unless(Bundled::gatewayEnabled(), 409);
-        $request->validate([
-            'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
-        ]);
-
-        $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
-
-        if ($setupIntent->status !== 'succeeded') {
-            return redirect()->route('account.payment-methods')->with('notification', [
-                'type' => 'danger',
-                'message' => 'Could not add your payment method. Try again.',
-            ]);
-        }
-        // Validate if user id matches
-        if (Auth::id() != $setupIntent->metadata->user_id) {
-            abort(403, 'Unauthorized');
-        }
-
-        try {
-            $saved = $this->saving->setupBillingAgreement($setupIntent);
-            abort_unless($saved, 409);
-        } catch (DisplayException | SavedMethodRetryException $e) {
-            return redirect()->route('account.payment-methods')->with('notification', [
-                'type' => 'danger', 'message' => $e->getMessage(),
-            ]);
-        }
-
-        if (is_array($saved)) return redirect()->route('account.payment-methods')->with('notification', [
-            'type' => 'success', 'message' => $saved['message'],
-        ]);
-        return redirect()->route('account.payment-methods')->with('notification', [
-            'type' => 'success',
-            'message' => 'Payment method added successfully.',
-        ]);
     }
 
     public function autoPayConsent(?string $card = null): array

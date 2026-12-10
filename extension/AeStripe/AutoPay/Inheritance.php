@@ -1,18 +1,21 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 
 use App\Models\{BillingAgreement, Service, User};
 use Illuminate\Support\Facades\{Auth, DB, Log};
 
-trait AutoPayInheritance
+/** A new recurring service takes the account Auto Pay card, retried until bound, noted while pending. */
+final class Inheritance
 {
-    private function invalidatePendingAutoPay(Service $service): void
+    public function __construct(private SavedNotices $savedNotices) {}
+
+    public function invalidatePendingAutoPay(Service $service): void
     {
         if (!$service->isDirty('user_id') && !$service->isDirty('billing_agreement_id')) return;
         // Serialize cancellation before SQL, using the same row order as inheritance.
@@ -34,7 +37,7 @@ trait AutoPayInheritance
 
     // Persist with the new service, before checkout commits. No card lock or binding belongs here.
     // A pause or active bundled Stripe still records the work; binding waits until AE Stripe takes card payments again.
-    private function applyNewServiceAutoPay(Service $service): void
+    public function applyNewServiceAutoPay(Service $service): void
     {
         if ($service->billing_agreement_id || $service->subscription_id
             || ($service->plan?->type ?? null) !== 'recurring' || $service->status === Service::STATUS_CANCELLED) return;
@@ -48,7 +51,7 @@ trait AutoPayInheritance
     // The scheduled pass also covers a process lost between commit and its callback.
     public function retryAutoPayInheritance(): void
     {
-        try { $this->pruneSavedMethodNotices(); } catch (\Throwable $e) { $this->noticeWarning('AeStripe notice cleanup will retry'); }
+        try { $this->savedNotices->pruneSavedMethodNotices(); } catch (\Throwable $e) { $this->savedNotices->noticeWarning('AeStripe notice cleanup will retry'); }
         Service::whereHas('properties', fn ($query) => $query->where('key', Account::AUTO_PAY_PENDING))
             ->chunkById(100, function ($services) {
                 foreach ($services as $service) {
@@ -107,7 +110,7 @@ trait AutoPayInheritance
         }
     }
 
-    private function deliverAutoPayPendingNotice($component, $context = null): void
+    public function deliverAutoPayPendingNotice($component, $context = null): void
     {
         $services = [];
         if ($component instanceof \App\Livewire\Services\Show) $services = [$component->service];
