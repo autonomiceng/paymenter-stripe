@@ -14,20 +14,27 @@ trait ReceiptReversals
     /** Display-only history for an already authorized invoice. No provider calls, migrations or locks. */
     public function invoiceReversalHistory(Invoice $invoice): array
     {
-        if (!$invoice->exists) return [];
-        $result = []; $confirmed = []; $failed = [];
+        return $this->reversalHistory($invoice)[0];
+    }
+
+    /** History rows and each payment's posting plan, read from the same ledger rows. */
+    private function reversalHistory(Invoice $invoice): array
+    {
+        if (!$invoice->exists) return [[], []];
+        $entries = $groups = $plans = $result = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency', strtolower($invoice->currency_code))->orderBy('updated_at')->get() as $row) {
+            $entries[] = $row;
+            $groups[$row->payment_intent_id][] = $row;
+        }
+        foreach ($groups as $id => $rows) $plans[$id] = $this->receiptPostingPlan($id, (int) $rows[0]->received_minor, $rows);
+        foreach ($entries as $row) {
             $observation = $row->kind !== 'allocation';
             $kind = $observation ? $row->kind : 'refund';
             $id = $kind === 'dispute' ? substr($row->allocation_key, strlen('stripe:dispute:')) : $row->refund_id;
             if (!$id && $row->state !== 'credited') continue;
             $key = $id ? $kind . ':' . $id : 'credit:' . $row->return_key;
             $existing = $result[$key] ?? null;
-            if ($kind === 'refund' && $id) {
-                if ($observation && $row->state === 'failed') $failed[$key] = true;
-                if ($observation ? $row->state === 'refunded' : ($row->cash_status ?? null) === 'confirmed') $confirmed[$key] = true;
-            }
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
                 $result[$key]['provider_created_at'] ??= $row->provider_created_at;
@@ -39,19 +46,18 @@ trait ReceiptReversals
                 'amount_minor' => (int) $row->amount_minor, 'currency' => $row->currency,
                 'amount' => $this->fromMinorUnits((int) $row->amount_minor, $row->currency),
                 'provider_created_at' => $created === null ? null : (int) $created,
-                'recorded_at' => (int) $row->updated_at];
+                'recorded_at' => (int) $row->updated_at,
+                'cash_confirmed' => isset($plans[$row->payment_intent_id]['confirmed_refunds'][$key])];
         }
-        foreach ($result as $key => &$row) $row['cash_confirmed'] = isset($confirmed[$key]) && !isset($failed[$key]);
-        unset($row);
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);
-        return array_values($result);
+        return [array_values($result), $plans];
     }
 
     /** Gross Stripe cash position, before fees. Each payment has its own deduction ceiling. */
     public function invoiceReversalSummary(Invoice $invoice): array
     {
-        $rows = $this->invoiceReversalHistory($invoice);
+        [$rows, $plans] = $this->reversalHistory($invoice);
         $payments = [];
         foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
             ->where('is_credit_transaction', false)->get() as $payment) {
@@ -61,25 +67,23 @@ trait ReceiptReversals
         foreach ($rows as $row) {
             $payment = &$payments[$row['payment_intent_id']];
             $payment['received_minor'] = $row['received_minor']; // Canonical gross receipt, including any fee recovery.
-            $bucket = $row['kind'] === 'refund' ? ($row['cash_confirmed'] ? 'refunded' : null)
-                : match ($row['status']) { 'open' => 'open_disputes', 'lost' => 'lost_disputes', default => null };
-            if ($bucket) $payment[$bucket] = ($payment[$bucket] ?? 0) + $row['amount_minor'];
+            ['refunded' => $payment['refunded'], 'loss' => $payment['loss']] = $plans[$row['payment_intent_id']];
             if ($row['kind'] === 'refund') {
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
-            } elseif (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
+            } else {
+                if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
+                if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
+            }
         }
         unset($payment);
         $totals = ['refunded' => 0, 'open_disputes' => 0, 'lost_disputes' => 0, 'net_received' => 0];
         $overlap = false;
         foreach ($payments as $payment) {
-            $remaining = $payment['received_minor'];
-            // Completed refunds are known cash returned; disputes can only take the unreturned remainder.
-            foreach (['refunded', 'lost_disputes', 'open_disputes'] as $bucket) {
-                $deduction = min($remaining, $payment[$bucket] ?? 0);
-                $totals[$bucket] += $deduction;
-                $remaining -= $deduction;
-            }
-            $totals['net_received'] += $remaining;
+            // The plan deducts confirmed refunds, then lost disputes; open disputes can only take what remains.
+            $refunded = $payment['refunded'] ?? 0; $lost = $payment['loss'] ?? 0;
+            $open = min($payment['received_minor'] - $refunded - $lost, $payment['open'] ?? 0);
+            $totals['refunded'] += $refunded; $totals['lost_disputes'] += $lost; $totals['open_disputes'] += $open;
+            $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
         return ['rows' => $rows, 'totals' => array_map(fn ($amount) => $this->fromMinorUnits($amount, $invoice->currency_code), $totals),
