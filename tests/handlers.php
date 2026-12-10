@@ -23,14 +23,11 @@ $checkoutInvoice = clone $invoice; $checkoutInvoice->id = 919; $checkoutInvoice-
 $data = ['amount' => 29, 'currency' => 'usd', 'customer' => 'cus_owner'];
 rejects(fn () => invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true), 'Lost response');
 $key = end(Http::$calls)[3]['Idempotency-Key'];
-$resume = checkoutCommand($checkoutInvoice);
+$resume = (object) checkoutCommand($checkoutInvoice);
 invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true, resume: $resume);
 check($posts === 2 && Http::$calls[count(Http::$calls) - 2][3]['Idempotency-Key'] === $key,
     'Recovery retries a lost unconfirmed Create with its persisted key');
-$stored = checkoutCommand($checkoutInvoice);
-unset($stored['intent']);
-$stored['created'] = time() - 86400;
-seedCheckoutCommand($checkoutInvoice, $stored);
+seedCheckoutCommand($checkoutInvoice, ['intent_id' => null, 'created_at' => time() - 86400]);
 invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
 check($posts === 3, 'An expired unconfirmed creation can safely start again without a hold');
 

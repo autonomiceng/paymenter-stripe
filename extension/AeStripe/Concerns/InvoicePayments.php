@@ -19,12 +19,12 @@ trait InvoicePayments
     /** The PaymentIntent of the invoice's current payment attempt, for callers outside the gateway. */
     public function invoicePaymentIntent(Invoice $invoice): ?string
     {
-        return $this->readPaymentAttempt($invoice->user, $invoice)['intent'] ?? null;
+        return Attempt::find($invoice->user, $invoice)?->intent_id;
     }
 
     private function lockedPaymentOpen($user, $invoice, bool $includeScheduledRenewal = false): bool
     {
-        if ($this->readPaymentAttempt($user, $invoice)) return true;
+        if (Attempt::find($user, $invoice)) return true;
         $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
         if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->renewal === 'waiting'
             && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
@@ -40,7 +40,7 @@ trait InvoicePayments
         if (DB::transactionLevel() > 0 && !ExtensionLocks::holds('user:' . $invoice->user_id)) {
             if ($forCredit) abort_unless($invoice->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             // The native caller may hold the invoice. Defer all owner work, for the same attempt only.
-            $key = $expectedAttemptKey ?? $this->readPaymentAttempt($invoice->user, $invoice)['key'] ?? null;
+            $key = $expectedAttemptKey ?? Attempt::find($invoice->user, $invoice)?->key;
             if ($key !== null) DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $key, scan: $scan, automated: $automated));
             return false;
         }
@@ -50,42 +50,40 @@ trait InvoicePayments
                 abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
                 if ($current->status !== 'pending') return false;
             }
-            $attempt = $this->readPaymentAttempt($user, $current);
-            if ($expectedAttemptKey !== null && ($attempt['key'] ?? null) !== $expectedAttemptKey) return false;
+            $attempt = Attempt::find($user, $current);
+            if ($expectedAttemptKey !== null && $attempt?->key !== $expectedAttemptKey) return false;
             if ($attempt && (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)
                 || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt))) return false;
             // A schedule with no debit ends here once nothing is owed, and so does a command with no recorded intent, a
             // paused Pay too: creation never confirms, so it cannot have charged.
-            if (empty($attempt['intent'])) {
-                $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
+            if (!$attempt?->intent_id) {
+                $this->endAttempt($user, $current, unfunded: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
             // A held row stays held, and funds on the way are only read: neither is marked retiring. An observed quote
             // or card change is rechecked before its cancel is sent.
-            if (empty($attempt['state']) && empty($attempt['funds_pending'])
-                && ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt))) $attempt['retire'] = true;
-            $attempt['retry'] = true;
-            $this->writePaymentAttempt($user, $current, $attempt);
+            if (!in_array($attempt->state, ['hold', 'funds'], true)
+                && ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt))) Attempt::retire($current);
             return $attempt;
         });
         if (is_bool($attempt)) return $attempt;
         // A core transaction cannot be suspended for HTTP. Its committed retirement is completed after commit.
         if (DB::transactionLevel() > 0) {
-            DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt['key'], scan: $scan, automated: $automated));
+            DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt->key, scan: $scan, automated: $automated));
             return false;
         }
         $refusal = null;
-        try { $fact = IntentFact::of($intent = $this->request('get', '/payment_intents/' . $attempt['intent']), $attempt['intent']); }
+        try { $fact = IntentFact::of($intent = $this->request('get', '/payment_intents/' . $attempt->intent_id), $attempt->intent_id); }
         catch (\Illuminate\Http\Client\RequestException $e) {
             if ($e->response->status() !== 404) throw $e;
-            $fact = IntentFact::missing($attempt['intent']);
+            $fact = IntentFact::missing($attempt->intent_id);
         }
         if (!$fact->lost && $this->canCancelPayment($intent)) {
-            try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated), $attempt['intent']); }
+            try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated), $attempt->intent_id); }
             catch (PaymentPendingException $e) { return false; }
             catch (\Illuminate\Http\Client\RequestException $refusal) {
                 if ($refusal->response->status() !== 400) throw $refusal;
-                $fact = IntentFact::of($this->request('get', '/payment_intents/' . $intent->id), $attempt['intent']);
+                $fact = IntentFact::of($this->request('get', '/payment_intents/' . $intent->id), $attempt->intent_id);
             }
         }
         // A success is posted, funds wait, and lost or partly funded payments go to staff: none of them frees the invoice.
@@ -95,8 +93,8 @@ trait InvoicePayments
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact, $forCredit) {
             if ($forCredit) abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             if ($forCredit && $current->status !== 'pending') return false;
-            $stored = $this->readPaymentAttempt($user, $current);
-            if (($stored['key'] ?? null) !== $attempt['key'] || !$this->verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
+            $stored = Attempt::find($user, $current);
+            if ($stored?->key !== $attempt->key || !$this->verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
             $this->endCanceledAttempt($user, $current, $stored);
             return !$this->lockedPaymentOpen($user, $current);
         });

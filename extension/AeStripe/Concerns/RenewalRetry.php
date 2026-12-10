@@ -25,7 +25,7 @@ trait RenewalRetry
                 $renewal = $this->renewalEnrollment($agreementId, $domains);
                 if (!$renewal || !$this->retainedRenewalInvoice($current)) return null;
                 $services = $this->lockPaymentServices([$domains['service_id']]);
-                if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || $this->readPaymentAttempt($user, $current)
+                if ($this->lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || Attempt::find($user, $current)
                     || Attempt::schedule($user, $current)) return null;
                 foreach ($this->lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
@@ -35,8 +35,7 @@ trait RenewalRetry
                 if (!$customer) return null;
                 $amount = $this->paymentBalance($current, $held);
                 if ($held) return null;
-                $attempt = $this->newPaymentAttempt($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount);
-                $this->writePaymentAttempt($user, $current, $attempt);
+                $attempt = Attempt::admit($user, $current, $this->newCommand($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount));
                 Attempt::start($user, $current, $renewal);
                 $user->properties()->updateOrCreate(['key' => 'ae_stripe_renewal_' . $current->id], ['value' => 'started']);
                 return $attempt;
@@ -50,10 +49,10 @@ trait RenewalRetry
         return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current, includeScheduledRenewal: true));
     }
 
-    private function requireDomainsRenewalAttempt(?array $attempt, ?object $renewal, ?string $key): void
+    private function requireDomainsRenewalAttempt(?object $attempt, ?object $renewal, ?string $key): void
     {
-        if ($key !== null && (($attempt['key'] ?? null) !== $key || empty($renewal->authority[DomainsRenewal::CONTEXT])
-            || !empty($attempt['retire']))) $this->paymentPending();
+        if ($key !== null && ($attempt?->key !== $key || empty($renewal->authority[DomainsRenewal::CONTEXT])
+            || $attempt->state === 'retiring')) $this->paymentPending();
     }
 
     /** Retained Domains invoices have exactly one line without a native service reference. */
@@ -137,7 +136,7 @@ trait RenewalRetry
     }
 
     /** Called for a declined read only: a fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
-    private function renewalRefused($user, $invoice, array $attempt, $intent): void
+    private function renewalRefused($user, $invoice, object $attempt, $intent): void
     {
         $renewal = Attempt::schedule($user, $invoice);
         if ($renewal?->renewal !== 'active') return;
@@ -157,23 +156,23 @@ trait RenewalRetry
             . ($willRetry ? ' We will try this card again in two days, before the renewal due date. To pay now with another card, open the invoice.'
                 . ' Changing your Auto Pay card applies to future renewals and stops these retries.'
                 : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
-            $attempt['key']);
+            $attempt->key);
     }
 
     /** Reserve the next shared attempt atomically. HTTP confirmation belongs to ordinary recovery. */
-    private function advanceRenewalRetry($invoice, array $scan): ?array
+    private function advanceRenewalRetry($invoice, array $scan): ?object
     {
         $domains = $this->retainedRenewalInvoice($invoice) ? DomainsRenewal::context($invoice) : null;
         $before = $scan['attempt'];
         if ($scan['schedule']->renewal === 'waiting' && ($scan['schedule']->due_at ?? PHP_INT_MAX) <= time()
-            && empty($before['funds_pending']) && empty($before['confirmation']) && empty($before['agreement_id'])
-            && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before['key'] ?? null, scan: $scan)) return null;
+            && $before?->state !== 'funds' && $before?->step === null && $before?->agreement_id === null
+            && !$this->cancelInvoicePayments($invoice, expectedAttemptKey: $before?->key, scan: $scan)) return null;
         return $this->withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
-            $attempt = $this->readPaymentAttempt($user, $current);
-            if (($attempt['key'] ?? null) !== ($before['key'] ?? null)) return null;
+            $attempt = Attempt::find($user, $current);
+            if ($attempt?->key !== $before?->key) return null;
             $renewal = Attempt::schedule($user, $current);
-            if (!$renewal?->renewal || $renewal->renewal === 'active') return null;
-            if (!empty($attempt['funds_pending']) || ($attempt['state'] ?? null) === 'reconcile') return $attempt;
+            if (!$renewal || $renewal->renewal === 'active') return null;
+            if (in_array($attempt?->state, ['funds', 'hold'], true)) return $attempt;
             if ($renewal->renewal === 'stopped') return null;
             $frozen = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
             if ($renewal->retries >= self::RENEWAL_RETRIES
@@ -185,12 +184,12 @@ trait RenewalRetry
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
             if ($frozen && ($domains !== $frozen || !$this->renewalAuthority($user, $current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
-            if (!empty($attempt['confirmation']) || !empty($attempt['agreement_id'])) return $attempt;
+            if ($attempt?->step !== null || $attempt?->agreement_id !== null) return $attempt;
             if ($attempt || $this->lockedPaymentOpen($user, $current)) return null;
             $data = $this->checkoutPaymentData($current, $this->paymentBalance($current),
                 $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
                 + ['agreement_id' => $renewal->agreement_id];
-            [$next] = $this->reservePaymentAttempt($current, $data);
+            [$next] = $this->reserveCommand($current, $data);
             Attempt::move($current, ['renewal' => 'active', 'retries' => $renewal->retries + 1]);
             return $next;
         });

@@ -1068,12 +1068,12 @@ class AeStripe extends Gateway implements ReceiptOwner
             // Kept with the payment attempt, so every confirmation of it, recovered or not, carries the consent.
             if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
             if (!$this->gatewayEnabled()) {
-                $this->reservePaymentAttempt($invoice, $data, paused: true);
+                $this->reserveCommand($invoice, $data, paused: true);
                 $this->paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
             [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data);
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($outcome === null) $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command['key'], outcome: $outcome);
+            if ($outcome === null) $this->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command->key, outcome: $outcome);
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
             if ($outcome === Outcome::Funds) $this->paymentPending();
@@ -1093,9 +1093,8 @@ class AeStripe extends Gateway implements ReceiptOwner
         } catch (DisplayException $e) {
             if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
             if (app()->runningInConsole() && isset($command) && $this->withPaymentLock($invoice, function ($user, $current) use ($command) {
-                $attempt = $this->readPaymentAttempt($user, $current);
-                return ($attempt['key'] ?? $command['key']) === $command['key'] && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
-                    && $this->invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command['key']]);
+                return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
+                    && $this->invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
         }

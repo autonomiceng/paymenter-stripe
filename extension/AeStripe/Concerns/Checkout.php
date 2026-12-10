@@ -33,12 +33,12 @@ trait Checkout
         abort_unless(Auth::id() == $invoice->user_id, 403);
         try {
             [$attempt, $quote, $status] = $this->withPaymentLock($invoice, fn ($user, $current) => [
-                $this->readPaymentAttempt($user, $current),
+                Attempt::find($user, $current),
                 (object) ['amount' => $this->paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
-            if ($quote->hold && empty($attempt['intent'])) $this->paymentPending(self::RETURN_HOLD);
+            if ($quote->hold && !$attempt?->intent_id) $this->paymentPending(self::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
-            $intent = isset($attempt['intent']) ? $this->request('get', '/payment_intents/' . $attempt['intent']) : null;
+            $intent = $attempt?->intent_id ? $this->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
             $accessRefused = $e instanceof RequestException && in_array($e->response->status(), [401, 403], true);
             $this->paymentPending($accessRefused ? $this->paymentRefusalReason($e, $invoice)
@@ -49,13 +49,13 @@ trait Checkout
             throw new DisplayException('Could not prepare your payment. Try again.');
         }
         if ($intent && !$this->paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) $this->paymentPending();
-        $outcome = $intent ? $this->observeIntent($invoice, IntentFact::of($intent, $attempt['intent'])) : null;
+        $outcome = $intent ? $this->observeIntent($invoice, IntentFact::of($intent, $attempt->intent_id)) : null;
         if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : 'Payment pending. Refresh the invoice to check its status.']);
         }
-        if ($outcome === Outcome::Pending && isset($attempt['confirmation'])) {
+        if ($outcome === Outcome::Pending && $attempt->step !== null) {
             $this->paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
         }
         // Only an authentication the customer still owes continues the earlier payment.
@@ -169,7 +169,7 @@ trait Checkout
                 if ($outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
                     $intent = $this->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
-                        'payment_method_options' => ['card' => $options, 'link' => $options]], $command['key'], outcome: $outcome);
+                        'payment_method_options' => ['card' => $options, 'link' => $options]], $command->key, outcome: $outcome);
                 }
             } else {
                 abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id
@@ -281,15 +281,21 @@ trait Checkout
         return $suppressSettlement || $invoice->status !== 'pending' ? InvoiceTransaction::withoutEvents($write) : $write();
     }
 
+    /** An intent that names the unbound command, in its metadata or as its Create's request key, supplies the identity after a lost Create answer. */
+    private function bindNamedIntent($user, $invoice, $intent, ?string $requestKey = null): void
+    {
+        $attempt = Attempt::find($user, $invoice);
+        if ($attempt && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
+            && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value) Attempt::bind($user, $invoice, $attempt, $intent->id);
+    }
+
     private function settleLockedIntent($user, $invoice, $intent, string $status, ?string $subscriptionInvoiceId): void
     {
         if ($status === 'processing' && $this->lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return;
-        $this->bindWebhookAttempt($user, $invoice, $intent);
-        if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)) {
-            // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
-            $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) !== $intent->id) return;
-        }
+        $this->bindNamedIntent($user, $invoice, $intent);
+        // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
+        if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)
+            && Attempt::find($user, $invoice)?->intent_id !== $intent->id) return;
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
             $this->schedulePaymentReviewAlert($invoice, $intent->id);
@@ -346,35 +352,30 @@ trait Checkout
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
         if ($status === 'succeeded') { $this->endSettledAttempt($user, $invoice, $intent->id); return; }
-        $attempt = $this->readPaymentAttempt($user, $invoice) ?? [];
-        if (($attempt['intent'] ?? null) !== $intent->id) return;
+        $attempt = Attempt::find($user, $invoice);
+        if ($attempt?->intent_id !== $intent->id) return;
         $outcome = Attempt::observe($user, $invoice, IntentFact::of($intent, refused: $status === 'failed'));
         if ($outcome === Outcome::Hold) $this->sendAttemptReview($invoice);
-        if ($outcome === Outcome::Declined && !empty($attempt['elements'])) {
-            // An earlier Stripe.js tab may still have this intent's secret. Keep the slot until verified cancellation.
-            $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['retry' => true]));
-        } elseif ($outcome === Outcome::Declined) {
-            // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again.
+        // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
+        // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
+        if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
             $this->renewalRefused($user, $invoice, $attempt, $intent);
-            $this->endPaymentAttempt($user, $invoice, $attempt);
+            $this->endAttempt($user, $invoice);
         } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt)) {
-            $this->endPaymentAttempt($user, $invoice, $attempt, retiredWithoutFunds: true);
+            $this->endAttempt($user, $invoice, unfunded: true);
         }
     }
 
     private function endSettledAttempt($user, $invoice, string $intentId): void
     {
-        $attempt = $this->readPaymentAttempt($user, $invoice);
-        if (($attempt['intent'] ?? null) === $intentId) $this->endPaymentAttempt($user, $invoice, $attempt);
+        if (Attempt::find($user, $invoice)?->intent_id === $intentId) $this->endAttempt($user, $invoice);
     }
 
     private function recordPaymentReview($invoice, $intent, string $reason): void
     {
         // The caller holds the user and invoice locks. Keep one staff record per invoice and PaymentIntent.
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
-            $attempt = $this->readPaymentAttempt($invoice->user, $invoice);
-            if (($attempt['intent'] ?? null) === $intent->id) $this->writePaymentAttempt($invoice->user, $invoice,
-                Attempt::held($attempt, $reason));
+            if (Attempt::find($invoice->user, $invoice)?->intent_id === $intent->id) Attempt::hold($invoice, $reason);
         }
         if (!$this->invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) Audit::create([
             'event' => 'ae_stripe_payment_review',

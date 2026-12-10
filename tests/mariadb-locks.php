@@ -35,8 +35,8 @@ function savedCardCommand(): void
     $invoice = customerInvoice(7, 401);
     $card = App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
         'external_reference' => 'pm_401', 'name' => 'Fixture', 'type' => 'card']);
-    seedCheckoutCommand($invoice, ['key' => 'checkout_401', 'created' => time(), 'intent' => 'pi_401',
-        'agreement_id' => $card->id, 'params' => ['amount' => 2000, 'currency' => 'USD', 'payment_method' => 'pm_401']]);
+    seedCheckoutCommand($invoice, ['key' => 'checkout_401', 'intent_id' => 'pi_401', 'agreement_id' => $card->id,
+        'amount_minor' => 2000, 'card' => 'pm_401', 'request' => ['create' => ['currency' => 'USD']]]);
 }
 /** The Stripe PaymentIntent pi_<invoice> of an invoice's customer, as Stripe reports it. */
 function intentOf(int $invoiceId, string $status, int $received = 0): object
@@ -308,13 +308,13 @@ $cases = [
             && $results['a']['ok']['declined'] === 'Insufficient funds. Try a different card, or contact your bank.'
             && $rows(401) === [[20.0, 'failed', false]] && User::find(7)->first_name === 'Updated'],
     'outbox-action-http' => ['seed' => function () {
-        seedCheckoutCommand(customerInvoice(7, 931), ['key' => 'checkout_931', 'created' => time(), 'intent' => 'pi_931']);
+        seedCheckoutCommand(customerInvoice(7, 931), ['key' => 'checkout_931', 'intent_id' => 'pi_931']);
     }, 'pause' => '#^POST /payment_intents/pi_931/cancel$#',
         'a' => function ($gateway) {
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) {
                 check(DB::transactionLevel() === 0, 'Cancellation HTTP runs outside every transaction');
                 if ($verb === 'get') return intentOf(931, 'requires_payment_method', 0);
-                check(!empty(checkoutCommand((object) ['id' => 931, 'user' => User::find(7)])['retire']), 'Cancellation is sent after its retirement commits');
+                check(checkoutCommand((object) ['id' => 931, 'user' => User::find(7)])['state'] === 'retiring', 'Cancellation is sent after its retirement commits');
                 return intentOf(931, 'canceled', 0);
             };
             return $gateway->cancelInvoicePayments(Invoice::find(931));
@@ -434,7 +434,7 @@ $cases = [
             if ($fail) { $fail = false; throw new RuntimeException('First refusal delivery interrupted'); }
         });
         foreach (['first', 'second'] as $event) {
-            seedCheckoutCommand((object) ['id' => 591, 'user' => User::find(7)], ['key' => 'checkout_' . $event, 'state' => 'reconcile']);
+            seedCheckoutCommand((object) ['id' => 591, 'user' => User::find(7)], ['key' => 'checkout_' . $event, 'state' => 'hold']);
             $gateway->resolveChargeAttempt(Invoice::find(591), null, 'Verified no charge in the original account');
             if ($event === 'first') check(noticeAuditCount('ae_stripe_payment_refused', false) === 1, 'Failed refusal delivery retains its own retry marker');
         }
@@ -505,7 +505,7 @@ $cases = [
         invoiceStaff();
         foreach ([7 => 571, 8 => 572] as $user => $invoice) {
             seedCheckoutCommand((object) ['id' => $invoice, 'user' => User::find($user)], [
-                'key' => 'checkout_' . $invoice, 'state' => 'reconcile', 'reason' => 'Verify the original payment']);
+                'key' => 'checkout_' . $invoice, 'state' => 'hold', 'reason' => 'Verify the original payment']);
         }
     }, 'pause' => '/^insert into `notifications`/', 'a' => fn ($gateway) => invoke($gateway, 'sendAttemptReview', Invoice::find(571)) ?? 'reviewed',
     'b' => fn ($gateway) => invoke($gateway, 'sendAttemptReview', Invoice::find(572)) ?? 'reviewed',
@@ -531,7 +531,7 @@ $cases = [
             customerInvoice(7, 801);
             $role = App\Models\Role::create(['name' => 'Gateway staff', 'permissions' => ['admin.gateways.viewAny', 'admin.gateways.update']]);
             User::find(7)->update(['role_id' => $role->id]);
-            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['key' => 'checkout_801', 'created' => time(), 'retry' => true]);
+            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['key' => 'checkout_801']);
         }, 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
             $intent = intentOf(801, 'succeeded', 2000);
             $intent->metadata->ae_stripe_attempt = 'checkout_801';
@@ -567,7 +567,7 @@ $cases = [
     // Audited settlement against a missing-subscription review, with normal web auditing.
     'subscription-review-vs-settlement' => [ 'seed' => function () {
             customerInvoice(7, 801);
-            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['key' => 'checkout_801', 'created' => time(), 'retry' => true]);
+            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['key' => 'checkout_801']);
         }, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
             $intent = intentOf(801, 'succeeded', 2000);
             $intent->metadata->ae_stripe_attempt = 'checkout_801';
@@ -627,11 +627,11 @@ $cases = [
             return invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']);
         }, 'check' => fn () => App\Models\BillingAgreement::count() === 1 && App\Models\BillingAgreement::first()->external_reference === 'pm_7'
             && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 1],
-    // Two customers submit Pay on invoices with no stored attempt; each reserves its attempt row in the properties index.
-    'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `properties`/',
+    // Two customers submit Pay on invoices with no stored attempt; each reserves its own attempt row.
+    'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `ae_stripe_attempts`/',
         'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
         'b' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(302), ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]->id; },
-        'check' => fn () => $attempt(7, 301)['intent'] === 'pi_301' && $attempt(8, 302)['intent'] === 'pi_302'],
+        'check' => fn () => $attempt(7, 301)['intent_id'] === 'pi_301' && $attempt(8, 302)['intent_id'] === 'pi_302'],
     // Pay now on a card the bank declines, recording the failed payment, while a neighbouring invoice settles.
     'pay-settlement' => ['seed' => function () {
             savedCardCommand();
@@ -870,7 +870,7 @@ $cases['outbox-deposit-return-credit']['a'] = $cases['outbox-return-credit-depos
 $cases['outbox-deposit-return-credit']['b'] = $cases['outbox-return-credit-deposit']['a'];
 
 $cases['outbox-credit-after-http'] = ['seed' => function () {
-    seedCheckoutCommand(customerInvoice(7, 968), ['key' => 'checkout_968', 'created' => time(), 'intent' => 'pi_968']);
+    seedCheckoutCommand(customerInvoice(7, 968), ['key' => 'checkout_968', 'intent_id' => 'pi_968']);
 }, 'pause' => '#^POST /payment_intents/pi_968/cancel$#', 'a' => function ($gateway) {
     auth()->login(User::find(7));
     $GLOBALS['stripeHandler'] = fn ($verb) => intentOf(968, $verb === 'get' ? 'requires_payment_method' : 'canceled', 0);
@@ -948,7 +948,7 @@ $cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocati
 // that row while holding the invoice. Ballast makes the other transaction heavier.
 $victimSeed = function (bool $webhook) {
     $invoice = customerInvoice(7, 945);
-    seedCheckoutCommand($invoice, ['key' => 'checkout_fixture', 'created' => time(), 'retry' => true]);
+    seedCheckoutCommand($invoice, ['key' => 'checkout_fixture']);
     // An earlier native $5 makes part of the Stripe payment excess, so settlement also writes a receipt return.
     if ($webhook) App\Helpers\ExtensionHelper::addPayment($invoice, 'Other', 5, null, 'native_prior');
     DB::statement('create table if not exists lock_ballast (id int primary key)');

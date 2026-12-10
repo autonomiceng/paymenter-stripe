@@ -108,10 +108,10 @@ A stored intent that cannot be retrieved, including a 404 after changing API key
 also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
 
-Saved-card Pay, Elements and scheduled collection share one live command per invoice in
-`ae_stripe_checkout_<invoice-id>`. Each command owns one PaymentIntent.
+Saved-card Pay, Elements and scheduled collection share one live command per invoice: the debit
+columns of the invoice's row in `ae_stripe_attempts`. Each command owns one PaymentIntent.
 An automatic renewal's schedule (state, retry count, next retry, cutoff and frozen authority) is
-the invoice's row in `ae_stripe_attempts`. It outlives each command while the invoice is owed.
+on the same row. It outlives each command while the invoice is owed.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic
@@ -222,18 +222,19 @@ boolean for pending/uncertain console calls and shows a pending message for cust
 This also means core's successful-charge counter includes pending console outcomes.
 
 The five-minute recovery task reads unresolved payments and retries interrupted operations
-using the current balance and active agreement. It stops its batch on a Stripe outage and
-rotates checked records so one outage does not hold the whole queue. Keep Paymenter's
+using the current balance and active agreement. Each run checks stored debits oldest first,
+then renewal schedules, those waiting for a retry first by retry time, and stops its batch on
+a Stripe outage. Keep Paymenter's
 scheduler running. Notification failures are retried separately after settlement commits.
 A definite create refusal clears a no-ID creation and tells the customer how to pay. A 401/403 retains the unsent instruction; recovery resumes after access is fixed. Refused reads also retain recovery. A repeated refusal stops the batch and alerts staff once per configured key across invoices, after commit; only staff can restore Stripe access. Lookup errors never prove a charge failed.
 Currency and card refusals explain the reason and permit another method or a repaired setup.
 Cancellation requests have no persistent failure-cache key; replacement still needs a
 Stripe-confirmed cancellation with no received funds.
 
-Charge-attempt recovery needs no schema migration. Receipt returns have their own extension migration. Existing known IDs are retrieved.
+Charge attempts and receipt returns each have their own extension migration. Existing known IDs are retrieved.
 A current attempt with no ID can replay its unconfirmed creation for 23 hours using its stored payload and key.
 A matching attempt metadata key or webhook request idempotency key can supply the identity after a lost creation response.
-Attempts marked for retry and saved instructions are prioritized for automatic recovery. A failed result clears the saved instruction. Only an eligible bounded
+A failed result clears the saved instruction. Only an eligible bounded
 native renewal retry can reserve a later debit; ordinary recovery never replays it.
 
 An intent missing from Stripe or a partially received payment keeps
