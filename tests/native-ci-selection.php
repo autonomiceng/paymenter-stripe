@@ -75,9 +75,9 @@ if (getenv('PAY_CI_SELECTION_PARENT')) throw new RuntimeException('A matrix chil
 // file no job loaded (tests/ci-coverage.php). Naming a file in source, a comment or an unused branch does not count.
 check(substr_count($workflow, 'PAY_TEST_ENTERED: ${{ runner.temp }}/entered/') === 4 && str_contains($workflow, 'needs: [select, php, native-pending, browser, mariadb-locks]')
     && str_contains($workflow, 'php -n tests/ci-coverage.php "$RUNNER_TEMP/entered"'), 'Each CI job records its loaded test files and the coverage job fails on a file no job loaded');
-// The MariaDB lock tests run against a real database service in CI, and fail rather than skip without one.
-check(preg_match('#image: mariadb:11\.4\.5@sha256:[0-9a-f]{64}#', $workflow) && str_contains($workflow, 'tests/mariadb-locks.php') && str_contains($workflow, 'PAY_MARIADB_PORT:'),
-    'CI runs the MariaDB lock tests against a pinned MariaDB service');
+// The MariaDB lock tests run against a real database container in CI, and fail rather than skip without one.
+check(str_contains($workflow, 'docker run --detach --name mariadb') && preg_match('#mariadb:11\.4\.5@sha256:[0-9a-f]{64}#', $workflow) && str_contains($workflow, 'tests/mariadb-locks.php') && str_contains($workflow, 'PAY_MARIADB_PORT:'),
+    'CI runs the MariaDB lock tests against a pinned MariaDB container');
 $process = proc_open([PHP_BINARY, '-n', __DIR__ . '/mariadb-locks.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null,
     array_diff_key(getenv(), ['PAY_MARIADB_PORT' => true, 'PAY_TEST_ENTERED' => true]));
 fclose($pipes[0]); $printed = stream_get_contents($pipes[1]); fclose($pipes[1]);

@@ -167,17 +167,13 @@ jobs:
     if: needs.select.outputs.mariadb == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      mariadb:
-        image: mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
-        env:
-          MARIADB_ROOT_PASSWORD: locks
-          MARIADB_DATABASE: paymenter_locks
-        ports:
-          - 127.0.0.1:3306:3306
-        options: >-
-          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
+      # Started first, so the database initializes while PHP and Paymenter are set up.
+      - name: Start MariaDB
+        run: >-
+          docker run --detach --name mariadb --publish 127.0.0.1:3306:3306
+          --env MARIADB_ROOT_PASSWORD=locks --env MARIADB_DATABASE=paymenter_locks
+          mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
@@ -198,6 +194,8 @@ jobs:
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
+      - name: Wait for MariaDB
+        run: timeout 150 bash -c 'until docker exec mariadb healthcheck.sh --connect --innodb_initialized; do sleep 0.5; done'
       - name: Run MariaDB lock tests
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
