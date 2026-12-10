@@ -654,37 +654,31 @@ foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {
 }
 check(!$failedReleases, 'Paid refusal must preserve each committed observation: ' . implode(', ', $failedReleases));
 
-// A failure event commits while an older successful provider observation is in flight.
-if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund-generation')) {
-    foreach ([false, true] as $alreadyRechecking) {
-        if (getenv('PAY_PR95_CASE') && $alreadyRechecking !== (getenv('PAY_PR95_CASE') === 'refund-generation-set')) continue;
+// A refund fails while an older successful read of it is in flight: its failure event is applied before, or after, that read.
+if (!getenv('PAY_PR95_CASE') || str_starts_with(getenv('PAY_PR95_CASE'), 'refund-failure')) {
+    foreach (['before', 'after'] as $order) {
+        if (getenv('PAY_PR95_CASE') && getenv('PAY_PR95_CASE') !== 'refund-failure-' . $order) continue;
         [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
-        if ($alreadyRechecking) $setReturn('pi_return:excess', ['recheck' => true]);
         current($s->refunds)->status = 'succeeded';
         $normal = $GLOBALS['stripeHandler']; $interleaved = false;
-        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, &$interleaved) {
+        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $order, &$interleaved) {
             $answer = $normal($verb, $path, $data, $request);
             if (!$interleaved && $verb === 'get' && $path === '/refunds') {
                 $interleaved = true; $answer = unserialize(serialize($answer));
                 current($s->refunds)->status = 'failed';
-                beforeWrite('ae_stripe_receipt_entries', function ($values) {
-                    if (empty($values['recheck'])) return;
-                    beforeWrite('ae_stripe_receipt_entries', null);
-                    // The event commits its due work; its processor has not acquired the invoice yet.
-                    beforeLock('invoices', fn () => throw new RuntimeException('Failure processor deferred'));
-                });
-                $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
+                if ($order === 'before') $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
             }
             return $answer;
         };
         $gateway->retryReceiptReturns();
         $GLOBALS['stripeHandler'] = $normal;
-        check($interleaved && $status($i)['recheck'] && $status($i)['state'] === 'pending',
-            'An older successful refund read preserves the newer failure recheck, including an already-set flag');
+        check($interleaved && $status($i)['state'] === ($order === 'before' ? 'credited' : 'refunded'),
+            'An older successful refund read cannot undo a failure applied before it, and completes the return when it is applied first');
+        if ($order === 'after') $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
         $gateway->retryReceiptReturns(); $gateway->retryReceiptReturns();
         check($status($i)['state'] === 'credited' && credits()['7:usd'] === 10.0 && count($s->posts) === 1
             && count(payments()) === 2 && moneyRows()['credits'] === ['7:usd' => 1],
-            'The durable failure recheck restores the customer money exactly once without another refund');
+            'A failure applied ' . $order . ' the older successful read restores the customer money exactly once without another refund');
     }
 }
 if (getenv('PAY_PR95_CASE')) return;
@@ -832,9 +826,9 @@ $posted = payments();
 $s->refunds['re_whole']->status = 'failed'; // The failure event has not arrived yet.
 $s->refunds['re_second'] = (object) (['id' => 're_second', 'status' => 'succeeded'] + (array) $s->refunds['re_whole']);
 beforeWrite('ae_stripe_receipt_entries', function ($values) {
-    if (empty($values['recheck'])) return;
+    if (($values['state'] ?? null) !== 'review') return;
     beforeWrite('ae_stripe_receipt_entries', null);
-    beforeLock('invoices', fn () => throw new RuntimeException('Recheck processor deferred'));
+    beforeLock('invoices', fn () => throw new RuntimeException('Held return processor deferred'));
 });
 $gateway->webhook(eventRequest($s->refunds['re_second'], type: 'refund.created'));
 beforeWrite('ae_stripe_receipt_entries', null);
@@ -843,27 +837,27 @@ check($status($i)['state'] === 'review' && $returns()['pi_return:excess']['due_a
     'Recording another outside refund reopens a completed return immediately without moving money');
 
 // That refund fails while a retry matches it: the failure is recorded before (by a webhook, or by another retry that
-// lists it), or after, the retry settles (by a webhook, or by a retry that listed it before that settlement, with the
-// return's generation unchanged or newer). Last, the failure stays unseen while a second refund is recorded.
-foreach (['before', 'listed', 'after', 'listed after', 'listed after a newer generation', 'second'] as $order) {
+// lists it), or after, the retry settles (by a webhook, or by a retry that listed it before that settlement, alone or
+// after the failure's webhook). Last, the failure stays unseen while a second refund is recorded.
+foreach (['before', 'listed', 'after', 'listed after', 'listed after its webhook', 'second'] as $order) {
     [$i, $s] = $heldClosedReturn(); $normal = $GLOBALS['stripeHandler']; $interleaved = false;
     $s->refunds['re_late'] = (object) ['id' => 're_late', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
         'amount' => 2000, 'status' => 'succeeded', 'metadata' => (object) [], 'created' => 1793400000];
     $s->intent->latest_charge->amount_refunded = 2000;
     $fail = function () use ($s) { $s->refunds['re_late']->status = 'failed'; $s->intent->latest_charge->amount_refunded = 0; };
     $listedAfter = str_starts_with($order, 'listed after');
-    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $order, $fail, $listedAfter, $setReturn, &$interleaved) {
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $order, $fail, $listedAfter, &$interleaved) {
         $answer = $normal($verb, $path, $data, $request);
         if (!$interleaved && $listedAfter && $verb === 'get' && $path === '/refunds') {
             // Another retry that read the refund as succeeded settles first; this retry's list shows the failure.
             $interleaved = true; $gateway->retryReceiptReturns(); $fail();
-            if ($order !== 'listed after') $setReturn('pi_return:excess', ['recheck_generation' => 9]);
             // As above, defer the failure's processor to see what the observation commit itself changed.
             beforeWrite('ae_stripe_receipt_entries', function ($values) {
-                if (empty($values['recheck'])) return;
+                if (($values['state'] ?? null) !== 'review') return;
                 beforeWrite('ae_stripe_receipt_entries', null);
                 beforeLock('invoices', fn () => throw new RuntimeException('Failure processor deferred'));
             });
+            if ($order !== 'listed after') $gateway->webhook(eventRequest($s->refunds['re_late'], type: 'refund.failed'));
         } elseif (!$interleaved && $order !== 'after' && $verb === 'get' && $path === '/refunds') {
             // The retry has read the refund as succeeded; the failure commits before its settlement lock.
             $interleaved = true; $answer = unserialize(serialize($answer)); $fail();
@@ -888,7 +882,7 @@ foreach (['before', 'listed', 'after', 'listed after', 'listed after a newer gen
         && (!$listedAfter || $returns()['pi_return:stripe:refund:re_late']['state'] === 'failed'),
         'A matched refund that fails ' . ([
             'listed' => 'before the retry settles, seen only in a refund list,', 'listed after' => 'after the retry settles, seen only in a refund list,',
-            'listed after a newer generation' => 'after the retry settles and the return changes, seen only in a refund list,',
+            'listed after its webhook' => 'after the retry settles, seen by its webhook and then in a refund list,',
             'second' => 'unseen while a second refund is recorded',
         ][$order] ?? $order . ' the retry settles') . ' leaves the return due and in review without a send or credit');
 }
@@ -1284,8 +1278,8 @@ check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count()
     'A completed return sends its first completion email');
 $normal = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Provider temporarily unreachable');
-$gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated'));
-check($status($i)['state'] === 'review', 'A replay during an outage retains the temporary review state');
+rejects(fn () => $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated')), 'Provider temporarily unreachable');
+check($status($i)['state'] === 'review', 'A replay during an outage is refused for Stripe to send again and retains the temporary review state');
 $GLOBALS['stripeHandler'] = $normal;
 $gateway->retryReceiptReturns(); $drainReturnMail();
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1
