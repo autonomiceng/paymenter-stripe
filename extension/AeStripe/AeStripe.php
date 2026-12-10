@@ -39,7 +39,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
@@ -910,7 +910,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
             if (app()->runningInConsole() && isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
                 return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
-                    && $this->invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
+                    && Reviews::invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
         }

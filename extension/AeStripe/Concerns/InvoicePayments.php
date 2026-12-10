@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait InvoicePayments
 {
@@ -27,7 +28,7 @@ trait InvoicePayments
         if (Attempt::find($user, $invoice)) return true;
         $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
         if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->renewal === 'waiting'
-            && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
+            && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) return true;
         foreach (PaymentLock::lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;
         }
@@ -103,6 +104,6 @@ trait InvoicePayments
     private function invoicePaymentSucceeded($invoice, string $intentId): bool
     {
         return ExtensionLocks::currentRead($invoice->transactions()->where('transaction_id', $intentId)->where('status', 'succeeded'))->exists()
-            || ExtensionLocks::currentRead($this->receiptHeaders()->where('intent_id', $intentId)->where('invoice_id', $invoice->id))->exists();
+            || ExtensionLocks::currentRead(Ledger::receiptHeaders()->where('intent_id', $intentId)->where('invoice_id', $invoice->id))->exists();
     }
 }

@@ -5,51 +5,19 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
 
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, BillingAgreement, Gateway, Invoice, InvoiceTransaction, User};
+use App\Models\{Audit, BillingAgreement, Gateway, Invoice, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait ChargeRecovery
 {
     private const SEND_ANSWER_SECONDS = 600;
-
-    /** The hold and its staff review notice commit together. */
-    private function storePaymentHold($invoice, object $attempt, string $reason): void
-    {
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $reason) {
-            if (Attempt::find($user, $current)?->key !== $attempt->key) return;
-            Attempt::hold($current, $reason);
-            $this->sendAttemptReview($current);
-        });
-    }
-
-    private function sendAttemptReview($invoice): void
-    {
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) {
-            $attempt = Attempt::find($user, $current);
-            if ($attempt?->state !== 'hold') return;
-            $audit = Audit::where('auditable_type', $current->getMorphClass())->where('auditable_id', $current->id)
-                ->where('event', 'ae_stripe_attempt_review')->where('new_values->attempt_key', $attempt->key)->first();
-            $audit ??= Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => $current->getMorphClass(),
-                'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
-                    'attempt_key' => $attempt->key, 'reason' => $attempt->reason,
-                    'confirm_key' => Attempt::confirmKey($attempt),
-                    'resolution' => 'Use ae-stripe:resolve-charge to link the verified payment or record proof that it did not charge.',
-                ]]);
-            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-                'title' => 'Stripe payment needs review',
-                'body' => Staff::invoiceNoticeBody('payment',
-                    'Payment on invoice ' . Staff::invoiceLabel($current) . '.',
-                    'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason . ' Use ae-stripe:resolve-charge.'),
-                'url' => Staff::adminInvoiceUrl($current),
-            ]));
-        });
-    }
 
     public function retryChargeAttempts(): void
     {
@@ -95,14 +63,14 @@ trait ChargeRecovery
     private function shouldRetireScannedAttempt($invoice, ?object $attempt): bool
     {
         return $invoice->status !== 'pending' || $attempt?->state === 'retiring' || $this->shouldRetireObservedAttempt($invoice, $attempt)
-            || $attempt && $attempt->agreement_id === null && $this->paymentBalance($invoice) < $attempt->amount_minor;
+            || $attempt && $attempt->agreement_id === null && Ledger::paymentBalance($invoice) < $attempt->amount_minor;
     }
 
     private function shouldRetireObservedAttempt($invoice, ?object $attempt): bool
     {
         if ($attempt?->state !== 'action' || $attempt->agreement_id === null
             || Attempt::automatic($attempt, Attempt::schedule($invoice->user, $invoice))) return false;
-        if ((int) $attempt->amount_minor !== $this->paymentBalance($invoice)
+        if ((int) $attempt->amount_minor !== Ledger::paymentBalance($invoice)
             || strtolower($attempt->request['create']['currency']) !== strtolower($invoice->currency_code)) return true;
         $card = $attempt->card;
         $agreement = BillingAgreement::where('id', $attempt->agreement_id)->lockForUpdate()->first();
@@ -150,7 +118,7 @@ trait ChargeRecovery
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
                 $stored = Attempt::find($user, $current);
                 if ($stored && $stored->key !== $eventKey) return; // A successor owns the balance.
-                if ($current->status === 'pending' && $this->paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
+                if ($current->status === 'pending' && Ledger::paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
             });
         } catch (\Throwable $e) { report($e); }
     }
@@ -196,7 +164,7 @@ trait ChargeRecovery
             if ($attempt?->state !== 'hold') throw new DisplayException('This payment does not need staff review.');
             if ($release) {
                 if (strlen(trim($evidence)) < 12) throw new DisplayException('Provide proof from the original Stripe account.');
-                $this->requireNoFundsToRelease($current, $attempt);
+                Reviews::requireNoFundsToRelease($current, $attempt);
             }
             return $attempt;
         });
@@ -227,7 +195,7 @@ trait ChargeRecovery
             } else {
                 if ($heldIntent && !$this->verifiedPaymentCancellation($intent, $user, $current, $attempt))
                     throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
-                $this->requireNoFundsToRelease($current, $attempt);
+                Reviews::requireNoFundsToRelease($current, $attempt);
                 $this->endAttempt($user, $current);
             }
             $resolution = Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
@@ -240,19 +208,4 @@ trait ChargeRecovery
         });
     }
 
-    private function requireNoFundsToRelease($invoice, object $attempt): void
-    {
-        $id = $attempt->intent_id ?? '';
-        if (!$id && $attempt->step !== null
-            || $this->invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $id])
-            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'processing')->exists()
-            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'succeeded')->exists()) {
-            throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
-        }
-    }
-
-    private function paymentManuallyAccounted($invoice, string $intentId): bool
-    {
-        return $this->invoiceAuditExists($invoice, 'ae_stripe_attempt_resolved', ['payment_intent_id' => $intentId, 'funds_accounted' => true]);
-    }
 }

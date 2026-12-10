@@ -3,17 +3,15 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use App\Models\Audit;
 use App\Models\Gateway;
 use App\Models\Invoice;
 use App\Models\InvoiceTransaction;
@@ -35,7 +33,7 @@ trait Checkout
         try {
             [$attempt, $quote, $status] = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => [
                 Attempt::find($user, $current),
-                (object) ['amount' => $this->paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
+                (object) ['amount' => Ledger::paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
             if ($quote->hold && !$attempt?->intent_id) $this->paymentPending(self::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
@@ -281,23 +279,23 @@ trait Checkout
             && Attempt::find($user, $invoice)?->intent_id !== $intent->id) return;
         if (PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
-            $this->schedulePaymentReviewAlert($invoice, $intent->id);
+            Reviews::schedulePaymentReviewAlert($invoice, $intent->id);
             DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $intent->id));
             return;
         }
-        if ($this->paymentManuallyAccounted($invoice, $intent->id)) return;
+        if (Reviews::paymentManuallyAccounted($invoice, $intent->id)) return;
         if (!empty($intent->customer) && $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment customer mismatch', ['invoice_id' => $invoice->id]);
-            if ($status === 'succeeded') $this->recordPaymentReview($invoice, $intent, 'customer mismatch');
+            if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'customer mismatch');
             return;
         }
         if (strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment currency mismatch', ['invoice_id' => $invoice->id]);
-            if ($status === 'succeeded') $this->recordPaymentReview($invoice, $intent, 'currency mismatch');
+            if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'currency mismatch');
             return;
         }
         $closed = !in_array($invoice->status, ['pending', 'paid'], true);
-        $funding = $status === 'succeeded' && $invoice->status === 'pending' ? $this->invoiceFunding($invoice) : null;
+        $funding = $status === 'succeeded' && $invoice->status === 'pending' ? Ledger::invoiceFunding($invoice) : null;
         if ($status === 'succeeded' && !($receipt = $this->claimReceipt($invoice, $intent, $closed, $subscriptionInvoiceId))) {
             if ($this->invoicePaymentSucceeded($invoice, $intent->id)) {
                 $this->endSettledAttempt($user, $invoice, $intent->id);
@@ -306,7 +304,7 @@ trait Checkout
             return;
         }
         if ($status !== 'succeeded' && ExtensionLocks::currentRead(
-            $this->receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
+            Ledger::receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return;
         if ($status === 'succeeded' && $closed) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
             $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
@@ -317,7 +315,7 @@ trait Checkout
             return;
         }
         if ($status === 'succeeded') {
-            if ($funding['invalid'] ?? false) $this->recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
+            if ($funding['invalid'] ?? false) Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
             else {
                 $excess = max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
                 if ($invoice->status === 'paid' || $excess > 0) \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
@@ -338,7 +336,7 @@ trait Checkout
         $attempt = Attempt::find($user, $invoice);
         if ($attempt?->intent_id !== $intent->id) return;
         $outcome = Attempt::observe($user, $invoice, IntentFact::of($intent, refused: $status === 'failed'));
-        if ($outcome === Outcome::Hold) $this->sendAttemptReview($invoice);
+        if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($invoice);
         // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
         // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
         if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
@@ -352,61 +350,6 @@ trait Checkout
     private function endSettledAttempt($user, $invoice, string $intentId): void
     {
         if (Attempt::find($user, $invoice)?->intent_id === $intentId) $this->endAttempt($user, $invoice);
-    }
-
-    private function recordPaymentReview($invoice, $intent, string $reason): void
-    {
-        // The caller holds the user and invoice locks. Keep one staff record per invoice and PaymentIntent.
-        if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
-            if (Attempt::find($invoice->user, $invoice)?->intent_id === $intent->id) Attempt::hold($invoice, $reason);
-        }
-        if (!$this->invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) Audit::create([
-            'event' => 'ae_stripe_payment_review',
-            'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
-            'old_values' => [],
-            'new_values' => [
-                'payment_intent_id' => $intent->id,
-                'amount_minor' => $intent->amount_received,
-                'currency' => $intent->currency ?? '', 'reason' => $reason,
-                'resolution' => 'Check Stripe and choose a refund or account credit; this needs your decision.',
-            ],
-        ]);
-        $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intent->id;
-        if (!PaymentLock::lockedUserProperty($invoice->user, $key)) {
-            $invoice->user->properties()->updateOrCreate(['key' => $key],
-                ['value' => json_encode(['reason' => $reason, 'sent' => false], JSON_THROW_ON_ERROR)]);
-        }
-        $this->schedulePaymentReviewAlert($invoice, $intent->id);
-    }
-
-    // Writers hold the owner lock before their first read. A plain read sees their records without locking
-    // the shared index gap where neighbouring invoices insert their audits.
-    private function invoiceAuditExists($invoice, string $event, array $values): bool
-    {
-        $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)->where('event', $event);
-        foreach ($values as $field => $value) $query = $query->where('new_values->' . $field, $value);
-        return (bool) $query->first();
-    }
-
-    private function schedulePaymentReviewAlert($invoice, string $intentId): void
-    {
-        // The caller holds the owner lock. Existing sent markers also cover pre-upgrade delivery.
-        $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intentId;
-        $property = $invoice->user->properties()->where('key', $key)->first();
-        if (!$property) return;
-        $alert = json_decode($property->value, true, flags: JSON_THROW_ON_ERROR);
-        if ($alert['sent']) return;
-        $audit = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
-            ->where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $intentId)->firstOrFail();
-        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => Staff::invoiceNoticeBody('payment',
-                'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Invoice ' . Staff::invoiceLabel($invoice) . ', payment ' . $intentId . ': ' . $alert['reason']
-                    . '. Check Stripe and choose a refund or account credit; this needs your decision.'),
-        ]));
-        $alert['sent'] = true; // Delivery is now owned by the outbox, independently of this property.
-        $invoice->user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($alert, JSON_THROW_ON_ERROR)]);
     }
 
     /**

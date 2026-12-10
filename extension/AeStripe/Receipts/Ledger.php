@@ -1,0 +1,253 @@
+<?php
+
+namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
+
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use App\Models\{Invoice, InvoiceTransaction};
+use Illuminate\Support\Facades\DB;
+
+/** The receipt ledger: receipts and their entries, the posting plan they prove, and the funding and balance of an invoice. */
+final class Ledger
+{
+    public static function receiptHeaders()
+    {
+        return DB::table('ae_stripe_receipts');
+    }
+
+    public static function receiptEntries()
+    {
+        return DB::table('ae_stripe_receipt_entries');
+    }
+
+    public static function receiptRows()
+    {
+        return self::receiptEntries()->join('ae_stripe_receipts', 'intent_id', '=', 'payment_intent_id');
+    }
+
+    /** Every ledger row read: the lowercase Stripe currency and an allocation's return key are derived, never stored. */
+    public static function receiptRow(object $row): object
+    {
+        if (isset($row->currency_code)) $row->currency = strtolower($row->currency_code);
+        if (isset($row->kind)) $row->return_key = $row->kind === 'allocation'
+            ? self::returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor) : null;
+        return $row;
+    }
+
+    /** A return's refund idempotency key and metadata tag, fixed by its payment, allocation and immutable amount. */
+    public static function returnKey(string $id, string $key, int $minor): string
+    {
+        return 'ae-return-' . hash('sha256', $id . ':' . $key . ':' . $minor);
+    }
+
+    public static function receiptGroups(Invoice $invoice, bool $locked): iterable
+    {
+        abort_if($locked && DB::transactionLevel() === 0, 409,
+            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        $headers = self::receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id');
+        foreach (($locked ? $headers->lockForUpdate() : $headers)->get() as $header) {
+            $entries = self::receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key');
+            yield [$header, ($locked ? $entries->lockForUpdate() : $entries)->get()];
+        }
+    }
+
+    /** Verified local posting facts. Pass locked: true only with the caller's invoice lock held. */
+    public static function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
+    {
+        abort_if($locked && DB::transactionLevel() === 0, 409,
+            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        $native = !ExtensionLocks::holds('user:' . $invoice->user_id);
+        $transactions = self::receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
+        if ($locked) $invoice->setRelation('transactions', collect($transactions));
+        $payments = [];
+        foreach ($transactions as $payment) $payments[$payment->transaction_id] = true;
+        $receipts = []; $hold = false; $invalid = false;
+        foreach (self::receiptGroups($invoice, $locked) as [$header, $entries]) {
+            $id = $header->intent_id; $gross = (int) $header->received_minor;
+            $payment = self::receiptPayment($invoice, $id, $gross, $native, $locked);
+            if (!$payment || strtolower($header->currency_code) !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
+                $receipts[$id] = ['receipt_id' => null, 'invalid' => true, 'hold' => true,
+                    'reason' => 'The original payment is missing or does not match the invoice. Check the transaction against Stripe before recording another payment or return.'];
+                $invalid = true; continue;
+            }
+            $plan = self::receiptPostingPlan($id, $gross, $entries);
+            $plan['invalid'] = $plan['invalid'] || Money::toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
+            foreach ($plan['movements'] as $key => [$minor, $credit]) {
+                $row = isset($payments[$key]) ? self::receiptMovement($invoice, $key, $credit, $native, $locked) : null;
+                $plan['invalid'] = $plan['invalid'] || $row === false || ($minor === null ? $row !== null
+                    : Money::toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
+            }
+            $plan['hold'] = $plan['hold'] || $plan['invalid'];
+            $reason = $plan['invalid'] ? 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another payment or return.'
+                : ($plan['hold'] ? 'A payment return, refund or dispute is unresolved. Check Transactions and the Audit Log on the invoice against Stripe.' : null);
+            $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'reason' => $reason] + $plan;
+            $invalid = $invalid || $plan['invalid'];
+            $hold = $hold || $plan['hold'];
+        }
+        return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
+    }
+
+    /** Available funding in invoice currency, under the current invoice lock. Invalid evidence is never spendable. */
+    public static function invoiceFunding(Invoice $invoice): array
+    {
+        $facts = self::receiptPostingFacts($invoice, locked: true);
+        $held = array_sum(array_column($facts['receipts'], 'reservation'));
+        $remaining = $invoice->remaining + Money::fromMinorUnits($held, $invoice->currency_code);
+        return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $facts['hold'], 'invalid' => $facts['invalid']];
+    }
+
+    public static function refuseMissingReceipt(): never
+    {
+        abort(409, 'This Stripe payment has no receipt record, so it cannot be returned automatically. Check that the AE Stripe gateway took this payment on this invoice; if it did, report the invoice to support. Do not refund it in Stripe by hand.');
+    }
+
+    public static function readReceipt($user, string $id): ?array
+    {
+        $row = ExtensionLocks::currentRead(self::receiptHeaders()->where('intent_id', $id))->first();
+        return self::receiptWithAllocations((int) $user->id, $row);
+    }
+
+    public static function receiptWithAllocations(int $ownerId, ?object $row, bool $locked = false): ?array
+    {
+        if (!$row) return null;
+        abort_unless((int) $row->user_id === $ownerId, 409);
+        $receipt = ['user_id' => (int) $row->user_id, 'invoice_id' => (int) $row->invoice_id, 'payment_intent_id' => $row->intent_id,
+            'customer' => $row->customer, 'currency' => strtolower($row->currency_code), 'currency_code' => $row->currency_code,
+            'received_minor' => (int) $row->received_minor, 'closed_invoice' => (bool) $row->closed_invoice,
+            'subscription_invoice_id' => $row->subscription_invoice_id, 'allocations' => []];
+        $entries = self::receiptEntries()->where('payment_intent_id', $row->intent_id)
+            ->where('kind', 'allocation')->orderBy('allocation_key');
+        foreach (($locked ? $entries->lockForUpdate() : ExtensionLocks::currentRead($entries))->get() as $entry) {
+            $receipt['allocations'][$entry->allocation_key] = ['amount_minor' => (int) $entry->amount_minor,
+                'state' => $entry->state, 'refund_id' => $entry->refund_id, 'credit_id' => $entry->credit_id,
+                'cash_status' => $entry->cash_status ?? null,
+                'provider_created_at' => $entry->provider_created_at, 'key' => self::returnKey($row->intent_id, $entry->allocation_key, (int) $entry->amount_minor),
+                'sent_at' => $entry->sent_at === null ? null : (int) $entry->sent_at, 'reason' => $entry->reason];
+        }
+        return $receipt;
+    }
+
+    /** Staff evidence for a held return: our own refund, then each recorded Stripe refund and dispute. No manual refund step. */
+    public static function heldReturnReason(array $receipt, iterable $reversals, array $own): string
+    {
+        $money = fn ($amount) => Money::fromMinorUnits((int) $amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
+        $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
+        foreach ($reversals as $row) {
+            [, $kind, $id] = explode(':', $row->allocation_key, 3);
+            $found[] = $kind . ' ' . $id . ' (' . ($kind === 'refund' ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
+        }
+        return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
+            . 'Checks continue automatically; do not send another refund or credit.';
+    }
+
+    public static function receiptTransactions($query, ?string $status, bool $native, bool $locked): array
+    {
+        if ($locked) return PaymentLock::lockedTransactions($query, $status, $native);
+        return ($status === null ? $query : $query->where('status', $status))->orderBy('id')->get()->all();
+    }
+
+    public static function receiptPayment(Invoice $invoice, string $id, int $gross, bool $native = false, bool $locked = true)
+    {
+        $payments = self::receiptTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded', $native, $locked);
+        $payment = $payments[0] ?? null;
+        return count($payments) === 1 && $payment->transaction_id === $id && $payment->invoice->id === $invoice->id
+            && ($payment->gateway->extension ?? null) === 'AeStripe' && !$payment->is_credit_transaction
+            && Money::toMinorUnits($payment->amount, $invoice->currency_code) === $gross ? $payment : null;
+    }
+
+    /** Actual native debits and worst additional exposure from the same receipt evidence. */
+    public static function receiptPostingPlan(string $id, int $gross, iterable $entries): array
+    {
+        $confirmed = $failed = $amounts = $pendingAllocations = $pendingCash = $disputes = $movements = [];
+        $creditAllocations = $disputeLosses = [];
+        $credit = 0; $hold = $invalid = false;
+        foreach ($entries as $row) {
+            $kind = $row->kind; $state = $row->state; $minor = (int) $row->amount_minor;
+            $key = $row->refund_id ? 'refund:' . $row->refund_id : $kind . ':' . $row->allocation_key;
+            $invalid = $invalid || $minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor;
+            $amounts[$key] = $minor;
+            if ($kind === 'allocation') {
+                $credited = $state === 'credited';
+                $return = self::returnKey($id, $row->allocation_key, $minor);
+                $movements[$return] = [$credited ? -$minor : null, true];
+                $invalid = $invalid || $credited && !$row->credit_id;
+                if ($credited) {
+                    $credit += $minor;
+                    $creditAllocations[$row->allocation_key] = ['key' => $return, 'credit_id' => $row->credit_id, 'amount_minor' => $minor];
+                }
+                if ($row->cash_status === 'confirmed') {
+                    $invalid = $invalid || !$row->refund_id;
+                    if ($row->refund_id) $confirmed[$key] = $minor;
+                }
+                if ($state !== 'void' && !$credited) $pendingAllocations[$key] = $minor;
+                // A return in review is unresolved even when its own refund's cash is confirmed.
+                $hold = $hold || $state === 'review';
+            } elseif ($kind === 'refund') {
+                $invalid = $invalid || !$row->refund_id;
+                if ($state === 'refunded') $confirmed[$key] = $minor;
+                elseif ($state === 'failed') $failed[$key] = true;
+                else $pendingCash[$key] = $minor;
+            } else {
+                $disputes[] = $row;
+                if (in_array($state, ['open', 'inquiry'], true)) $pendingCash[$key] = $minor;
+            }
+        }
+        // Canonical failures supersede allocations with the same refund ID.
+        $confirmed = array_diff_key($confirmed, $failed);
+        $refunded = min($gross, array_sum($confirmed));
+        $remaining = $gross - $refunded;
+        foreach ($disputes as $row) {
+            $loss = $row->state === 'lost' ? min($remaining, (int) $row->amount_minor) : 0;
+            $remaining -= $loss;
+            $key = 'ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key);
+            $movements[$key] = [-$loss, false];
+            $disputeLosses[$row->allocation_key] = ['key' => $key, 'amount_minor' => $loss];
+        }
+        $pendingAllocations = array_diff_key($pendingAllocations, $confirmed);
+        $pendingCash = array_diff_key($pendingCash, $confirmed, $pendingAllocations);
+        // Credit is independent of the cash ceiling. An unresolved allocation can become cash OR credit, not both.
+        $cash = $gross - $remaining;
+        $actual = $cash + $credit;
+        $worst = min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations);
+        return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
+            'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
+            'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
+            'hold' => $hold || (bool) $pendingCash || (bool) $pendingAllocations, 'invalid' => $invalid];
+    }
+
+    /** A missing movement differs from a conflicting identity. */
+    public static function receiptMovement(Invoice $invoice, string $key, bool $credit, bool $native = false, bool $locked = true)
+    {
+        $rows = self::receiptTransactions(InvoiceTransaction::where('transaction_id', $key), null, $native, $locked);
+        if (!$rows) return null;
+        $row = $rows[0];
+        return count($rows) === 1 && $row->transaction_id === $key && $row->invoice->id === $invoice->id && ($row->gateway->extension ?? null) === 'AeStripe'
+            && ($row->status->value ?? $row->status) === 'succeeded' && (bool) $row->is_credit_transaction === $credit
+            && $row->amount <= 0 && (float) ($row->refunded_amount ?? 0) === 0.0 ? $row : false;
+    }
+
+    public static function providerCreatedAt(object $object): ?int
+    {
+        return is_int($object->created ?? null) && $object->created > 0 ? $object->created : null;
+    }
+
+    // Reserved ledger keys distinguish observations from money-return allocations.
+    public static function isReceiptObservation(string $key): bool
+    {
+        return str_starts_with($key, 'stripe:');
+    }
+
+    /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
+    public static function receiptObservations(string $paymentIntentId)
+    {
+        return ExtensionLocks::currentRead(self::receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']))->get();
+    }
+
+    public static function paymentBalance($invoice, ?bool &$held = null): int
+    {
+        $funding = self::invoiceFunding($invoice);
+        $held = $funding['hold'];
+        return Money::toMinorUnits($funding['remaining'], $invoice->currency_code);
+    }
+}

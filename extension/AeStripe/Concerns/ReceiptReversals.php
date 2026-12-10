@@ -6,8 +6,10 @@ use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 trait ReceiptReversals
 {
@@ -22,18 +24,18 @@ trait ReceiptReversals
     {
         if (!$invoice->exists) return [[], []];
         $entries = $groups = $plans = $result = [];
-        foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
+        foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency_code', $invoice->currency_code)->orderBy('updated_at')->get() as $row) {
-            $entries[] = $row = $this->receiptRow($row);
+            $entries[] = $row = Ledger::receiptRow($row);
             $groups[$row->payment_intent_id][] = $row;
         }
-        foreach ($groups as $id => $rows) $plans[$id] = $this->receiptPostingPlan($id, (int) $rows[0]->received_minor, $rows);
+        foreach ($groups as $id => $rows) $plans[$id] = Ledger::receiptPostingPlan($id, (int) $rows[0]->received_minor, $rows);
         foreach ($entries as $row) {
             $observation = $row->kind !== 'allocation';
             $kind = $observation ? $row->kind : 'refund';
             $id = $kind === 'dispute' ? substr($row->allocation_key, strlen('stripe:dispute:')) : $row->refund_id;
             if (!$id && $row->state !== 'credited') continue;
-            $key = $id ? $kind . ':' . $id : 'credit:' . $this->returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
+            $key = $id ? $kind . ':' . $id : 'credit:' . Ledger::returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
             $existing = $result[$key] ?? null;
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
@@ -90,27 +92,10 @@ trait ReceiptReversals
             'overlap' => $overlap];
     }
 
-    private function providerCreatedAt(object $object): ?int
-    {
-        return is_int($object->created ?? null) && $object->created > 0 ? $object->created : null;
-    }
-
-    // Reserved ledger keys distinguish observations from money-return allocations.
-    private function isReceiptObservation(string $key): bool
-    {
-        return str_starts_with($key, 'stripe:');
-    }
-
-    /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
-    private function receiptObservations(string $paymentIntentId)
-    {
-        return ExtensionLocks::currentRead($this->receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']))->get();
-    }
-
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
     {
-        $rows = $this->receiptRows()->where('intent_id', $paymentIntentId)->get()->map($this->receiptRow(...));
+        $rows = Ledger::receiptRows()->where('intent_id', $paymentIntentId)->get()->map(Ledger::receiptRow(...));
         if ($rows->isEmpty()) return [];
         $receipt = (array) $rows->first();
         abort_unless((int) $receipt['invoice_id'] === (int) $invoice->id && (int) $receipt['user_id'] === (int) $invoice->user_id
@@ -152,7 +137,7 @@ trait ReceiptReversals
         abort_unless(is_string($paymentId) && preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
         $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
         if ($payment && ($payment->gateway->extension ?? null) !== 'AeStripe') return;
-        $row = $this->receiptHeaders()->where('intent_id', $paymentId)->first();
+        $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
         if (!$payment && !$row) {
             // Reuse the gateway's checkout/subscription ownership checks. A reversal can
             // arrive before settlement; retry it rather than discarding owned money.
@@ -169,7 +154,7 @@ trait ReceiptReversals
             $latestPayment = $charge->payment_intent ?? null;
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
-            $receipt = $this->readReceipt($user, $paymentId) ?? $this->refuseMissingReceipt();
+            $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
             $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
             abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
@@ -198,9 +183,9 @@ trait ReceiptReversals
             $read === RefundRead::Succeeded => 'refunded', $read->failed() => 'failed', default => 'open',
         };
         $key = 'stripe:' . $kind . ':' . $id;
-        $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
+        $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
-        $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : $this->providerCreatedAt($latest);
+        $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
         if ($previous) {
             abort_unless((int) $previous->amount_minor === $latest->amount, 409);
             if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
@@ -236,11 +221,11 @@ trait ReceiptReversals
         $failedReview = $state === 'failed' && $details['needs_review'];
         if ($failedReview) [$auditStep, $bellText] = $this->failedRefundWords($user, $current, $receipt, $id, $latest->amount);
         $values['reason'] = $auditStep;
-        $this->receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
+        Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $this->projectReceipt($current, $receipt);
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
-            $this->holdReceiptReturn($user, $current, $receipt, $return, $this->heldReturnReason($receipt, $this->receiptObservations($paymentId), []));
+            $this->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
         }
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
@@ -265,15 +250,15 @@ trait ReceiptReversals
     /** A return voided after an outside refund failed: each such refund now needs review, with one notice. */
     private function flagFailedRefunds($user, $current, array $receipt): void
     {
-        foreach ($this->receiptObservations($receipt['payment_intent_id']) as $row) {
+        foreach (Ledger::receiptObservations($receipt['payment_intent_id']) as $row) {
             if ($row->kind !== 'refund' || $row->state !== 'failed') continue;
             [$reason, $bellText] = $this->failedRefundWords($user, $current, $receipt, $row->refund_id, (int) $row->amount_minor);
             $review = $this->reversalReview($current, $row, $receipt);
             // Staff are told once: an earlier audit of this failed refund under review already carries these steps.
-            if (!$review['needs_review'] || $this->invoiceAuditExists($current, 'ae_stripe_receipt_reversal',
+            if (!$review['needs_review'] || Reviews::invoiceAuditExists($current, 'ae_stripe_receipt_reversal',
                 ['stripe_id' => $row->refund_id, 'status' => 'failed', 'needs_review' => true])) continue;
             // Only the reason changes: the refund's review evidence stays as recorded.
-            $this->receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'refund')
+            Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'refund')
                 ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
             $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',

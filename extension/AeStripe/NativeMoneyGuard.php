@@ -2,6 +2,8 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+
 use App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager;
 use App\Admin\Resources\InvoiceResource\Pages\EditInvoice;
 use App\Admin\Resources\CurrencyResource\Pages\EditCurrency;
@@ -222,7 +224,7 @@ final class NativeMoneyGuard
     public static function funded(AeStripe $gateway, Invoice $current): bool
     {
         if ($current->remaining > 0) return false;
-        $funding = $gateway->invoiceFunding($current);
+        $funding = Ledger::invoiceFunding($current);
         return !$funding['invalid'] && $funding['remaining'] <= 0;
     }
 
