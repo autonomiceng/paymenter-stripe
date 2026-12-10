@@ -1,19 +1,19 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-
-use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
-use Illuminate\Support\Facades\{Auth, DB};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
-trait SavedMethodBindings
+use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
+use Illuminate\Support\Facades\Auth;
+
+/** Setting or clearing the saved method a service pays with, from the customer pages and the staff service form. */
+final class Bindings
 {
-    private function configureStaffAutoPay(): void
+    public static function configureStaffAutoPay(): void
     {
         if (!class_exists(\Filament\Forms\Components\Select::class)) return;
         \Filament\Forms\Components\Select::configureUsing(function ($field) {
@@ -43,7 +43,7 @@ trait SavedMethodBindings
     }
 
     // Replace native binding writes only for this gateway; payment execution stays in the native handler.
-    private function bindNativeSavedMethod($component, string $method, callable $returnEarly): void
+    public static function bindNativeSavedMethod($component, string $method, callable $returnEarly): void
     {
         if ($component instanceof \App\Livewire\Services\Show && $method === 'clearBillingAgreement'
             && $component->service->properties()->where('key', Account::AUTO_PAY_PENDING)->exists()) {

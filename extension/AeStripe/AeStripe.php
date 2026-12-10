@@ -44,7 +44,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
@@ -56,8 +58,6 @@ spl_autoload_register(function (string $class): void {
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Concerns/Checkout.php';
 require_once __DIR__ . '/Concerns/CardDuplicates.php';
-require_once __DIR__ . '/Concerns/SavedMethods.php';
-require_once __DIR__ . '/Concerns/SavedMethodBindings.php';
 require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
 require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
 require_once __DIR__ . '/Concerns/CheckoutIntent.php';
@@ -81,18 +81,19 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
     private const API_VERSION = StripeRequest::API_VERSION;
-    private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
-    private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;
 
     private Stripe\Settings $settings;
     private Stripe\Client $client;
     private Stripe\Endpoint $endpoint;
     private Payments\Fees $fees;
+    private Cards\Customers $customers;
+    private Cards\Saving $saving;
+    private Cards\Removal $removal;
     private Receipts\Returns $returns;
 
     public function __construct($config = [])
@@ -104,6 +105,9 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->client = new Stripe\Client($this->settings);
         $this->endpoint = new Stripe\Endpoint($this->settings);
         $this->fees = new Payments\Fees($this->client);
+        $this->customers = new Cards\Customers($this->client);
+        $this->saving = new Cards\Saving($this->client);
+        $this->removal = new Cards\Removal($this->client, $this->saving);
         $this->returns = new Receipts\Returns($this->client, $this->fees);
     }
 
@@ -136,7 +140,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     {
         NativeMoneyGuard::boot();
         CustomerDisputeNotice::boot();
-        $this->configureStaffAutoPay();
+        Bindings::configureStaffAutoPay();
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {
             // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
@@ -184,7 +188,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 $this->deliverAutoPayPendingNotice($component, $context);
             });
             app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
-                $this->bindNativeSavedMethod($component, $method, $returnEarly);
+                Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
             });
         }
         require __DIR__ . '/routes.php';
@@ -281,7 +285,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             return;
         }
         $method = $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
-        if (!$this->methodCustomerMatches($user, $method)) return;
+        if (!Details::methodCustomerMatches($user, $method)) return;
 
         // Make payment method default
         $paymentMethod = $this->client->request('post', '/customers/' . $customer->id, [
@@ -548,154 +552,13 @@ class AeStripe extends Gateway implements ReceiptOwner
         return true;
     }
 
-    /**
-     * Ensure a Stripe Customer exists for the given user. If a customer already
-     * exists it will be returned; otherwise a new customer will be created.
-     *
-     * @param  bool  $includeDetails  Whether to include address, phone, and company details
-     * @return object Stripe customer object
-     */
-    private function createOrGetStripeCustomer($user, $includeDetails = true)
-    {
-        $previous = ExtensionLocks::transaction('user:' . $user->id, function () use ($user) {
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            if ($stored) {
-                $age = time() - json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR)['created'];
-                // The quiet interval also excludes provider reads of the previous binding.
-                abort_unless($age < self::CUSTOMER_POST_CUTOFF_SECONDS || $age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
-            }
-            return PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
-        });
-        if ($previous) {
-            try {
-                $customer = $this->client->request('get', '/customers/' . $previous);
-                if (($customer->deleted ?? false) !== true) return $customer;
-            } catch (RequestException $e) {
-                if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
-            }
-        }
-        $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $includeDetails, $previous) {
-            abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            if ($stored) return json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR);
-            $claim = $this->customerCreationClaim($user, $includeDetails, $previous);
-            $user->properties()->updateOrCreate(['key' => 'ae_stripe_customer_create'], ['value' => json_encode($claim, JSON_THROW_ON_ERROR)]);
-            return $claim;
-        });
-        abort_unless($claim['previous'] === $previous, 409);
-        $customer = null;
-        $age = time() - $claim['created'];
-        if ($age >= self::CUSTOMER_POST_CUTOFF_SECONDS) {
-            // Stripe can finish a POST after our client timeout. Allow a two-hour gap before recovery;
-            // only Stripe processing delayed beyond two hours could still duplicate a customer.
-            abort_unless($age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
-            $customer = $this->recoverCustomerCreation($user, $claim);
-            $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
-                abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
-                $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-                abort_unless($stored && json_decode($stored->value, true)['key'] === $claim['key'], 409);
-                if ($customer) return $claim;
-                // A complete listing found no customer from this claim. Never replay its expired key.
-                $next = $this->customerCreationClaim($user, $includeDetails, $previous);
-                $stored->update(['value' => json_encode($next, JSON_THROW_ON_ERROR)]);
-                return $next;
-            });
-        }
-        if (!$customer) {
-            // Recheck immediately before sending, including when the earlier age check was still before expiry.
-            abort_unless(time() - $claim['created'] < self::CUSTOMER_POST_CUTOFF_SECONDS, 409);
-            $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
-        }
-        return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
-            $current = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
-            abort_unless(in_array($current, [$previous, $customer->id], true), 409);
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            abort_unless($stored ? json_decode($stored->value, true)['key'] === $claim['key'] : $current === $customer->id, 409);
-            $user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => $customer->id]);
-            $user->properties()->where('key', 'ae_stripe_customer_create')->delete();
-            return $customer;
-        });
-    }
-
-    private function customerCreationClaim($user, bool $includeDetails, ?string $previous): array
-    {
-        $key = 'customer_' . bin2hex(random_bytes(16));
-        $payload = $this->customerPayload($user, $includeDetails);
-        $payload['metadata']['ae_stripe_customer_claim'] = $key;
-        return ['key' => $key, 'previous' => $previous, 'created' => time(), 'payload' => $payload];
-    }
-
-    private function recoverCustomerCreation($user, array $claim): ?object
-    {
-        // Search is eventually consistent. Enumerate the entire customer list before declaring creation absent.
-        // Old claims lack a marker: only a unique customer with this owner, excluding the old binding, is safe.
-        $marker = $claim['payload']['metadata']['ae_stripe_customer_claim'] ?? null;
-        $params = ['limit' => 100];
-        $matches = [];
-        do {
-            $page = $this->client->request('get', '/customers', $params);
-            abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
-            foreach ($page->data as $candidate) {
-                if (($candidate->deleted ?? false) || $candidate->id === $claim['previous']
-                    || (string) ($candidate->metadata->user_id ?? '') !== (string) $user->id) continue;
-                if ($marker !== null && ($candidate->metadata->ae_stripe_customer_claim ?? null) !== $marker) continue;
-                $matches[$candidate->id] = $candidate;
-            }
-            if ($page->has_more) {
-                $last = end($page->data)->id ?? null;
-                abort_unless($last && $last !== ($params['starting_after'] ?? null), 409);
-                $params['starting_after'] = $last;
-            }
-        } while ($page->has_more);
-        abort_unless(count($matches) <= 1, 409);
-        return $matches ? reset($matches) : null;
-    }
-
-    private function customerPayload($user, bool $includeDetails): array
-    {
-        // Build basic payload
-        $payload = [
-            'email' => $user->email,
-            'name' => $user->name,
-            'metadata' => ['user_id' => $user->id],
-        ];
-
-        // Add detailed information if requested
-        if ($includeDetails) {
-            $props = $user->properties()->pluck('value', 'key')->toArray();
-
-            if (!empty($props['company_name'])) {
-                $payload['description'] = $props['company_name'];
-            }
-
-            $address = array_filter([
-                'line1' => $props['address'] ?? null,
-                'line2' => $props['address2'] ?? null,
-                'city' => $props['city'] ?? null,
-                'state' => $props['state'] ?? null,
-                'postal_code' => $props['zip'] ?? null,
-                'country' => $props['country'] ?? null,
-            ]);
-
-            if ($address) {
-                $payload['address'] = $address;
-            }
-
-            if (!empty($props['phone'])) {
-                $payload['phone'] = $props['phone'];
-            }
-        }
-
-        return $payload;
-    }
-
     public function createBillingAgreement($user)
     {
         abort_unless(Bundled::gatewayEnabled(), 409);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
-        $customer = $this->createOrGetStripeCustomer($user, $includeDetails);
+        $customer = $this->customers->createOrGetStripeCustomer($user, $includeDetails);
 
         $setupIntent = $this->accountSetupIntent($user, [
             'metadata' => [
@@ -712,23 +575,18 @@ class AeStripe extends Gateway implements ReceiptOwner
         // Return the client secret to the frontend to complete the setup
         return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
             'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
-            'saveConsentVersion' => self::SAVE_CONSENT,
+            'saveConsentVersion' => Saving::SAVE_CONSENT,
             'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
     }
 
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
     {
-        try {
-            $lock = Index::savedMethodLock((int) $billingAgreement->user_id);
-        } catch (SavedMethodRetryException $e) {
-            return false;
-        }
-        if (!$lock->get()) return false;
-        try {
-            return $this->removeSavedMethodCopies($billingAgreement);
-        } finally {
-            $lock->release();
-        }
+        return $this->removal->cancelBillingAgreement($billingAgreement);
+    }
+
+    public function savedMethodIdentities($user, iterable $agreements): array
+    {
+        return $this->saving->savedMethodIdentities($user, $agreements);
     }
 
     public function setupAgreement(Request $request)
@@ -752,7 +610,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         }
 
         try {
-            $saved = $this->setupBillingAgreement($setupIntent);
+            $saved = $this->saving->setupBillingAgreement($setupIntent);
             abort_unless($saved, 409);
         } catch (DisplayException | SavedMethodRetryException $e) {
             return redirect()->route('account.payment-methods')->with('notification', [
@@ -767,48 +625,6 @@ class AeStripe extends Gateway implements ReceiptOwner
             'type' => 'success',
             'message' => 'Payment method added successfully.',
         ]);
-    }
-
-    private function setupBillingAgreement($setupIntent)
-    {
-        // Get setup intent with expanded data
-        $setupIntent = $this->client->request('get', '/setup_intents/' . $setupIntent->id, [
-            'expand' => ['latest_attempt'],
-        ]);
-
-        if (($setupIntent->metadata->is_billing_agreement ?? null) !== '1'
-            || !in_array($setupIntent->metadata->ae_stripe_setup_consent ?? null, self::SAVE_CONSENTS, true)
-            || empty($setupIntent->metadata->ae_stripe_setup_consent_at)
-            || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)
-            || $setupIntent->status !== 'succeeded') return false;
-        $user = User::findOrFail($setupIntent->metadata->user_id);
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($setupIntent->customer ?? null) !== $customer) return false;
-
-        // Get the actual payment method that will be used for future charges
-        $actualPaymentMethod = $this->getActualPaymentMethod($setupIntent);
-
-        return $this->persistAgreement($user, $actualPaymentMethod, ['source' => $setupIntent->id,
-            'version' => $setupIntent->metadata->ae_stripe_setup_consent,
-            'accepted_at' => (int) $setupIntent->metadata->ae_stripe_setup_consent_at, 'user_id' => $user->id]);
-    }
-
-    private function getActualPaymentMethod($setupIntent)
-    {
-        $latestAttempt = $setupIntent->latest_attempt;
-
-        // Check if the payment method was converted to another type
-        if ($latestAttempt && isset($latestAttempt->payment_method_details)) {
-            $details = $latestAttempt->payment_method_details;
-
-            if (in_array($details->type, ['ideal', 'bancontact', 'sofort'])) {
-                // These payment methods can be converted to SEPA Direct Debit
-                return $this->client->request('get', '/payment_methods/' . $details->{$details->type}->generated_sepa_debit);
-            }
-        }
-
-        // If no conversion, use the original payment method
-        return $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
     }
 
     public function autoPayConsent(?string $card = null): array

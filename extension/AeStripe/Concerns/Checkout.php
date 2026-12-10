@@ -10,6 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
@@ -58,7 +59,7 @@ trait Checkout
         if ($quote->hold && !$intent) $this->paymentPending(self::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
-            $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
+            $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
@@ -140,7 +141,7 @@ trait Checkout
                     'accepted_currency' => strtolower($request->input('currency')), 'metadata' => [
                         'ae_stripe_consent' => $save ? '1' : '0',
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
-                        'ae_stripe_consent_version' => $save ? self::SAVE_CONSENT : '',
+                        'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay)];
                 [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data, elements: true);
                 if ($outcome === null) {
@@ -329,19 +330,8 @@ trait Checkout
         if (($intent->payment_method_options->{$method->type}->setup_future_usage ?? null) !== 'off_session') return;
         // Payments confirmed before versions were recorded showed the v1 box.
         $version = $intent->metadata->ae_stripe_consent_version ?? null;
-        $saved = $this->persistAgreement($invoice->user, $method, ['source' => $intent->id,
-            'version' => in_array($version, self::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id]);
+        $saved = $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
+            'version' => in_array($version, Saving::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id]);
         return $saved;
     }
-
-    private function methodCustomerMatches($user, $method): bool
-    {
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($method->customer ?? null) !== $customer) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
-            return false;
-        }
-        return true;
-    }
-
 }
