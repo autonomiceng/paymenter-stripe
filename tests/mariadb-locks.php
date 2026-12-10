@@ -265,7 +265,7 @@ $cases = [
     'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601), 'waits' => true,
         'pause' => '#^POST /refunds$#', 'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler'];
-            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
+            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler, $gateway) {
                 if ($verb === 'post' && $path === '/refunds') {
                     check(DB::transactionLevel() === 1, 'Receipt HTTP runs only under its own payment lock');
                     $row = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $data['payment_intent'])->where('kind', 'allocation')->sole();
