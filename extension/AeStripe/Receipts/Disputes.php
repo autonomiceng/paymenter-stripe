@@ -27,6 +27,8 @@ final class Disputes
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
     /** On a bill, its dispute's ledger key. On the disputed invoice, suffixed with that key: the bill's id, empty when none was needed. */
     public const BILL = 'ae_stripe_dispute_bill';
+    /** True only while a loss gives its held services the bill's due date as their expiry. */
+    private static bool $billing = false;
 
     /** @return array<string, string> labelled facts for the staff audit */
     public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
@@ -101,7 +103,12 @@ final class Disputes
         $current->properties()->create(['key' => self::BILL . ':' . $key, 'value' => (string) $bill?->id]);
         if (!$bill) return self::restore($key);
         $bill->properties()->updateOrCreate(['key' => self::BILL], ['value' => $key]);
-        foreach (self::held($key) as $service) $service->update(['expires_at' => $bill->due_at]);
+        self::$billing = true;
+        try {
+            foreach (self::held($key) as $service) $service->update(['expires_at' => $bill->due_at]);
+        } finally {
+            self::$billing = false;
+        }
         return ['bill' => Staff::invoiceLabel($bill)];
     }
 
@@ -117,17 +124,25 @@ final class Disputes
 
     /**
      * The one end of a hold, from the service update hook: a held service leaving Suspended by any path (won, bill paid,
-     * staff unsuspend, an older renewal paid) loses the mark. Made Active with no new expiry, it gets the paid time it had
-     * left when the hold began, counted from today.
+     * staff unsuspend, an older renewal paid, cancelled) loses the mark and gets its expiry back. An edit that keeps it
+     * Suspended while the dispute is open keeps the expiry empty.
      */
     public static function resumed(Service $service): void
     {
-        if ($service->getOriginal('status') !== Service::STATUS_SUSPENDED || $service->status === Service::STATUS_SUSPENDED) return;
+        if ($service->getOriginal('status') !== Service::STATUS_SUSPENDED) return;
         $hold = $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->get()->keyBy('key');
         if (!$mark = $hold[self::SUSPENDED] ?? null) return;
+        if ($service->status === Service::STATUS_SUSPENDED) {
+            // Core's edit form demands an expiry. While the dispute is open the hold keeps it empty, so core cannot terminate.
+            if (!self::$billing && $service->getOriginal('expires_at') === null) $service->expires_at = null;
+            return;
+        }
         $paid = $hold[self::PAID_THROUGH]->value ?? '';
-        if ($service->status === Service::STATUS_ACTIVE && !$service->isDirty('expires_at') && $paid !== '') {
-            $service->expires_at = now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp()));
+        if (!$service->isDirty('expires_at') && $paid !== '') {
+            // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date.
+            $service->expires_at = $service->status === Service::STATUS_ACTIVE
+                ? now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp()))
+                : Carbon::parse($paid);
         }
         $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
     }
