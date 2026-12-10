@@ -10,8 +10,6 @@ use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 
-require_once __DIR__ . '/../Stripe/RefundRead.php';
-
 trait ReceiptReturns
 {
     private bool $receiptStripeUnavailable = false;

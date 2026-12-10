@@ -6,9 +6,6 @@ use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead};
 
-require_once __DIR__ . '/../Stripe/RefundRead.php';
-require_once __DIR__ . '/../Stripe/DisputeRead.php';
-
 trait ReceiptReversals
 {
     /** Display-only history for an already authorized invoice. No provider calls, migrations or locks. */

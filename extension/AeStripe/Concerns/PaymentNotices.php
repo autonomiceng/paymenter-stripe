@@ -7,8 +7,6 @@ use App\Models\{Audit, EmailLog, Gateway, Invoice, Notification, Property, User}
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 use Paymenter\Extensions\Gateways\AeStripe\DeliverReturnMail;
 
-require_once __DIR__ . '/../DeliverReturnMail.php';
-
 trait PaymentNotices
 {
     private function noticeIdentity($audit, bool $staff = false): array

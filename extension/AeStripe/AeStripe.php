@@ -45,34 +45,24 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\StripeMetadata;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 
-require_once __DIR__ . '/ExtensionLocks.php';
-require_once __DIR__ . '/Stripe/IntentRead.php';
-require_once __DIR__ . '/Stripe/IntentFact.php';
-require_once __DIR__ . '/Payments/Outcome.php';
-require_once __DIR__ . '/Payments/Attempt.php';
-require_once __DIR__ . '/DomainsRenewal.php';
-require_once __DIR__ . '/StripeRequest.php';
-require_once __DIR__ . '/GatewayLifecycle.php';
-require_once __DIR__ . '/NativeMoneyGuard.php';
-require_once __DIR__ . '/CustomerDisputeNotice.php';
-require_once __DIR__ . '/ReceiptPresence.php';
-require_once __DIR__ . '/TransactionMethods.php';
+// Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
+// the uploader and tests load it.
+spl_autoload_register(function (string $class): void {
+    $file = __DIR__ . '/' . strtr(substr($class, strlen(__NAMESPACE__) + 1), '\\', '/') . '.php';
+    if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
+});
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Concerns/StripeMetadata.php';
 require_once __DIR__ . '/Concerns/Signature.php';
 require_once __DIR__ . '/Concerns/Checkout.php';
 require_once __DIR__ . '/Concerns/CardDuplicates.php';
 require_once __DIR__ . '/Concerns/SavedMethods.php';
-require_once __DIR__ . '/SavedMethodRetryException.php';
 require_once __DIR__ . '/Concerns/SavedMethodBindings.php';
 require_once __DIR__ . '/Concerns/Amounts.php';
 require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
 require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
 require_once __DIR__ . '/Concerns/CheckoutIntent.php';
 require_once __DIR__ . '/Concerns/PaymentActions.php';
-require_once __DIR__ . '/PaymentPendingException.php';
-require_once __DIR__ . '/PaymentDeclinedException.php';
-require_once __DIR__ . '/PaymentRefusalNotifiedException.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/PaymentNotices.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
@@ -165,10 +155,6 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryPaymentFees())
                 ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
-            require_once __DIR__ . '/ResolveChargeCommand.php';
-            require_once __DIR__ . '/BackfillOutboxCommand.php';
-            require_once __DIR__ . '/DeduplicateCardsCommand.php';
-            require_once __DIR__ . '/AdoptBundledCommand.php';
             \Illuminate\Console\Application::starting(function ($artisan) {
                 $artisan->resolve(ResolveChargeCommand::class);
                 $artisan->resolve(BackfillOutboxCommand::class);

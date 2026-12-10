@@ -5,10 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use App\Models\{Gateway, User};
 use Illuminate\Support\Facades\DB;
 
-require_once __DIR__ . '/GatewayLifecycle.php';
-require_once __DIR__ . '/ExtensionLocks.php';
-require_once __DIR__ . '/StripeRequest.php';
-
 final class AdoptionStore
 {
     private array $gateways;
