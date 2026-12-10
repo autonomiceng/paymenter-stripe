@@ -1,0 +1,20 @@
+{
+  "_doc": [
+    "The CI jobs in run order and what each job's setup provides. phases: each tools/ci.sh phase the job runs, in order,",
+    "with the inputs that phase reads; ci.yml passes them to its tools/ci.sh step. php: the setup-php version.",
+    "paymenter: the official Paymenter release commit the job provisions. mariadb: the database image the job starts.",
+    "playwright: the Playwright version the job installs. tests/native-ci-selection.php checks ci.yml against this list;",
+    "local runners provide the same inputs from their own pinned copies."
+  ],
+  "jobs": {
+    "php": {"php": "8.3", "phases": {"offline": ["PAY_CI_ENTERED", "DOMAINS_SRC"], "lint": []}},
+    "native-pending": {"php": "8.4.27", "paymenter": "252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2",
+      "phases": {"native": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP"]}},
+    "browser": {"php": "8.4.27", "paymenter": "252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2", "playwright": "1.58.2",
+      "phases": {"browser": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP", "PLAYWRIGHT_MODULE"]}},
+    "mariadb-locks": {"php": "8.4.27", "paymenter": "252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2",
+      "mariadb": "mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b",
+      "phases": {"mariadb": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP", "PAY_MARIADB_PORT", "PAY_MARIADB_PASSWORD"]}},
+    "coverage": {"php": "8.3", "phases": {"coverage": ["PAY_CI_ENTERED", "PAY_CI_JOBS"], "evidence": ["PAY_CI_ENTERED"]}}
+  }
+}

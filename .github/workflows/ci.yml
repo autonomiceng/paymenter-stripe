@@ -55,8 +55,8 @@ jobs:
       - name: Run offline behavior tests
         env:
           DOMAINS_SRC: ${{ runner.temp }}/domains
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/offline.txt
-        run: php -n tests/run.php
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+        run: tools/ci.sh offline
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -65,12 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Lint PHP files
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r -d '' source; do
-            php -n -l "$source"
-          done < <(find extension tests -type f -name '*.php' -print0)
+        run: tools/ci.sh lint
   native-pending:
     needs: select
     if: needs.select.outputs.native == 'true'
@@ -97,13 +92,13 @@ jobs:
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
-      - name: Run isolated native pending integration (public default theme)
+      - name: Run isolated native pending integration (public default theme, one worker per runner core)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
-          PAY_PENDING_MATRIX: '1'
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/native.txt
+          PAY_TEST_JOBS: '4'
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M tests/run.php
+        run: tools/ci.sh native
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -141,18 +136,18 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
+      # The checks launch headless, which needs only the headless shell; the runner image has its system libraries.
       - name: Install pinned Playwright Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.58.2
-          "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --only-shell chromium
       - name: Run browser checks (payment errors, setup modal, notice polling)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
-          PAY_PENDING_MATRIX: browser
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/stripe-browser/node_modules/playwright
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/browser.txt
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M tests/run.php
+        run: tools/ci.sh browser
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -166,17 +161,13 @@ jobs:
     if: needs.select.outputs.mariadb == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      mariadb:
-        image: mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
-        env:
-          MARIADB_ROOT_PASSWORD: locks
-          MARIADB_DATABASE: paymenter_locks
-        ports:
-          - 127.0.0.1:3306:3306
-        options: >-
-          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
+      # Started first, so the database initializes while PHP and Paymenter are set up.
+      - name: Start MariaDB
+        run: >-
+          docker run --detach --name mariadb --publish 127.0.0.1:3306:3306
+          --env MARIADB_ROOT_PASSWORD=locks --env MARIADB_DATABASE=paymenter_locks
+          mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
@@ -197,14 +188,16 @@ jobs:
           mkdir "$RUNNER_TEMP/paymenter"
           tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
           composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
+      - name: Wait for MariaDB
+        run: timeout 150 bash -c 'until docker exec mariadb healthcheck.sh --connect --innodb_initialized; do sleep 0.5; done'
       - name: Run MariaDB lock tests
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
           PAY_MARIADB_PORT: '3306'
           PAY_MARIADB_PASSWORD: locks
-          PAY_TEST_ENTERED: ${{ runner.temp }}/entered/mariadb.txt
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
           TMPDIR: ${{ runner.temp }}
-        run: php -d memory_limit=256M -d auto_prepend_file=tests/entered.php tests/mariadb-locks.php
+        run: tools/ci.sh mariadb
       - name: Keep the loaded test file list for the coverage job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -232,13 +225,18 @@ jobs:
           pattern: entered-*
           merge-multiple: true
           path: ${{ runner.temp }}/entered
-      - name: Require every selected job to pass and load its test files
+      - name: Require every needed job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          JOBS: ${{ needs.select.outputs.jobs }}
         shell: bash
         run: |
-          set -euo pipefail
           case " $RESULTS " in *' failure '*|*' cancelled '*) echo "A needed job did not pass: $RESULTS" >&2; exit 1;; esac
-          php -n tests/ci-coverage.php "$RUNNER_TEMP/entered" $JOBS
-          python3 tools/select_tests.py --evidence "$RUNNER_TEMP/entered"
+      - name: Require every selected job to load its test files
+        env:
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+          PAY_CI_JOBS: ${{ needs.select.outputs.jobs }}
+        run: tools/ci.sh coverage
+      - name: Require each loaded test file to map to its job in tests/selection.json
+        env:
+          PAY_CI_ENTERED: ${{ runner.temp }}/entered
+        run: tools/ci.sh evidence

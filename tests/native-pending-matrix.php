@@ -20,7 +20,8 @@ $cases = ['transaction', 'checkout', 'pending-retry', 'polish-staff', 'polish-st
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-off', '-removed', '-subscription', '-owner', '-failure'] as $suffix) $cases[] = 'polish-paused-' . $state . $suffix;
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-noconsent', '-nocard'] as $suffix) $cases[] = 'paused-create-' . $state . $suffix;
 foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup-stopped-' . $state;
-foreach (['401', '403', '429', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;
+// 401 takes the warning and stop of 403, 429 those of 503 (Concerns/SavedMethodNotices.php), so neither has its own case.
+foreach (['403', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;
 foreach (['transfer-race', 'transfer-order', 'method-404', 'orphans', 'retention', 'rotation', 'row-400', 'row-402', 'row-409', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
     'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'method-row-402', 'method-row-409', 'logging', 'clean-log', 'backoff-fresh', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;
 foreach (['401', '403', '429', '503', 'connection'] as $error) $cases[] = 'final-method-' . $error;
@@ -37,15 +38,16 @@ if ($mode === 'browser') {
     $runs[] = ['final-browser', ['PAY_CHECKOUT_NATIVE' => 'final-browser'], $runner];
     foreach (['payment-errors.mjs', 'setup-modal.mjs'] as $file) $runs[] = [$file, [], [$node, __DIR__ . '/' . $file]];
 } else {
-    foreach ($cases as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
-    $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
-    $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
-    foreach (['native-transaction-method.php', 'native-receipt-returns.php', 'native-auto-pay-consent.php'] as $file) {
-        $runs[] = [$file, [], [$php, ...$record, '-d', 'memory_limit=256M', __DIR__ . '/' . $file]];
-    }
+    // The long suites start first, so parallel workers finish together.
     foreach (require __DIR__ . '/native-suites.php' as $suite) {
         $runs[] = [$suite, ['PAY_NATIVE_SUITE' => $suite], [$php, ...$record, '-d', 'memory_limit=512M', __DIR__ . '/native-suite.php']];
     }
+    foreach (['native-transaction-method.php', 'native-receipt-returns.php', 'native-auto-pay-consent.php'] as $file) {
+        $runs[] = [$file, [], [$php, ...$record, '-d', 'memory_limit=256M', __DIR__ . '/' . $file]];
+    }
+    $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
+    $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
+    foreach ($cases as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
 }
 putenv('PAY_PENDING_MATRIX');
 $jobs = (int) (getenv('PAY_TEST_JOBS') ?: 1);

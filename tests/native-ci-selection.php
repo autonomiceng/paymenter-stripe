@@ -2,82 +2,96 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Configuration coverage: a passing offline job alone must not hide missing native CI.
 $workflow = file_get_contents(__DIR__ . '/../.github/workflows/ci.yml');
+$ciList = json_decode(file_get_contents(__DIR__ . '/../tools/ci-jobs.json'), true, 512, JSON_THROW_ON_ERROR)['jobs'];
 // Read the literal job/step layout used here. Unsupported YAML forms fail the contract explicitly.
-$nativeJobValid = static function (string $workflow): bool {
-    // The only job condition allowed is the selection gate; tools/select_tests.py turns it on for every push.
-    if (!preg_match('/^  native-pending:\n(.*?)(?=^  [a-z][a-z-]*:|\z)/ms', $workflow, $job)
-        || preg_match('/^    continue-on-error:/m', $job[1])
-        || preg_match_all('/^    if:/m', $job[1]) !== preg_match_all("/^    needs: select\n    if: needs\.select\.outputs\.native == 'true'\n/m", $job[1])) return false;
-    $field = static function (string $step, string $key): ?string {
-        if (preg_match_all('/^        ' . preg_quote($key, '/') . ': ([^\n]*)$/m', $step, $matches) !== 1) return null;
-        if ($matches[1][0] !== '|') return trim($matches[1][0], "'\"");
-        preg_match('/^        ' . preg_quote($key, '/') . ': \|\n((?:          [^\n]*\n|\n)*)/m', $step, $body);
-        return trim(preg_replace('/^          /m', '', $body[1] ?? ''));
-    };
-    $ready = static fn (string $step): bool => !preg_match('/^        (?:if|continue-on-error|env):/m', $step);
-    $setup = $provision = false;
-    foreach (preg_split('/(?=^      - )/m', $job[1]) as $step) {
-        if (preg_match('/^      - uses: shivammathur\/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1(?: #.*)?$/m', $step)) {
-            $setup = $ready($step) && preg_match("/^          php-version: '8\\.4\\.27'$/m", $step)
-                && preg_match('/^          tools: composer:v2$/m', $step)
-                && preg_match('/^          extensions: ([^\n]+)$/m', $step, $extensions)
-                && !array_diff(['bcmath', 'curl', 'dom', 'fileinfo', 'gd', 'intl', 'mbstring', 'pdo_mysql', 'pdo_sqlite', 'sqlite3', 'zip'], explode(', ', $extensions[1]));
-        }
-        $run = $field($step, 'run');
-        if ($run !== null && str_contains($run, 'composer install')) {
-            $provision = $setup && $ready($step) && $field($step, 'shell') === 'bash'
-                && str_contains($run, "\ncomposer install --working-dir=\"\$RUNNER_TEMP/paymenter\" --no-interaction --prefer-dist --no-progress --no-scripts");
-        }
-        if ($run !== 'php -d memory_limit=256M tests/run.php') continue;
-        if (!$provision || preg_match('/^        (?:if|continue-on-error):/m', $step)
-            || !preg_match('/^        env:\n((?:          [^\n]+\n)+)/m', $step, $environment)) return false;
-        $values = [];
-        foreach (explode("\n", trim($environment[1])) as $line) {
-            if (!preg_match('/^\s*([A-Z_]+): (.+)$/', $line, $entry) || isset($values[$entry[1]])) return false;
-            $values[$entry[1]] = trim($entry[2], "'\"");
-        }
-        return ($values['PAY_PENDING_MATRIX'] ?? null) === '1'
-            && ($values['PAYMENTER_TEST_APP'] ?? null) === '${{ runner.temp }}/paymenter'
-            && ($values['TMPDIR'] ?? null) === '${{ runner.temp }}';
-    }
-    return false;
+$field = static function (string $step, string $key): ?string {
+    if (preg_match_all('/^        ' . preg_quote($key, '/') . ': ([^\n]*)$/m', $step, $matches) !== 1) return null;
+    if ($matches[1][0] !== '|') return trim($matches[1][0], "'\"");
+    preg_match('/^        ' . preg_quote($key, '/') . ': \|\n((?:          [^\n]*\n|\n)*)/m', $step, $body);
+    return trim(preg_replace('/^          /m', '', $body[1] ?? ''));
 };
-check($nativeJobValid($workflow), 'CI provisions and selects the native pending integration matrix');
+// Every test command runs through tools/ci.sh, and each job's setup provides what tools/ci-jobs.json lists for it.
+$ciProblems = static function (string $workflow, array $list) use ($field): array {
+    $problems = $jobs = [];
+    foreach (preg_split('/^(?=  [a-z][a-z-]*:\n)/m', explode("\njobs:\n", $workflow, 2)[1] ?? '') as $block) {
+        if (preg_match('/^  ([a-z][a-z-]*):\n/', $block, $name)) $jobs[$name[1]] = $block;
+    }
+    $ready = static fn (string $step): bool => !preg_match('/^        (?:if|continue-on-error):/m', $step);
+    foreach ($jobs as $job => $block) {
+        $want = $list[$job] ?? [];
+        $phases = [];
+        $php = $provisioned = null;
+        if (preg_match('/^    continue-on-error:/m', $block)) $problems[] = "$job ignores failures";
+        foreach (preg_split('/(?=^      - )/m', $block) as $step) {
+            if (preg_match('/^      - uses: shivammathur\/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1(?: #.*)?$/m', $step)) {
+                $php = $ready($step) && !str_contains($step, '        env:') && preg_match("/^          php-version: '([^']+)'$/m", $step, $version) ? $version[1] : null;
+                if (isset($want['paymenter']) && !(preg_match('/^          tools: composer:v2$/m', $step) && preg_match('/^          extensions: ([^\n]+)$/m', $step, $extensions)
+                    && !array_diff(['bcmath', 'curl', 'dom', 'fileinfo', 'gd', 'intl', 'mbstring', 'pdo_mysql', 'pdo_sqlite', 'sqlite3', 'zip'], explode(', ', $extensions[1])))) {
+                    $problems[] = "$job sets up PHP without Composer or the Paymenter extensions";
+                }
+            }
+            // A key on the step's first line ("- run:") reads like the others.
+            $step = preg_replace('/^      - (?!uses:)/', '        ', $step);
+            $run = $field($step, 'run');
+            if ($run === null) continue;
+            if (preg_match('/^tools\/ci\.sh ([a-z]+)$/', $run, $call)) {
+                $phases[] = $call[1];
+                preg_match('/^        env:\n((?:          [^\n]+\n)+)/m', $step, $environment);
+                preg_match_all('/^          ([A-Z_]+): /m', $environment[1] ?? '', $names);
+                if (!$ready($step)) $problems[] = "$job runs tools/ci.sh $call[1] conditionally or ignores its failure";
+                if ($missing = array_diff($want['phases'][$call[1]] ?? [], $names[1])) $problems[] = "$job does not pass " . implode(', ', $missing) . " to tools/ci.sh $call[1]";
+                if ($php !== ($want['php'] ?? null)) $problems[] = "$job runs tools/ci.sh $call[1] without setup-php " . ($want['php'] ?? '(unlisted job)');
+                if (isset($want['paymenter']) && !$provisioned) $problems[] = "$job runs tools/ci.sh $call[1] before it provisions Paymenter " . $want['paymenter'];
+            } elseif (preg_match('#tests/(?!fixtures/)|\bphp\s|--evidence#', $run)) {
+                $problems[] = "$job runs a test command outside tools/ci.sh: " . strtok($run, "\n");
+            } elseif (str_contains($run, 'composer install')) {
+                $provisioned = $php !== null && $ready($step) && $field($step, 'shell') === 'bash'
+                    && str_contains($run, 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/' . ($want['paymenter'] ?? '') . ' ')
+                    && str_contains($run, "\ncomposer install --working-dir=\"\$RUNNER_TEMP/paymenter\" --no-interaction --prefer-dist --no-progress --no-scripts");
+            }
+        }
+        if (array_keys($want['phases'] ?? []) !== $phases) $problems[] = "$job runs tools/ci.sh phases [" . implode(', ', $phases) . '], not the listed [' . implode(', ', array_keys($want['phases'] ?? [])) . ']';
+        if (isset($want['mariadb']) && !str_contains($block, 'docker run --detach --name mariadb --publish 127.0.0.1:3306:3306')) $problems[] = "$job does not start the MariaDB container";
+        if (isset($want['mariadb']) && !str_contains($block, ' ' . $want['mariadb'] . "\n")) $problems[] = "$job does not start " . $want['mariadb'];
+        if (isset($want['playwright']) && !str_contains($block, 'playwright@' . $want['playwright'] . "\n")) $problems[] = "$job does not install Playwright " . $want['playwright'];
+    }
+    foreach (array_diff_key($list, $jobs) as $job => $_) $problems[] = "ci.yml has no $job job";
+    return $problems;
+};
+check($ciProblems($workflow, $ciList) === [], 'CI runs every test command through tools/ci.sh with the setup tools/ci-jobs.json lists: ' . implode('; ', $ciProblems($workflow, $ciList)));
 preg_match('/^  native-pending:\n(.*?)(?=^  [a-z][a-z-]*:|\z)/ms', $workflow, $nativeJob);
 $nativeBlock = $nativeJob[0];
 preg_match('/^        env:\n(?:          [^\n]+\n)+/m', $nativeBlock, $nativeEnvironment);
-$nativeCommand = '        run: php -d memory_limit=256M tests/run.php';
+$nativeCommand = '        run: tools/ci.sh native';
 $invalidNative = [
     'wrong command' => str_replace($nativeCommand, '        run: php tests/not-the-matrix.php', $nativeBlock),
-    'missing selector' => str_replace("          PAY_PENDING_MATRIX: '1'\n", '', $nativeBlock),
-    'wrong selector' => str_replace("PAY_PENDING_MATRIX: '1'", 'PAY_PENDING_MATRIX: browser', $nativeBlock),
+    'wrong phase' => str_replace($nativeCommand, '        run: tools/ci.sh browser', $nativeBlock),
     'missing app' => str_replace('          PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter' . "\n", '', $nativeBlock),
     'missing dependencies' => preg_replace('/^          composer install[^\n]+\n/m', '', $nativeBlock),
+    'wrong release' => str_replace('tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2', 'tar.gz/' . str_repeat('0', 40), $nativeBlock),
     'wrong PHP' => str_replace("php-version: '8.4.27'", "php-version: '8.3'", $nativeBlock),
     'missing setup' => str_replace('uses: shivammathur/setup-php@', 'uses: missing/setup-php@', $nativeBlock),
     'conditional provision' => str_replace('        shell: bash', "        if: false\n        shell: bash", $nativeBlock),
     'missing SQLite' => str_replace(', pdo_sqlite', '', $nativeBlock),
     'conditional run' => str_replace($nativeCommand, "        if: false\n" . $nativeCommand, $nativeBlock),
     'ignored failure' => str_replace($nativeCommand, "        continue-on-error: true\n" . $nativeCommand, $nativeBlock),
+    'test command beside the script' => str_replace($nativeCommand, $nativeCommand . "\n      - run: php -n tests/extra.php", $nativeBlock),
 ];
 $withoutEnvironment = str_replace($nativeEnvironment[0], '', $nativeBlock);
 $invalidNative['environment on another step'] = str_replace('      - name: Keep the loaded test file list for the coverage job',
     "      - name: Unrelated command\n" . $nativeEnvironment[0] . "        run: echo unrelated\n      - name: Keep the loaded test file list for the coverage job", $withoutEnvironment);
 foreach ($invalidNative as $reason => $invalid) {
-    check(!$nativeJobValid(str_replace($nativeBlock, $invalid, $workflow)), 'Native job rejects ' . $reason . ' even when another job has valid settings');
+    check($invalid !== $nativeBlock && $ciProblems(str_replace($nativeBlock, $invalid, $workflow), $ciList) !== [], 'Native job rejects ' . $reason . ' even when another job has valid settings');
 }
-
-check(str_contains($workflow, 'php -n tests/run.php') && !str_contains($workflow, 'PAY_NOTICE_THEME:') && !str_contains($workflow, 'secrets.'), 'Public integration keeps stripped offline CI and never provisions private themes or credentials');
-check(str_contains($workflow, 'PAY_PENDING_MATRIX: browser') && str_contains($workflow, 'PLAYWRIGHT_MODULE:') && str_contains($workflow, 'playwright@1.58.2') && str_contains($workflow, 'install --with-deps chromium'), 'CI provisions Playwright and selects the browser matrix');
-// A matrix child that reaches the offline suite would start these checks again; stop it at one level.
-if (getenv('PAY_CI_SELECTION_PARENT')) throw new RuntimeException('A matrix child fell through to the offline suite');
-// Every test file runs in CI: each job records the files its processes load, and the coverage job fails on any
-// file no job loaded (tests/ci-coverage.php). Naming a file in source, a comment or an unused branch does not count.
-check(substr_count($workflow, 'PAY_TEST_ENTERED: ${{ runner.temp }}/entered/') === 4 && str_contains($workflow, 'needs: [select, php, native-pending, browser, mariadb-locks]')
-    && str_contains($workflow, 'php -n tests/ci-coverage.php "$RUNNER_TEMP/entered"'), 'Each CI job records its loaded test files and the coverage job fails on a file no job loaded');
-// The MariaDB lock tests run against a real database service in CI, and fail rather than skip without one.
-check(preg_match('#image: mariadb:11\.4\.5@sha256:[0-9a-f]{64}#', $workflow) && str_contains($workflow, 'tests/mariadb-locks.php') && str_contains($workflow, 'PAY_MARIADB_PORT:'),
-    'CI runs the MariaDB lock tests against a pinned MariaDB service');
+check($ciProblems($workflow, array_replace_recursive($ciList, ['native-pending' => ['phases' => ['native' => [2 => 'PAY_NEW_INPUT']]]])) !== []
+    && $ciProblems($workflow, array_diff_key($ciList, ['browser' => true])) !== [] && $ciProblems($workflow, $ciList + ['extra' => ['phases' => ['lint' => []]]]) !== []
+    && $ciProblems(str_replace("PAY_MARIADB_PASSWORD: locks\n", '', $workflow), $ciList) !== [] && $ciProblems(str_replace('playwright@1.58.2', 'playwright@1.59.0', $workflow), $ciList) !== [],
+    'CI fails a listed input no step receives, a job the list leaves out or adds, and a changed Playwright pin');
+check(!str_contains($workflow, 'PAY_NOTICE_THEME:') && !str_contains($workflow, 'secrets.'), 'Public integration never provisions private themes or credentials');
+check(str_contains($workflow, 'install --only-shell chromium'), 'CI installs only the Playwright headless shell');
+check(str_contains($workflow, 'needs: [select, php, native-pending, browser, mariadb-locks]') && preg_match_all('/^          path: \$\{\{ runner\.temp \}\}\/entered\/(offline|native|browser|mariadb)\.txt$/m', $workflow) === 4,
+    'Each CI job keeps its loaded test file list for the coverage job, which waits for every job');
+// The MariaDB lock tests run against a real database container in CI, and fail rather than skip without one.
 $process = proc_open([PHP_BINARY, '-n', __DIR__ . '/mariadb-locks.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null,
     array_diff_key(getenv(), ['PAY_MARIADB_PORT' => true, 'PAY_TEST_ENTERED' => true]));
 fclose($pipes[0]); $printed = stream_get_contents($pipes[1]); fclose($pipes[1]);
@@ -93,6 +107,41 @@ require_once __DIR__ . '/temporary-root.php';
 $fixture = TemporaryRoot::create('ae-stripe-matrix-');
 mkdir($fixture . '/app/vendor', 0700, true); mkdir($fixture . '/other/vendor', 0700, true);
 file_put_contents($fixture . '/app/vendor/autoload.php', '<?php'); file_put_contents($fixture . '/other/vendor/autoload.php', '<?php');
+// tools/ci.sh runs each phase's commands with that phase's own selection and loaded test file list.
+$stubs = $fixture . '/ci-bin';
+mkdir($stubs);
+foreach (['php', 'python3'] as $stub) {
+    file_put_contents($stubs . '/' . $stub, '#!/bin/sh' . "\n" . 'printf \'%s\t%s\t%s\t%s\n\' "${0##*/}" "${PAY_TEST_ENTERED-}" "${PAY_PENDING_MATRIX-}" "$*" >> "$CI_CALLS"' . "\n");
+    chmod($stubs . '/' . $stub, 0700);
+}
+$entered = $fixture . '/entered';
+$ciCalls = function (string $phase) use ($fixture, $stubs, $entered, $inherited, $launch): array {
+    $calls = $fixture . '/ci-calls-' . $phase;
+    [$status] = $launch([__DIR__ . '/../tools/ci.sh', $phase], array_replace($inherited, ['PATH' => $stubs . ':' . getenv('PATH'),
+        'CI_CALLS' => $calls, 'PAY_CI_ENTERED' => $entered, 'PAY_CI_JOBS' => 'offline native']));
+    return [$status, is_file($calls) ? file($calls, FILE_IGNORE_NEW_LINES) : []];
+};
+$matrixRun = '-d memory_limit=256M tests/run.php';
+foreach ([
+    'offline' => ["php\t$entered/offline.txt\t\t-n tests/run.php"],
+    'native' => ["php\t$entered/native.txt\t1\t$matrixRun"],
+    'browser' => ["php\t$entered/browser.txt\tbrowser\t$matrixRun"],
+    'mariadb' => ["php\t$entered/mariadb.txt\t\t-d memory_limit=256M -d auto_prepend_file=tests/entered.php tests/mariadb-locks.php"],
+    'coverage' => ["php\t\t\t-n tests/ci-coverage.php $entered offline native"],
+    'evidence' => ["python3\t\t\ttools/select_tests.py --evidence $entered"],
+    'Native' => [],
+] as $phase => $expected) {
+    check($ciCalls($phase) === [$expected ? 0 : 2, $expected], "tools/ci.sh $phase runs only its own command, selection and loaded test file list");
+}
+$sources = [];
+foreach (['extension', 'tests'] as $top) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__) . '/' . $top, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if ($file->isFile() && !$file->isLink() && str_ends_with($file->getFilename(), '.php')) $sources[] = "php\t\t\t-n -l " . substr($file->getPathname(), strlen(dirname(__DIR__)) + 1);
+    }
+}
+[$status, $lint] = $ciCalls('lint');
+sort($lint); sort($sources);
+check($status === 0 && $sources && $lint === $sources, 'tools/ci.sh lint checks every PHP file under extension and tests');
 // Execute each job's real verification commands with local tar fixtures, without downloads or Composer.
 $source = $fixture . '/source';
 mkdir($source);
@@ -174,9 +223,9 @@ $stubbed = array_replace(array_diff_key($inherited, ['LIVEWIRE_SCRIPT' => true])
 $prepend = '-d auto_prepend_file=' . __DIR__ . '/entered.php';
 $row = fn ($stub, $selections, $arguments, $livewire = '') => implode("\t", [$stub, $selections[0] ?? '', $selections[1] ?? '', $selections[2] ?? '', $selections[3] ?? '', '', $fixture . '/app', $livewire, $arguments]);
 $suiteRuns = array_map(fn ($suite) => $row('php', [3 => $suite], $prepend . ' -d memory_limit=512M ' . __DIR__ . '/native-suite.php'), require __DIR__ . '/native-suites.php');
-$late = [$row('php', [1 => 'notice-native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $row('php', [2 => 'native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'),
+$early = [...$suiteRuns,
     ...array_map(fn ($file) => $row('php', [], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/' . $file), ['native-transaction-method.php', 'native-receipt-returns.php', 'native-auto-pay-consent.php']),
-    ...$suiteRuns];
+    $row('php', [1 => 'notice-native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $row('php', [2 => 'native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php')];
 $livewire = $fixture . '/app/vendor/livewire/livewire/dist/livewire.js';
 $browser = [$row('php', ['final-browser'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php', $livewire),
     $row('node', [], __DIR__ . '/payment-errors.mjs', $livewire), $row('node', [], __DIR__ . '/setup-modal.mjs', $livewire)];
@@ -206,17 +255,17 @@ $expectedCases = [
     'polish-paused-bundled', 'polish-paused-bundled-off', 'polish-paused-bundled-removed', 'polish-paused-bundled-subscription',
     'polish-paused-bundled-owner', 'polish-paused-bundled-failure', 'paused-create-disabled', 'paused-create-disabled-noconsent',
     'paused-create-disabled-nocard', 'paused-create-bundled', 'paused-create-bundled-noconsent', 'paused-create-bundled-nocard', 'followup-stopped-off', 'followup-stopped-removed', 'followup-stopped-cancelled',
-    'followup-stopped-plan', 'followup-queue-outage-401', 'followup-queue-outage-403', 'followup-queue-outage-429', 'followup-queue-outage-503',
+    'followup-stopped-plan', 'followup-queue-outage-403', 'followup-queue-outage-503',
     'followup-queue-outage-connection', 'final-transfer-race', 'final-transfer-order', 'final-method-404', 'final-orphans', 'final-retention',
     'final-rotation', 'final-row-400', 'final-row-402', 'final-row-409', 'final-backoff', 'final-diagnostics', 'final-late-notice',
     'final-delay-notice', 'final-replacement', 'final-prune-isolation', 'final-terminal-status', 'final-diagnostics-account', 'final-method-row-400',
     'final-method-row-402', 'final-method-row-409', 'final-logging', 'final-clean-log', 'final-backoff-fresh', 'final-render-pcre',
     'final-method-401', 'final-method-403', 'final-method-429', 'final-method-503', 'final-method-connection',
     'final-residual-retry', 'final-residual-prune', 'final-residual-orphans'];
-$native = [...array_map(fn ($case) => $row('php', [$case], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $expectedCases), ...$late];
+$native = [...$early, ...array_map(fn ($case) => $row('php', [$case], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $expectedCases)];
 foreach (['1', '', 'unset'] as $mode) {
-    check($selected[$mode] === $native, 'Native matrix mode ' . ($mode === '' ? 'empty' : $mode) . ' runs every expected checkout case once in order, then notice-native, binding-native, '
-        . 'the standalone native files and every registered native suite, each with only its own selection');
+    check($selected[$mode] === $native, 'Native matrix mode ' . ($mode === '' ? 'empty' : $mode) . ' runs every registered native suite, the standalone native files, notice-native, '
+        . 'binding-native, then every expected checkout case once in order, each with only its own selection');
 }
 // Unknown nonempty modes, including "0", stop before any child starts.
 foreach (['0', 'Browser', 'native', ' 1'] as $mode) {
@@ -236,7 +285,7 @@ foreach (['other', 'missing'] as $conflict) {
         'PAYMENTER_TEST_PHP' => $fixture . '/child', 'PAY_NATIVE_SELECTION_OUTPUT' => $fixture . '/selected']);
     $process = proc_open([PHP_BINARY, '-n', __DIR__ . '/native-pending-matrix.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment);
     fclose($pipes[0]); $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]); fclose($pipes[1]); fclose($pipes[2]);
-    check(proc_close($process) !== 0 && str_contains($output, 'Native integration failed: transaction') && is_file($fixture . '/selected')
+    check(proc_close($process) !== 0 && str_contains($output, 'Native integration failed: ' . (require __DIR__ . '/native-suites.php')[0]) && is_file($fixture . '/selected')
         && file_get_contents($fixture . '/selected') === $fixture . '/app', 'Every native matrix child uses the validated application despite conflicting ' . $conflict . ' inheritance');
 }
 // A file log keeps every child's output; CI and local runners read the last line.

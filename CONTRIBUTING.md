@@ -11,8 +11,11 @@ with its Composer dependencies and in-memory SQLite. Run one by name, for exampl
 
 ```sh
 php -n tests/run.php
-find extension tests -type f -name '*.php' -exec php -n -l {} \;
+tools/ci.sh lint
 ```
+
+CI runs every test command through `tools/ci.sh PHASE`; `tools/ci-jobs.json` lists each CI job's
+phases, the inputs each phase reads and the pins its setup provides.
 
 For checkout, webhook, consent or agreement changes, read [verification](docs/verification.md)
 and add regression coverage for failure paths and customer isolation. Read
@@ -45,9 +48,9 @@ consent requests and Livewire responses are local fixtures; no server or Stripe 
 needed. `LIVEWIRE_SCRIPT` defaults to the release's Livewire script. `PAY_PENDING_MATRIX`
 accepts only `1` and `browser`; any other nonempty value stops before a child starts.
 
-Every test file must run in CI. Each job sets `PAY_TEST_ENTERED`, and every PHP process
+Every test file must run in CI. `tools/ci.sh` sets `PAY_TEST_ENTERED` for each phase, and every PHP process
 (`tests/entered.php`) and Node check (`tests/entered.mjs`) appends the test files it loaded.
-A final job runs `php -n tests/ci-coverage.php DIRECTORY` on the three lists and fails on any
+A final job runs `php -n tests/ci-coverage.php DIRECTORY` on the four lists and fails on any
 `tests/*.php` or `tests/*.mjs` file no job loaded. Naming a file in source, a comment or an
 unused branch does not count. Support files that load, launch or record suites are listed in
 `tests/ci-coverage.php`; they must be loaded too, and loading one never counts for its suites.
