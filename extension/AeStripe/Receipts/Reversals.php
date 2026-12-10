@@ -127,7 +127,7 @@ final class Reversals
     public static function failedRefundWords($current, array $receipt, int $amountMinor): array
     {
         $amount = $current->formattedTotal->format(Money::fromMinorUnits($amountMinor, $receipt['currency']));
-        $steps = ' The customer may not have their money. Retry the refund in Stripe or add account credit. Then mark it resolved.';
+        $steps = ' The customer may not have their money. Check the refund in Stripe first. If it still failed, retry it there or add account credit. Then mark it resolved.';
         return ['Refund of ' . $amount . ' failed after its return was cancelled.' . $steps,
             $amount . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
     }
@@ -147,6 +147,7 @@ final class Reversals
                 ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
             $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',
+                    'invoice_id' => $current->id, 'user_id' => $current->user_id, 'customer' => $receipt['customer'],
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
                     'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
             Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => 'Refund failed',

@@ -89,7 +89,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
 } elseif ($case === 'warning') {
     $methods['pm_old']->missing = true;
     check($remove(), 'Missing clicked method without a verified identity remains locally removable');
-    check(str_contains(Session::$flashes['notification']['message'] ?? '', 'already removed'), 'Incomplete copy removal warns the customer');
+    check(str_contains(Session::$flashes['notification']['message'] ?? '', 'other copies'), 'Incomplete copy removal warns the customer');
 } elseif ($case === 'index') {
     $save();
     for ($i = 0; $i < 12; $i++) {
