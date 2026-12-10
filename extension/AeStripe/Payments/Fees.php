@@ -3,13 +3,13 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Models\{Audit, InvoiceTransaction};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Log};
 
 /** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row, or handed to staff. */
 final class Fees
@@ -100,7 +100,7 @@ final class Fees
                 abort_unless(($intent->id ?? null) === $paymentId, 409);
                 $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) {
-                report($e);
+                Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + ErrorRead::ofRequest($e)->context());
             }
         }
         PaymentLock::withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {

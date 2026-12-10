@@ -103,6 +103,9 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
         $misplaced[] = $path . ' reads epoch time from now()->timestamp or \\time(); use time()';
     if (preg_match('/\b(?:Log::\w+|noticeWarning)\(\s*(?![\x27"]AeStripe )[\x27"]/', $code))
         $misplaced[] = $path . ' logs a message without the "AeStripe " prefix';
+    if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
+        || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
+        $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
     foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
         $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
 }

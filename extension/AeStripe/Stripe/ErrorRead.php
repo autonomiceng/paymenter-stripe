@@ -48,6 +48,9 @@ final class ErrorRead
             $this->advice ?? $payment->advice, $this->unknown, $this->currency);
     }
 
+    /** Log context for a failed request: never the reply or the URL, which can carry provider ids. */
+    public function context(): array { return ['http_status' => $this->status, 'code' => $this->code]; }
+
     /** Stripe has no object with the requested id. */
     public function missing(): bool
     {

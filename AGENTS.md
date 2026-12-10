@@ -57,11 +57,13 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to reasons.
 - Amounts people see: format them in `Stripe/Money.php` with the actual currency.
 - Logging: a fixed message `'AeStripe <what happened>'` with local ids and exception classes as context, never a Stripe
-  payment, customer or card id. `error`: a step stopped and staff must act; `warning`: a refusal, mismatch or failure
-  that retries; `info`: an expected skip; `report($e)`: an unexpected exception.
+  payment, customer or card id; a failed Stripe request logs `ErrorRead::context()`, never the exception. `error`: a step
+  stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
+  `report($e)`: an unexpected exception.
 - `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
-  `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications or `StripeRequest` outside the owners, and a log
-  message without the `AeStripe ` prefix.
+  `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications or `StripeRequest` outside the owners, a log
+  message without the `AeStripe ` prefix, and a log or report call given a caught request exception or a context key named
+  for an intent, payment method, customer or card.
 
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.

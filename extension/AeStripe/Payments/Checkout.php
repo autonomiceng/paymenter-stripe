@@ -85,9 +85,7 @@ final class Checkout
                 ]],
             ]);
         } catch (RequestException | ConnectionException $e) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', [
-                'invoice_id' => $invoice->id, 'http_status' => ErrorRead::ofRequest($e)->status,
-            ]);
+            \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', ['invoice_id' => $invoice->id] + ErrorRead::ofRequest($e)->context());
         }
 
         return view('gateways.ae-stripe::pay', [

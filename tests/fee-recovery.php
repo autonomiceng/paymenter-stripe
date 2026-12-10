@@ -124,8 +124,9 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     $reset(); $oldHandler = Http::$handler;
     Http::$handler = fn () => throw new \Illuminate\Http\Client\RequestException(404);
     $reports = count($GLOBALS['reportedErrors'] ?? []);
-    check($deliver()['status'] === 200 && $pending() && count($GLOBALS['reportedErrors']) === $reports + 1,
-        'Missing remote balance is reported and stays pending');
+    check($deliver()['status'] === 200 && $pending() && count($GLOBALS['reportedErrors'] ?? []) === $reports
+        && end(Illuminate\Support\Facades\Log::$warnings) === ['AeStripe payment fee read will retry', ['invoice_id' => 12, 'http_status' => 404, 'code' => null]],
+        'Missing remote balance logs only local context and stays pending');
     Http::$handler = $oldHandler; $balance = ['fee' => 42, 'currency' => 'usd'];
     invoke($gateway, 'retryPaymentFees');
     check(!$pending(), 'Remote balance recovers after lookup failure');

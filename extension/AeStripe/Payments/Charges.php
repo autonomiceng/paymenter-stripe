@@ -8,12 +8,13 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\PaymentRefusalNotifiedException;
 
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Http\Client\{ConnectionException, RequestException};
 use App\Models\BillingAgreement;
 
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
@@ -57,8 +58,10 @@ class Charges
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and sends its own notice.
-            } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) { report($e); break; }
-            catch (\Throwable $e) { report($e); }
+            } catch (RequestException | ConnectionException $e) {
+                Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
+                break;
+            } catch (\Throwable $e) { report($e); }
         }
     }
 
