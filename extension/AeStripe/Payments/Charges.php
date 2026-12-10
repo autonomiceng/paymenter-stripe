@@ -95,8 +95,8 @@ class Charges
                 $renewal = Renewals::renewalEnrollment($agreementId, $domains);
                 if (!$renewal || !Renewals::retainedRenewalInvoice($current)) return null;
                 $services = PaymentLock::lockPaymentServices([$domains['service_id']]);
-                if (PaymentLock::lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || Attempt::find($user, $current)
-                    || Attempt::schedule($user, $current)) return null;
+                // A started renewal keeps its row while the invoice is still owed, and its charge stays on the invoice below.
+                if (Attempt::find($user, $current) || Attempt::schedule($user, $current)) return null;
                 foreach (PaymentLock::lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
@@ -107,7 +107,6 @@ class Charges
                 if ($held) return null;
                 $attempt = Attempt::admit($user, $current, $this->commands->newCommand($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount));
                 Attempt::start($user, $current, $renewal);
-                $user->properties()->updateOrCreate(['key' => 'ae_stripe_renewal_' . $current->id], ['value' => 'started']);
                 return $attempt;
             });
             if ($attempt) {

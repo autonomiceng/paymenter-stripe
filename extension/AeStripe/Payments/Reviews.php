@@ -63,11 +63,13 @@ final class Reviews
 
     public static function recordPaymentReview($invoice, $intent, string $reason): void
     {
-        // The caller holds the user and invoice locks. Keep one staff record per invoice and PaymentIntent.
+        // The caller holds the user and invoice locks. Keep one staff record per invoice and PaymentIntent; its staff alert
+        // is queued in the same transaction, so an existing record already has one.
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
             if (Attempt::find($invoice->user, $invoice)?->intent_id === $intent->id) Attempt::hold($invoice, $reason);
         }
-        if (!self::invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) Audit::create([
+        if (self::invoiceAuditExists($invoice, 'ae_stripe_payment_review', ['payment_intent_id' => $intent->id])) return;
+        $audit = Audit::create([
             'event' => 'ae_stripe_payment_review',
             'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
             'old_values' => [],
@@ -78,12 +80,12 @@ final class Reviews
                 'resolution' => 'Check Stripe, then choose a refund or account credit.',
             ],
         ]);
-        $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intent->id;
-        if (!PaymentLock::lockedUserProperty($invoice->user, $key)) {
-            $invoice->user->properties()->updateOrCreate(['key' => $key],
-                ['value' => json_encode(['reason' => $reason, 'sent' => false], JSON_THROW_ON_ERROR)]);
-        }
-        self::schedulePaymentReviewAlert($invoice, $intent->id);
+        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
+            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => Staff::invoiceNoticeBody('payment',
+                'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
+                'Invoice ' . Staff::invoiceLabel($invoice) . ': ' . $reason . '. Check Stripe, then choose a refund or account credit.'),
+        ]));
     }
 
     // Writers hold the owner lock before their first read. A plain read sees their records without locking
@@ -93,26 +95,6 @@ final class Reviews
         $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)->where('event', $event);
         foreach ($values as $field => $value) $query = $query->where('new_values->' . $field, $value);
         return (bool) $query->first();
-    }
-
-    public static function schedulePaymentReviewAlert($invoice, string $intentId): void
-    {
-        // The caller holds the owner lock. Existing sent markers also cover pre-upgrade delivery.
-        $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intentId;
-        $property = $invoice->user->properties()->where('key', $key)->first();
-        if (!$property) return;
-        $alert = json_decode($property->value, true, flags: JSON_THROW_ON_ERROR);
-        if ($alert['sent']) return;
-        $audit = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
-            ->where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $intentId)->firstOrFail();
-        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => Staff::invoiceNoticeBody('payment',
-                'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Invoice ' . Staff::invoiceLabel($invoice) . ': ' . $alert['reason'] . '. Check Stripe, then choose a refund or account credit.'),
-        ]));
-        $alert['sent'] = true; // Delivery is now owned by the outbox, independently of this property.
-        $invoice->user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($alert, JSON_THROW_ON_ERROR)]);
     }
 
     public static function recordSubscriptionReview($stripeInvoice, string $reason): void

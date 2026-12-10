@@ -123,7 +123,7 @@ namespace App\Models {
     }
     class Properties {
         public static $beforeWrite = null;
-        public array $values = [];
+        public array $values = [], $ids = [];
         public function __construct(public string $customer) {}
         public function where($key, $value, $like = null) {
             if ($value === 'like') { // Prefix scans only, as AutoPay uses them.
@@ -132,8 +132,8 @@ namespace App\Models {
                 return new class($rows) { public function __construct(private $rows) {} public function lockForUpdate() { return $this; } public function get() { return $this->rows; } };
             }
             $stored = $value === 'stripe_id' ? $this->customer : ($this->values[$value] ?? null);
-            $record = $stored ? new class($value, $stored, $this) {
-                public function __construct(public string $key, public $value, private Properties $properties) {}
+            $record = $stored ? new class($value, $stored, $this, $this->ids[$value] ?? null) {
+                public function __construct(public string $key, public $value, private Properties $properties, public ?int $id) {}
                 public function update(array $data) {
                     $this->value = $data['value'];
                     $this->properties->updateOrCreate(['key' => $this->key], $data);
@@ -147,7 +147,8 @@ namespace App\Models {
         public function updateOrCreate($key, $data) {
             if (self::$beforeWrite) (self::$beforeWrite)($key, $data);
             if ($key['key'] === 'stripe_id') $this->customer = $data['value'];
-            else $this->values[$key['key']] = $data['value'];
+            else { $this->values[$key['key']] = $data['value']; $this->ids[$key['key']] ??= count($this->ids) + 1; }
+            return $this->where('key', $key['key'])->first();
         }
     }
     class User {

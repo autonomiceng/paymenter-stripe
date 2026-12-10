@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
@@ -107,11 +106,11 @@ final class Saving
         $consent = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
             User::where('id', $user->id)->firstOrFail();
             if (!$receipt) {
-                $sequenceKey = 'ae_stripe_save_sequence';
-                $sequence = 1 + (int) (PaymentLock::lockedUserProperty($user, $sequenceKey)?->value ?? 0);
-                $user->properties()->updateOrCreate(['key' => $sequenceKey], ['value' => (string) $sequence]);
-                $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id, 'sequence' => $sequence]];
-                $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                // The receipt row's id orders saves accepted in the same second.
+                $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id]];
+                $row = $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                $receipt['consent']['sequence'] = $row->id;
+                $row->update(['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
             }
             if (($receipt['incoming'] ?? null) !== $incomingId) throw new DisplayException('This saved payment method changed. Add it again.');
             if ($receipt['removed'] ?? false) throw new DisplayException('This payment method was removed. Add a new payment method.');

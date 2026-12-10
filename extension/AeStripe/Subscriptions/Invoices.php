@@ -118,10 +118,7 @@ final class Invoices
                 return;
             }
             abort_unless($service->user_id === $user->id, 409);
-            if (PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $paymentId), 'succeeded')) {
-                Reviews::schedulePaymentReviewAlert($invoice, $paymentId);
-                return;
-            }
+            if (PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $paymentId), 'succeeded')) return;
             if (!$service->invoiceItems()->where('invoice_id', $invoice->id)->first()) {
                 Reviews::recordSubscriptionReview($stripeInvoice, 'Invoice binding missing or unrelated');
                 return;

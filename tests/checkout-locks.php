@@ -360,7 +360,6 @@ $secondReview = $review(312, 12);
 $indexNow();
 $firstTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $firstReview, 'succeeded', false));
 $secondTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $secondReview, 'succeeded', false));
-check($insertedKey($firstTrace, 'ae_stripe_payment_alert_311_') && $insertedKey($secondTrace, 'ae_stripe_payment_alert_312_'), 'Each mismatched payment inserts its review alert');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two mismatched payments settling at once never deadlock on their review alerts');
 check(App\Models\Audit::where('event', 'ae_stripe_payment_review')->whereIn('auditable_id', [311, 312])->count() === 2
     && !App\Models\InvoiceTransaction::whereIn('invoice_id', [311, 312])->exists(), 'Each mismatched payment gets one staff review and no payment');
@@ -439,10 +438,10 @@ $save = fn (int $userId) => traced(function () use ($gateway, $methods, $userId)
 $indexNow();
 $firstTrace = $save(13);
 $secondTrace = $save(14);
-check($insertedKey($firstTrace, 'ae_stripe_save_sequence') && $insertedKey($secondTrace, 'ae_stripe_save_sequence')
+check($insertedKey($firstTrace, 'ae_stripe_saved_') && $insertedKey($secondTrace, 'ae_stripe_saved_')
     && App\Models\BillingAgreement::where('external_reference', 'pm_save_13')->where('user_id', 13)->exists()
-    && App\Models\BillingAgreement::where('external_reference', 'pm_save_14')->where('user_id', 14)->exists(), 'Each first-time customer saves its card and numbers it');
-check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two first-time customers saving a card at once never deadlock on the save sequence');
+    && App\Models\BillingAgreement::where('external_reference', 'pm_save_14')->where('user_id', 14)->exists(), 'Each first-time customer stores its save receipt and card');
+check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two first-time customers saving a card at once never deadlock on their save receipts');
 // Two held payments on neighbouring invoices go to staff review at once. Neither invoice has audit rows (core audits
 // nothing from the console, as for renewal invoices), so both review records go into one audits index gap.
 foreach ([11 => 351, 12 => 352] as $userId => $invoiceId) {
