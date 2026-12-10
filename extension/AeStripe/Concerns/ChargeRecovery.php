@@ -14,6 +14,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 trait ChargeRecovery
 {
@@ -74,7 +75,7 @@ trait ChargeRecovery
             || strtolower($attempt->request['create']['currency']) !== strtolower($invoice->currency_code)) return true;
         $card = $attempt->card;
         $agreement = BillingAgreement::where('id', $attempt->agreement_id)->lockForUpdate()->first();
-        $index = $agreement ? $this->savedMethodIndex($invoice->user, $card, $attempt->customer, $agreement->gateway) : [];
+        $index = $agreement ? Index::savedMethodIndex($invoice->user, $card, $attempt->customer, $agreement->gateway) : [];
         return !$agreement || $agreement->user_id != $invoice->user_id || ($agreement->gateway->extension ?? null) !== 'AeStripe'
             || $agreement->external_reference !== $card || !empty($index['removing']) || !empty($index['removed']);
     }

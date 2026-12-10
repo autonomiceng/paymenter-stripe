@@ -10,6 +10,8 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\{DB, Log};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 trait CardDuplicates
 {
@@ -44,8 +46,8 @@ trait CardDuplicates
         $current = $this->cleanupSnapshot($user, $gateway);
         // Auto Pay choices made meanwhile (on, off, a consent waiting on its payment) only move bindings.
         if ($bindings) foreach ([...array_keys($current['properties']), ...array_keys($snapshot['properties'])] as $key) {
-            if (in_array($key, [self::AUTO_PAY_PROPERTY, self::AUTO_PAY_CARD, self::AUTO_PAY_GENERATION], true)
-                || str_starts_with($key, self::AUTO_PAY_CONSENT_KEY)) unset($current['properties'][$key], $snapshot['properties'][$key]);
+            if (in_array($key, [Account::AUTO_PAY_PROPERTY, Account::AUTO_PAY_CARD, Account::AUTO_PAY_GENERATION], true)
+                || str_starts_with($key, Account::AUTO_PAY_CONSENT_KEY)) unset($current['properties'][$key], $snapshot['properties'][$key]);
         }
         foreach (['customer', 'state', 'properties'] as $key) {
             if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
@@ -55,7 +57,7 @@ trait CardDuplicates
     private function duplicateIsBound($user, $incoming, ?callable $report): bool
     {
         $service = $incoming->services()->first();
-        $bound = $service || $this->autoPayCard($user, lock: true) == $incoming->id;
+        $bound = $service || Account::autoPayCard($user, lock: true) == $incoming->id;
         if (!$bound) return false;
         $reservation = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incoming->external_reference)->first()?->value ?? 'null', true);
         if (($reservation['customer'] ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value
@@ -104,7 +106,7 @@ trait CardDuplicates
         usort($candidates, fn ($a, $b) => $a->id <=> $b->id);
         foreach ($candidates as $kept) {
             if ($kept->id >= $incoming->id) continue;
-            if ($this->savedMethodUnavailable($user, $kept->external_reference, $snapshot['customer'], $gateway)) {
+            if (Index::savedMethodUnavailable($user, $kept->external_reference, $snapshot['customer'], $gateway)) {
                 if ($receipt) throw new DisplayException('Reserved survivor is not available. Review its cleanup plan.');
                 continue;
             }
@@ -187,7 +189,7 @@ trait CardDuplicates
 
     private function reconcileDuplicateBindings($user, $incoming, $kept): void
     {
-        foreach ([self::AUTO_PAY_PROPERTY, self::AUTO_PAY_CARD] as $key) {
+        foreach ([Account::AUTO_PAY_PROPERTY, Account::AUTO_PAY_CARD] as $key) {
             $record = json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true);
             if (($record['agreement_id'] ?? null) != $incoming->id) continue;
             if (($record['user_id'] ?? null) != $user->id) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
@@ -207,7 +209,7 @@ trait CardDuplicates
         foreach (BillingAgreement::where('gateway_id', $gateway->id)->get() as $row) {
             $lock = null;
             try {
-                $lock = $this->savedMethodLock((int) $row->user_id);
+                $lock = Index::savedMethodLock((int) $row->user_id);
                 if (!$lock->get()) {
                     $lock = null;
                     throw new SavedMethodRetryException('Retry after the saved payment method update finishes or its lock expires.');
