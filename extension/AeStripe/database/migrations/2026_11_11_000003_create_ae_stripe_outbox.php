@@ -19,7 +19,6 @@ return new class extends Migration
             $table->unsignedInteger('attempts')->default(0);
             $table->unsignedBigInteger('next_at');
             $table->unsignedBigInteger('sent_at')->nullable();
-            $table->string('last_error')->nullable();
             $table->unique(['kind', 'source', 'recipient_id']);
             $table->index(['state', 'next_at']);
         });

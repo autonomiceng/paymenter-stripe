@@ -207,7 +207,6 @@ $cases = [
     }, 'check' => fn () => DB::table('notifications')->pluck('user_id')->all() === [8]
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('state') === 'failed'
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('attempts') === 8
-        && DB::table('ae_stripe_outbox')->where('id', 1)->value('last_error') === 'Notification delivery failed'
         && DB::table('ae_stripe_outbox')->where('id', 2)->value('state') === 'sent'
         && DB::table('invoice_transactions')->count() === 0],
     'outbox-allocation-http' => ['seed' => function () use ($gateway) {
