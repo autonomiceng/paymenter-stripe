@@ -534,18 +534,21 @@ $turnOn(50);
 check(count($mails()) === $mailCount + 2, 'A paid turn-on and pay queues one email');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 
-// The pay dialog's box for a new card: Auto Pay turns on only once the payment succeeded and its card was saved, once.
+// The pay dialog's box for a new card: the card save turns Auto Pay on, once, and only for a payment that succeeded.
 // The metadata the pay dialog's confirm puts on the PaymentIntent when Auto Pay is ticked.
 $dialogConsent = fn () => invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), true);
 check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), false)
     === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => ''], 'The pay dialog records Auto Pay consent only when ticked');
-$paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status,
-    'payment_method' => 'pm_turn_on', 'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1',
-        'ae_stripe_consent' => '1'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
+$paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status, 'customer' => 'cus_owner',
+    'payment_method' => 'pm_turn_on', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
+    'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
-$user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_auto_pay:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
-$afterPay = fn ($intent) => invoke($gateway, 'turnOnPaidAutoPay', $intent);
-$afterPay($paidIntent('requires_payment_method'));
+// Stripe's copy of the card the customer entered, the one this account already saved as pm_turn_on.
+$oldHandler = Http::$handler;
+Http::$handler = fn () => (object) ['id' => 'pm_turn_on', 'type' => 'card', 'customer' => 'cus_owner',
+    'card' => (object) ['brand' => 'visa', 'last4' => '4242', 'exp_year' => 2030, 'exp_month' => 5]];
+$afterPay = fn ($intent) => invoke($gateway, 'savePaidMethod', $intent);
+$afterPay($paidIntent('requires_payment_method', 'pi_auto_pay_unpaid'));
 check($gateway->autoPayDefault($user) === null && count($mails()) === $mailCount + 2, 'A payment that did not succeed leaves Auto Pay off');
 $afterPay($paidIntent('succeeded'));
 $record = $gateway->autoPayDefault($user);
@@ -557,12 +560,22 @@ $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 $afterPay($paidIntent('succeeded'));
 check($gateway->autoPayDefault($user) === null, 'A late webhook never undoes a later Off');
 $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['agreement_id' => 95])));
-$user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_auto_pay_2:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
 $mailCount = count($mails());
 $afterPay($paidIntent('succeeded', 'pi_auto_pay_2'));
 check(($gateway->autoPayDefault($user)['agreement_id'] ?? null) === 95 && count($mails()) === $mailCount,
     'Auto Pay turned on elsewhere since the dialog opened keeps its own card');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+// A first new-card payment confirmed before a later On and Off cannot turn Auto Pay back on when it lands late.
+$late = $paidIntent('succeeded', 'pi_late');
+$gateway->saveAutoPayDefault(new Request($choice));
+$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+$afterPay($late);
+check($gateway->autoPayDefault($user) === null && $existing->billing_agreement_id === null, 'A delayed new-card payment never undoes a later On and Off');
+$late = $paidIntent('succeeded', 'pi_late_off');
+$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+$afterPay($late);
+check($gateway->autoPayDefault($user) === null, 'An Off accepted while the payment was in flight wins');
+Http::$handler = $oldHandler;
 unset(Invoice::$rows[61]);
 // The dialog refuses Auto Pay before any charge when the card is not being saved, or when Auto Pay is already on.
 $confirm = fn (array $extra) => submitElements($gateway, Invoice::findOrFail(12), $extra + ['save' => true, 'auto_pay' => true]);
@@ -573,39 +586,6 @@ $gateway->saveAutoPayDefault(new Request($choice));
 check($confirm([])['status'] === 409 && $sent() === $calls, 'Auto Pay already on is refused before any charge');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 
-// A first new-card payment confirmed before a later On and Off cannot turn Auto Pay back on when it lands late.
-$dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
-$user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_late:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
-$late = $paidIntent('succeeded', 'pi_late');
-$gateway->saveAutoPayDefault(new Request($choice));
-$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
-$afterPay($late);
-check($gateway->autoPayDefault($user) === null && $existing->billing_agreement_id === null, 'A delayed new-card payment never undoes a later On and Off');
-$late = $paidIntent('succeeded', 'pi_late_off');
-$user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_late_off:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
-$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
-$afterPay($late);
-check($gateway->autoPayDefault($user) === null, 'An Off accepted while the payment was in flight wins');
-// The saved-method lock is busy when the new card's payment is recorded: the choice is kept as a paid consent, and
-// the scheduled sweep turns Auto Pay on later, without another charge or browser return.
-$busyInvoice = new Invoice($user); $busyInvoice->id = 65; Invoice::$rows[65] = $busyInvoice;
-$busy = $paidIntent('succeeded', 'pi_busy'); $busy->metadata->invoice_id = 65;
-$user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_busy:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
-$mailCount = count($mails());
-\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-' . $user->id] = true;
-$afterPay($busy);
-check($gateway->autoPayDefault($user) === null && (json_decode($user->props->values[$consentKey(65)] ?? 'null', true)['state'] ?? null) === 'paid',
-    'A new-card payment whose turn-on meets a busy lock keeps its Auto Pay choice as a paid consent');
-unset(\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-' . $user->id]);
-$due(65);
-invoke($gateway, 'retryAutoPayConsents');
-check(($gateway->autoPayDefault($user)['agreement_id'] ?? null) === 94 && count($mails()) === $mailCount + 1
-    && json_decode($user->props->values[$consentKey(65)], true)['state'] === 'enrolled', 'The sweep then turns Auto Pay on with one email');
-$afterPay($busy);
-check(count($mails()) === $mailCount + 1, 'A later webhook for that payment adds nothing');
-$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
-unset(Invoice::$rows[65], $user->props->values[$consentKey(65)]);
-unset(Invoice::$rows[61]);
 // A saved-card turn-on and pay keeps any Auto Pay choice made after its dialog opened.
 $elsewhere = array_replace($choice, ['agreement_id' => 95]);
 $gateway->saveAutoPayDefault(new Request($elsewhere));

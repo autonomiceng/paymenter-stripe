@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
@@ -16,50 +15,6 @@ use Illuminate\Support\Facades\{DB, Log};
 /** A paid Auto Pay consent turning Auto Pay on after its payment, retried until it finishes. */
 final class Consent
 {
-    /**
-     * The pay dialog's "Turn on Auto Pay" for a new card, once its payment succeeded and the card was saved. Every
-     * path that saves the card calls this (the dialog, the bank return, the webhook). The choice is stored first as
-     * that payment's paid consent, under the user lock only, so a busy saved-method lock never loses it; then
-     * enrollPaidAutoPayConsent() and the scheduled sweep finish it like a saved-card turn-on and pay. The consent id
-     * names the payment, so it is stored once and a later Off is never undone by a late webhook. The payment stands.
-     */
-    public static function turnOnPaidAutoPay($intent): void
-    {
-        $version = $intent->metadata->ae_stripe_auto_pay ?? null;
-        if (!in_array($version, Account::AUTO_PAY_CONSENTS, true) || IntentRead::classify($intent) !== IntentRead::Succeeded
-            || !is_string($intent->payment_method ?? null) || !is_string($intent->id ?? null)
-            || !preg_match('/\A\d+\z/', (string) ($intent->metadata->ae_stripe_auto_pay_gen ?? ''))) return;
-        $invoice = Invoice::where('id', $intent->metadata->invoice_id ?? null)->first();
-        if (!$invoice) return;
-        $userId = (int) $invoice->user_id;
-        $key = Account::AUTO_PAY_CONSENT_KEY . $invoice->id;
-        try {
-            ExtensionLocks::transaction('user:' . $userId, function () use ($intent, $invoice, $userId, $key, $version) {
-                $user = User::where('id', $userId)->firstOrFail();
-                $stored = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
-                // Stored already for this payment, or another consent for this invoice is still open.
-                if (($stored['id'] ?? null) === 'apc_' . $intent->id || in_array($stored['state'] ?? null, ['charging', 'paid'], true)) return;
-                // The save receipt names the card kept for this payment, which is an older copy when it was a duplicate.
-                $receipt = json_decode($user->properties()->where('key', 'ae_stripe_saved_' . hash('sha256', $intent->id . ':' . $intent->payment_method))->first()?->value ?? 'null', true);
-                $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
-                $agreement = is_string($receipt['reference'] ?? null) ? BillingAgreement::where('user_id', $userId)
-                    ->where('gateway_id', $gateway->id)->where('external_reference', $receipt['reference'])->first() : null;
-                if (!$agreement) return;
-                $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode([
-                    'id' => 'apc_' . $intent->id, 'user_id' => $userId, 'invoice_id' => (int) $invoice->id,
-                    'agreement_id' => (int) $agreement->id, 'version' => $version,
-                    'accepted_at' => (int) ($intent->metadata->ae_stripe_auto_pay_at ?? 0) ?: time(),
-                    'generation' => (int) $intent->metadata->ae_stripe_auto_pay_gen, 'state' => 'paid', 'intent' => $intent->id,
-                ], JSON_THROW_ON_ERROR)]);
-            });
-        } catch (\Throwable $e) {
-            report($e);
-            Log::warning('AeStripe Auto Pay after payment will retry', ['invoice_id' => $invoice->id]);
-            return;
-        }
-        self::enrollPaidAutoPayConsent($userId, $key, intentId: $intent->id);
-    }
-
     /**
      * Turns Auto Pay on from a paid consent, after its settlement committed: the saved-method lock comes before the
      * user lock, so it cannot run inside settlement. Every later record of the same payment (bank return, webhook,
