@@ -81,7 +81,7 @@ final class Attempt
             $outcome === Outcome::Action && $sent && $sent['phase'] !== 'observed' => ['confirmation' => ['phase' => 'observed'] + $sent],
             default => null,
         };
-        if ($write) self::write($user, $invoice, array_replace($attempt, $write));
+        if ($write) self::write($user, $invoice, $write + $attempt);
         return $outcome;
     }
 }
