@@ -408,7 +408,7 @@ check($onMails() === $sweptMails + 1 && $payer->charges === [[42, '20.00', 94, f
 // A process lost between settlement and enrollment leaves a paid consent; the sweep enrolls it, unless a choice came since.
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $lost = ['id' => 'apc_lost', 'user_id' => 7, 'invoice_id' => 56, 'agreement_id' => 94, 'version' => AeStripe::AUTO_PAY_CONSENT,
-    'accepted_at' => time(), 'generation' => invoke($payer, 'autoPayGeneration', $user), 'state' => 'paid', 'intent' => 'pi_lost'];
+    'accepted_at' => time(), 'generation' => $payer->autoPayGeneration($user), 'state' => 'paid', 'intent' => 'pi_lost'];
 $user->props->values[$consentKey(56)] = json_encode(array_replace($lost, ['generation' => $lost['generation'] - 1]));
 $user->props->values[$consentKey(57)] = json_encode(array_replace($lost, ['id' => 'apc_lost_2', 'invoice_id' => 57]));
 $sweptMails = $onMails();
@@ -423,7 +423,7 @@ unset($user->props->values[$consentKey(56)], $user->props->values[$consentKey(57
 $outbox = fn (string $kind) => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === $kind));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55; $payer->charges = [];
 $deadlockConsent = array_replace($lost, ['id' => 'apc_deadlock', 'invoice_id' => 58, 'intent' => 'pi_deadlock',
-    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
+    'generation' => $payer->autoPayGeneration($user)]);
 $user->props->values[$consentKey(58)] = json_encode($deadlockConsent);
 $sweptMails = $onMails();
 for ($try = 1; $try <= 11; $try++) {
@@ -446,7 +446,7 @@ check(json_decode($user->props->values[$consentKey(58)], true)['state'] === 'enr
 // A permanent error ends the consent: its card is no longer saved, so it fails with one customer email and one staff notice.
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $gone = array_replace($deadlockConsent, ['id' => 'apc_gone', 'invoice_id' => 59, 'intent' => 'pi_gone', 'agreement_id' => 96,
-    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
+    'generation' => $payer->autoPayGeneration($user)]);
 $user->props->values[$consentKey(59)] = json_encode($gone);
 $sweptMails = $onMails();
 $payer->retryAutoPayConsents();
@@ -466,7 +466,7 @@ ExtensionHelper::$agreements['pm_superseded'] = ['id' => 97, 'user_id' => 7, 'ga
     'external_reference' => 'pm_superseded', 'deleted_at' => null];
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $superseded = array_replace($deadlockConsent, ['id' => 'apc_superseded', 'invoice_id' => 60, 'intent' => 'pi_superseded', 'agreement_id' => 97,
-    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
+    'generation' => $payer->autoPayGeneration($user)]);
 $user->props->values[$consentKey(60)] = json_encode($superseded);
 $gateway->saveAutoPayDefault(new Request(['agreement_id' => 94]));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
