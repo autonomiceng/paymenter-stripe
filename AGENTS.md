@@ -48,7 +48,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
 - Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`,
   except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
-- Clock: outside `Subscriptions/`, deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
+- Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
   only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).

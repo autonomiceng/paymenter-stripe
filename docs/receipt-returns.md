@@ -257,7 +257,7 @@ For subscriptions, omit checkout metadata from the PaymentIntent. Interrupt the
 first recovery, then run only the receipt sweep: it must re-read the stored Stripe
 invoice and its complete paid-payment list, verify binding/customer/currency/amount,
 and return the whole receipt once. Changed binding or unrelated payment membership
-must stop without a refund or credit. Retiring the checkout property must preserve
+must stop without a refund or credit. Ending the payment attempt must preserve
 the return allocation and its recovery markers.
 
 Unmatched external refunds, disputes, incomplete history and expired unknown sends surface

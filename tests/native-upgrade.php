@@ -73,8 +73,8 @@ try {
 // Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so only the
 // panel kit keeps traits; views are templates. Payments/Settlement.php is the only native money writer, and every
 // namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock. Epoch
-// deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all (Subscriptions/
-// keeps its own clock for now). Each owner below is the one way AGENTS.md "Decisions" names.
+// deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all. Each owner below
+// is the one way AGENTS.md "Decisions" names.
 $extension = realpath(__DIR__ . '/../extension/AeStripe');
 $moneyWriters = $clockReaders = [];
 $owners = [
@@ -99,7 +99,7 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
         || preg_match('/DB::table\(\s*[\x27"]invoice_transactions[\x27"]/', $code))) $moneyWriters[] = $path;
     if (preg_match('/(?<![\w\\\\>:$])time\s*\(/', $source) && preg_match('/\bnamespace\s+([\w\\\\]+)\s*;/', $source, $namespace))
         $clockReaders[$namespace[1]] = $path;
-    if (!str_starts_with($path, 'Subscriptions/') && preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
+    if (preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
         $misplaced[] = $path . ' reads epoch time from now()->timestamp or \\time(); use time()';
     foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
         $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
