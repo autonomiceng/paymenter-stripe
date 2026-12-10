@@ -156,7 +156,6 @@ function dueNotices(): void
 function noticeAuditCount(string $event, bool $sent): int
 {
     return App\Models\Audit::where('event', $event)->get()->filter(function ($audit) use ($sent) {
-        if (!method_exists($GLOBALS['gateway'], 'noticeIdentity')) return ($audit->new_values['notice_sent'] ?? true) === $sent;
         $identity = invoke($GLOBALS['gateway'], 'noticeIdentity', $audit);
         $rows = DB::table('ae_stripe_outbox')->where('source', $identity['source'])
             ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get();
