@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
@@ -24,7 +24,7 @@ final class Commands
     public bool $paymentStripeUnavailable = false;
     public bool $paymentRetryReserved = false;
 
-    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation) {}
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
@@ -147,7 +147,7 @@ final class Commands
             if (!empty($data['renewal_start']) && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
-                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements);
+                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements, $customerPay);
             if ($customerPay) {
                 if ($renewal) Attempt::move($current, ['renewal' => 'stopped']);
             } elseif (!empty($data['renewal_start']) && !$command['by_customer']
@@ -190,13 +190,19 @@ final class Commands
         });
     }
 
-    /** A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. */
-    public function newCommand($invoice, array $data, int $amount, bool $elements = false): array
+    /**
+     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: the
+     * customer is paying now, so a domain purchase can ask them for 3D Secure; an automatic charge has no one to ask.
+     */
+    public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
+        if ($customerPay && $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)) {
+            $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
+        }
         $params['metadata']['ae_stripe_attempt'] = $key;
         $command = ['key' => $key, 'customer' => $data['customer'], 'amount_minor' => $amount, 'agreement_id' => null];
         if ($elements) {

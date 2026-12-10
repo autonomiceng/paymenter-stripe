@@ -71,6 +71,12 @@ final class Settings
         return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
     }
 
+    // Gateways saved before this setting have no value; they read as on.
+    public function domainThreeDSecure(): bool
+    {
+        return (bool) ($this->config('stripe_domain_3ds') ?? true);
+    }
+
     public function getConfig($values = [])
     {
         $state = $this->savedContinuityState();
@@ -115,6 +121,14 @@ final class Settings
                 'default' => 'above_card',
                 'description' => 'Stripe default also prefills the customer email.',
                 // Gateways saved before this setting have no value; they read as the default.
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_domain_3ds',
+                'label' => 'Require 3D Secure for domain purchases',
+                'type' => 'checkbox',
+                'default' => true,
+                'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
                 'required' => false,
             ],
             [

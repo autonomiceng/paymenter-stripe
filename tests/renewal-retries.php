@@ -96,7 +96,7 @@ $initialRefusal = function ($invoice) use ($gateway) {
     catch (\App\Exceptions\DisplayException $e) {}
 };
 // The statement descriptor suffix of each PaymentIntent created after the first $from requests.
-$suffixes = fn ($from) => array_map(fn ($call) => $call[2]['statement_descriptor_suffix'] ?? null,
+$suffixes = fn ($from, $field = 'statement_descriptor_suffix') => array_map(fn ($call) => $field === '3ds' ? $call[2]['payment_method_options']['card']['request_three_d_secure'] ?? null : $call[2][$field] ?? null,
     array_values(array_filter(array_slice(Http::$calls, $from), fn ($call) => $call[0] === 'post' && $call[1] === '/payment_intents')));
 $savedService = Service::$row;
 try {
@@ -514,13 +514,14 @@ try {
         $service = $renewalFixture($invoice, $stripe);
         $calls = count(Http::$calls);
         $initialRefusal($invoice);
-        // The invoice's line now names a Domains service, as a registration's does.
-        $service->product->server = (object) ['extension' => 'Domains'];
+        // The invoice's line now names a pending Domains service, as a registration's does.
+        $service->product->server = (object) ['extension' => 'Domains']; $service->status = Service::STATUS_PENDING;
         $GLOBALS['fakeConsole'] = false;
         $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
         check($gateway->charge($invoice, 20, new BillingAgreement) && count($stripe->charges) === 1,
             'An explicit customer Pay can pay immediately while the automatic renewal retry is waiting');
         check($suffixes($calls) === [null, 'DOMAIN'], 'A hosting charge has no statement descriptor suffix; one for a Domains service has DOMAIN');
+        check($suffixes($calls, '3ds') === [null, 'any'], 'A domain purchase the customer pays asks for 3D Secure; an automatic charge does not');
     });
     $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
         require_once __DIR__ . '/fixtures/domains-autopay.php';

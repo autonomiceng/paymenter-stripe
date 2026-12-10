@@ -30,12 +30,28 @@ final class DomainsRenewal
      */
     public static function paysForDomain($invoice): bool
     {
-        if (Renewals::retainedRenewalInvoice($invoice)) return true;
+        return Renewals::retainedRenewalInvoice($invoice) || self::domainServices($invoice) !== [];
+    }
+
+    /**
+     * Whether the invoice buys a domain: a line for a Domains service still pending, a registration or transfer. Domains
+     * renews through its own unreferenced line, and keeps its services' expiry empty, so core never bills a renewal line.
+     */
+    public static function buysDomain($invoice): bool
+    {
+        foreach (self::domainServices($invoice) as $service) if ($service->status === Service::STATUS_PENDING) return true;
+        return false;
+    }
+
+    /** @return list<Service> the Domains services the invoice has a line for */
+    private static function domainServices($invoice): array
+    {
+        $services = [];
         foreach ($invoice->items as $item) {
             if ($item->reference_type === (new Service)->getMorphClass()
-                && ($service = Service::where('id', $item->reference_id)->first()) && self::isService($service)) return true;
+                && ($service = Service::where('id', $item->reference_id)->first()) && self::isService($service)) $services[] = $service;
         }
-        return false;
+        return $services;
     }
 
     /** Retry scans ask on every scheduler run, each a new process, so a shared cache key reports it once an hour. */

@@ -294,6 +294,7 @@ namespace App\Models {
         public static function updated($callback) { self::$updatedCallbacks[] = $callback; }
         public static function updating($callback) { self::$updatedCallbacks[] = $callback; }
         public const STATUS_CANCELLED = 'cancelled';
+        public const STATUS_PENDING = 'pending';
         public static function whereIn($key, $values) { return NativeModelQuery::table('services')->whereIn($key, $values); }
         public static function whereNull($key) { return NativeModelQuery::table('services')->whereNull($key); }
         public $user_id = 7, $status = 'active';
