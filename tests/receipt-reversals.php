@@ -12,7 +12,7 @@ $request = eventRequest($foreign, type: 'refund.created');
 $gateway->webhook($request); $gateway->webhook($request);
 $updated = eventRequest($foreign, type: 'refund.updated');
 $gateway->webhook($updated); $gateway->webhook($updated);
-$reversals = $gateway->receiptReversals($i, 'pi_return');
+$reversals = $gateway->receiptReversalProjection($i, 'pi_return');
 check($refunded() === 1.0 && $i->fresh()->remaining === 1.0 && count(payments()) === 1, 'An outside refund changes native received cash without a debt note or signed refund');
 check(count($reversals) === 1 && $reversals[0]['id'] === $foreign->id && !$reversals[0]['needs_review']
     && $reversals[0]['amount_minor'] === 100 && count(audits()) === 1 && count(notices()) === 1,
@@ -40,7 +40,7 @@ $s->refunds['foreign']->status = 'failed';
 $s->refunds['foreign']->created = 1793489520;
 $gateway->webhook(eventRequest($foreign, type: 'refund.failed'));
 $auditCount = count(audits()); $gateway->webhook($request); // Old succeeded delivery after canonical failure.
-$failedWork = $gateway->receiptReversals($i, 'pi_return')[0];
+$failedWork = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 $notices = notices(); $notice = end($notices); $audits = audits(); $audit = end($audits)['new_values'];
 check($failedWork['review_status'] === 'needs_review' && $audit['needs_review'] && $notice['user_id'] === 99
     && $notice['title'] === 'Failed Stripe refund needs review' && str_starts_with($notice['body'], '$1.00 refund failed on invoice INV-12.')
@@ -61,7 +61,7 @@ $s->refunds['retry'] = (object) ['id' => 're_retry', 'payment_intent' => 'pi_ret
     'created' => 1793489600, 'status' => 'succeeded', 'metadata' => (object) []];
 $gateway->webhook(eventRequest($s->refunds['retry'], type: 'refund.created'));
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:foreign', 500);
-check(array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id')[$foreign->id] === 'resolved' && !credits() && !$s->posts, 'A resolved failed refund review stays resolved after a later refund and a repeated return request');
+check(array_column($gateway->receiptReversalProjection($i, 'pi_return'), 'review_status', 'id')[$foreign->id] === 'resolved' && !credits() && !$s->posts, 'A resolved failed refund review stays resolved after a later refund and a repeated return request');
 
 // Outside refunds fail before a return is voided: each failed refund then needs its own review, notified once.
 [$i, $s] = $setup(2000, 20); $deliver($s);
@@ -70,10 +70,10 @@ foreach (['re_early' => 500, 're_split' => 300] as $id => $amount) {
         'created' => 1793400000, 'status' => 'failed', 'metadata' => (object) []];
     $gateway->webhook(eventRequest($s->refunds[$id], type: 'refund.failed'));
 }
-$before = array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id');
+$before = array_column($gateway->receiptReversalProjection($i, 'pi_return'), 'review_status', 'id');
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:late', 500);
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:later', 200);
-$work = array_column($gateway->receiptReversals($i, 'pi_return'), null, 'id');
+$work = array_column($gateway->receiptReversalProjection($i, 'pi_return'), null, 'id');
 $flagged = array_map(fn ($n) => explode(' refund failed', $n['body'])[0], array_filter(notices(), fn ($n) => $n['title'] === 'Failed Stripe refund needs review'));
 sort($flagged);
 check($before == ['re_early' => 'cleared', 're_split' => 'cleared'] && $returns()['pi_return:domains:later']['state'] === 'void'
@@ -82,7 +82,7 @@ check($before == ['re_early' => 'cleared', 're_split' => 'cleared'] && $returns(
     && $flagged === ['$3.00', '$5.00'] && !array_filter(notices(), fn ($n) => $n['user_id'] !== 99) && !credits() && !$s->posts,
     'A return voided after outside refunds failed puts each failed refund under review with one staff notice of its own amount');
 $resolve($i, $work['re_early'], 'Added account credit after checking Stripe.');
-check(array_column($gateway->receiptReversals($i, 'pi_return'), 'review_status', 'id') == ['re_early' => 'resolved', 're_split' => 'needs_review']
+check(array_column($gateway->receiptReversalProjection($i, 'pi_return'), 'review_status', 'id') == ['re_early' => 'resolved', 're_split' => 'needs_review']
     && !credits() && !$s->posts, 'Resolving one failed refund review leaves the other refund under review');
 
 // An older HTTP response arrives after a second delivery commits the later refund state.
@@ -132,7 +132,7 @@ $callCount = count($GLOBALS['stripeCalls']);
 $gateway->webhook($event); $gateway->webhook($event);
 check(!array_filter(array_slice($GLOBALS['stripeCalls'], $callCount), fn ($call) => $call[0] !== 'get'),
     'Dispute observation makes no provider money writes');
-$work = $gateway->receiptReversals($i, 'pi_return')[0];
+$work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 check($work['status'] === 'open' && $work['needs_review'] && $work['credited_minor'] === 1000
     && $work['credit_balance_minor'] === 0 && $work['user_id'] === 7 && $work['customer'] === 'cus_owner'
     && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
@@ -150,7 +150,7 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
 }
-check($gateway->receiptReversals($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0
     && count(audits()) === $before[0] + 2 && count(notices()) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
@@ -170,7 +170,7 @@ $flagged = function ($actor, User $customer) use ($i): bool {
 };
 check($flagged($staff, $owner) && !$flagged($staff, $other) && !$flagged($usersOnly, $owner) && !$flagged($invoiceViewOnly, $owner),
     'Only the owner\'s admin page shows the lost dispute, linked to its invoice, and only to staff who can open invoices');
-$lost = $gateway->receiptReversals($i, 'pi_return')[0]; auth()->login($staff);
+$lost = $gateway->receiptReversalProjection($i, 'pi_return')[0]; auth()->login($staff);
 $gateway->resolveReceiptReversal($i, 'pi_return', $lost['id'], 'dispute', $lost['review_key'], 'Customer repaid by bank transfer.');
 check(!$flagged($staff, $owner), 'Resolving the invoice review clears the lost dispute from the owner\'s admin page');
 $staffRole->update(['permissions' => array_values(array_diff($staffRole->permissions, ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']))]);
@@ -287,24 +287,24 @@ $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
 $gateway->webhook($won); $gateway->webhook($won);
 $stale = clone $s->dispute; $stale->status = 'needs_response';
 $gateway->webhook(eventRequest($stale, type: 'charge.dispute.created'));
-check($gateway->receiptReversals($i, 'pi_return')[0]['status'] === 'won'
-    && !$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'] && count(audits()) === 1,
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'won'
+    && !$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && count(audits()) === 1,
     'A closed won dispute before its open event stays cleared on canonical replay');
 
 $s->dispute->status = 'needs_response';
 // A canonical stale read cannot reopen a terminal outcome already recorded.
 $gateway->webhook(eventRequest($stale, type: 'charge.dispute.updated'));
-check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'], 'A terminal dispute never regresses to open');
+check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'A terminal dispute never regresses to open');
 $s->dispute->status = 'warning_under_review';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
-check($gateway->receiptReversals($i, 'pi_return')[0]['status'] === 'won', 'A terminal dispute never regresses to inquiry');
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'won', 'A terminal dispute never regresses to inquiry');
 
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $s->dispute = (object) ['id' => 'du_inquiry', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
         'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-    $inquiryRow = $gateway->receiptReversals($i, 'pi_return')[0];
+    $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
     check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');
@@ -342,7 +342,7 @@ check($return['state'] === 'void' && !$s->posts && !credits(),
 $s->dispute->status = 'won';
 $auditCount = count(audits()); $noticeCount = count(notices());
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
-check(!$gateway->receiptReversals($i, 'pi_return')[0]['needs_review'] && count(audits()) === $auditCount + 1
+check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && count(audits()) === $auditCount + 1
     && count(notices()) === $noticeCount + 1, 'A won dispute clears an existing work item and tells staff once');
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
@@ -350,14 +350,14 @@ $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succe
 $settled = [payments(), moneyRows()]; $inboxDown();
 $gateway->webhook($request);
 $inboxUp();
-check(count($gateway->receiptReversals($i, 'pi_return')) === 1 && count(audits()) === 1 && !notices() && DB::table('ae_stripe_outbox')->where('state', 'pending')->count() === 1
+check(count($gateway->receiptReversalProjection($i, 'pi_return')) === 1 && count(audits()) === 1 && !notices() && DB::table('ae_stripe_outbox')->where('state', 'pending')->count() === 1
     && [payments(), moneyRows()] === $settled, 'Failed delivery preserves the reversal, original money and pending notice');
 $gateway->retryChargeAttempts(); $gateway->webhook($request); $gateway->retryChargeAttempts();
 check(count(audits()) === 1 && count(notices()) === 1 && DB::table('ae_stripe_outbox')->where('state', 'sent')->count() === 1, 'Recovery and replay deliver the committed reversal notice exactly once');
 
 $s->refunds['foreign']->currency = 'eur';
 rejects(fn () => $gateway->webhook($request), 'HTTP 409');
-check($gateway->receiptReversals($i, 'pi_return')[0]['currency'] === 'usd', 'Changed refund currency cannot rebind a receipt');
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['currency'] === 'usd', 'Changed refund currency cannot rebind a receipt');
 $s->refunds['foreign']->currency = 'usd';
 $other = Gateway::create(['name' => 'Other', 'extension' => 'Other', 'type' => 'gateway', 'enabled' => true]);
 InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $other->id]);
@@ -368,7 +368,7 @@ check(count(audits()) === $auditCount, 'A receipt now owned by another gateway r
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 rejects(fn () => $gateway->webhook($request), 'HTTP 409');
 $deliver($s); $gateway->webhook($request);
-check(count($gateway->receiptReversals($i, 'pi_return')) === 1, 'An event delivered before local settlement retries against the eventual native receipt');
+check(count($gateway->receiptReversalProjection($i, 'pi_return')) === 1, 'An event delivered before local settlement retries against the eventual native receipt');
 
 [$i, $s] = $setup(); $deliver($s); // Existing receipt retains cus_owner.
 $i->user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_replacement']);
@@ -376,7 +376,7 @@ $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_i
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $oldReceiptEvent = eventRequest($s->dispute, type: 'charge.dispute.created');
 $gateway->webhook($oldReceiptEvent);
-check($gateway->receiptReversals($i, 'pi_return')[0]['customer'] === 'cus_owner',
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['customer'] === 'cus_owner',
     'Replacing the account Stripe customer cannot discard a dispute on its older receipt');
 $s->intent->customer = 'cus_replacement';
 rejects(fn () => $gateway->webhook($oldReceiptEvent), 'HTTP 409');

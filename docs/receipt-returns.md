@@ -35,14 +35,13 @@ discovery and the independent receipt presence read remain separate checks.
 | Method | Contract |
 | --- | --- |
 | `autoPayDefault($user)` | Read account consent; not authority to charge a particular invoice. |
-| `prepareReceiptReturn($invoice, $paymentIntentId)` | Prepare historical receipt proof before opening a transaction; null when already recorded. |
+| `prepareReceiptReturn($invoice, $paymentIntentId)` | Check before opening a transaction: null when the receipt is recorded; a payment without a receipt record is refused with the fix. |
 | `withReceiptScope($ownerId, $work)` | Start the caller's money transaction with the gateway scope held. |
-| `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, prepare, reserve and send itself. |
+| `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, reserve and send itself. `$proof` is unused. |
 | `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
 | `receiptPostingFacts($invoice, locked: true)` | Verified native posting facts per recorded receipt under the caller's invoice lock. Omit the flag for a local advisory read. |
 | `invoiceFunding($invoice)` | Under the invoice, item and note locks, current available native net and remaining debt in invoice currency, with `hold` and `invalid` flags. Available money excludes only obligations still included in native net. Invalid evidence is not usable; a hold pauses new checkout even if debt is positive. |
-| `receiptReversals($invoice, $paymentIntentId)` | Current recorded observations, including cleared items, under the payment lock. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
@@ -88,9 +87,8 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 
 A receipt whose binding cannot be proved has only a null `receipt_id`, set
 `invalid` and `hold`, and a `reason`. Do not use amounts from an invalid result.
-Do not infer zero exposure from a missing entry (for example, a historical native
-payment not yet adopted into the receipt ledger); obtain historical proof through
-`prepareReceiptReturn` before allocating a historical receipt. These are local
+Do not infer zero exposure from a missing entry. Every capture records its receipt
+before the native payment, so a payment without one is refused, never adopted. These are local
 facts, not proof of absence of further Stripe reversals. Caller entitlement,
 non-AE adjustments and pooled credit spend still need caller-owned evidence.
 
@@ -121,8 +119,7 @@ Callers must prove the failed invoice line and its return entitlement, net prior
 refunds/credits outside this ledger, allocate it across positive receipts, and
 retire/correct the failed obligation. Do not independently create credit or negative
 transactions for an allocation handled here except as permitted by `void`. This API
-does not infer line ownership or refund another gateway's receipts. A verified pre-upgrade AE Stripe payment can
-be adopted on explicit allocation; a foreign refund prevents another return.
+does not infer line ownership or refund another gateway's receipts. A foreign refund prevents another return.
 
 Each result includes `state`, `amount_minor`, `key`, `sent_at` and `refund_id` (null
 until known). `credit_id` identifies the fallback credit when completed. States:
@@ -264,9 +261,7 @@ Unmatched external refunds, disputes, incomplete history and expired unknown sen
 an invoice-linked problem and resolution path. Access problems keep retrying;
 neither unknown refunds nor a 409 allows another refund or independent credit.
 Customer/currency conflicts still use payment review because ownership cannot be
-proved. Historical excess is not inferred from today's balance. The
-shared receipt-return API above can adopt a verified historical
-native receipt for a caller's proved entitlement. Refunds created in the Stripe
+proved. Historical excess is not inferred from today's balance. Refunds created in the Stripe
 Dashboard are not coordinated with this flow; Dashboard actions are not serialized
 with API reads.
 
@@ -326,8 +321,7 @@ sets `overlap`: show “Refund and dispute on the same payment. Check the balanc
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
 
-The lock-taking `receiptReversals()` interface is for the configured gateway instance
-and one local invoice/receipt. It returns `[]` when nothing has been observed,
+`receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:
 
 | Field | Meaning |
@@ -383,7 +377,7 @@ refunds, won disputes and closed inquiries continue to clear themselves.
 `invoiceReversalReviews($invoice)` is an unlocked, local-only display read, keyed by
 `refund:<id>` / `dispute:<id>`. Authorize the invoice before calling it. It returns
 `needs_review`, `review_status` (`cleared`, `resolved`, `needs_review`) and `review_key`.
-`receiptReversals` includes the same fields under its existing owner/invoice locks.
+`receiptReversalProjection` includes the same fields.
 
 When Stripe cannot prove spent-credit attribution or an unsettled outcome, staff
 with invoice view and update permissions may call

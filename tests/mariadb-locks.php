@@ -223,7 +223,7 @@ $cases = [
             && DB::table('notifications')->count() === 0 && $rows(963) === [[20.0, 'succeeded', false]]],
     'outbox-allocation-http' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 954);
-        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 20, null, 'pi_954'));
+        settle($gateway, 954);
     }, 'pause' => '#^GET /payment_intents/pi_954$#', 'a' => function ($gateway) {
         $handler = $GLOBALS['stripeHandler'];
         $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
@@ -919,30 +919,6 @@ $cases['receipt-current-enclosing'] = [
     'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 409
         && (int) DB::table('ae_stripe_receipt_entries')->sum('amount_minor') === 6000,
 ];
-
-$cases['receipt-prepared-native-change'] = array_replace($cases['outbox-allocation-http'], [
-    'a' => function ($gateway) {
-        $invoice = Invoice::findOrFail(954);
-        $proof = $gateway->prepareReceiptReturn($invoice, 'pi_954');
-        try {
-            return $gateway->withReceiptScope(7, function () use ($gateway, $invoice, $proof) {
-                User::whereKey(7)->lockForUpdate()->firstOrFail();
-                $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-                $current->items()->orderBy('id')->lockForUpdate()->get();
-                return $gateway->allocateReceiptReturn($current, 'pi_954', 'domains:failed:1', 1000, $proof)['state'];
-            });
-        } catch (Symfony\Component\HttpKernel\Exception\HttpException $e) {
-            return [$e->getStatusCode(), count($GLOBALS['stripeCalls'])];
-        }
-    },
-    'b' => function ($gateway) {
-        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(954, 'AeStripe', 19, null, 'pi_954'));
-        return 'updated';
-    },
-    'check' => fn ($r) => $r['a']['ok'] === [409, 1] && $r['b']['ok'] === 'updated'
-        && $rows(954) === [[19.0, 'succeeded', false]]
-        && DB::table('ae_stripe_receipt_entries')->count() === 0 && DB::table('credits')->count() === 0,
-]);
 
 // A competing transaction holds an independent row and waits on the invoice. The victim tries
 // that row while holding the invoice. Ballast makes the other transaction heavier.

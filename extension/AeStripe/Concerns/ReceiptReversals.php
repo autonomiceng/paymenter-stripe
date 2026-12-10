@@ -94,20 +94,6 @@ trait ReceiptReversals
         return str_starts_with($key, 'stripe:');
     }
 
-    /** Internal read interface for invoice owners such as Domains. No money writes. */
-    public function receiptReversals(Invoice $invoice, string $paymentIntentId): array
-    {
-        return $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($paymentIntentId) {
-            $receipt = $this->readReceipt($user, $paymentIntentId);
-            abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
-            $result = [];
-            foreach ($this->receiptObservations($paymentIntentId) as $row) {
-                $result[] = $this->receiptReversalDetails($user, $current, $receipt, $row, $credit) + ['next_step' => $row->reason];
-            }
-            return $result;
-        }, withCredit: true);
-    }
-
     /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
     private function receiptObservations(string $paymentIntentId)
     {
@@ -176,16 +162,12 @@ trait ReceiptReversals
             $latestPayment = $charge->payment_intent ?? null;
         }
         $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
-            $receipt = $this->readReceipt($user, $paymentId);
+            $receipt = $this->readReceipt($user, $paymentId) ?? $this->refuseMissingReceipt();
             $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
-            abort_unless($receipt || $payment, 409);
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
             abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
-                && !empty($intent->customer) && ($intent->customer ?? null) === ($receipt ? $receipt['customer'] : $user->properties()->where('key', 'stripe_id')->first()?->value)
-                && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
+                && !empty($intent->customer) && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
                 && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
-            $receipt ??= $this->claimReceipt($current, $intent);
-            abort_unless($receipt, 409);
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
                 && $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
