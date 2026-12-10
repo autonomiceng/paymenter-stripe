@@ -198,8 +198,13 @@ class Charges
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
             [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data);
+            // A Create that asks for 3D Secure is the customer's own purchase: confirming with them present turns the bank
+            // step into an action the pay page finishes, where off session it would be a decline.
+            $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
+                ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
+                : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($outcome === null) $this->commands->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command->key, outcome: $outcome);
+            if ($outcome === null) $this->commands->confirmAttempt($invoice, $intent->id, $params, $command->key, outcome: $outcome);
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();

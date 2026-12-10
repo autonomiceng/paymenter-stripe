@@ -522,6 +522,8 @@ try {
             'An explicit customer Pay can pay immediately while the automatic renewal retry is waiting');
         check($suffixes($calls) === [null, 'DOMAIN'], 'A hosting charge has no statement descriptor suffix; one for a Domains service has DOMAIN');
         check($suffixes($calls, '3ds') === [null, 'any'], 'A domain purchase the customer pays asks for 3D Secure; an automatic charge does not');
+        check(array_map(fn ($confirm) => isset($confirm[1]['off_session']) ? 'absent' : (isset($confirm[1]['return_url'], $confirm[1]['use_stripe_sdk']) ? 'present' : null), $stripe->confirms) === ['absent', 'present'],
+            'The customer confirms a domain purchase present, so the bank can ask for its step; the automatic charge confirms off session');
     });
     $domainsFixture = function ($invoice, $stripe) use ($renewalFixture) {
         require_once __DIR__ . '/fixtures/domains-autopay.php';
