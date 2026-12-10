@@ -514,12 +514,13 @@ try {
         $service = $renewalFixture($invoice, $stripe);
         $calls = count(Http::$calls);
         $initialRefusal($invoice);
-        $asks = function ($minor, $over) use ($gateway, $invoice) {
-            $gateway->config['stripe_3ds_over'] = $over; // null: never saved; '': cleared.
-            return invoke($gateway, 'newCommand', $invoice, ['customer' => 'cus_owner'], $minor, true, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null;
+        $asks = function ($minor, $over, $by = 7) use ($gateway, $invoice) {
+            [$gateway->config['stripe_3ds_over'], Illuminate\Support\Facades\Auth::$id] = [$over, $by]; // null: never saved; '': cleared.
+            try { return invoke($gateway, 'newCommand', $invoice, ['customer' => 'cus_owner'], $minor, true, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null; }
+            finally { Illuminate\Support\Facades\Auth::$id = 7; }
         };
-        check([$asks(2001, '20'), $asks(2000, '20'), $asks(20001, null), $asks(20000, null), $asks(20001, '')] === ['any', null, 'any', null, null],
-            'A hosting payment the customer makes over the set amount, 200 when never saved, asks for 3D Secure; one at it, or with the field cleared, does not');
+        check([$asks(2001, '20'), $asks(2000, '20'), $asks(20001, null), $asks(20000, null), $asks(20001, ''), $asks(20001, null, 99)] === ['any', null, 'any', null, null, null],
+            'A hosting payment the customer makes over the set amount, 200 when never saved, asks for 3D Secure; one at it, with the field cleared, or by staff does not');
         unset($gateway->config['stripe_3ds_over']);
         // The invoice's line now names a pending Domains service, as a registration's does.
         $service->product->server = (object) ['extension' => 'Domains']; $service->status = Service::STATUS_PENDING;

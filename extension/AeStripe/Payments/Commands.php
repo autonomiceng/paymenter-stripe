@@ -13,7 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{Auth, DB};
 
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
 final class Commands
@@ -191,19 +191,21 @@ final class Commands
     }
 
     /**
-     * The one answer to whether a payment the customer makes now asks for 3D Secure: a domain purchase, or more than the set
-     * amount in the invoice's own currency. Create carries it, and Confirm reads it from the frozen Create.
+     * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now, signed in, for a
+     * domain purchase or more than the set amount in the invoice's own currency. An automatic or staff charge has no one to
+     * ask. Create carries the answer, and Confirm reads it from the frozen Create.
      */
-    private function asksThreeDSecure($invoice, int $amount): bool
+    private function asksThreeDSecure($invoice, int $amount, bool $customerPay): bool
     {
+        if (!$customerPay || Auth::id() != $invoice->user_id) return false;
         $over = $this->settings->threeDSecureOver();
         return $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)
             || $over !== null && $amount > Money::toMinorUnits($over, $invoice->currency_code);
     }
 
     /**
-     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: the
-     * customer is paying now, so the payment can ask them for 3D Secure; an automatic charge has no one to ask.
+     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: a
+     * person is paying now rather than an automatic charge.
      */
     public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
@@ -211,7 +213,7 @@ final class Commands
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
-        if ($customerPay && $this->asksThreeDSecure($invoice, $amount)) {
+        if ($this->asksThreeDSecure($invoice, $amount, $customerPay)) {
             $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
         }
         $params['metadata']['ae_stripe_attempt'] = $key;
