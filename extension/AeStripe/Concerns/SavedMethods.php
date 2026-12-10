@@ -81,9 +81,9 @@ trait SavedMethods
         foreach ($this->lockedUserProperties($user, 'ae_stripe_checkout_') as $property) {
             $attempt = json_decode($property->value, true);
             $claim = $attempt['confirmation'] ?? [];
-            if (!in_array($claim['phase'] ?? null, ['reserved', 'sending'], true)) continue;
+            if (($claim['phase'] ?? null) !== 'sending') continue;
             if (isset($claim['params']['payment_method']) && array_key_exists($claim['params']['payment_method'], $copies)
-                || !empty($claim['agreement']) && in_array($claim['agreement'], array_values($copies))) return true;
+                || !empty($attempt['agreement_id']) && in_array($attempt['agreement_id'], array_values($copies))) return true;
         }
         return false;
     }

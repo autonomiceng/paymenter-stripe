@@ -109,7 +109,7 @@ also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
 
 Saved-card Pay, Elements and scheduled collection share one live command per invoice in
-`ae_stripe_checkout_<invoice-id>`. Each version 3 command owns one PaymentIntent.
+`ae_stripe_checkout_<invoice-id>`. Each command owns one PaymentIntent.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic

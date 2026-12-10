@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\{DB, Event};
 // Deferred retirement belongs to the attempt observed before the core transaction committed.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'cancel') (function () use ($gateway, $owner) {
     $invoice = nativeInvoice(9981);
-    $property = seedCheckoutCommand($invoice, ['version' => 2, 'key' => 'original', 'intent' => 'pi_original', 'created' => time()]);
-    $replacement = ['version' => 2, 'key' => 'replacement', 'intent' => 'pi_replacement', 'created' => time()];
+    $property = seedCheckoutCommand($invoice, ['key' => 'original', 'intent' => 'pi_original', 'created' => time()]);
+    $replacement = ['key' => 'replacement', 'intent' => 'pi_replacement', 'created' => time()];
     $calls = 0;
     $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$calls) {
         ++$calls;
@@ -38,7 +38,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') foreac
     $first = nativeAgreement(9981, 'pm_first'); $second = nativeAgreement(9982, 'pm_second');
     $intent = (object) ['id' => 'pi_overlap', 'status' => 'requires_payment_method', 'amount' => 2000,
         'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method' => 'pm_first', 'metadata' => (object) ['invoice_id' => $invoice->id]];
-    seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'overlap', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $first->id,
+    seedCheckoutCommand($invoice, ['key' => 'overlap', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $first->id,
         'params' => ['amount' => 2000, 'payment_method' => 'pm_first']]);
     $params = ['payment_method' => $first->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'];
     $posts = []; $reservationBlocked = $confirmationBlocked = $paramsBlocked = false; $during = $claim = null;
@@ -78,7 +78,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') foreac
     check($reservationBlocked && $confirmationBlocked && $paramsBlocked && count($posts) === 1 && $during['agreement_id'] === $first->id
         && $during['confirmation'] === $claim,
         'Overlapping Pay cannot send or replace the first instruction while ' . $phase);
-    check($result->status === 'requires_action' && $stored['confirmation']['agreement'] === $first->id
+    check($result->status === 'requires_action' && $stored['agreement_id'] === $first->id
         && $stored['confirmation']['params']['payment_method'] === $first->external_reference && !payments(),
         'Authentication recovery stays bound to the card that was actually confirmed');
 })();
@@ -90,7 +90,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') (funct
     $intent = (object) ['id' => 'pi_reserved', 'status' => 'requires_payment_method', 'amount' => 2000,
         'amount_received' => 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method' => 'pm_reserved'];
     $params = ['payment_method' => $agreement->external_reference, 'return_url' => '/return', 'use_stripe_sdk' => 'true'];
-    $property = seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'reserved', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $agreement->id,
+    $property = seedCheckoutCommand($invoice, ['key' => 'reserved', 'intent' => $intent->id, 'created' => time(), 'agreement_id' => $agreement->id,
         'params' => ['amount' => 2000, 'payment_method' => 'pm_reserved']]);
     $claim = null; $failRead = true; $keys = [];
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($intent, $invoice, &$claim, &$failRead, &$keys) {
@@ -408,7 +408,7 @@ check(!gapWaits($cleanupTrace), 'The duplicate card reservation takes no missing
 foreach ([11 => 341, 12 => 342] as $userId => $invoiceId) {
     nativeAgreement(700 + $userId, 'pm_auto_' . $userId, ['user_id' => $userId]);
     $invoiceFor($invoiceId, $userId);
-    seedCheckoutCommand((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], ['version' => 2,
+    seedCheckoutCommand((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], [
         'key' => 'renewal_' . $invoiceId, 'created' => time(), 'retry' => false, 'renewal' => ['state' => 'waiting']]);
 }
 $enable = fn (int $userId) => traced(fn () => DB::transaction(function () use ($gateway, $userId) {
@@ -447,7 +447,7 @@ check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapW
 // nothing from the console, as for renewal invoices), so both review records go into one audits index gap.
 foreach ([11 => 351, 12 => 352] as $userId => $invoiceId) {
     $invoiceFor($invoiceId, $userId);
-    seedCheckoutCommand((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], ['version' => 2,
+    seedCheckoutCommand((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], [
         'key' => 'held_' . $invoiceId, 'created' => time(), 'retry' => true, 'state' => 'reconcile', 'reason' => 'Stripe cannot find this payment.']);
 }
 $indexNow();
@@ -541,7 +541,7 @@ $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_metho
     'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method_types' => ['card'], 'latest_charge' => 'ch_previous381',
     'metadata' => (object) ['invoice_id' => '381'], 'payment_method' => 'pm_renewal381'];
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
-seedCheckoutCommand($invoice, ['version' => 3, 'key' => 'checkout_renewal381', 'created' => time(), 'intent' => $intent->id, 'retry' => true,
+seedCheckoutCommand($invoice, ['key' => 'checkout_renewal381', 'created' => time(), 'intent' => $intent->id, 'retry' => true,
     'automatic_renewal' => true, 'agreement_id' => $agreement->id, 'params' => ['amount' => 2000, 'payment_method' => 'pm_renewal381'],
     'renewal' => ['state' => 'active', 'services' => [(int) $service->id], 'agreement_id' => $agreement->id, 'generation' => 0,
         'cutoff' => $due, 'retries' => 0]]);

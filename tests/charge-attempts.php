@@ -294,30 +294,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 DB::$driver = 'sqlite'; DB::$trackPaymentSnapshot = false; DB::$paymentSnapshot = null;
             }
         });
-        foreach (['requires_payment_method', 'requires_action'] as $state) {
-            $run('cancel-after-amount-timeout-' . $state, function ($invoice, $stripe) use ($gateway, $state) {
-                $intent = legacyElementsIntent($gateway, $invoice);
-                $invoice->total = 15;
-                $cancelKeys = []; $amountKey = 'action_legacy_amount'; // A timed-out amount change left by an older version.
-                seedCheckoutCommand($invoice, ['action' => ['kind' => 'amount', 'key' => $amountKey, 'intent' => $intent->id, 'params' => ['amount' => 1500]]] + checkoutCommand($invoice));
-                $stripe->intents[$intent->id]->status = $state;
-                $stripe->failure = function ($verb, $path) use (&$cancelKeys) {
-                    if ($verb !== 'post') return;
-                    check(!DB::$locked && str_ends_with($path, '/cancel'), 'Cancellation sends no amount replay or HTTP under row locks');
-                    $cancelKeys[] = end(Http::$calls)[3]['Idempotency-Key'];
-                    if (count($cancelKeys) === 1) throw new ConnectionException('Cancel acknowledgement lost');
-                };
-                $cancel = function () use ($gateway, $invoice, $stripe, $intent, $state) {
-                    return $state === 'requires_action'
-                        ? invoke($gateway, 'sendPaymentCancellation', $invoice, clone $stripe->intents[$intent->id])->status === 'canceled'
-                        : $gateway->cancelInvoicePayments($invoice);
-                };
-                try { $cancel(); } catch (ConnectionException $error) {}
-                check($cancel() && count($cancelKeys) === 2 && $cancelKeys[0] === $cancelKeys[1] && $cancelKeys[0] !== $amountKey,
-                    'Cancellation recovers with its own stable key after a timed-out amount change');
-                check(!$stripe->charges && $stripe->intents[$intent->id]->status === 'canceled', 'Retirement creates no debit');
-            });
-        }
         $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
             $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
             paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
@@ -591,8 +567,8 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                     check(count($stripe->intents) === 1 && $old->status !== 'canceled',
                         'Processing, partial and unknown outcomes cannot be replaced by one-time checkout');
                     $held = checkoutCommand($invoice);
-                    check(($held['auto_pay_agreement'] ?? null) === 4 && ($held['accepted_amount'] ?? null) === 2000
-                        && ($held['accepted_currency'] ?? null) === 'usd', 'Uncertain outcomes retain the old payment constraints');
+                    check(($held['auto_pay_agreement'] ?? null) === 4 && ($held['params']['amount'] ?? null) === 2000,
+                        'Uncertain outcomes retain the old payment constraints');
                 }
             });
         }
@@ -628,9 +604,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                     return;
                 }
                 $invoice->total = 20;
-                $attempt = checkoutCommand($invoice);
-                $attempt['accepted_amount'] = 2000;
-                seedCheckoutCommand($invoice, $attempt);
             };
             DB::$beforeUserLock = $hook;
             $calls = count(Http::$calls);
@@ -648,7 +621,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                     $stripe->loseCreate = true;
                     paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
                     $attempt = checkoutCommand($invoice);
-                    check(($attempt['accepted_currency'] ?? null) === 'usd', 'Accepted currency commits before creation');
                     if ($replacement === 'expired') $attempt['created'] = time() - 24 * 3600;
                     if ($replacement === 'canceled') $stripe->intents['pi_test1']->status = 'canceled';
                     if ($replacement === 'invalid-params') $attempt['params']['automatic_payment_methods'] = ['enabled' => 'true'];
@@ -1359,7 +1331,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             ]);
             $stripe->beforeCreate = function () use ($invoice) {
                 $attempt = checkoutCommand($invoice);
-                check(!DB::$locked && $attempt['accepted_amount'] === 2000 && $attempt['auto_pay_agreement'] === 4,
+                check(!DB::$locked && $attempt['params']['amount'] === 2000 && $attempt['auto_pay_agreement'] === 4,
                     'The accepted amount and Auto Pay card commit before Stripe creation');
             };
             $stripe->loseCreate = true;
@@ -1414,12 +1386,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                     $confirms = count($stripe->confirms);
                     if (!$retiring) $gateway->retryChargeAttempts();
                     check(!$stripe->charges && count($stripe->confirms) === $confirms, 'A refused offer cannot debit through recovery before a fresh payment');
-                    if ($refusal === 'card-off') {
-                        // An earlier build retained these fields after clearing the refused instruction.
-                        $stored = checkoutCommand($invoice);
-                        $stored['accepted_amount'] = 2000; $stored['auto_pay_agreement'] = 4;
-                        seedCheckoutCommand($invoice, $stored);
-                    }
                     $stripe->status = 'succeeded';
                     try {
                         if ($next === 'elements') {
@@ -1864,42 +1830,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
                 ['%"retry":true%', '%"agreement_id":%', '%"agreement_id":null%'],
             ], 'The production recovery priority SQL and bindings match the dependency-free fake');
         });
-        $run('idle-scan-progress', function ($invoice, $stripe) use ($gateway) {
-            legacyElementsIntent($gateway, $invoice);
-            $before = checkoutCommand($invoice);
-            $gateway->retryChargeAttempts();
-            $after = checkoutCommand($invoice);
-            check($after !== $before && ($after['checks'] ?? 0) === 0 && isset($after['scanned_at']),
-                'An idle scan changes the stored value so updated_at advances without counting an active check');
-            $gateway->retryChargeAttempts();
-            check(checkoutCommand($invoice) !== $after,
-                'Another idle scan changes the stored value even within the same second');
-        });
-        $run('paused-active-scan', function ($invoice, $stripe) use ($gateway) {
-            legacyElementsIntent($gateway, $invoice);
-            $attempt = checkoutCommand($invoice); $attempt['retry'] = true;
-            seedCheckoutCommand($invoice, $attempt);
-            Gateway::$enabled = false;
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            $attempt = checkoutCommand($invoice);
-            check(($attempt['checks'] ?? 0) === 0 && isset($attempt['scanned_at']), 'Paused active scans leave the recovery check count unchanged');
-            Gateway::$enabled = true;
-            $stripe->failure = fn ($verb, $path) => str_starts_with($path, '/payment_intents/') ? throw new RequestException(403) : null;
-            $gateway->retryChargeAttempts(); DB::transaction(fn () => null);
-            check(!Notification::$rows, 'The first refusal after paused scans does not send a repeated-refusal staff alert');
-        });
-        $run('idle-access-refusal', function ($invoice, $stripe) use ($gateway) {
-            legacyElementsIntent($gateway, $invoice);
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            foreach ([401, 403] as $status) {
-                $stripe->failure = fn ($verb, $path) => str_starts_with($path, '/payment_intents/') ? throw new RequestException($status) : null;
-                rejects(fn () => $gateway->pay($invoice, 20), 'Payments are paused. Please check back later or contact support.');
-            }
-            DB::transaction(fn () => null); // Flush the fake's queued after-commit staff alert.
-            check(!Notification::$rows, 'Two idle retirement checks cannot turn the first real access refusal into a staff alert');
-            $attempt = checkoutCommand($invoice);
-            check(($attempt['checks'] ?? 0) === 0, 'Idle forms do not accumulate active recovery checks');
-        });
         $run('outage-batch', function ($invoice, $stripe) use ($gateway) {
             legacyElementsIntent($gateway, $invoice); $other = clone $invoice; $other->id = 921; Invoice::$rows[921] = $other;
             legacyElementsIntent($gateway, $other);
@@ -2180,23 +2110,6 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
             $stripe->status = 'succeeded';
             $gateway->charge($invoice, 20, new BillingAgreement);
             check(count($stripe->charges) === 1 && $stripe->intents[$id]->status === 'canceled', 'The staff exit retires the held form before native Pay');
-        });
-        $run('known-missing-idle', function ($invoice, $stripe) use ($gateway) {
-            $intent = legacyElementsIntent($gateway, $invoice);
-            $gateway->retryChargeAttempts();
-            check(!$stripe->confirms && $stripe->intents[$intent->id]->status === 'requires_payment_method'
-                && !checkoutCommand($invoice)['retry'], 'A reachable idle form remains unconfirmed and available');
-            $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/' . $intent->id ? throw new RequestException(404) : null;
-            $before = checkoutCommand($invoice);
-            paymentStops(fn () => $gateway->pay($invoice, 20));
-            check(checkoutCommand($invoice) === $before && !Notification::$rows && !Audit::$rows, 'The missing idle form entry gate leaves recovery to the worker');
-            $gateway->retryChargeAttempts();
-            check(checkoutCommand($invoice)['state'] === 'reconcile' && count(Notification::$rows) === 1
-                && !$stripe->confirms && !$stripe->charges, 'Recovery holds a missing idle form and alerts staff without confirming it');
-            $stripe->failure = null;
-            $gateway->resolveChargeAttempt($invoice, null, 'Original account restored and checked');
-            check(checkoutCommand($invoice) === null && $stripe->intents[$intent->id]->status === 'canceled'
-                && !$stripe->confirms, 'Staff can release the held idle form by verified cancellation');
         });
         $run('webhook-identity', function ($invoice, $stripe) use ($gateway) {
             $stripe->loseCreate = true; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));

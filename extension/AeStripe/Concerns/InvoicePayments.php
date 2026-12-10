@@ -15,6 +15,12 @@ trait InvoicePayments
         return $this->withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current));
     }
 
+    /** The PaymentIntent of the invoice's current payment attempt, for callers outside the gateway. */
+    public function invoicePaymentIntent(Invoice $invoice): ?string
+    {
+        return $this->readPaymentAttempt($invoice->user, $invoice)['intent'] ?? null;
+    }
+
     private function lockedPaymentOpen($user, $invoice, bool $includeScheduledRenewal = false): bool
     {
         $attempt = $this->readPaymentAttempt($user, $invoice);
@@ -108,8 +114,7 @@ trait InvoicePayments
 
     private function deferInvoiceRetirement($invoice, array $attempt, string $reason): bool
     {
-        $this->storePaymentAttempt($invoice, $attempt, ['state' => 'reconcile', 'reason' => $reason, 'retry' => true]);
-        $this->sendAttemptReview($invoice);
+        $this->storePaymentHold($invoice, $attempt, $reason);
         return false;
     }
 }
