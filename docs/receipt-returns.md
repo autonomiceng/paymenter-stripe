@@ -291,7 +291,18 @@ and propagates a non-2xx response so Stripe can retry; the original payment stay
 recorded. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt; lost disputes post a keyed negative
 cash transaction for the unreturned share, recomputed when overlap changes. No
-invoice status, service or account credit changes are made by observation.
+invoice status or account credit changes are made by observation.
+
+A dispute hold belongs to the customer's account, not to one dispute. An open
+dispute, or a lost one whose opening was never recorded, suspends the active hosting
+on its invoice that the customer still owns; domains are left alone. While any of the
+customer's disputes is open, held services stay suspended with no expiry, so Paymenter
+cannot terminate them. When none is open but a lost dispute's bill is unpaid, they
+expire on the earliest such bill's due date, so the overdue settings apply. Once no
+dispute is open and every bill is paid or cancelled, they resume with the paid time
+they had left when the hold began. Staff unsuspending a held service ends its hold at
+once. A prevention refund ends the hold on its invoice's services, which stay
+suspended with their paid-through dates.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe

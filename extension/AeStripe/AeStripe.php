@@ -184,7 +184,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
-            Disputes::billPaid($event->invoice);
+            Disputes::billClosed($event->invoice);
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
                 try { $this->cancellation->cancelInvoicePayments($event->invoice); }
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }

@@ -22,7 +22,7 @@ mode: set them up in test mode first, then again in live mode.
 | `setup_intent.succeeded` | Saves a card added in **Account > Payment methods** |
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
-| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes and holds the service while one is open |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
 | `invoice.created`, `invoice.payment_succeeded`, `subscription_schedule.canceled` | Keeps subscriptions moved from Paymenter's bundled Stripe gateway in step |
 
 If you edit the endpoint, keep these events. An existing endpoint on another API version is refused when you save;

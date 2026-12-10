@@ -108,6 +108,7 @@ namespace App\Models {
             private int $rowLimit = PHP_INT_MAX;
             public function where(...$args) { return $this; }
             public function orderBy($key) { return $this; }
+            public function exists() { return false; } // The fake holds no dispute bills.
             public function limit($n) { $this->rowLimit = $n; return $this; }
             public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
             public function get() {

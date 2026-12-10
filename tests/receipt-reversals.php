@@ -402,16 +402,32 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
 check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->status] === ['active', 'suspended', 'suspended'] && !$marked($hosting)
     && $hosting->fresh()->expires_at->toDateString() === now()->toDateString() && $gateway->accountDisputes($owner)[0]['state'] === 'won'
     && !$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $mails() === 1,
-    'Won unsuspends only what the dispute still holds, from today, leaves Auto Pay off and sends no second email');
+    'Won with no other dispute open or billed unsuspends only what is still held, from today, leaves Auto Pay off and sends no second email');
 
-// Lost with no open recorded: staff cancel the bill, which closes the dispute; the service waits on core's overdue settings.
+// Lost with no open recorded: staff cancel the bill, which closes the dispute, so nothing holds the service any more.
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
 $s->dispute = (object) ['id' => 'du_cancelled', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $bill = Invoice::where('id', '!=', $i->id)->sole(); $bill->update(['status' => 'cancelled']);
-check($kept->fresh()->status === 'suspended' && $kept->fresh()->expires_at->toDateString() === $bill->due_at->toDateString()
-    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and leaves the service suspended');
+check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and resumes the service with its paid days');
+
+// Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+$disputed = fn ($id, $status) => $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1000, 'status' => $status];
+foreach (['du_first', 'du_second'] as $id) $gateway->webhook(eventRequest($disputed($id, 'needs_response'), type: 'charge.dispute.created'));
+$gateway->webhook(eventRequest($disputed('du_first', 'lost'), type: 'charge.dispute.closed'));
+check($kept->fresh()->status === 'suspended' && $kept->fresh()->expires_at === null && $marked($kept),
+    'Ending one of two open disputes on a service keeps it held with no expiry');
+$gateway->webhook(eventRequest($disputed('du_second', 'lost'), type: 'charge.dispute.closed'));
+[$billA, $billB] = Invoice::where('id', '!=', $i->id)->orderBy('id')->get()->all();
+App\Helpers\ExtensionHelper::addPayment($billA, null, 10); $afterOne = [$kept->fresh()->status, $kept->fresh()->expires_at?->toDateString()];
+App\Helpers\ExtensionHelper::addPayment($billB, null, 10);
+check($afterOne === ['suspended', $billB->due_at->toDateString()] && $kept->fresh()->status === 'active' && !$marked($kept)
+    && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString(),
+    'Paying one of two loss bills keeps the service held to the other\'s due date; paying both resumes it with its paid days');
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
