@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Outcome;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 
 trait InvoicePayments
@@ -24,9 +24,9 @@ trait InvoicePayments
 
     private function lockedPaymentOpen($user, $invoice, bool $includeScheduledRenewal = false): bool
     {
-        $attempt = $this->readPaymentAttempt($user, $invoice);
-        if ($attempt && empty($attempt['renewal_only'])) return true;
-        if ($includeScheduledRenewal && isset($attempt['renewal'][DomainsRenewal::CONTEXT]) && ($attempt['renewal']['state'] ?? null) === 'waiting'
+        if ($this->readPaymentAttempt($user, $invoice)) return true;
+        $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
+        if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->renewal === 'waiting'
             && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) return true;
         foreach ($this->lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;
@@ -52,12 +52,14 @@ trait InvoicePayments
             }
             $attempt = $this->readPaymentAttempt($user, $current);
             if ($expectedAttemptKey !== null && ($attempt['key'] ?? null) !== $expectedAttemptKey) return false;
-            if (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)
-                || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt)) return false;
-            // A schedule row ends here, and so does a command with no recorded intent, a paused Pay too: creation never
-            // confirms, so it cannot have charged.
-            if ($attempt && (!empty($attempt['renewal_only']) || empty($attempt['intent']))) $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
-            if (!$attempt || !empty($attempt['renewal_only']) || empty($attempt['intent'])) return !$this->lockedPaymentOpen($user, $current);
+            if ($attempt && (($automated || $scan !== null) && !$this->canCancelAttemptAutomatically($attempt, $scan)
+                || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt))) return false;
+            // A schedule with no debit ends here once nothing is owed, and so does a command with no recorded intent, a
+            // paused Pay too: creation never confirms, so it cannot have charged.
+            if (empty($attempt['intent'])) {
+                $this->endPaymentAttempt($user, $current, $attempt, retiredWithoutFunds: true);
+                return !$this->lockedPaymentOpen($user, $current);
+            }
             // An observed quote or card change is rechecked before claiming the cancellation.
             if ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt)) $attempt['retire'] = true;
             $attempt['retry'] = true;

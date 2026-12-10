@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Property, Service, User};
@@ -164,7 +165,7 @@ trait AutoPay
             if (!$request->boolean('enabled')) {
                 $card = $this->autoPayDefault($user, lock: true)['agreement_id'] ?? null;
                 if ($card) $this->rememberAutoPayCard($user, $card);
-                $this->stopWaitingRenewals($user);
+                Attempt::stopWaiting($user);
                 // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
                 $this->nextAutoPayGeneration($user);
                 $user->properties()->where('key', self::AUTO_PAY_PROPERTY)->delete();
@@ -246,7 +247,7 @@ trait AutoPay
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         abort_unless($agreement, 403);
         $this->assertSavedMethodBindable($user, $agreement);
-        $this->stopWaitingRenewals($user);
+        Attempt::stopWaiting($user);
         $this->rememberAutoPayCard($user, (int) $agreement->id);
         $generation = $this->nextAutoPayGeneration($user);
         if (($this->autoPayDefault($user, lock: true)['agreement_id'] ?? null) !== (int) $agreement->id) {
@@ -595,20 +596,6 @@ trait AutoPay
         return $services;
     }
 
-    /**
-     * The switch is the customer's latest word, so a renewal retry waiting on an open invoice stops and that invoice is
-     * paid by hand. Attempts live on the locked user row; an in-flight charge is left to finish.
-     */
-    private function stopWaitingRenewals(User $user): void
-    {
-        foreach ($this->lockedUserProperties($user, 'ae_stripe_checkout_') as $row) {
-            $attempt = json_decode((string) $row->value, true);
-            if (!is_array($attempt) || ($attempt['renewal']['state'] ?? null) !== 'waiting') continue;
-            $attempt['renewal']['state'] = 'stopped';
-            $user->properties()->updateOrCreate(['key' => $row->key], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
-        }
-    }
-
     /** A removed card turns account Auto Pay off when it was the account card, and unlinks the services it paid. */
     private function autoPayCardRemoved(User $user, int $agreementId): void
     {
@@ -661,12 +648,11 @@ trait AutoPay
     {
         $user = $invoice->user;
         if (!$user || !$this->autoPayOn($user)) return null;
-        $value = $user->properties()->where('key', 'ae_stripe_checkout_' . $invoice->id)->first()?->value;
-        $renewal = ($value ? json_decode((string) $value, true) : null)['renewal'] ?? [];
-        if (!in_array($renewal['state'] ?? null, ['active', 'waiting'], true)) return false;
+        $renewal = Attempt::schedule($user, $invoice);
+        if (!in_array($renewal?->renewal, ['active', 'waiting'], true)) return false;
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
-        return isset($renewal[DomainsRenewal::CONTEXT])
-            || ($renewal['generation'] ?? null) === $this->autoPayGeneration($user);
+        return isset($renewal->authority[DomainsRenewal::CONTEXT])
+            || ($renewal->authority['generation'] ?? null) === $this->autoPayGeneration($user);
     }
 
     public function invoiceAutoPayDates(Invoice $invoice): array

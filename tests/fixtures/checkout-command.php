@@ -29,6 +29,23 @@ function seedCheckoutCommand($invoice, array $row, bool $replace = false)
         : $properties->create(['key' => $key, 'value' => $value]);
 }
 
+/** The invoice's renewal schedule row with its authority decoded, or null. */
+function renewalSchedule($invoice): ?array
+{
+    $row = \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
+
+    return $row ? ['authority' => json_decode($row->authority ?? 'null', true)] + (array) $row : null;
+}
+
+/** Creates the invoice's schedule row, or changes the named columns of the one it has. */
+function seedRenewalSchedule($invoice, array $values): void
+{
+    if (isset($values['authority'])) $values['authority'] = json_encode($values['authority']);
+    $rows = fn () => \Illuminate\Support\Facades\DB::table('ae_stripe_attempts');
+    $rows()->where('invoice_id', $invoice->id)->first() ? $rows()->where('invoice_id', $invoice->id)->update($values)
+        : $rows()->insert($values + ['invoice_id' => $invoice->id, 'user_id' => $invoice->user->id]);
+}
+
 /** A form created before checkout began reserving commands on submit. */
 function legacyElementsIntent($gateway, $invoice)
 {

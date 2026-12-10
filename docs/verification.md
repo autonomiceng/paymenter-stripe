@@ -110,6 +110,8 @@ start a replacement intent.
 
 Saved-card Pay, Elements and scheduled collection share one live command per invoice in
 `ae_stripe_checkout_<invoice-id>`. Each command owns one PaymentIntent.
+An automatic renewal's schedule (state, retry count, next retry, cutoff and frozen authority) is
+the invoice's row in `ae_stripe_attempts`. It outlives each command while the invoice is owed.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic

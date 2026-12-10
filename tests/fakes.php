@@ -640,7 +640,7 @@ namespace Illuminate\Support\Facades {
         public static $tables = [], $locks = [], $updates = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, default => new \AdoptionQuery($name) }; }
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, default => new \AdoptionQuery($name) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -984,6 +984,24 @@ namespace Filament\Support\Facades {
 namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
 
 namespace {
+    class AttemptQuery {
+        public static $beforeWrite = null;
+        private array $filters = [];
+        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        public function orderBy($key) { return $this; }
+        public function orderByDesc($key) { return $this; }
+        public function limit($value) { return $this; }
+        public function get() {
+            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'] ?? [], fn ($row) => array_intersect_key($row, $this->filters) == $this->filters);
+            return array_values(array_map(fn ($row) => (object) $row, $rows));
+        }
+        public function first() { return $this->get()[0] ?? null; }
+        public function insert($row) {
+            \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row['invoice_id']] = $row + ['renewal' => null, 'retries' => 0, 'cutoff' => null, 'due_at' => null, 'agreement_id' => null, 'authority' => null];
+        }
+        public function update($values) { if (self::$beforeWrite) (self::$beforeWrite)(); foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id] = array_replace((array) $row, $values); }
+        public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id]); }
+    }
     class ReceiptReturnQuery {
         private $filters = [], $order = [], $limit = PHP_INT_MAX, $joined = false;
         public function __construct(private string $table) {}

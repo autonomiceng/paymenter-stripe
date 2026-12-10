@@ -31,7 +31,7 @@ trait CheckoutIntent
     {
         $automated = $resume !== null || !empty($data['renewal_start']) && !isset($data['accepted_amount']);
         for ($round = 0; $round < 4; ++$round) {
-            [$attempt, $earlier] = $this->reservePaymentAttempt($invoice, $data, $elements, $expectedRenewalKey, $resume);
+            [$attempt, $earlier, $renewing] = $this->reservePaymentAttempt($invoice, $data, $elements, $expectedRenewalKey, $resume);
             $creating = !isset($attempt['intent']);
             try {
                 if ($creating && time() - $attempt['created'] >= 23 * 3600) {
@@ -87,7 +87,7 @@ trait CheckoutIntent
                 // A refused form keeps its slot until Stripe confirms the cancel: an open tab may still hold its secret.
                 if ($outcome === Outcome::Released || !empty($attempt['elements'])) $this->cancelPaymentCommand($invoice, $attempt, $intent, recovered: $resume !== null);
                 if ($outcome === Outcome::Released && $this->processingPayment($invoice, $intent->id)) $this->recordIntentPayment($intent, 'failed');
-                if ($outcome === Outcome::Declined && $resume !== null && empty($attempt['automatic_renewal'])) {
+                if ($outcome === Outcome::Declined && $resume !== null && !$renewing) {
                     $this->notifyUnpaidInvoice($invoice, $this->paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null), $attempt['key']);
                 }
             }
@@ -132,13 +132,13 @@ trait CheckoutIntent
 
     /**
      * Under the payment lock, return the invoice's live command for inspection ([command, true]), or reserve a new
-     * command for this caller ([command, false]). A hold and an unrecorded processing debit keep Pay and renewal
-     * pending until settlement or staff release.
+     * command for this caller ([command, false]); the third value tells whether it is the automatic renewal's own. A
+     * hold and an unrecorded processing debit keep Pay and renewal pending until settlement or staff release.
      */
     private function reservePaymentAttempt($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?array $resume = null, bool $paused = false): array
     {
         $this->paymentRetryReserved = false;
-        [$command, $earlier] = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
+        [$command, $earlier, $renewing] = $this->withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
             // Lock the native renewal's orders and services before reading any payment rows.
             $renewalServices = null;
             if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = $this->nativeRenewalServices($current))) {
@@ -146,20 +146,19 @@ trait CheckoutIntent
             }
             $amount = $this->paymentBalance($current, $held);
             $attempt = $this->readPaymentAttempt($user, $current);
+            $renewal = Attempt::schedule($user, $current);
             if ($held && empty($attempt['intent'])) $this->paymentPending(self::RETURN_HOLD);
             if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
-            $this->requireDomainsRenewalAttempt($attempt, $expectedRenewalKey);
-            $live = $attempt && empty($attempt['renewal_only']);
+            $this->requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
-                if (!$live || !$this->samePaymentCommand($attempt, $resume)) $this->paymentPending();
-                return [$attempt, true];
+                if (!$this->samePaymentCommand($attempt, $resume)) $this->paymentPending();
+                return [$attempt, true, Attempt::automatic($attempt, $renewal)];
             }
-            if (!empty($data['renewal_start']) && !isset($data['accepted_amount'])
-                && (!empty($attempt['renewal']) || !empty($attempt['automatic_renewal']))) $this->paymentPending();
+            if (!empty($data['renewal_start']) && !isset($data['accepted_amount']) && $renewal) $this->paymentPending();
             if (!empty($attempt['state'])) $this->paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && !empty($attempt['elements']) && !isset($attempt['confirmation']) && empty($attempt['action']);
-            if ($live && !$idle) return [$attempt, true];
+            if ($attempt && !$idle) return [$attempt, true, Attempt::automatic($attempt, $renewal)];
             if ($held) $this->paymentPending(self::RETURN_HOLD);
             // A legacy row without an intent never confirmed: confirmation needed its recorded intent.
             foreach ($this->lockedTransactions($current->transactions(), 'processing') as $transaction) {
@@ -173,24 +172,24 @@ trait CheckoutIntent
                 throw new DisplayException('The Auto Pay card changed. Refresh Payment methods before paying.');
             }
             $customerPay = $elements || array_key_exists('renewal_start', $data) && !$data['renewal_start'];
-            if (!$customerPay && !empty($attempt['renewal_only'])) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
-            $command = array_replace($this->newPaymentAttempt($current, $data + ['customer' => $this->lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements),
-                array_intersect_key($attempt ?? [], array_flip(['renewal', 'automatic_renewal', 'customer_payment'])));
+            // A schedule with no debit takes only its own due retry, which sends no renewal_start, or the customer's payment.
+            if (!empty($data['renewal_start']) && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
+            $command = array_intersect_key($attempt ?? [], ['customer_payment' => true])
+                + $this->newPaymentAttempt($current, $data + ['customer' => $this->lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements);
             if ($customerPay) {
-                unset($command['automatic_renewal']);
-                if (isset($command['renewal'])) $command['renewal'] = $this->stopRenewal($command['renewal']);
+                if ($renewal?->renewal) Attempt::move($current, ['renewal' => 'stopped']);
                 $command['customer_payment'] = true; // Only an explicit customer takeover removes automatic authority.
             } elseif (!empty($data['renewal_start']) && empty($command['customer_payment'])
-                && $renewalServices !== null) {
-                $command['automatic_renewal'] = true;
-                $command['renewal'] ??= $this->nativeRenewal($user, $current, (int) $data['agreement_id'], $renewalServices);
-                if ($command['renewal'] === null) unset($command['renewal']);
+                && $renewalServices !== null && !$renewal) {
+                // Without authority the row still marks the debit as the renewal's own, and its Confirm refuses.
+                Attempt::start($user, $current, $this->nativeRenewal($user, $current, (int) $data['agreement_id'], $renewalServices));
+                $renewal = Attempt::schedule($user, $current);
             }
             $this->writePaymentAttempt($user, $current, $command);
-            return [$command, false];
+            return [$command, false, Attempt::automatic($command, $renewal)];
         });
         $this->paymentRetryReserved = !empty($command['retry']) || $earlier;
-        return [$command, $earlier];
+        return [$command, $earlier, $renewing];
     }
 
     private function rememberPaymentIntent($invoice, array $command, $intent): bool
@@ -411,7 +410,7 @@ trait CheckoutIntent
     {
         return $this->withPaymentLock($invoice, function ($user, $current) use ($attempt, $retiredWithoutFunds, $notice) {
             $stored = $this->readPaymentAttempt($user, $current);
-            if (!$this->samePaymentCommand($stored, $attempt) || !empty($stored['renewal_only'])) return false;
+            if (!$this->samePaymentCommand($stored, $attempt)) return false;
             $notified = $notice !== null && $current->status === 'pending' && $this->paymentBalance($current) > 0;
             if ($notified) $this->queueRefusalNotice($current, $notice, $stored['key']);
             $this->endPaymentAttempt($user, $current, $stored, $retiredWithoutFunds);
@@ -419,18 +418,12 @@ trait CheckoutIntent
         });
     }
 
-    private function endPaymentAttempt($user, $invoice, array $attempt, bool $retiredWithoutFunds = false): void
+    /** Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. */
+    private function endPaymentAttempt($user, $invoice, ?array $attempt, bool $retiredWithoutFunds = false): void
     {
-        if (isset($attempt['renewal']) && $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0) {
-            $schedule = array_intersect_key($attempt, array_flip(['key', 'created', 'renewal', 'scanned_at']));
-            if ($schedule['renewal']['state'] === 'active') {
-                // A retry retired before its Confirm was sent gives back its slot and waits for the next one.
-                $unsent = $retiredWithoutFunds && isset($schedule['renewal']['next_at']) && !isset($attempt['confirmation']);
-                $schedule['renewal']['state'] = $unsent ? 'waiting' : 'stopped';
-                if ($unsent) --$schedule['renewal']['retries'];
-            }
-            $this->writePaymentAttempt($user, $invoice, $schedule + ['renewal_only' => true, 'retry' => false]);
-        } else Attempt::delete($user, $invoice);
+        Attempt::delete($user, $invoice);
+        Attempt::rest($user, $invoice, $invoice->status === 'pending' && $this->paymentBalance($invoice) > 0,
+            $retiredWithoutFunds && !isset($attempt['confirmation']));
     }
 
     private function storePaymentAttempt($invoice, array $attempt, array $values, bool $confirmationOnly = false): bool
@@ -457,15 +450,17 @@ trait CheckoutIntent
      */
     private function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null, ?Outcome &$outcome = null)
     {
-        $refusal = $result = $command = null;
+        $refusal = $result = $command = $renewing = null;
         try {
             $intent = $this->request('get', '/payment_intents/' . $intentId);
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
             $method = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
                 ? $this->request('get', '/payment_methods/' . $fact->card) : null;
-            $send = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering, &$command) {
+            $send = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering, &$command, &$renewing) {
                 $command = $stored = $this->readPaymentAttempt($user, $current) ?? [];
-                $this->requireDomainsRenewalAttempt($stored, $expectedRenewalKey);
+                $renewal = Attempt::schedule($user, $current);
+                $renewing = Attempt::automatic($stored, $renewal);
+                $this->requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
                 $phase = $stored['confirmation']['phase'] ?? null;
                 $elements = !empty($stored['elements']);
                 $claimable = match (true) {
@@ -483,11 +478,11 @@ trait CheckoutIntent
                 // Revoked authority (the renewal's, Auto Pay's, the saved card's) or a changed balance: a claimed send is then
                 // canceled, not replayed. If it reached Stripe, the cancel fails and its own outcome settles.
                 $revoked = null;
-                if (!empty($stored['automatic_renewal'])) {
-                    $authority = ($stored['renewal']['state'] ?? null) === 'active' ? $this->renewalAuthority($user, $current, $stored['renewal']) : false;
+                if ($renewing) {
+                    $authority = $renewal->renewal === 'active' ? $this->renewalAuthority($user, $current, $renewal) : false;
                     if ($authority === null) $this->paymentPending();
                     if (!$authority) $revoked = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
-                    if (!$authority && $phase !== 'sending' && isset($stored['renewal'])) $this->writePaymentAttempt($user, $current, array_replace($stored, ['renewal' => $this->stopRenewal($stored['renewal'])]));
+                    if (!$authority && $phase !== 'sending' && $renewal->renewal) Attempt::move($current, ['renewal' => 'stopped']);
                 }
                 if (isset($stored['auto_pay_agreement'])
                     && (int) ($this->autoPayDefault($user, true)['agreement_id'] ?? 0) !== $stored['auto_pay_agreement']) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
@@ -562,7 +557,7 @@ trait CheckoutIntent
         $reason = $refusal ? $this->paymentRefusalReason($refusal, $invoice, $fact->error->code ?? null, $fact->error->decline_code ?? null)
             : $this->paymentFailureReason($fact->error->code ?? null, $fact->error->decline_code ?? null);
         if ($outcome === Outcome::Declined) {
-            if ($recovering && empty($command['automatic_renewal'])) $this->notifyUnpaidInvoice($invoice, $reason, $command['key']);
+            if ($recovering && !$renewing) $this->notifyUnpaidInvoice($invoice, $reason, $command['key']);
             throw new PaymentDeclinedException($reason);
         }
         if ($refusal === null || $outcome !== Outcome::Pending) return $result;

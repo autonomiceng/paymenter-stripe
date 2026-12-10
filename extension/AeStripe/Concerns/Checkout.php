@@ -288,7 +288,7 @@ trait Checkout
         if ($status === 'processing' && isset($intent->metadata->ae_stripe_attempt)) {
             // A delayed snapshot of a retired command must not reopen the invoice's payment slot.
             $attempt = $this->readPaymentAttempt($user, $invoice);
-            if (($attempt['intent'] ?? null) !== $intent->id || !empty($attempt['renewal_only'])) return;
+            if (($attempt['intent'] ?? null) !== $intent->id) return;
         }
         if ($this->lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && $this->invoicePaymentSucceeded($invoice, $intent->id)) $this->endSettledAttempt($user, $invoice, $intent->id);
@@ -355,7 +355,8 @@ trait Checkout
             $this->writePaymentAttempt($user, $invoice, array_replace($attempt, ['retry' => true]));
         } elseif ($outcome === Outcome::Declined) {
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again.
-            $this->endPaymentAttempt($user, $invoice, $this->renewalRefused($user, $invoice, $attempt, $intent));
+            $this->renewalRefused($user, $invoice, $attempt, $intent);
+            $this->endPaymentAttempt($user, $invoice, $attempt);
         } elseif ($outcome === Outcome::Released && $this->paymentMatchesAttempt($intent, $user, $invoice, $attempt)) {
             $this->endPaymentAttempt($user, $invoice, $attempt, retiredWithoutFunds: true);
         }
