@@ -166,7 +166,7 @@ trait Checkout
                 if ($owed) $intent = $this->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
             }
             if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
-            if ($outcome === Outcome::Paid) $noticeToken = $this->saveConsentedMethod($intent, $noticeToken);
+            if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
                 'client_secret' => $outcome === Outcome::Action ? $intent->client_secret : null]);
         } catch (DisplayException $e) {
@@ -221,10 +221,10 @@ trait Checkout
                     ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'], outcome: $outcome);
             }
             if ($outcome === Outcome::Hold) $this->paymentReconcileMessage();
-            if ($outcome === Outcome::Paid) $noticeToken = $this->saveConsentedMethod($intent, $noticeToken);
+            if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             if (in_array($outcome, [Outcome::Declined, Outcome::Released, Outcome::Pending], true)) throw new DisplayException('This payment was not completed. Choose another payment method on the invoice.');
             if ($outcome === Outcome::Action) throw new DisplayException('This payment still needs authentication. Open the invoice to finish it.');
-            return redirect()->to($this->savedMethodDestination($invoice, $noticeToken));
+            return redirect()->to($this->afterPayment->savedMethodDestination($invoice, $noticeToken));
         } catch (DisplayException $e) {
             $message = $e->getMessage();
         } catch (RequestException | ConnectionException $e) {
@@ -288,50 +288,5 @@ trait Checkout
             '1.000,00' => [',', '.'], '1 000,00' => [',', ' '], '1 000.00' => ['.', ' '], default => ['.', ','],
         };
         return $currency->prefix . number_format($value, $decimals, $point, $thousands) . $currency->suffix;
-    }
-
-    private function savePaidMethod($intent, $recoveryNotice = null)
-    {
-        try { $saved = $this->savePaidMethodDetails($intent); }
-        catch (DisplayException $e) {
-            try { $this->discardSavedMethodNotices($intent); } catch (\Throwable $ignored) {
-                if ($recoveryNotice) $this->savedNoticeAccessWarning('refusal cleanup unavailable', $recoveryNotice, 'local');
-                else $this->noticeWarning('AeStripe notice cleanup will retry');
-            }
-            throw $e;
-        }
-        try {
-            if ($saved === true || is_array($saved)) $this->completeSavedMethodNotices($intent, $saved);
-            else $this->discardSavedMethodNotices($intent);
-        } catch (\Throwable $e) {
-            if ($recoveryNotice) $this->savedNoticeAccessWarning('notice completion unavailable', $recoveryNotice, 'local');
-            else $this->noticeWarning('AeStripe saved method notice will retry');
-        }
-        if ($saved === true || is_array($saved)) Consent::turnOnPaidAutoPay($intent);
-        return $saved;
-    }
-
-    private function savePaidMethodDetails($intent)
-    {
-        if (($intent->metadata->ae_stripe_gateway ?? null) !== '1'
-            || ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
-            return;
-        }
-        $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($intent->customer ?? null) !== $customer || empty($intent->payment_method)) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['invoice_id' => $invoice->id]);
-            return;
-        }
-        $method = $this->client->request('get', '/payment_methods/' . $intent->payment_method);
-        if (!in_array($method->type, ['card', 'link'])) {
-            return; // The checkout opt-in authorizes saving a card or Link only.
-        }
-        if (($intent->payment_method_options->{$method->type}->setup_future_usage ?? null) !== 'off_session') return;
-        // Payments confirmed before versions were recorded showed the v1 box.
-        $version = $intent->metadata->ae_stripe_consent_version ?? null;
-        $saved = $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
-            'version' => in_array($version, Saving::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id]);
-        return $saved;
     }
 }

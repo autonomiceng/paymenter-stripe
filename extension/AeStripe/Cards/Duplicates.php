@@ -1,20 +1,23 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Gateway, User};
 use Illuminate\Http\Client\RequestException;
-use Illuminate\Support\Facades\{DB, Log};
-use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Illuminate\Support\Facades\Log;
 
-trait CardDuplicates
+/** Removing saved cards that repeat an older saved copy of the same card, after moving their bindings. */
+final class Duplicates
 {
+    public function __construct(private Client $client) {}
+
     private function cardIdentity($method): ?array
     {
         $card = $method->card ?? null;
