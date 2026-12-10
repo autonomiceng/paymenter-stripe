@@ -135,6 +135,10 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $user->props->values['ae_stripe_duplicate_pm_old'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => 'pm_other']);
     try { invoke($gateway, 'persistAgreement', $user, $methods['pm_new'], ['source' => 'seti_legacy', 'user_id' => 7]); throw new RuntimeException('Expected unavailable legacy survivor refusal'); }
     catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(!$writes, 'A legacy detached receipt cannot claim a reserved survivor is usable'); }
+} elseif ($case === 'removing-message') {
+    $index(['removing' => 'ae_stripe_removal_pm_old']);
+    try { invoke($gateway, 'persistAgreement', $user, $methods['pm_old'], ['source' => 'seti_pending', 'user_id' => 7]); throw new RuntimeException('Expected pending removal refusal'); }
+    catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(true, 'Saving a card with a pending removal refuses with a retry'); }
 } else throw new RuntimeException('Unknown checkout follow-up case');
 DB::$tables['services'] = []; DB::$beforeUserLock = null; Service::$row = null; Gateway::$bundled = true;
 echo "PASS: $case, $count checkout follow-up assertions\n";
