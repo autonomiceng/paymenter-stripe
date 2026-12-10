@@ -1292,15 +1292,37 @@ function workerLine(array $worker, ?callable $stop = null): ?string
     }
     throw new RuntimeException('A worker stopped answering.');
 }
+/** Empty the fixture tables and restore the identities that a previous case advanced. */
+function resetFixtureTables(): void
+{
+    $tables = ['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
+    $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
+        ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
+    DB::statement('set foreign_key_checks = 0');
+    try {
+        // The fixture tables have no delete triggers. Clear them in one transaction instead of rebuilding
+        // every table and committing separately. An empty table can still have consumed an identity.
+        DB::transaction(function () use ($tables, $identities) {
+            foreach ($tables as $table) {
+                if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true)
+                    && !array_key_exists($table, $identities)) continue;
+                DB::table($table)->delete();
+            }
+        });
+        foreach ($tables as $table) {
+            if (($identities[$table] ?? 1) > 1) DB::statement('alter table `' . $table . '` auto_increment = 1');
+        }
+    } finally {
+        DB::statement('set foreign_key_checks = 1');
+    }
+}
 $deadlocks = fn () => (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value;
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
 foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
     if (getenv('PAY_MARIADB_CASE') && !in_array($name, explode(',', getenv('PAY_MARIADB_CASE')), true)) continue;
-    DB::statement('set foreign_key_checks = 0');
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
-        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'] as $table) { if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true) && !Illuminate\Support\Facades\Schema::hasTable($table)) continue; DB::table($table)->truncate(); }
-    DB::statement('set foreign_key_checks = 1');
+    resetFixtureTables();
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
     $case['seed']();
