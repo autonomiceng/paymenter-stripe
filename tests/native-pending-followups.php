@@ -30,6 +30,7 @@ Http::fake(function ($request) use (&$requests, &$error, &$methodError, $intent,
         }
         return Http::response((array) $intent);
     }
+    foreach ($methods as $id => $copy) if ($path === '/v1/payment_methods/' . $id . '/detach') return Http::response(['customer' => null] + $copy);
     foreach ($methods as $id => &$remote) if ($path === '/v1/payment_methods/' . $id) {
         if ($methodError === 'connection') throw new Illuminate\Http\Client\ConnectionException('Synthetic saving outage');
         return $methodError ? Http::response(['error' => ['code' => $methodError === 404 ? 'resource_missing' : 'api_error']], $methodError) : Http::response($remote);

@@ -1,10 +1,10 @@
 # Duplicate saved cards
 
 Account setup compares Stripe card fingerprints within one Paymenter user, Stripe
-customer and AE Stripe gateway. It reuses the newest matching active agreement and
-refreshes expiry and consent on every verified copy. Missing fingerprints do not
-match. Service bindings and Auto Pay are unchanged. Existing duplicates stay saved
-for provider references and Auto Pay. Link saves match the full Stripe Link account
+customer and AE Stripe gateway. It reuses the newest matching active agreement,
+refreshes expiry and consent on every matching agreement, and detaches the new Stripe
+copy. Missing fingerprints do not match. Service bindings and Auto Pay are unchanged.
+Existing duplicate agreements stay saved for services and Auto Pay. Link saves match the full Stripe Link account
 email, ignoring case. Other method types and their mandates are unchanged.
 
 Explicit setup consent permits `allow_redisplay=always` on the retained card. A
@@ -40,9 +40,13 @@ This change does not modify core or theme files.
 
 Saving a card reuses the newest local agreement with the same Stripe fingerprint. Link saves match the full
 Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Existing
-duplicates and attached Stripe methods remain intact for provider references and Auto Pay. Every verified copy
-receives the expiry and consent refresh, including verified receipt-only incoming copies that provider
-subscriptions may still charge. Card matching uses the provider fingerprint for every brand. Each copy has
+duplicate agreements stay attached for services and Auto Pay, and each receives the expiry and consent refresh.
+Once the save commits, its incoming Stripe copy, which has no local agreement, is detached with a send key
+frozen by its save receipt. Services, Auto Pay, consents, renewals and payment attempts all name a local
+agreement, and no code path makes a saved copy a Stripe subscription default, so nothing charges it. Retries
+of a finished save answer from its receipt. A lost or failed detach leaves the copy attached: the next save of
+the same card detaches it, as it does for copies saved by earlier releases, and removal detaches every
+receipt-linked copy. Card matching uses the provider fingerprint for every brand. Each copy has
 its own newer-consent check. A shared native cache lock
 serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner transactions. Cleanup verifies provider
 identity outside locks, then rechecks the exact customer, agreement set, local details, receipt state and

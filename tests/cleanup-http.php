@@ -187,7 +187,7 @@ if ($case === 'http') {
     foreach (['no-consent', 'wrong-customer'] as $refusal) {
         Session::$flashes = Session::$values = [];
         if ($refusal === 'no-consent') $intent->metadata->ae_stripe_consent = '0';
-        else { $intent->metadata->ae_stripe_consent = '1'; $methods['pm_new']->customer = 'cus_other'; }
+        else { $intent->metadata->ae_stripe_consent = '1'; $methods['pm_new']->customer = 'cus_other'; $intent->id = 'pi_other_customer'; }
         $previousNotices = array_filter($user->props->values, fn ($key) => str_starts_with($key, 'ae_stripe_notice_'), ARRAY_FILTER_USE_KEY);
         $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
         check($noticeToken === null, 'A refused save returns no confirmation token');

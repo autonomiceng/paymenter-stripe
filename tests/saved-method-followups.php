@@ -41,7 +41,7 @@ $save = fn ($id = 'pm_new', $source = 'seti_followup') => invoke($gateway, 'pers
 $remove = fn ($id = 'pm_old') => $gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements[$id]));
 $case = $followupCase ?? getenv('PAY_FOLLOWUP_CASE');
 if (in_array($case, ['pending', 'removed-replay'], true)) {
-    $fail = ['post', '/payment_methods/pm_new'];
+    $fail = ['post', '/payment_methods/pm_old'];
     try { $save(); throw new RuntimeException('Expected pending save'); } catch (RequestException $e) {}
     $fail = null;
     check($remove(), 'Removing an agreement with an unfinished incoming save succeeds');
@@ -71,7 +71,9 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check(count(ExtensionHelper::$payments) === 1 && (ExtensionHelper::$payments['12:pi_removed']['status'] ?? null) === 'succeeded', 'Refusing to restore the saved method still records the completed payment exactly once');
 } elseif (in_array($case, ['cleanup-replay', 'cleanup-removal'], true)) {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
+    $fail = ['post', '/payment_methods/pm_alias/detach']; // Its copy stays attached, as one saved before saving detached.
     $save('pm_alias'); // This completed receipt points at the newer local agreement, pm_new.
+    $fail = null;
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0, 'Cleanup completes after a duplicate was reused');
     check(ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null, 'Cleanup retires the unbound newer copy');
     if ($case === 'cleanup-replay') {
@@ -82,7 +84,9 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         check($methods['pm_alias']->customer === null, 'Removal still detaches the receipt-linked incoming copy after cleanup');
     }
 } elseif ($case === 'missing') {
+    $fail = ['post', '/payment_methods/pm_new/detach'];
     $save();
+    $fail = null;
     $methods['pm_old']->missing = true;
     check($remove(), 'A clicked method confirmed missing still removes locally');
     check($methods['pm_new']->customer === null, 'A stored verified identity allows removal of matching siblings after clicked 404');
@@ -106,11 +110,12 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         'Verified unrelated receipt-only methods add no Stripe reads or writes');
     $unknown = 'pm_unknown';
     $methods[$unknown] = $card($unknown);
-    $user->props->values['ae_stripe_saved_unknown'] = json_encode(['incoming' => $unknown, 'consent' => ['user_id' => 7]]);
+    $user->props->values['ae_stripe_saved_unknown'] = json_encode(['incoming' => $unknown, 'reference' => 'pm_old', 'consent' => ['user_id' => 7]]);
+    $methods['pm_fresh'] = $card('pm_fresh');
     $before = count(Http::$calls);
-    $save('pm_alias', 'seti_unknown');
-    check(count(array_filter(array_slice(Http::$calls, $before), fn ($c) => $c[1] === '/payment_methods/' . $unknown)) === 2,
-        'Unknown receipt-only identity is remotely verified and matching copies are refreshed');
+    invoke($gateway, 'persistAgreement', $user, $methods['pm_fresh'], ['source' => 'seti_unknown', 'user_id' => 7, 'accepted_at' => 1794071700]);
+    check(count(array_filter(array_slice(Http::$calls, $before), fn ($c) => $c[1] === '/payment_methods/' . $unknown)) === 1 && $methods[$unknown]->customer === null,
+        'Unknown receipt-only identity is remotely verified and its matching copy is detached');
 } elseif ($case === 'cleanup-lock') {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
     $handler = Http::$handler;
@@ -173,8 +178,8 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     foreach (['pm_other' => 21, 'pm_unknown' => 22] as $id => $number) ExtensionHelper::$agreements[$id] = array_replace($row($number, $id), ['type' => 'link']);
     ExtensionHelper::$agreements['pm_old']['type'] = 'link';
     ExtensionHelper::$agreements['pm_new'] = array_replace($row(20, 'pm_new'), ['type' => 'link']);
-    $save('pm_alias');
     $fail = ['post', '/payment_methods/pm_alias/detach'];
+    $save('pm_alias');
     check(!$remove('pm_new') && ExtensionHelper::$agreements['pm_old']['deleted_at'] !== null && ExtensionHelper::$agreements['pm_new']['deleted_at'] === null, 'Failed Link removal reconciles detached copies and retains its live clicked row for retry');
     $fail = null;
     check($remove('pm_new'), 'Link copy removal succeeds on retry');
@@ -196,7 +201,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check(($checkoutNotice['type'] ?? null) === 'success'
         && str_contains($checkoutNotice['message'] ?? '', 'already saved'), 'Checkout reuse notice uses the native notification handler');
     $expected = $checkoutNotice;
-    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'latest_attempt' => null,
+    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias', 'latest_attempt' => null,
         'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
     $handler = Http::$handler;

@@ -243,12 +243,14 @@ check(ExtensionHelper::$agreements['pm_test']['gateway'] === 'AeStripe', 'Indepe
 check(ExtensionHelper::$agreements['pm_test']['expiry'] === '2030-05-31', 'Card expiry preserved');
 check((bool) array_filter(Http::$calls, fn ($call) => $call[0] === 'post' && $call[1] === '/payment_methods/pm_test' && $call[2] === ['allow_redisplay' => 'always']), 'Redisplay opt-in reaches Stripe');
 $method->customer = 'cus_other';
+$intent->id = 'pi_mismatch'; // A new save: a finished one answers retries from its receipt.
 $warningCount = count(Log::$warnings);
 $callCount = count(Http::$calls);
 invoke($gateway, 'savePaidMethod', $intent);
 check(count(Log::$warnings) === $warningCount + 1 && str_contains(end(Log::$warnings)[0], 'customer mismatch'), 'Payment method customer mismatch adds its own warning');
 check(count(array_filter(array_slice(Http::$calls, $callCount), fn ($call) => $call[0] === 'post')) === 0, 'Payment method mismatch cannot update redisplay');
 $method->customer = 'cus_owner';
+$intent->id = 'pi_test';
 $intent->customer = 'cus_other';
 $warningCount = count(Log::$warnings);
 $callCount = count(Http::$calls);

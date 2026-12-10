@@ -150,7 +150,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         $path = parse_url($request->url(), PHP_URL_PATH);
         if (str_contains($path, '/payment_intents/')) return Http::response(str_ends_with($path, '/pi_badmethod') ? array_replace((array) $intent, ['id' => 'pi_badmethod', 'payment_method' => 'pm_bad']) : (array) $intent);
         if (str_ends_with($path, '/pm_bad')) return Http::response(['error' => ['code' => 'api_error']], $status);
-        return Http::response($methods[basename($path)]);
+        return Http::response(str_ends_with($path, '/detach') ? ['customer' => null] + $methods[basename(dirname($path))] : $methods[basename($path)]);
     });
     $invoke('retrySavedMethodNotices');
     $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A saving-stage row refusal does not block a later live confirmation.');

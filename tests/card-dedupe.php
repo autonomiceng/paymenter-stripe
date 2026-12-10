@@ -21,8 +21,8 @@ nativeAgreement(19, 'pm_old');
 $result = setupReturn($gateway, $setup);
 check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
     'A confirmed duplicate setup retains one saved card and shows one notice');
-check($methods['pm_new']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
-    'Duplicate setup retains referenced methods and broadens redisplay on the retained method');
+check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
+    'Duplicate setup detaches its new Stripe copy and broadens redisplay on the retained method');
 $result = setupReturn($gateway, $setup);
 check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
     'Webhook or redirect retries recognize the detached duplicate without another agreement');
