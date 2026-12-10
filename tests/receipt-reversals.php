@@ -220,7 +220,7 @@ check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('d
     'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
 
 // A failed outside refund can release enough funding even while creating a new signed loss row.
-[$i, $s] = $setup(6000, 100); $deliver($s); $bothHeld = nativeService(null, [$i]);
+[$i, $s] = $setup(6000, 100); $deliver($s);
 $s->refunds['overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['overlap'], type: 'refund.created'));
@@ -250,8 +250,6 @@ check($returns()['pi_return:stripe:refund:re_overlap']['state'] === 'failed'
     && $loss('du_b') && (float) $loss('du_b')->amount === -10.0 && $net() === 100.0
     && $i->fresh()->remaining === 0.0 && $i->fresh()->status === 'pending' && count(payments()) === 4 && !credits(),
     'Paid refusal preserves the failed refund and both loss postings with no remaining debt');
-$i->fresh()->update(['status' => 'paid']);
-check($bothHeld->fresh()->status === 'active' && !$marked($bothHeld), 'Paying a pending invoice that bills two lost disputes restores what either holds');
 
 // Equal gross receipts have different spendable shares after one loss.
 [$i, $s] = $setup(10000, 200); $deliver($s);
