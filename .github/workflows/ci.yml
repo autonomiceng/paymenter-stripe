@@ -5,6 +5,33 @@ on:
 permissions:
   contents: read
 jobs:
+  select:
+    # Pull requests run the native, browser and MariaDB jobs only when tests/selection.json says the changed paths need
+    # them; pushes and tags run every job. An unmapped changed path fails here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.select.outputs.native }}
+      browser: ${{ steps.select.outputs.browser }}
+      mariadb: ${{ steps.select.outputs.mariadb }}
+      jobs: ${{ steps.select.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the jobs the changed paths need
+        id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE" ]; then
+            python3 tools/select_tests.py --base "$BASE" --github-output "$GITHUB_OUTPUT"
+          else
+            python3 tools/select_tests.py --all --github-output "$GITHUB_OUTPUT"
+          fi
   php:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -45,6 +72,8 @@ jobs:
             php -n -l "$source"
           done < <(find extension tests -type f -name '*.php' -print0)
   native-pending:
+    needs: select
+    if: needs.select.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,6 +113,8 @@ jobs:
           retention-days: 1
   browser:
     # Playwright 1.58.2 has no Chromium build for ubuntu-latest (26.04).
+    needs: select
+    if: needs.select.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -131,6 +162,8 @@ jobs:
           retention-days: 1
   mariadb-locks:
     # Two payment requests at once on real MariaDB sessions; a missing database fails the job.
+    needs: select
+    if: needs.select.outputs.mariadb == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -180,8 +213,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   coverage:
-    # Fails when a test file was named but never loaded by any job above.
-    needs: [php, native-pending, browser, mariadb-locks]
+    # Fails when a needed job failed or a selected job did not load its test files; on pushes every file must load.
+    needs: [select, php, native-pending, browser, mariadb-locks]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -198,5 +232,13 @@ jobs:
           pattern: entered-*
           merge-multiple: true
           path: ${{ runner.temp }}/entered
-      - name: Require every test file to be loaded by a CI job
-        run: php -n tests/ci-coverage.php "$RUNNER_TEMP/entered"
+      - name: Require every selected job to pass and load its test files
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          JOBS: ${{ needs.select.outputs.jobs }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case " $RESULTS " in *' failure '*|*' cancelled '*) echo "A needed job did not pass: $RESULTS" >&2; exit 1;; esac
+          php -n tests/ci-coverage.php "$RUNNER_TEMP/entered" $JOBS
+          python3 tools/select_tests.py --evidence "$RUNNER_TEMP/entered"

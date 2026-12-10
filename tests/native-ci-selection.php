@@ -4,8 +4,10 @@
 $workflow = file_get_contents(__DIR__ . '/../.github/workflows/ci.yml');
 // Read the literal job/step layout used here. Unsupported YAML forms fail the contract explicitly.
 $nativeJobValid = static function (string $workflow): bool {
+    // The only job condition allowed is the selection gate; tools/select_tests.py turns it on for every push.
     if (!preg_match('/^  native-pending:\n(.*?)(?=^  [a-z][a-z-]*:|\z)/ms', $workflow, $job)
-        || preg_match('/^    (?:if|continue-on-error):/m', $job[1])) return false;
+        || preg_match('/^    continue-on-error:/m', $job[1])
+        || preg_match_all('/^    if:/m', $job[1]) !== preg_match_all("/^    needs: select\n    if: needs\.select\.outputs\.native == 'true'\n/m", $job[1])) return false;
     $field = static function (string $step, string $key): ?string {
         if (preg_match_all('/^        ' . preg_quote($key, '/') . ': ([^\n]*)$/m', $step, $matches) !== 1) return null;
         if ($matches[1][0] !== '|') return trim($matches[1][0], "'\"");
@@ -71,7 +73,7 @@ check(str_contains($workflow, 'PAY_PENDING_MATRIX: browser') && str_contains($wo
 if (getenv('PAY_CI_SELECTION_PARENT')) throw new RuntimeException('A matrix child fell through to the offline suite');
 // Every test file runs in CI: each job records the files its processes load, and the coverage job fails on any
 // file no job loaded (tests/ci-coverage.php). Naming a file in source, a comment or an unused branch does not count.
-check(substr_count($workflow, 'PAY_TEST_ENTERED: ${{ runner.temp }}/entered/') === 4 && str_contains($workflow, 'needs: [php, native-pending, browser, mariadb-locks]')
+check(substr_count($workflow, 'PAY_TEST_ENTERED: ${{ runner.temp }}/entered/') === 4 && str_contains($workflow, 'needs: [select, php, native-pending, browser, mariadb-locks]')
     && str_contains($workflow, 'php -n tests/ci-coverage.php "$RUNNER_TEMP/entered"'), 'Each CI job records its loaded test files and the coverage job fails on a file no job loaded');
 // The MariaDB lock tests run against a real database service in CI, and fail rather than skip without one.
 check(preg_match('#image: mariadb:11\.4\.5@sha256:[0-9a-f]{64}#', $workflow) && str_contains($workflow, 'tests/mariadb-locks.php') && str_contains($workflow, 'PAY_MARIADB_PORT:'),
@@ -141,11 +143,11 @@ $tests = array_map('basename', array_merge(glob(__DIR__ . '/*.php'), glob(__DIR_
 $jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'receipt-reversals.php', 'native-suite.php', 'setup-modal.mjs', 'entered.mjs'])),
     'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php', 'receipt-reversals.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
     'mariadb' => ['entered.php', 'mariadb-locks.php', 'mariadb-app.php', 'temporary-root.php']];
-$coverage = function (array $jobs) use ($fixture, $ciCoverage) {
+$coverage = function (array $jobs, array ...$selected) use ($fixture, $ciCoverage) {
     $directory = $fixture . '/coverage-' . bin2hex(random_bytes(4));
     mkdir($directory);
     foreach ($jobs as $job => $files) file_put_contents($directory . '/' . $job . '.txt', implode("\n", $files) . "\n");
-    return $ciCoverage($directory);
+    return $ciCoverage($directory, ...$selected);
 };
 [$problems, $suites, $support] = $coverage($jobs);
 check($problems === [] && $support === 11 && $suites + $support === count($tests), 'Coverage passes when CI jobs together loaded every test file');
@@ -157,6 +159,8 @@ check($coverage($without('native', 'native-suite.php'))[0] === ['No CI job loade
 check($coverage(array_replace($jobs, ['browser' => []]))[0] === ['The browser job recorded no loaded test files', 'No CI job loaded these suites: setup-modal.mjs', 'No CI job loaded these support files: entered.mjs'],
     'A job without evidence fails coverage');
 check($coverage(array_replace($jobs, ['mariadb' => []]))[0] === ['The mariadb job recorded no loaded test files'], 'A MariaDB job without evidence fails coverage');
+check($coverage(array_intersect_key($jobs, ['offline' => 1, 'native' => 1]), ['offline', 'native'])[0] === [], 'A pull request passes on the evidence of the jobs it selected');
+check($coverage(['offline' => $jobs['offline']], ['offline', 'native'])[0] === ['The native job recorded no loaded test files'], 'A selected job without evidence fails coverage');
 // Successful children record their command and selections, in both modes, with stale selectors inherited.
 $output = $fixture . '/selected';
 foreach (['php', 'node'] as $stub) {

@@ -110,7 +110,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
         'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
-        'receipt-claim', 'reversal-history' => [$suite],
+        'receipt-claim', 'reversal-history', 'transport' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
@@ -273,23 +273,7 @@ $link = (object) ['type' => 'link', 'billing_details' => (object) ['email' => 'b
 check(invoke($gateway, 'getPaymentDetails', $link)['name'] === 'Link · b***@example.com', 'Stripe billing email fallback');
 check(invoke($gateway, 'getPaymentDetails', (object) ['type' => 'link'])['name'] === 'Link', 'Missing email never invented');
 
-$valid = eventRequest($intent);
-check($gateway->webhook(new Request(body: $valid->body))['status'] === 400, 'Missing signature rejected');
-check($gateway->webhook(new Request(body: $valid->body . ' ', signature: $valid->signature))['status'] === 400, 'Tampering rejected');
-check($gateway->webhook(eventRequest($intent, time() - 301))['status'] === 400, 'Old replay rejected');
-check($gateway->webhook(eventRequest($intent, time() + 301))['status'] === 400, 'Future timestamp rejected');
-check(invoke($gateway, 'isValidSignature', $valid->body, $valid->signature . ',v1=invalid', 'whsec_test'), 'Any matching rotated signature accepted');
-check(!invoke($gateway, 'isValidSignature', $valid->body, $valid->signature, ''), 'Empty secret rejected');
-$invalid = eventRequest($intent);
-$invalid->body = '{}';
-$invalidTime = time();
-$invalid->signature = 't=' . $invalidTime . ',v1=' . hash_hmac('sha256', $invalidTime . '.{}', 'whsec_test');
-check($gateway->webhook($invalid)['status'] === 400, 'Signed invalid event shape rejected');
-$warningCount = count(Log::$warnings);
-$mismatchedVersion = eventRequest((object) [], type: 'customer.updated', apiVersion: '2019-10-08');
-check($gateway->webhook($mismatchedVersion)['status'] === 503 && count(Log::$warnings) === $warningCount + 1,
-    'A signed event with an unsupported API version is refused with a warning so Stripe retries');
-array_pop(Log::$warnings);
+require __DIR__ . '/transport.php';
 Gateway::$enabled = false;
 $before = count(Http::$calls);
 $invalid->signature = 't=' . $invalidTime . ',v1=forged';
