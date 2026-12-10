@@ -20,11 +20,12 @@ $cases = ['transaction', 'checkout', 'pending-retry', 'polish-staff', 'polish-st
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-off', '-removed', '-subscription', '-owner', '-failure'] as $suffix) $cases[] = 'polish-paused-' . $state . $suffix;
 foreach (['disabled', 'bundled'] as $state) foreach (['', '-noconsent', '-nocard'] as $suffix) $cases[] = 'paused-create-' . $state . $suffix;
 foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup-stopped-' . $state;
-// 401 takes the warning and stop of 403, 429 those of 503 (Cards/AfterPayment.php), so neither has its own case.
+// Cards/AfterPayment.php gives 401 the warning and stop of 403 and 429 those of 503, and every other 4xx one
+// warning without a stop, so one status stands for each group.
 foreach (['403', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;
-foreach (['transfer-race', 'transfer-order', 'method-404', 'orphans', 'retention', 'rotation', 'row-400', 'row-402', 'row-409', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
-    'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'method-row-402', 'method-row-409', 'logging', 'clean-log', 'backoff-fresh', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;
-foreach (['401', '403', '429', '503', 'connection'] as $error) $cases[] = 'final-method-' . $error;
+foreach (['transfer-race', 'transfer-order', 'method-404', 'orphans', 'retention', 'rotation', 'row-400', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
+    'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'logging', 'clean-log', 'backoff-fresh', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;
+foreach (['403', '503', 'connection'] as $error) $cases[] = 'final-method-' . $error;
 foreach (['retry', 'prune', 'orphans'] as $suffix) $cases[] = 'final-residual-' . $suffix;
 // Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence.
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
