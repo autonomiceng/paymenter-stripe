@@ -23,9 +23,8 @@ esac
 case $phase in
     offline) exec php -n tests/run.php ;;
     lint)
-        while IFS= read -r -d '' source; do
-            php -n -l "$source"
-        done < <(find extension tests -type f -name '*.php' -print0)
+        # PHP 8.3+ lints multiple files in one process, with a separate result for each file.
+        find extension tests -type f -name '*.php' -exec php -n -l {} +
         ;;
     native) PAY_PENDING_MATRIX=1 exec php -d memory_limit=256M tests/run.php ;;
     browser) PAY_PENDING_MATRIX=browser exec php -d memory_limit=256M tests/run.php ;;
