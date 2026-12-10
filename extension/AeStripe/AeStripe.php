@@ -42,6 +42,10 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -64,7 +68,6 @@ require_once __DIR__ . '/Concerns/InvoicePayments.php';
 require_once __DIR__ . '/Concerns/ReceiptReversals.php';
 require_once __DIR__ . '/Concerns/ReversalReview.php';
 require_once __DIR__ . '/Concerns/SetupConsent.php';
-require_once __DIR__ . '/Concerns/AutoPay.php';
 require_once __DIR__ . '/Concerns/AutoPayInheritance.php';
 require_once __DIR__ . '/Concerns/SavedMethodNotices.php';
 require_once __DIR__ . '/Concerns/SetupIntent.php';
@@ -81,9 +84,10 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
+    public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
     private const API_VERSION = StripeRequest::API_VERSION;
     private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
     private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;
@@ -124,7 +128,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryAutoPayInheritance())
                 ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryAutoPayConsents())
+            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => Consent::retryAutoPayConsents())
                 ->name('ae-stripe:auto-pay-consents')->everyMinute()->onOneServer()->withoutOverlapping(5));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
                 $this->retryChargeAttempts();
@@ -693,13 +697,13 @@ class AeStripe extends Gateway implements ReceiptOwner
         return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
             'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
             'saveConsentVersion' => self::SAVE_CONSENT,
-            'autoPayConsentVersion' => self::AUTO_PAY_CONSENT, 'autoPayDefault' => $this->autoPayDefault($user)]);
+            'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
     }
 
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
     {
         try {
-            $lock = $this->savedMethodLock((int) $billingAgreement->user_id);
+            $lock = Index::savedMethodLock((int) $billingAgreement->user_id);
         } catch (SavedMethodRetryException $e) {
             return false;
         }
@@ -843,6 +847,144 @@ class AeStripe extends Gateway implements ReceiptOwner
             'expiry' => $expiry,
         ];
 
+    }
+
+    public function autoPayConsent(?string $card = null): array
+    {
+        return Account::autoPayConsent($card);
+    }
+
+    public function autoPayOffered(User $user): bool
+    {
+        return Account::autoPayOffered($user);
+    }
+
+    public function autoPayGeneration(User $user, bool $lock = false): int
+    {
+        return Account::autoPayGeneration($user, $lock);
+    }
+
+    public function autoPayDefault(User $user, bool $lock = false): ?array
+    {
+        return Account::autoPayDefault($user, $lock);
+    }
+
+    public function autoPayCard(User $user, bool $lock = false): ?int
+    {
+        return Account::autoPayCard($user, $lock);
+    }
+
+    public function saveAutoPayDefault(Request $request)
+    {
+        return Enrollment::saveAutoPayDefault($request);
+    }
+
+    public function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array
+    {
+        return Enrollment::staffSetAutoPayCard($user, $agreement, $staffId, $customerAgreed);
+    }
+
+    public function autoPayCardLabel(BillingAgreement $agreement): string
+    {
+        return Account::autoPayCardLabel($agreement);
+    }
+
+    public function retryAutoPayConsents(): void
+    {
+        Consent::retryAutoPayConsents();
+    }
+
+    public function autoPayDates(Service $service): array
+    {
+        return Account::autoPayDates($service);
+    }
+
+    public function autoPayCoversInvoice(Invoice $invoice): ?bool
+    {
+        return Account::autoPayCoversInvoice($invoice);
+    }
+
+    public function invoiceAutoPayDates(Invoice $invoice): array
+    {
+        return Account::invoiceAutoPayDates($invoice);
+    }
+
+    /**
+     * Turn on and pay, from the one consent in the Turn on dialog. The consent is stored before any charge, bound to
+     * this payment: user, invoice, card, words, time, the Auto Pay choice count and a random id that goes on the
+     * PaymentIntent. Only recordIntentPayment() decides what it is worth: a success of that exact intent with that
+     * card marks it paid, and its failure, or another payment of the invoice, ends it. Auto Pay turns on from a paid
+     * consent only (enrollPaidAutoPayConsent), never from the invoice's status. Once it is on, the other invoices
+     * are paid as Auto Pay payments, each under the gateway's Auto Pay card check. The caller checks that each
+     * invoice is the customer's own, open, and at the amount shown.
+     *
+     * @param  array<int, array{0: Invoice, 1: string}>  $invoices  invoice and accepted amount, oldest first
+     * @return array{enabled: bool, invoices: array<int, array{id: int, status: string, message?: string}>, message: ?string}
+     */
+    public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
+    {
+        $result = ['enabled' => false, 'invoices' => [], 'message' => null];
+        if ($version !== Account::AUTO_PAY_CONSENT || !$invoices) {
+            return ['message' => 'Refresh the page and try again.'] + $result;
+        }
+        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) {
+            return ['message' => 'Payments are paused. Please check back later.'] + $result;
+        }
+        [$first, $amount] = $invoices[0];
+        $key = Account::AUTO_PAY_CONSENT_KEY . $first->id;
+        // The dialog was offered while Auto Pay was off; a choice made since then is newer than this consent.
+        $consent = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $agreement, $first, $key) {
+            $locked = User::where('id', $user->id)->firstOrFail();
+            if (Account::autoPayOn($locked, lock: true)) return null;
+            $consent = ['id' => 'apc_' . bin2hex(random_bytes(12)), 'user_id' => (int) $locked->id, 'invoice_id' => (int) $first->id,
+                'agreement_id' => (int) $agreement->id, 'version' => Account::AUTO_PAY_CONSENT, 'accepted_at' => time(),
+                'generation' => Account::autoPayGeneration($locked, lock: true), 'state' => 'charging', 'intent' => null];
+            $locked->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($consent, JSON_THROW_ON_ERROR)]);
+            return $consent;
+        });
+        if (!$consent) return ['message' => 'Auto Pay changed. Refresh the invoice before paying.'] + $result;
+        $pay = function (Invoice $invoice, string $amount, bool $autoPay, ?string $consentId = null) use ($agreement): array {
+            try {
+                $autoPay ? $this->chargeAutoPayAccepted($invoice, $amount, $agreement) : $this->chargeAccepted($invoice, $amount, $agreement, false, $consentId);
+            } catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {
+                return ['id' => (int) $invoice->id, 'status' => 'processing'];
+            } catch (\App\Exceptions\DisplayException $e) {
+                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
+            } catch (\Throwable $e) {
+                report($e);
+                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or contact support.'];
+            }
+            return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];
+        };
+        $paid = $pay($first, $amount, false, $consent['id']);
+        $result['invoices'][] = ['id' => $paid['id'], 'status' => $paid['status']];
+        // The settlement already acted on this consent; only its record says whether this payment turned Auto Pay on.
+        Consent::enrollPaidAutoPayConsent((int) $user->id, $key, $consent['id']);
+        $state = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $paid) {
+            $locked = User::where('id', $user->id)->firstOrFail();
+            $stored = json_decode(PaymentLock::lockedUserProperty($locked, $key)?->value ?? 'null', true);
+            if (($stored['id'] ?? null) !== $consent['id']) return 'ended';
+            // A paid consent stays for retryAutoPayConsents() when this enrollment could not finish.
+            if (in_array($stored['state'], ['enrolled', 'changed', 'failed'], true) || $stored['state'] === 'charging' && $paid['status'] !== 'processing') {
+                $locked->properties()->where('key', $key)->delete();
+            }
+            return $stored['state'];
+        });
+        if ($state === 'enrolled') {
+            $result['enabled'] = true;
+            foreach (array_slice($invoices, 1) as [$invoice, $amount]) {
+                // A later invoice that is not paid keeps its own reason.
+                $result['invoices'][] = array_intersect_key($pay($invoice, $amount, true), array_flip(['id', 'status', 'message']));
+            }
+            return $result;
+        }
+        if ($state === 'changed') return ['message' => 'The payment went through. Auto Pay was changed in another window, so that choice stays.'] + $result;
+        if ($state === 'paid') return ['message' => 'The payment went through. Auto Pay turns on in a few minutes.'] + $result;
+        if ($state === 'failed') return ['message' => 'The payment went through, but this card is no longer saved, so Auto Pay is still off. Add a card in Payment methods to turn it on.'] + $result;
+        if ($state === 'charging' && $paid['status'] === 'processing') return ['message' => 'The payment is processing. Auto Pay turns on once it goes through.'] + $result;
+        if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
+        // Ended without this payment: it failed, or another payment paid the invoice first.
+        return ['message' => $paid['status'] === 'paid' ? 'This invoice was already paid, so Auto Pay was not turned on.' : 'This payment was not completed.'] + $result;
     }
 
     /**

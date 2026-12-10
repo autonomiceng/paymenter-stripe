@@ -8,6 +8,8 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 
 use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
@@ -97,12 +99,12 @@ trait Checkout
             'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
             'resuming' => $intent !== null,
             'paymentAmount' => $this->paymentAmountLabel($intent ?? $quote, $invoice),
-            'autoPayDates' => $this->invoiceAutoPayDates($invoice),
+            'autoPayDates' => Account::invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
             'linkDisplay' => $this->settings->stripeLinkDisplay(),
             'businessName' => $this->settings->stripeBusinessName(),
-            'autoPay' => $this->autoPayOffered($invoice->user) ? $this->autoPayConsent() : null,
+            'autoPay' => Account::autoPayOffered($invoice->user) ? Account::autoPayConsent() : null,
         ]);
     }
 
@@ -139,13 +141,13 @@ trait Checkout
             $params = ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'];
             if ($token) {
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
-                if ($autoPay && !$this->autoPayOffered($invoice->user)) throw new DisplayException('Auto Pay changed. Refresh the invoice before paying.');
+                if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException('Auto Pay changed. Refresh the invoice before paying.');
                 $data = ['customer' => $customer, 'accepted_amount' => (int) $request->input('amount'),
                     'accepted_currency' => strtolower($request->input('currency')), 'metadata' => [
                         'ae_stripe_consent' => $save ? '1' : '0',
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? self::SAVE_CONSENT : '',
-                    ] + $this->autoPayIntentConsent($invoice->user, $autoPay)];
+                    ] + Account::autoPayIntentConsent($invoice->user, $autoPay)];
                 [$command, $intent, $outcome] = $this->checkoutIntent($invoice, $data, elements: true);
                 if ($outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
@@ -252,7 +254,7 @@ trait Checkout
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
             $this->settleLockedIntent($user, $current, $intent, $status, $subscriptionInvoiceId);
-            if ($status === 'succeeded') DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
+            if ($status === 'succeeded') DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
         });
     }
 
@@ -326,7 +328,7 @@ trait Checkout
             'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',
         };
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
-        $this->settleAutoPayConsent($user, $invoice, $intent, $status);
+        Account::settleAutoPayConsent($user, $invoice, $intent, $status);
         // One send per intent, so its one outcome row is keyed by the intent.
         $transaction = $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::{$helper}(
             $invoice, 'AeStripe', Money::fromMinorUnits($amount, $intent->currency), null, $intent->id));
@@ -388,7 +390,7 @@ trait Checkout
             if ($recoveryNotice) $this->savedNoticeAccessWarning('notice completion unavailable', $recoveryNotice, 'local');
             else $this->noticeWarning('AeStripe saved method notice will retry');
         }
-        if ($saved === true || is_array($saved)) $this->turnOnPaidAutoPay($intent);
+        if ($saved === true || is_array($saved)) Consent::turnOnPaidAutoPay($intent);
         return $saved;
     }
 

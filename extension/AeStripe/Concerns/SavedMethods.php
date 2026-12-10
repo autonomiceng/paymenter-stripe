@@ -10,10 +10,11 @@ use App\Models\{BillingAgreement, Gateway, User};
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Support\Facades\{Cache, DB, Log};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Illuminate\Support\Facades\{DB, Log};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 
 trait SavedMethods
 {
@@ -61,28 +62,6 @@ trait SavedMethods
         }
     }
 
-    private function savedMethodLock(int $userId)
-    {
-        $driver = config('cache.stores.' . config('cache.default') . '.driver');
-        if (!in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true)) {
-            throw new SavedMethodRetryException('Saved payment method changes need a shared cache store. Contact support.');
-        }
-        return Cache::lock('ae-stripe-save-method-' . $userId, 600);
-    }
-
-    private function savedMethodIndex($user, string $reference, $customer, $gateway): array
-    {
-        $index = json_decode($user->properties()->where('key', 'ae_stripe_method_' . $reference)->first()?->value ?? 'null', true);
-        if (($index['customer'] ?? null) !== $customer || ($index['gateway_id'] ?? null) != $gateway->id) return [];
-        if (isset($index['identity']) && (!is_string($index['identity']) || !preg_match('/\A[0-9a-f]{64}\z/', $index['identity']))) unset($index['identity']);
-        return $index;
-    }
-
-    private function savedMethodCopiesInUse($user, array $copies): bool
-    {
-        return Attempt::sending($user, $copies);
-    }
-
     private function removeSavedMethodCopies(BillingAgreement $agreement): bool
     {
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
@@ -125,7 +104,7 @@ trait SavedMethods
             if ($method && ($method->id ?? null) !== $current->external_reference) return false;
             $identity = $this->savedMethodIdentity($method);
             // Only a server-verified, customer-scoped index can recover a missing method's identity.
-            if (!$method) $identity = $this->savedMethodIndex($user, $current->external_reference, $customer, $gateway)['identity'] ?? null;
+            if (!$method) $identity = Index::savedMethodIndex($user, $current->external_reference, $customer, $gateway)['identity'] ?? null;
             $copies = [$current->external_reference => $method];
             $matched = [$current];
             if ($identity !== null) {
@@ -144,7 +123,7 @@ trait SavedMethods
                     $incoming = $receipt['incoming'] ?? null;
                     if (!$incoming || array_key_exists($incoming, $copies)
                         || ($receipt['consent']['user_id'] ?? null) != $user->id) continue;
-                    $known = $this->savedMethodIndex($user, $incoming, $customer, $gateway);
+                    $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
                     if (isset($known['identity']) && $known['identity'] !== $identity) continue;
                     $remote = $this->readSavedMethod($incoming);
                     if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
@@ -179,7 +158,7 @@ trait SavedMethods
                 }
                 $references = array_fill_keys(array_keys($copies), null);
                 foreach ($matched as $match) $references[$match->external_reference] = $match->id;
-                if ($this->savedMethodCopiesInUse($user, $references)) return false;
+                if (Index::savedMethodCopiesInUse($user, $references)) return false;
                 $old = json_decode(PaymentLock::lockedUserProperty($user, $journalKey)?->value ?? 'null', true);
                 $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
                     'identity' => $identity, 'copies' => [], 'detached' => []];
@@ -191,7 +170,7 @@ trait SavedMethods
                     $journal['copies'][$reference] = null;
                     foreach ($matched as $match) if ($match->external_reference === $reference) $journal['copies'][$reference] = $match->id;
                     // A removal in progress cannot be undone by a delayed or differently sourced save.
-                    $index = $this->savedMethodIndex($user, $reference, $customer, $gateway);
+                    $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
                     $user->properties()->updateOrCreate(['key' => 'ae_stripe_method_' . $reference], ['value' => json_encode(
                         array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]), JSON_THROW_ON_ERROR)]);
                 }
@@ -204,12 +183,12 @@ trait SavedMethods
             unset($copies[$current->external_reference]);
             $copies[$current->external_reference] = $visible;
             foreach ($copies as $reference => $remote) {
-                if (ExtensionLocks::transaction('user:' . $user->id, fn () => $this->savedMethodCopiesInUse($user, $journal['copies']))) return false;
+                if (ExtensionLocks::transaction('user:' . $user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
                 if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
                 $journal['detached'][$reference] = true;
                 ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
                     User::where('id', $user->id)->firstOrFail();
-                    $index = $this->savedMethodIndex($user, $reference, $customer, $gateway);
+                    $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
                     unset($index['removing']);
                     $index['removed'] = true;
                     $user->properties()->updateOrCreate(['key' => 'ae_stripe_method_' . $reference], ['value' => json_encode($index, JSON_THROW_ON_ERROR)]);
@@ -252,7 +231,7 @@ trait SavedMethods
         }
         foreach ($owned as $reference => $row) {
             if (!isset($journal['detached'][$reference])) continue;
-            $this->autoPayCardRemoved($user, (int) $row->id);
+            Enrollment::autoPayCardRemoved($user, (int) $row->id);
             // Leave core its normal clicked-row deletion only when final validation succeeds.
             if (($reference !== $clicked || !$valid) && !$row->trashed()) $row->delete();
         }
@@ -272,7 +251,7 @@ trait SavedMethods
     {
         if (empty($method->id)) return false;
         // Serialize provider updates without holding a database owner lock across HTTP. Contention is retryable.
-        $lock = $this->savedMethodLock((int) $user->id);
+        $lock = Index::savedMethodLock((int) $user->id);
         try {
             // A second browser return waits for the first receipt, then returns the same saved result.
             $lock->block(5);
@@ -314,10 +293,10 @@ trait SavedMethods
             if ($receipt['removed'] ?? false) throw new DisplayException('This payment method was removed. Add a new payment method.');
             return $receipt['consent'];
         });
-        if ($this->savedMethodIndex($user, $incomingId, $customer, $gateway)['removed'] ?? false) {
+        if (Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removed'] ?? false) {
             throw new DisplayException('This payment method was removed. Add a new payment method.');
         }
-        if (isset($this->savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
+        if (isset(Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
             throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
         }
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
@@ -331,7 +310,7 @@ trait SavedMethods
                 $remote = $this->client->request('get', '/payment_methods/' . $retained->external_reference);
                 if (($remote->customer ?? null) === $customer && ($identity = $this->savedMethodIdentity($method)) !== null
                     && $this->savedMethodIdentity($remote) === $identity) {
-                    if ($this->savedMethodUnavailable($user, $retained->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
+                    if (Index::savedMethodUnavailable($user, $retained->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
                     return ['message' => 'This card is already saved. We updated its expiry to '
                         . substr($retained->expiry, 5, 2) . '/' . substr($retained->expiry, 0, 4) . '.'];
                 }
@@ -365,9 +344,9 @@ trait SavedMethods
         }
         usort($matches, fn ($a, $b) => strcmp((string) $b->created_at, (string) $a->created_at) ?: $b->id <=> $a->id);
         // Reserved attached copies still need expiry refresh, but cannot be the saved selection.
-        $selectable = array_values(array_filter($matches, fn ($row) => !$this->savedMethodUnavailable($user, $row->external_reference, $customer, $gateway)));
+        $selectable = array_values(array_filter($matches, fn ($row) => !Index::savedMethodUnavailable($user, $row->external_reference, $customer, $gateway)));
         $kept = $selectable[0] ?? null;
-        if (!$kept && $this->savedMethodUnavailable($user, $incomingId, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
+        if (!$kept && Index::savedMethodUnavailable($user, $incomingId, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
         // Validate globally unique references before any provider writes, including removed or foreign rows.
         $validate = function (bool $checkRows = true, array $references = []) use ($user, $gateway, $customer, $incomingId, $rows) {
             foreach (array_unique([$incomingId, ...$references]) as $reference) {
@@ -380,7 +359,7 @@ trait SavedMethods
                     throw new DisplayException('This payment method can\'t be used on this account. Add a new payment method.');
                 }
                 if ($row?->trashed()) throw new DisplayException('This payment method was removed. Add a new payment method.');
-                if ($this->savedMethodIndex($user, $reference, $customer, $gateway)['removed'] ?? false) {
+                if (Index::savedMethodIndex($user, $reference, $customer, $gateway)['removed'] ?? false) {
                     throw new DisplayException('This payment method was removed. Add a new payment method.');
                 }
             }
@@ -413,7 +392,7 @@ trait SavedMethods
                 return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
             });
             if (!$active) throw new DisplayException('This payment method was removed. Add a new payment method.');
-            if ($this->savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
+            if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
             return $receipt['message'] ? ['message' => $receipt['message']] : true;
         }
         $data = $this->getPaymentDetails($method);
@@ -428,7 +407,7 @@ trait SavedMethods
             $incoming = $stored['incoming'] ?? null;
             if (!$incoming || array_key_exists($incoming, $targets) || isset($localReferences[$incoming])
                 || ($stored['removed'] ?? false) || ($stored['consent']['user_id'] ?? null) != $user->id) continue;
-            $known = $this->savedMethodIndex($user, $incoming, $customer, $gateway);
+            $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
             $remote = $this->readSavedMethod($incoming);

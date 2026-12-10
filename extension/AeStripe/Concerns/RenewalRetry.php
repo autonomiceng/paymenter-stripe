@@ -10,6 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 
 trait RenewalRetry
 {
@@ -83,7 +84,7 @@ trait RenewalRetry
         $ids = $this->nativeRenewalServices($invoice);
         if (!$ids) return null;
         $renewal = (object) ['renewal' => 'active', 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'cutoff' => $cutoff,
-            'agreement_id' => $agreementId, 'authority' => ['services' => $ids, 'generation' => $this->autoPayGeneration($user, lock: true)]];
+            'agreement_id' => $agreementId, 'authority' => ['services' => $ids, 'generation' => Account::autoPayGeneration($user, lock: true)]];
         if ($overdue) $renewal->authority['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
         return $this->renewalAuthority($user, $invoice, $renewal, $services) ? $renewal : null;
     }
@@ -120,7 +121,7 @@ trait RenewalRetry
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
             catch (\Throwable $e) { report($e); return null; }
         }
-        if (($renewal->authority['generation'] ?? null) !== $this->autoPayGeneration($user, lock: true)) return false;
+        if (($renewal->authority['generation'] ?? null) !== Account::autoPayGeneration($user, lock: true)) return false;
         if ((empty($renewal->authority['overdue_once']) && $renewal->cutoff <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal->cutoff) return false;
         if ($this->nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;

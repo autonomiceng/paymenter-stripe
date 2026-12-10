@@ -6,6 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 
 use App\Models\{InvoiceTransaction, Service, User};
 use Illuminate\Support\Facades\{DB, Log};
@@ -129,7 +130,7 @@ trait SubscriptionPayments
                 return;
             }
             $this->settleLockedIntent($user, $invoice, $intent, 'succeeded', $stripeInvoice->id);
-            DB::afterCommit(fn () => $this->enrollAfterPayment($intent));
+            DB::afterCommit(fn () => Consent::enrollAfterPayment($intent));
         }, missingInvoice: fn () => Reviews::recordSubscriptionReview($stripeInvoice, 'Invoice missing'));
     }
 }
