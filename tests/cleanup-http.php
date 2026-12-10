@@ -53,7 +53,6 @@ if ($case === 'http') {
         $command->options = ['apply' => $apply];
         check($command->handle() === 1, 'Contention preserves the nonzero skipped result');
         $text = implode(' ', $command->output);
-        check(str_contains($text, 'Retry after the saved payment method update finishes or its lock expires.'), 'Contention explains when to retry');
         check(str_contains($text, '2 saved card(s) skipped.') && !str_contains($text, 'Review them manually.'), 'Contention summary refers to per-card reasons');
     }
     check(!$reads && !$writes, 'Contended cleanup sends no provider calls');

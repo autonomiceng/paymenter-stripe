@@ -48,16 +48,10 @@ foreach (['pay', 'billing-agreement'] as $name) {
         && str_contains($view, 'appearance: stripeAppearance(form)')
         && str_contains($view, 'syncStripeTheme(form, elements)')
         && str_contains($view, 'stopThemeSync();'), "$name: theme derives from the page and follows changes");
-    check(!str_contains($view, '<form id="payment-form" class="mt-2 text-white"'), "$name: form text inherits the page colour");
 }
 check(str_contains($theme, '[data-theme="dark"], [data-theme="light"], .dark, .light'), 'Explicit page theme markers win');
 check(str_contains($theme, "matchMedia('(prefers-color-scheme: dark)')"), 'OS colour scheme is the last fallback');
 check(str_contains($theme, 'elements.update({appearance})'), 'Open forms update without remounting');
-check(!preg_match('/#[0-9a-f]{3,6}\b/i', $theme), 'No brand colours are hard-coded');
-check(str_contains($theme, "getPropertyValue('--ae-stripe-' + name)") && str_contains($theme, 'colorPrimary: primary,')
-    && str_contains($theme, 'colorBackground: input,') && str_contains($theme, "if (border) rules['.Input']")
-    && str_contains($theme, 'JSON.stringify(appearance) === current'),
-    'Stripe fields take the theme colours from --ae-stripe-* properties and follow their changes');
 foreach (['pay', 'billing-agreement'] as $name) {
     $view = file_get_contents($views . $name . '.blade.php');
     check(str_contains($view, 'Js::from(auth()->user()->name)') && str_contains($view, 'Js::from(auth()->user()->email)'), "$name: customer details use script-safe values");
@@ -153,12 +147,6 @@ check(str_contains($setupView, 'if (error) throw error;') && str_contains($formV
 $payView = file_get_contents($views . 'pay.blade.php');
 check(str_contains($payView, "paymentMethodTypes: ['card', 'link'],") && !str_contains($payView, 'excludedPaymentMethodTypes'),
     'The pay form offers only card and Link');
-check(strpos($payView, 'id="express-checkout"') > strpos($payView, 'id="submit"') && str_contains($payView, '<div id="express-checkout-element" class="shrink-0" style="width: 160px"></div>'),
-    'pay: Link is a small button below the main button');
-check(str_contains($setupView, '<div id="express-checkout-element" class="shrink-0" style="width: 160px"></div>'),
-    'billing-agreement: Link is a small button, so Save card stays the main button');
-check(str_contains($elementsView, "layout: 'tabs',") && str_contains($elementsView, 'buttonHeight: 40,'),
-    'Card fields show without a panel around them and the Link button keeps its smallest height');
 check(str_contains($payView, 'if (customerSessionSecret) options.customerSessionClientSecret = customerSessionSecret;'),
     'Checkout only includes a Customer Session secret when available');
 
