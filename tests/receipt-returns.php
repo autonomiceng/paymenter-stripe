@@ -478,14 +478,14 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             'currency' => 'usd', 'amount' => 2000, 'status' => 'pending', 'created' => 1793400000];
         $s->refunds['outside'] = $refund;
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
-        $reserve = new ReflectionMethod($gateway, 'reserveCommand');
+        $reserve = fn (...$args) => invoke($gateway, 'reserveCommand', ...$args);
         $quote = ['accepted_amount' => 6000, 'accepted_currency' => 'usd'];
-        rejects(fn () => $reserve->invoke($gateway, $i, $quote, true),
+        rejects(fn () => $reserve($i, $quote, true),
             'A payment return is unresolved. Check the invoice payment history or contact support before paying again.');
         check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
         $refund->status = 'succeeded';
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
-        [$command, $earlier] = $reserve->invoke($gateway, $i, $quote, true);
+        [$command, $earlier] = $reserve($i, $quote, true);
         check(!$earlier && $command->amount_minor === 6000 && checkoutCommand($i)['key'] === $command->key,
             'The same current quote can reserve a payment once the outside refund is confirmed');
     }
@@ -1309,7 +1309,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
 
 // A failed bell delivery and an accepted mail job must both recheck the invoice owner on retry.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
-    foreach (['return', 'refusal', 'legacy'] as $case) {
+    foreach (['return', 'refusal'] as $case) {
         Illuminate\Support\Facades\Mail::fake(); DB::table('email_logs')->delete();
         [$i, $s] = $setup(); $inboxDown();
         if ($case === 'return') $deliver($s);
@@ -1318,8 +1318,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
                 'event' => 'ae_stripe_payment_refused', 'auditable_type' => $i->getMorphClass(), 'auditable_id' => $i->id,
                 'old_values' => [], 'new_values' => ['notice_sent' => false, 'notice_source' => 'ownership-' . $case,
                     'notices' => [['user_id' => 7, 'title' => 'Payment not completed', 'body' => 'Fixture', 'url' => route('invoices.show', $i)]]]]));
-            if ($case === 'legacy') $gateway->backfillPaymentNotices();
-            else DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
+            DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
         }
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
         // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.

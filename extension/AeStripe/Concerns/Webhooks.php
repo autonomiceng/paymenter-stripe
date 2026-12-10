@@ -24,7 +24,7 @@ trait Webhooks
 
     public function webhook(Request $request)
     {
-        if (!$this->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
+        if (!$this->endpoint->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
@@ -44,7 +44,7 @@ trait Webhooks
             return response()->json(['error' => 'Unsupported API version'], 503);
         }
 
-        $event = $this->readStripeObject($event);
+        $event = $this->client->readStripeObject($event);
 
         $object = $event->data->object;
         if ((str_starts_with($event->type, 'payment_intent.') || $event->type === 'setup_intent.succeeded'
@@ -133,7 +133,7 @@ trait Webhooks
             case 'invoice.created':
                 $invoice = $event->data->object; // contains a StripeInvoice
 
-                if ($this->config('stripe_use_subscriptions') !== true) {
+                if ($this->settings->config('stripe_use_subscriptions') !== true) {
                     break;
                 }
 

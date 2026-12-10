@@ -1,14 +1,15 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
-trait Amounts
+/** Stripe's integer minor units for an amount and currency. Pure. */
+final class Money
 {
     // UGX and ISK forbid fractions but retain a two-decimal API representation.
     private const ZERO_DECIMAL = ['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga',
         'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'];
 
-    private function toMinorUnits(string|int|float $amount, string $currency): int
+    public static function toMinorUnits(string|int|float $amount, string $currency): int
     {
         // Normalize binary float noise; decimal strings are rounded directly, without a float cast.
         $decimal = is_float($amount) ? sprintf('%.12F', $amount) : (string) $amount;
@@ -16,7 +17,7 @@ trait Amounts
             throw new \InvalidArgumentException('Invalid payment amount');
         }
         $compatibility = in_array(strtolower($currency), ['isk', 'ugx'], true);
-        $places = $this->currencyDecimals($currency);
+        $places = self::currencyDecimals($currency);
         $fraction = str_pad($parts[3] ?? '', $places + 1, '0');
         $digits = ltrim($parts[2] . substr($fraction, 0, $places), '0') ?: '0';
         // Reserve one integer unit for half-up rounding, including negative amounts.
@@ -29,12 +30,12 @@ trait Amounts
         return $parts[1] === '-' ? -$minor : $minor;
     }
 
-    private function currencyDecimals(string $currency): int
+    public static function currencyDecimals(string $currency): int
     {
         return in_array(strtolower($currency), ['isk', ...self::ZERO_DECIMAL], true) ? 0 : 2;
     }
 
-    private function fromMinorUnits(int $amount, string $currency): float
+    public static function fromMinorUnits(int $amount, string $currency): float
     {
         return $amount / (!in_array(strtolower($currency), ['isk', 'ugx'], true)
             && in_array(strtolower($currency), self::ZERO_DECIMAL, true) ? 1 : 100);

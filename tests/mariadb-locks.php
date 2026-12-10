@@ -133,12 +133,20 @@ function invoiceStaff(): void
 }
 function pendingNotice(string $event, string $type = Invoice::class, string $title = 'Queued payment notice'): void
 {
-    App\Models\Audit::create(['event' => $event, 'auditable_type' => $type, 'auditable_id' => 591,
+    if (!User::find(7)->role_id) invoiceStaff();
+    pendingOutbox(App\Models\Audit::create(['event' => $event, 'auditable_type' => $type, 'auditable_id' => 591,
         'old_values' => [], 'new_values' => ['notice_sent' => false, 'notices' => [[
             'user_id' => 7, 'title' => $title, 'body' => 'Fixture', 'url' => '/',
-        ]]]]);
-    if (!User::find(7)->role_id) invoiceStaff();
-    if (method_exists($GLOBALS['gateway'], 'backfillPaymentNotices')) $GLOBALS['gateway']->backfillPaymentNotices();
+        ]]]]));
+}
+/** Stores an audit's notices as undelivered outbox rows, as the event's writer stores them before delivery. */
+function pendingOutbox($audit): void
+{
+    $customer = $audit->event === 'ae_stripe_payment_refused';
+    $scope = $customer ? ['invoice_id' => (int) $audit->auditable_id]
+        : ['staff_scope' => $audit->auditable_type === App\Models\Gateway::class ? 'gateway' : 'invoice'];
+    invoke($GLOBALS['gateway'], 'storePaymentNotices', invoke($GLOBALS['gateway'], 'noticeIdentity', $audit, !$customer),
+        array_map(fn ($notice) => $notice + $scope, $audit->new_values['notices']));
 }
 function dueNotices(): void
 {
@@ -186,7 +194,7 @@ $cases = [
             'old_values' => [], 'new_values' => ['attempt_key' => 'checkout_961', 'notice_sent' => false, 'notices' => [
                 ['user_id' => 7, 'title' => 'Review', 'body' => 'Fixture', 'url' => '/'],
                 ['user_id' => 8, 'title' => 'Review', 'body' => 'Fixture', 'url' => '/']]]]);
-        if (method_exists($gateway, 'backfillPaymentNotices')) $gateway->backfillPaymentNotices();
+        pendingOutbox($audit);
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         App\Models\Notification::created(function ($notice) { if ($notice->user_id === 7) throw new RuntimeException('private provider detail'); });
         $id = Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox') ? 1 : App\Models\Audit::where('event', 'ae_stripe_attempt_review')->value('id');
@@ -203,24 +211,6 @@ $cases = [
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('last_error') === 'Notification delivery failed'
         && DB::table('ae_stripe_outbox')->where('id', 2)->value('state') === 'sent'
         && DB::table('invoice_transactions')->count() === 0],
-    'outbox-backfill-repeat' => ['seed' => function () use ($gateway) {
-        customerInvoice(7, 963); customerInvoice(8, 964); invoiceStaff();
-        $gateway->withReceiptScope(7, fn () => App\Helpers\ExtensionHelper::addPayment(963, 'AeStripe', 20, null, 'pi_963'));
-        pendingNotice('ae_stripe_attempt_review');
-        if (Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox')) DB::table('ae_stripe_outbox')->truncate();
-    }, 'pause' => '/^insert ignore into `ae_stripe_outbox`/',
-        'a' => function ($gateway) {
-            $GLOBALS['stripeHandler'] = fn () => throw new RuntimeException('Backfill must never call Stripe');
-            $columns = array_map(fn ($index) => $index->Column_name, DB::select("show index from ae_stripe_outbox where Key_name = 'ae_stripe_outbox_state_next_at_index'"));
-            check($columns === ['state', 'next_at'], 'Pending work has the state and due-time index');
-            $gateway->backfillPaymentNotices(); $gateway->backfillPaymentNotices();
-            check(Illuminate\Support\Facades\Artisan::call('ae-stripe:backfill-outbox') === 0
-                && Illuminate\Support\Facades\Artisan::call('ae-stripe:backfill-outbox') === 0, 'The registered backfill command is safe to repeat');
-            return 'copied';
-        }, 'b' => function ($gateway) {
-            $gateway->backfillPaymentNotices(); return 'copied';
-        }, 'check' => fn () => DB::table('ae_stripe_outbox')->count() === 1
-            && DB::table('notifications')->count() === 0 && $rows(963) === [[20.0, 'succeeded', false]]],
     'outbox-allocation-http' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 954);
         settle($gateway, 954);
@@ -384,8 +374,6 @@ $cases = [
         && DB::table('notifications')->count() === 1 && Invoice::find(592)->status === 'paid'],
     'notice-retry-scope' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
-        foreach (range(1, 100) as $unused) pendingNotice('updated');
-        pendingNotice('ae_stripe_attempt_review', User::class);
         foreach (['ae_stripe_attempt_review', 'ae_stripe_payment_refused', 'ae_stripe_access_refused', 'ae_stripe_payment_review',
             'ae_stripe_fee_review', 'ae_stripe_receipt_return', 'ae_stripe_receipt_reversal'] as $event) {
             pendingNotice($event, $event === 'ae_stripe_access_refused' ? App\Models\Gateway::class : Invoice::class);
@@ -394,9 +382,7 @@ $cases = [
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         return 'retried';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => App\Models\Audit::where('event', 'updated')->where('new_values->notice_sent', false)->count() === 100
-        && App\Models\Audit::where('auditable_type', User::class)->where('event', 'ae_stripe_attempt_review')->where('new_values->notice_sent', false)->count() === 1
-        && DB::table('ae_stripe_outbox')->count() === 7
+    'check' => fn () => DB::table('ae_stripe_outbox')->count() === 7
         && DB::table('ae_stripe_outbox')->where('state', 'sent')->count() === 6
         // The seeded role can open invoices, but must not receive a gateway-access notice.
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_access_refused:staff')->where('recipient_id', 7)->value('state') === 'skipped'
@@ -455,12 +441,11 @@ $cases = [
             'email' => 'former@example.test', 'password' => 'synthetic']);
         $notice = fn ($id) => ['user_id' => $id, 'title' => 'Queued payment notice', 'body' => 'Fixture', 'url' => '/'];
         foreach (array_merge(array_fill(0, 100, [98]), [[98, 7], [8]]) as $recipients) {
-            App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
+            pendingOutbox(App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
                 'auditable_id' => 591, 'old_values' => [], 'new_values' => [
-                    'notice_sent' => false, 'notices' => array_map($notice, $recipients)]]);
+                    'notice_sent' => false, 'notices' => array_map($notice, $recipients)]]));
         }
         invoiceStaff();
-        if (method_exists($gateway = $GLOBALS['gateway'], 'backfillPaymentNotices')) $gateway->backfillPaymentNotices();
         $deleted->delete();
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         invoke($gateway, 'retryPaymentNotices');

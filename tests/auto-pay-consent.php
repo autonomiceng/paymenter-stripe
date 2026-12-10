@@ -260,7 +260,7 @@ $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key'
             'latest_charge' => null, 'last_payment_error' => null,
             'metadata' => (object) (['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1'] + ($consent ? ['ae_stripe_auto_pay_consent' => $consent] : []))];
         Invoice::$rows[$invoice->id] = $invoice;
-        \Closure::bind(fn () => $this->recordIntentPayment($intent, $status, false), $this, AeStripe::class)();
+        invoke($this, 'recordIntentPayment', $intent, $status, false);
         if ($status === 'succeeded') $invoice->status = 'paid';
         return $intent;
     }
@@ -408,7 +408,7 @@ check($onMails() === $sweptMails + 1 && $payer->charges === [[42, '20.00', 94, f
 // A process lost between settlement and enrollment leaves a paid consent; the sweep enrolls it, unless a choice came since.
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $lost = ['id' => 'apc_lost', 'user_id' => 7, 'invoice_id' => 56, 'agreement_id' => 94, 'version' => AeStripe::AUTO_PAY_CONSENT,
-    'accepted_at' => time(), 'generation' => \Closure::bind(fn () => $this->autoPayGeneration($user), $payer, AeStripe::class)(), 'state' => 'paid', 'intent' => 'pi_lost'];
+    'accepted_at' => time(), 'generation' => invoke($payer, 'autoPayGeneration', $user), 'state' => 'paid', 'intent' => 'pi_lost'];
 $user->props->values[$consentKey(56)] = json_encode(array_replace($lost, ['generation' => $lost['generation'] - 1]));
 $user->props->values[$consentKey(57)] = json_encode(array_replace($lost, ['id' => 'apc_lost_2', 'invoice_id' => 57]));
 $sweptMails = $onMails();
@@ -423,7 +423,7 @@ unset($user->props->values[$consentKey(56)], $user->props->values[$consentKey(57
 $outbox = fn (string $kind) => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === $kind));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55; $payer->charges = [];
 $deadlockConsent = array_replace($lost, ['id' => 'apc_deadlock', 'invoice_id' => 58, 'intent' => 'pi_deadlock',
-    'generation' => \Closure::bind(fn () => $this->autoPayGeneration($user), $payer, AeStripe::class)()]);
+    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
 $user->props->values[$consentKey(58)] = json_encode($deadlockConsent);
 $sweptMails = $onMails();
 for ($try = 1; $try <= 11; $try++) {
@@ -446,12 +446,12 @@ check(json_decode($user->props->values[$consentKey(58)], true)['state'] === 'enr
 // A permanent error ends the consent: its card is no longer saved, so it fails with one customer email and one staff notice.
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $gone = array_replace($deadlockConsent, ['id' => 'apc_gone', 'invoice_id' => 59, 'intent' => 'pi_gone', 'agreement_id' => 96,
-    'generation' => \Closure::bind(fn () => $this->autoPayGeneration($user), $payer, AeStripe::class)()]);
+    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
 $user->props->values[$consentKey(59)] = json_encode($gone);
 $sweptMails = $onMails();
 $payer->retryAutoPayConsents();
 $payer->retryAutoPayConsents();
-\Closure::bind(fn () => $this->enrollPaidAutoPayConsent(7, 'ae_stripe_auto_pay_consent_59', intentId: 'pi_gone'), $payer, AeStripe::class)();
+invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_59', intentId: 'pi_gone');
 $failedMail = array_values(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:failed:customer'));
 check(json_decode($user->props->values[$consentKey(59)], true)['state'] === 'failed' && $payer->autoPayDefault($user) === null
     && $existing->billing_agreement_id === 55 && $onMails() === $sweptMails && $payer->charges === []
@@ -466,14 +466,14 @@ ExtensionHelper::$agreements['pm_superseded'] = ['id' => 97, 'user_id' => 7, 'ga
     'external_reference' => 'pm_superseded', 'deleted_at' => null];
 $gateway->saveAutoPayDefault(new Request(['enabled' => false])); $existing->billing_agreement_id = 55;
 $superseded = array_replace($deadlockConsent, ['id' => 'apc_superseded', 'invoice_id' => 60, 'intent' => 'pi_superseded', 'agreement_id' => 97,
-    'generation' => \Closure::bind(fn () => $this->autoPayGeneration($user), $payer, AeStripe::class)()]);
+    'generation' => invoke($payer, 'autoPayGeneration', $user)]);
 $user->props->values[$consentKey(60)] = json_encode($superseded);
 $gateway->saveAutoPayDefault(new Request(['agreement_id' => 94]));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 unset(ExtensionHelper::$agreements['pm_superseded']);
 $quiet = [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')];
 $payer->retryAutoPayConsents();
-\Closure::bind(fn () => $this->enrollPaidAutoPayConsent(7, 'ae_stripe_auto_pay_consent_60', intentId: 'pi_superseded'), $payer, AeStripe::class)();
+invoke($payer, 'enrollPaidAutoPayConsent', 7, 'ae_stripe_auto_pay_consent_60', intentId: 'pi_superseded');
 check(json_decode($user->props->values[$consentKey(60)], true)['state'] === 'changed' && $payer->autoPayDefault($user) === null
     && [$onMails(), $outbox('ae_stripe_auto_pay_mail:failed:customer'), $outbox('ae_stripe_auto_pay_consent:failed:staff'), $outbox('ae_stripe_auto_pay_consent:retrying:staff')] === $quiet,
     'A newer Off, then removing the consent\'s card, ends the consent changed with no email and no staff notice');
@@ -529,15 +529,15 @@ $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 
 // The pay dialog's box for a new card: Auto Pay turns on only once the payment succeeded and its card was saved, once.
 // The metadata the pay dialog's confirm puts on the PaymentIntent when Auto Pay is ticked.
-$dialogConsent = fn () => \Closure::bind(fn () => $this->autoPayIntentConsent(\App\Models\User::where('id', 7)->firstOrFail(), true), $gateway, AeStripe::class)();
-check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && \Closure::bind(fn () => $this->autoPayIntentConsent(\App\Models\User::where('id', 7)->firstOrFail(), false), $gateway, AeStripe::class)()
+$dialogConsent = fn () => invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), true);
+check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), false)
     === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => ''], 'The pay dialog records Auto Pay consent only when ticked');
 $paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status,
     'payment_method' => 'pm_turn_on', 'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1',
         'ae_stripe_consent' => '1'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
 $user->props->values['ae_stripe_saved_' . hash('sha256', 'pi_auto_pay:pm_turn_on')] = json_encode(['incoming' => 'pm_turn_on', 'reference' => 'pm_turn_on']);
-$afterPay = fn ($intent) => (fn () => $this->turnOnPaidAutoPay($intent))->call($gateway);
+$afterPay = fn ($intent) => invoke($gateway, 'turnOnPaidAutoPay', $intent);
 $afterPay($paidIntent('requires_payment_method'));
 check($gateway->autoPayDefault($user) === null && count($mails()) === $mailCount + 2, 'A payment that did not succeed leaves Auto Pay off');
 $afterPay($paidIntent('succeeded'));

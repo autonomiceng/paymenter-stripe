@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
 use App\Helpers\ExtensionHelper;
 use App\Exceptions\DisplayException;
@@ -38,7 +39,7 @@ trait Checkout
             ]);
             if ($quote->hold && !$attempt?->intent_id) $this->paymentPending(self::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
-            $intent = $attempt?->intent_id ? $this->request('get', '/payment_intents/' . $attempt->intent_id) : null;
+            $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
             $accessRefused = $e instanceof RequestException && in_array($e->response->status(), [401, 403], true);
             $this->paymentPending($accessRefused ? $this->paymentRefusalReason($e, $invoice)
@@ -63,7 +64,7 @@ trait Checkout
         if ($quote->hold && !$intent) $this->paymentPending(self::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
-            $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->config('stripe_create_customers'));
+            $customer = $this->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
@@ -77,7 +78,7 @@ trait Checkout
         // Redisplay is disabled: the theme lists saved methods beside this form, so Stripe shows only a new one.
         $session = null;
         try {
-            $session = $this->request('post', '/customer_sessions', [
+            $session = $this->client->request('post', '/customer_sessions', [
                 'customer' => $customer->id,
                 'components' => ['payment_element' => [
                     'enabled' => 'true',
@@ -100,24 +101,11 @@ trait Checkout
             'paymentAmount' => $this->paymentAmountLabel($intent ?? $quote, $invoice),
             'autoPayDates' => $this->invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
-            'stripePublishableKey' => $this->config('stripe_publishable_key'),
-            'linkDisplay' => $this->stripeLinkDisplay(),
-            'businessName' => $this->stripeBusinessName(),
+            'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
+            'linkDisplay' => $this->settings->stripeLinkDisplay(),
+            'businessName' => $this->settings->stripeBusinessName(),
             'autoPay' => $this->autoPayOffered($invoice->user) ? $this->autoPayConsent() : null,
         ]);
-    }
-
-    // Paymenter's Company Name; null lets Stripe fall back to the account name.
-    private function stripeBusinessName(): ?string
-    {
-        $name = trim((string) config('settings.company_name', ''));
-        return $name === '' ? null : $name;
-    }
-
-    private function stripeLinkDisplay(): string
-    {
-        $value = $this->config('stripe_link_display');
-        return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
     }
 
     private function checkoutPaymentData($invoice, int $amount, string $customer): array
@@ -151,7 +139,7 @@ trait Checkout
         $token = $request->input('confirmation_token');
         $noticeToken = $request->input('saved_notice');
         try {
-            if (!$token) $intent = $this->request('get', '/payment_intents/' . $request->input('intent'));
+            if (!$token) $intent = $this->client->request('get', '/payment_intents/' . $request->input('intent'));
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
             $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
             abort_unless(Auth::id() == $invoice->user_id && $customer, 403);
@@ -219,7 +207,7 @@ trait Checkout
             if (!$this->gatewayEnabled()) throw new DisplayException('Payments are paused. Please check back later.');
             $id = $request->input('payment_intent');
             if (!is_string($id) || !preg_match('/^pi_[a-zA-Z0-9]+$/', $id)) throw new DisplayException('Could not check this payment. Open the invoice to check its status.');
-            $intent = $this->request('get', '/payment_intents/' . $id);
+            $intent = $this->client->request('get', '/payment_intents/' . $id);
             $owner = Invoice::findOrFail($intent->metadata->invoice_id ?? null);
             abort_unless(Auth::id() == $owner->user_id && (!$invoice || $invoice->id === $owner->id)
                 && $intent->customer === $owner->user->properties()->where('key', 'stripe_id')->first()?->value
@@ -327,7 +315,7 @@ trait Checkout
         if ($status === 'succeeded' && $closed) {
             \Illuminate\Support\Facades\Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
             $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
-                $this->fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
+                Money::fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
             $this->projectReceipt($invoice, $receipt);
             $this->reserveCapturedExcess($invoice, $receipt, $intent->amount_received);
             $this->endSettledAttempt($user, $invoice, $intent->id);
@@ -336,7 +324,7 @@ trait Checkout
         if ($status === 'succeeded') {
             if ($funding['invalid'] ?? false) $this->recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
             else {
-                $excess = max(0, $intent->amount_received - max(0, $this->toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
+                $excess = max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
                 if ($invoice->status === 'paid' || $excess > 0) \Illuminate\Support\Facades\Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
                 $this->reserveCapturedExcess($invoice, $receipt, $excess);
             }
@@ -348,7 +336,7 @@ trait Checkout
         $this->settleAutoPayConsent($user, $invoice, $intent, $status);
         // One send per intent, so its one outcome row is keyed by the intent.
         $transaction = $this->writeNativeTransaction($invoice, fn () => ExtensionHelper::{$helper}(
-            $invoice, 'AeStripe', $this->fromMinorUnits($amount, $intent->currency), null, $intent->id));
+            $invoice, 'AeStripe', Money::fromMinorUnits($amount, $intent->currency), null, $intent->id));
         $this->recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
         if ($status === 'succeeded') $this->projectReceipt($invoice, $receipt);
         if ($status === 'succeeded') { $this->endSettledAttempt($user, $invoice, $intent->id); return; }
@@ -432,8 +420,8 @@ trait Checkout
      */
     private function paymentAmountLabel($intent, $invoice): string
     {
-        $value = $this->fromMinorUnits($intent->amount, $intent->currency);
-        $decimals = $this->currencyDecimals($intent->currency);
+        $value = Money::fromMinorUnits($intent->amount, $intent->currency);
+        $decimals = Money::currencyDecimals($intent->currency);
         $currency = strtolower((string) ($invoice->currency_code ?? '')) === strtolower((string) $intent->currency)
             ? ($invoice->currency ?? null) : null;
         if (!$currency || ((string) ($currency->prefix ?? '') === '' && (string) ($currency->suffix ?? '') === '')) {
@@ -478,7 +466,7 @@ trait Checkout
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['invoice_id' => $invoice->id]);
             return;
         }
-        $method = $this->request('get', '/payment_methods/' . $intent->payment_method);
+        $method = $this->client->request('get', '/payment_methods/' . $intent->payment_method);
         if (!in_array($method->type, ['card', 'link'])) {
             return; // The checkout opt-in authorizes saving a card or Link only.
         }
@@ -490,10 +478,9 @@ trait Checkout
         return $saved;
     }
 
-    private function methodCustomerMatches($user, $method, bool $current = false): bool
+    private function methodCustomerMatches($user, $method): bool
     {
-        $property = $user->properties()->where('key', 'stripe_id');
-        $customer = ($current ? $property : $property)->first()?->value;
+        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
         if (!$customer || ($method->customer ?? null) !== $customer) {
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
             return false;

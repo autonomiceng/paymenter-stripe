@@ -1,7 +1,8 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
+use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
@@ -13,17 +14,18 @@ use Filament\Support\Exceptions\Halt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 
-trait WebhookContinuity
+/**
+ * The gateway's Stripe webhook endpoint: verifying keys and registering the endpoint when settings are saved, and
+ * checking delivery signatures across secret rotation.
+ */
+final class Endpoint
 {
-    private const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+    private const WEBHOOK_STATE = Settings::WEBHOOK_STATE;
     private const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
     private const WEBHOOK_OVERLAP = 72 * 3600;
+    private const API_VERSION = StripeRequest::API_VERSION;
 
-    private function gatewayRowForUpdate(?int $id)
-    {
-        // The caller holds the gateway extension scope. Core gateway rows stay free for payment foreign keys.
-        return \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $id);
-    }
+    public function __construct(private Settings $settings) {}
 
     private function webhookEvents(array $existing = []): array
     {
@@ -55,30 +57,10 @@ trait WebhookContinuity
         return $this->continuityRequest($key, 'post', $path, $data, $idempotencyKey);
     }
 
-    private function continuityState(): array
+    public function validWebhookSignature($payload, $header): bool
     {
-        $value = parent::config(self::WEBHOOK_STATE);
-        return $value ? json_decode($value, true, flags: JSON_THROW_ON_ERROR) : [];
-    }
-
-    private function savedContinuityState(): array
-    {
-        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
-        $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
-        return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
-    }
-
-    public function config($key)
-    {
-        // Runtime uses account-checked API credentials, including while an admin save is being checked.
-        if (!in_array($key, ['stripe_secret_key', 'stripe_publishable_key', 'stripe_webhook_secret'], true)) return parent::config($key);
-        return $this->savedContinuityState()['credentials'][$key] ?? parent::config($key);
-    }
-
-    private function validWebhookSignature($payload, $header): bool
-    {
-        $state = $this->savedContinuityState();
-        $current = $state['credentials']['stripe_webhook_secret'] ?? parent::config('stripe_webhook_secret');
+        $state = $this->settings->savedContinuityState();
+        $current = $state['credentials']['stripe_webhook_secret'] ?? $this->settings->coreConfig('stripe_webhook_secret');
         if (!$this->isValidSignature($payload, $header, $current)) {
             foreach ($state['previous'] ?? [] as $entry) {
                 if (($entry['until'] === null || $entry['until'] > time()) && $this->isValidSignature($payload, $header, $entry['secret'])) return true;
@@ -90,10 +72,10 @@ trait WebhookContinuity
         // Serialize proof with settings saves so an in-flight old request cannot retire a newer secret.
         $id = \App\Models\Gateway::where('extension', 'AeStripe')->first()?->id;
         return ExtensionLocks::transaction('gateway', function () use ($payload, $header, $id) {
-            $gateway = $this->gatewayRowForUpdate($id)->first();
+            $gateway = $this->settings->gatewayRowForUpdate($id)->first();
             $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
-            $state = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
-            $current = $state['credentials']['stripe_webhook_secret'] ?? parent::config('stripe_webhook_secret');
+            $state = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->settings->continuityState();
+            $current = $state['credentials']['stripe_webhook_secret'] ?? $this->settings->coreConfig('stripe_webhook_secret');
             if ($this->isValidSignature($payload, $header, $current)) {
                 $changed = false;
                 foreach ($state['previous'] ?? [] as $index => $entry) {
@@ -120,7 +102,7 @@ trait WebhookContinuity
         return StripeRequest::send($key, $method, $path, $data, $idempotencyKey)->object();
     }
 
-    private function updateWebhookContinuity(Extension $gateway): void
+    public function updateWebhookContinuity(Extension $gateway): void
     {
         // A claim check cannot stop an older HTTP write after a replacement claim finishes.
         ExtensionLocks::provider('gateway:' . $gateway->id, fn () => $this->updateWebhookContinuityLocked($gateway));
@@ -162,13 +144,13 @@ trait WebhookContinuity
         $failure = null;
             try {
                 $key = $credentials['stripe_secret_key'];
-                $mode = $this->stripeKeyMode($key);
+                $mode = $this->settings->stripeKeyMode($key);
                 if (!preg_match('/^(sk|rk)_/', $key) || !str_starts_with($credentials['stripe_publishable_key'], 'pk_')) throw new DisplayException('Use a restricted or secret API key and a publishable key in their matching fields.');
-                if ($this->stripeKeyMode($credentials['stripe_publishable_key']) !== $mode) throw new DisplayException('Use API and publishable keys from the same Stripe mode.');
+                if ($this->settings->stripeKeyMode($credentials['stripe_publishable_key']) !== $mode) throw new DisplayException('Use API and publishable keys from the same Stripe mode.');
                 $account = $this->continuityRequest($key, 'get', '/account')->id ?? null;
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
                 if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
-                $url = url()->toRoute(new \Illuminate\Routing\Route('POST', self::WEBHOOK_PATH, [self::class, 'webhook']), [], true);
+                $url = url()->toRoute(new \Illuminate\Routing\Route('POST', AeStripe::WEBHOOK_PATH, [AeStripe::class, 'webhook']), [], true);
                 $endpoint = null; $after = null;
                 do {
                     $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
@@ -244,7 +226,7 @@ trait WebhookContinuity
                 }
                 unset($entry);
                 $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_STATE], ['value' => json_encode($state, JSON_THROW_ON_ERROR), 'encrypted' => true]);
-                $this->config = array_replace($this->config, $credentials, [self::WEBHOOK_STATE => json_encode($state, JSON_THROW_ON_ERROR), 'stripe_revoke_previous_secrets' => false]);
+                $this->settings->replaceConfig($credentials, [self::WEBHOOK_STATE => json_encode($state, JSON_THROW_ON_ERROR), 'stripe_revoke_previous_secrets' => false]);
             }
             $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
         });
@@ -263,9 +245,31 @@ trait WebhookContinuity
         }
     }
 
-    private function stripeKeyMode(string $key): string
+    private function isValidSignature($payload, $header, $secret)
     {
-        if (!preg_match('/^(?:sk|rk|pk)_(test|live)_/', $key, $match)) throw new DisplayException('Enter valid Stripe API and publishable keys from the same account and mode.');
-        return $match[1];
+        if (!is_string($header) || !is_string($secret) || $secret === '') {
+            return false;
+        }
+        $timestamp = null;
+        $signatures = [];
+        foreach (explode(',', $header) as $part) {
+            [$key, $value] = array_pad(explode('=', trim($part), 2), 2, null);
+            if ($key === 't' && preg_match('/^[0-9]+$/D', $value ?? '')) {
+                $timestamp = $value;
+            } elseif ($key === 'v1' && is_string($value)) {
+                $signatures[] = $value;
+            }
+        }
+        // https://docs.stripe.com/webhooks/signature (five-minute replay tolerance)
+        if ($timestamp === null || abs(time() - (int) $timestamp) > 300) {
+            return false;
+        }
+        $expected = hash_hmac('sha256', $timestamp . '.' . $payload, $secret);
+        foreach ($signatures as $signature) {
+            if (hash_equals($expected, $signature)) {
+                return true; // Accept any v1 signature during webhook-secret rotation.
+            }
+        }
+        return false;
     }
 }

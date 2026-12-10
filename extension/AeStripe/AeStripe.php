@@ -29,7 +29,6 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\Amounts;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Checkout;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\CardDuplicates;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\PaymentFees;
@@ -37,49 +36,34 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\CheckoutIntent;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\ChargeRecovery;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SetupConsent;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SetupIntent;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\Signature;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
-use Paymenter\Extensions\Gateways\AeStripe\Concerns\StripeMetadata;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
-require_once __DIR__ . '/ExtensionLocks.php';
-require_once __DIR__ . '/Stripe/IntentRead.php';
-require_once __DIR__ . '/Stripe/IntentFact.php';
-require_once __DIR__ . '/Payments/Outcome.php';
-require_once __DIR__ . '/Payments/Attempt.php';
-require_once __DIR__ . '/DomainsRenewal.php';
-require_once __DIR__ . '/StripeRequest.php';
-require_once __DIR__ . '/GatewayLifecycle.php';
-require_once __DIR__ . '/NativeMoneyGuard.php';
-require_once __DIR__ . '/CustomerDisputeNotice.php';
-require_once __DIR__ . '/ReceiptPresence.php';
-require_once __DIR__ . '/TransactionMethods.php';
+// Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
+// the uploader and tests load it.
+spl_autoload_register(function (string $class): void {
+    $file = __DIR__ . '/' . strtr(substr($class, strlen(__NAMESPACE__) + 1), '\\', '/') . '.php';
+    if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
+});
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
-require_once __DIR__ . '/Concerns/StripeMetadata.php';
-require_once __DIR__ . '/Concerns/Signature.php';
 require_once __DIR__ . '/Concerns/Checkout.php';
 require_once __DIR__ . '/Concerns/CardDuplicates.php';
 require_once __DIR__ . '/Concerns/SavedMethods.php';
-require_once __DIR__ . '/SavedMethodRetryException.php';
 require_once __DIR__ . '/Concerns/SavedMethodBindings.php';
-require_once __DIR__ . '/Concerns/Amounts.php';
 require_once __DIR__ . '/Concerns/SubscriptionAttempt.php';
 require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
 require_once __DIR__ . '/Concerns/CheckoutIntent.php';
 require_once __DIR__ . '/Concerns/PaymentActions.php';
-require_once __DIR__ . '/PaymentPendingException.php';
-require_once __DIR__ . '/PaymentDeclinedException.php';
-require_once __DIR__ . '/PaymentRefusalNotifiedException.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
 require_once __DIR__ . '/Concerns/PaymentNotices.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
 require_once __DIR__ . '/Concerns/InvoicePayments.php';
 require_once __DIR__ . '/Concerns/ReceiptReversals.php';
 require_once __DIR__ . '/Concerns/ReversalReview.php';
-require_once __DIR__ . '/Concerns/WebhookContinuity.php';
 require_once __DIR__ . '/Concerns/SetupConsent.php';
 require_once __DIR__ . '/Concerns/AutoPay.php';
 require_once __DIR__ . '/Concerns/AutoPayInheritance.php';
@@ -98,12 +82,36 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\PaymentNotices, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, Concerns\WebhookContinuity, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Signature, Checkout, Amounts, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, StripeMetadata, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\PaymentNotices, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     private const API_VERSION = StripeRequest::API_VERSION;
     private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
     private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;
+
+    private Stripe\Settings $settings;
+    private Stripe\Client $client;
+    private Stripe\Endpoint $endpoint;
+
+    public function __construct($config = [])
+    {
+        parent::__construct($config);
+        // Core finds the settings row through the calling class, so Settings reads and caches through this class.
+        $this->settings = new Stripe\Settings(fn ($key) => parent::config($key),
+            function (array ...$values) { $this->config = array_replace($this->config, ...$values); });
+        $this->client = new Stripe\Client($this->settings);
+        $this->endpoint = new Stripe\Endpoint($this->settings);
+    }
+
+    public function config($key)
+    {
+        return $this->settings->config($key);
+    }
+
+    public function getConfig($values = [])
+    {
+        return $this->settings->getConfig($values);
+    }
 
     private function adminInvoiceUrl(Invoice $invoice): string
     {
@@ -147,7 +155,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         NativeMoneyGuard::boot($this, $this->settleReleasedFundingAfterCommit(...));
         CustomerDisputeNotice::boot($this);
         $this->configureStaffAutoPay();
-        $this->configureSecretSettings();
+        $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {
             // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retrySubscriptionCancellations())
@@ -165,13 +173,8 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->retryPaymentFees())
                 ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
-            require_once __DIR__ . '/ResolveChargeCommand.php';
-            require_once __DIR__ . '/BackfillOutboxCommand.php';
-            require_once __DIR__ . '/DeduplicateCardsCommand.php';
-            require_once __DIR__ . '/AdoptBundledCommand.php';
             \Illuminate\Console\Application::starting(function ($artisan) {
                 $artisan->resolve(ResolveChargeCommand::class);
-                $artisan->resolve(BackfillOutboxCommand::class);
                 $artisan->resolve(DeduplicateCardsCommand::class);
                 $artisan->resolve(AdoptBundledCommand::class);
             });
@@ -194,7 +197,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 };
             });
             app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) {
-                $this->hideInternalSettings($component);
+                $this->settings->hideInternalSettings($component);
                 $this->deliverSavedMethodNotice($component, $context);
                 $this->deliverAutoPayPendingNotice($component, $context);
             });
@@ -287,111 +290,6 @@ class AeStripe extends Gateway implements ReceiptOwner
         return redirect()->route('filament.admin.resources.gateways.index');
     }
 
-    public function getConfig($values = [])
-    {
-        $state = $this->savedContinuityState();
-        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
-            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
-        $savedKey = $this->savedSecretSetting('stripe_secret_key');
-        $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
-        return [
-            [
-                'name' => 'stripe_secret_key',
-                'label' => 'Stripe restricted API key',
-                'placeholder' => $savedKey === '' ? 'Enter your restricted API key' : $this->savedSecretPlaceholder($savedKey),
-                'type' => 'password',
-                'encrypted' => true,
-                // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
-                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the <a class="domains-link font-medium" style="text-decoration: underline"'
-                    . ' href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer">Stripe dashboard'
-                    . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
-                    . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
-                    . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
-                    . ' (opens in a new tab)</span></a>.'),
-                // A saved key stays when the field is left blank.
-                'required' => $savedKey === '',
-            ],
-            [
-                'name' => 'stripe_publishable_key',
-                'label' => 'Stripe publishable key',
-                'placeholder' => 'Enter your publishable key',
-                'type' => 'text',
-                'required' => true,
-            ],
-            [
-                'name' => 'stripe_create_customers',
-                'label' => 'Send address and phone to Stripe',
-                'type' => 'checkbox',
-                'description' => 'Copy the customer\'s address, phone and company to Stripe when their Stripe customer is first created. Used on Stripe receipts. Later profile changes are not sent.',
-                'required' => false,
-            ],
-            [
-                'name' => 'stripe_link_display',
-                'label' => 'Link at checkout',
-                'type' => 'select',
-                'options' => ['above_card' => 'Small Link button below the form', 'inside_card' => 'Inside card form',
-                    'stripe_default' => 'Stripe default'],
-                'default' => 'above_card',
-                'description' => 'Stripe default also prefills the customer email.',
-                // Gateways saved before this setting have no value; they read as the default.
-                'required' => false,
-            ],
-            [
-                'name' => 'stripe_webhook_secret',
-                'label' => 'Stripe webhook signing secret',
-                'placeholder' => $savedWebhookSecret === '' ? null : $this->savedSecretPlaceholder($savedWebhookSecret),
-                'type' => 'password',
-                'encrypted' => true,
-                'description' => $webhookDescription,
-                'required' => false,
-            ],
-            [
-                'name' => 'stripe_revoke_previous_secrets',
-                'label' => 'Revoke previous signing secrets',
-                'type' => 'checkbox',
-                'description' => 'If a secret leaked, save its replacement and select this to stop accepting old secrets immediately. Clears after saving.',
-                'required' => false,
-            ],
-        ];
-    }
-
-    private const SECRET_SETTINGS = ['stripe_secret_key', 'stripe_webhook_secret'];
-
-    private function savedSecretSetting(string $name): string
-    {
-        return (string) (\App\Models\Gateway::where('extension', 'AeStripe')->first()?->settings()->where('key', $name)->first()?->value ?? '');
-    }
-
-    private function savedSecretPlaceholder(string $value): string
-    {
-        return 'Saved, ends in ' . substr($value, -4) . '. Leave blank to keep it.';
-    }
-
-    // The native gateway editor fills every saved setting into the page and saves blank fields as empty.
-    // Keep saved secrets out of the page, and keep the saved value when the field is left blank.
-    private function configureSecretSettings(): void
-    {
-        if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
-        \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
-            $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
-            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
-            $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
-            $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
-            $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
-                if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
-            })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
-        });
-    }
-
-    // The native gateway editor also fills internal settings into the page, such as the webhook
-    // state with every credential. Send only the editor's own fields.
-    private function hideInternalSettings($component): void
-    {
-        if (!$component instanceof \App\Admin\Resources\GatewayResource\Pages\EditGateway || !is_array($component->data['settings'] ?? null)
-            || $component->getRecord()?->extension !== 'AeStripe') return;
-        $component->data['settings'] = array_intersect_key($component->data['settings'], array_flip(array_column($this->getConfig(), 'name')));
-    }
-
     public function enabled(Extension $gateway)
     {
         $this->updated($gateway);
@@ -412,20 +310,9 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function updated(Extension $gateway)
     {
-        $this->updateWebhookContinuity($gateway);
+        $this->endpoint->updateWebhookContinuity($gateway);
 
         if ($gateway->enabled && $gateway->wasChanged('enabled')) $this->disableEmptyBundled();
-    }
-
-    private static function matchesRequestedMethodTypes(array $returned, array $requested): bool
-    {
-        return $returned !== [] && array_diff($returned, $requested) === [];
-    }
-
-    private function request($method, $url, $data = [], ?string $idempotencyKey = null)
-    {
-        $response = StripeRequest::send($this->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);
-        return $this->readStripeObject($response->object());
     }
 
     private function setupSubscription($setupIntent)
@@ -437,18 +324,18 @@ class AeStripe extends Gateway implements ReceiptOwner
         if (!$stripeCustomerId) {
             throw new \Exception('Stripe customer not found');
         } else {
-            $customer = $this->request('get', '/customers/' . $stripeCustomerId->value);
+            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId->value);
         }
 
         if (($setupIntent->customer ?? null) !== $customer->id) {
             \Illuminate\Support\Facades\Log::warning('AeStripe subscription setup customer mismatch', ['invoice_id' => $invoice->id]);
             return;
         }
-        $method = $this->request('get', '/payment_methods/' . $setupIntent->payment_method);
+        $method = $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
         if (!$this->methodCustomerMatches($user, $method)) return;
 
         // Make payment method default
-        $paymentMethod = $this->request('post', '/customers/' . $customer->id, [
+        $paymentMethod = $this->client->request('post', '/customers/' . $customer->id, [
             'invoice_settings' => ['default_payment_method' => $setupIntent->payment_method],
         ]);
 
@@ -466,11 +353,11 @@ class AeStripe extends Gateway implements ReceiptOwner
             $product = $service->product;
 
             // Check if the service->product already exists in Stripe
-            $stripeProduct = $this->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
+            $stripeProduct = $this->client->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
 
             if (empty($stripeProduct->data)) {
                 // Create product
-                $stripeProduct = $this->request('post', '/products', [
+                $stripeProduct = $this->client->request('post', '/products', [
                     'name' => $product->name,
                     'metadata' => ['product_id' => $product->id],
                 ]);
@@ -487,7 +374,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                             'price_data' => [
                                 'currency' => $invoice->currency_code,
                                 'product' => $stripeProduct->id,
-                                'unit_amount' => $this->toMinorUnits($item->price, $invoice->currency_code),
+                                'unit_amount' => Money::toMinorUnits($item->price, $invoice->currency_code),
                                 'recurring' => [
                                     'interval' => $service->plan->billing_unit,
                                     'interval_count' => $service->plan->billing_period,
@@ -512,7 +399,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                         'price_data' => [
                             'currency' => $invoice->currency_code,
                             'product' => $stripeProduct->id,
-                            'unit_amount' => $this->toMinorUnits($service->price * $service->quantity, $invoice->currency_code),
+                            'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $invoice->currency_code),
                             'recurring' => [
                                 'interval' => $service->plan->billing_unit,
                                 'interval_count' => $service->plan->billing_period,
@@ -544,12 +431,12 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function updateSubscription(Service $service)
     {
         // Grab the schedule from Stripe
-        $scheduleId = $this->request('get', '/subscriptions/' . $service->subscription_id);
+        $scheduleId = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
 
         if ($service->isDirty('price')) {
             if ($scheduleId->schedule) {
 
-                $oldPhases = $this->request('get', '/subscription_schedules/' . $scheduleId->schedule)->phases;
+                $oldPhases = $this->client->request('get', '/subscription_schedules/' . $scheduleId->schedule)->phases;
                 // Overwrite phase 2 item 0 with the new price
                 $phases = [];
                 // Only keep items and end, start date
@@ -562,11 +449,11 @@ class AeStripe extends Gateway implements ReceiptOwner
                 }
                 // Check if the service->product already exists in Stripe
                 $product = $service->product;
-                $stripeProduct = $this->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
+                $stripeProduct = $this->client->request('get', '/products/search', ['query' => 'metadata[\'product_id\']:\'' . $product->id . '\'']);
 
                 if (empty($stripeProduct->data)) {
                     // Create product
-                    $stripeProduct = $this->request('post', '/products', [
+                    $stripeProduct = $this->client->request('post', '/products', [
                         'name' => $product->name,
                         'metadata' => ['product_id' => $product->id],
                     ]);
@@ -577,7 +464,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 $key = count($phases) - 1;
                 $phases[$key]['items'][0]->price_data = [
                     'currency' => $service->currency->code,
-                    'unit_amount' => $this->toMinorUnits($service->price * $service->quantity, $service->currency->code),
+                    'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
                     'product' => $stripeProduct->id,
                     'recurring' => [
                         'interval' => $service->plan->billing_unit,
@@ -588,20 +475,20 @@ class AeStripe extends Gateway implements ReceiptOwner
                 $phases[$key]['items'][0]->plan = null;
 
                 // Update the schedule
-                $this->request('post', '/subscription_schedules/' . $scheduleId->schedule, [
+                $this->client->request('post', '/subscription_schedules/' . $scheduleId->schedule, [
                     'phases' => $phases,
                     'proration_behavior' => 'none',
                 ]);
             } else {
                 // Get subscription
-                $subscription = $this->request('get', '/subscriptions/' . $service->subscription_id);
+                $subscription = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
                 // Get first item
                 $item = $subscription->items->data[0];
                 // Update price
-                $this->request('post', '/subscription_items/' . $item->id, [
+                $this->client->request('post', '/subscription_items/' . $item->id, [
                     'price_data' => [
                         'currency' => $service->currency->code,
-                        'unit_amount' => $this->toMinorUnits($service->price * $service->quantity, $service->currency->code),
+                        'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
                         'product' => $item->price->product,
                         'recurring' => [
                             'interval' => $service->plan->billing_unit,
@@ -626,17 +513,17 @@ class AeStripe extends Gateway implements ReceiptOwner
 
             if ($scheduleId->schedule) {
                 // As phases are only used for the setup fee, we can remove the phases
-                $this->request('post', '/subscription_schedules/' . $scheduleId->schedule . '/release', []);
+                $this->client->request('post', '/subscription_schedules/' . $scheduleId->schedule . '/release', []);
 
                 // Get subscription
-                $subscription = $this->request('get', '/subscriptions/' . $service->subscription_id);
+                $subscription = $this->client->request('get', '/subscriptions/' . $service->subscription_id);
                 // Get first item
                 $item = $subscription->items->data[0];
                 // Update price
-                $this->request('post', '/subscription_items/' . $item->id, [
+                $this->client->request('post', '/subscription_items/' . $item->id, [
                     'price_data' => [
                         'currency' => $service->currency->code,
-                        'unit_amount' => $this->toMinorUnits($service->price * $service->quantity, $service->currency->code),
+                        'unit_amount' => Money::toMinorUnits($service->price * $service->quantity, $service->currency->code),
                         'product' => $item->price->product,
                         'recurring' => [
                             'interval' => $service->plan->billing_unit,
@@ -647,7 +534,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ]);
             }
             // Update the subscription
-            $this->request('post', '/subscriptions/' . $service->subscription_id, [
+            $this->client->request('post', '/subscriptions/' . $service->subscription_id, [
                 'trial_end' => $service->expires_at->timestamp,
                 'proration_behavior' => 'none',
             ]);
@@ -666,10 +553,10 @@ class AeStripe extends Gateway implements ReceiptOwner
                 return $fresh->subscription_id;
             });
             if (!$subscription) return;
-            try { $cancelled = $this->request('delete', '/subscriptions/' . $subscription); }
+            try { $cancelled = $this->client->request('delete', '/subscriptions/' . $subscription); }
             catch (\Illuminate\Http\Client\ConnectionException | RequestException $e) {
                 // A lost DELETE response or a repeated DELETE is not proof. Retrieve the same subscription.
-                $cancelled = $this->request('get', '/subscriptions/' . $subscription);
+                $cancelled = $this->client->request('get', '/subscriptions/' . $subscription);
             }
             abort_unless(($cancelled->id ?? null) === $subscription && ($cancelled->status ?? null) === 'canceled', 409);
             ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service, $subscription) {
@@ -732,7 +619,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         });
         if ($previous) {
             try {
-                $customer = $this->request('get', '/customers/' . $previous);
+                $customer = $this->client->request('get', '/customers/' . $previous);
                 if (($customer->deleted ?? false) !== true) return $customer;
             } catch (RequestException $e) {
                 if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
@@ -768,7 +655,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         if (!$customer) {
             // Recheck immediately before sending, including when the earlier age check was still before expiry.
             abort_unless(time() - $claim['created'] < self::CUSTOMER_POST_CUTOFF_SECONDS, 409);
-            $customer = $this->request('post', '/customers', $claim['payload'], $claim['key']);
+            $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
         }
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
             $current = $this->lockedUserProperty($user, 'stripe_id')?->value;
@@ -797,7 +684,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         $params = ['limit' => 100];
         $matches = [];
         do {
-            $page = $this->request('get', '/customers', $params);
+            $page = $this->client->request('get', '/customers', $params);
             abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
             foreach ($page->data as $candidate) {
                 if (($candidate->deleted ?? false) || $candidate->id === $claim['previous']
@@ -858,7 +745,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         abort_unless($this->gatewayEnabled(), 409);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
-        $includeDetails = (bool) $this->config('stripe_create_customers');
+        $includeDetails = (bool) $this->settings->config('stripe_create_customers');
         $customer = $this->createOrGetStripeCustomer($user, $includeDetails);
 
         $setupIntent = $this->accountSetupIntent($user, [
@@ -874,8 +761,8 @@ class AeStripe extends Gateway implements ReceiptOwner
         ]);
 
         // Return the client secret to the frontend to complete the setup
-        return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->config('stripe_publishable_key'),
-            'linkDisplay' => $this->stripeLinkDisplay(), 'businessName' => $this->stripeBusinessName(),
+        return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
+            'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
             'saveConsentVersion' => self::SAVE_CONSENT,
             'autoPayConsentVersion' => self::AUTO_PAY_CONSENT, 'autoPayDefault' => $this->autoPayDefault($user)]);
     }
@@ -902,7 +789,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);
 
-        $setupIntent = $this->request('get', '/setup_intents/' . $request->input('setup_intent'));
+        $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
 
         if ($setupIntent->status !== 'succeeded') {
             return redirect()->route('account.payment-methods')->with('notification', [
@@ -936,7 +823,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     private function setupBillingAgreement($setupIntent)
     {
         // Get setup intent with expanded data
-        $setupIntent = $this->request('get', '/setup_intents/' . $setupIntent->id, [
+        $setupIntent = $this->client->request('get', '/setup_intents/' . $setupIntent->id, [
             'expand' => ['latest_attempt'],
         ]);
 
@@ -967,12 +854,12 @@ class AeStripe extends Gateway implements ReceiptOwner
 
             if (in_array($details->type, ['ideal', 'bancontact', 'sofort'])) {
                 // These payment methods can be converted to SEPA Direct Debit
-                return $this->request('get', '/payment_methods/' . $details->{$details->type}->generated_sepa_debit);
+                return $this->client->request('get', '/payment_methods/' . $details->{$details->type}->generated_sepa_debit);
             }
         }
 
         // If no conversion, use the original payment method
-        return $this->request('get', '/payment_methods/' . $setupIntent->payment_method);
+        return $this->client->request('get', '/payment_methods/' . $setupIntent->payment_method);
     }
 
     private function getPaymentDetails($paymentMethod)
@@ -1035,7 +922,7 @@ class AeStripe extends Gateway implements ReceiptOwner
      */
     public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
     {
-        return $this->charge($invoice, $amount, $billingAgreement, $this->toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
+        return $this->charge($invoice, $amount, $billingAgreement, Money::toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
     }
 
     /** Pay the open-invoice offer only while its accepted card is still the account Auto Pay card. */
@@ -1058,7 +945,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
         }
         try {
-            $data = $this->checkoutPaymentData($invoice, $this->toMinorUnits($amount, $invoice->currency_code), $customer)
+            $data = $this->checkoutPaymentData($invoice, Money::toMinorUnits($amount, $invoice->currency_code), $customer)
                 + ['agreement_id' => $billingAgreement->id, 'renewal_start' => $renewalStart];
             if ($acceptedAmount !== null) {
                 $data['accepted_amount'] = $acceptedAmount;

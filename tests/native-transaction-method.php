@@ -7,6 +7,7 @@ if (!$release || !is_file($release . '/vendor/autoload.php') || file_exists($rel
 }
 require $release . '/vendor/autoload.php';
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require_once __DIR__ . '/Support/invoke.php';
 require __DIR__ . '/Support/ConsumerFixtures.php';
 
 use Illuminate\Config\Repository;
@@ -35,17 +36,6 @@ $schema->create('currencies', fn ($table) => $table->string('code', 3)->primary(
 DB::table('currencies')->insert(['code' => 'USD']);
 DB::table('users')->insert(['id' => 7]);
 DB::table('invoices')->insert([['id' => 12, 'user_id' => 7, 'currency_code' => 'USD'], ['id' => 13, 'user_id' => 7, 'currency_code' => 'USD']]);
-// Upgrade also backfills legacy notices through Paymenter's models and the application facade.
-$schema->create('audits', function ($table) {
-    $table->id(); $table->string('auditable_type'); $table->unsignedBigInteger('auditable_id');
-    $table->string('event'); $table->json('new_values');
-});
-$schema->create('properties', function ($table) {
-    $table->id(); $table->string('key'); $table->text('value'); $table->string('model_type'); $table->unsignedBigInteger('model_id');
-});
-DB::table('audits')->insert(['auditable_type' => App\Models\Invoice::class, 'auditable_id' => 12,
-    'event' => 'ae_stripe_payment_refused', 'new_values' => json_encode(['notice_sent' => false, 'notice_source' => 'legacy-storage-fixture',
-        'notices' => [['user_id' => 7, 'title' => 'Fixture', 'body' => 'Fixture', 'url' => '/invoices/12']]])]);
 $schema->create('invoice_transactions', function ($table) {
     $table->id(); $table->unsignedBigInteger('gateway_id'); $table->unsignedBigInteger('invoice_id');
     $table->string('status'); $table->string('transaction_id'); $table->decimal('amount', 12, 2)->default(0); $table->decimal('refunded_amount', 12, 2)->default(0); $table->boolean('is_credit_transaction')->default(false);
@@ -68,15 +58,14 @@ function verifyNative(bool $condition): void {
 $gateway->installed();
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
-verifyNative(DB::table('ae_stripe_outbox')->where('source', 'legacy-storage-fixture')->where('state', 'pending')->count() === 1);
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
 verifyNative(Schema::hasTable('ae_stripe_receipts') && Schema::hasTable('ae_stripe_receipt_entries'));
-$record = new ReflectionMethod($gateway, 'recordTransactionMethod');
+$record = fn (...$args) => invoke($gateway, 'recordTransactionMethod', ...$args);
 $intent = json_decode('{"latest_charge":{"payment_method_details":{"type":"card","card":{"brand":"visa","last4":"4242","fingerprint":"never-store"}}}}');
-DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 1, 'invoice_id' => 12], $intent, false));
+DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
 $intent->latest_charge->payment_method_details->card->last4 = '5555';
-DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 1, 'invoice_id' => 12], $intent, false));
+DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));
 verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 1);
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
 verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason']);
@@ -86,7 +75,7 @@ verifyNative(TransactionMethods::recorded($transaction(1)) === ['label' => 'Visa
     && TransactionMethods::recorded($transaction(2)) === null && TransactionMethods::recorded(new App\Models\InvoiceTransaction) === null);
 foreach (['{"last_payment_error":{"decline_code":"insufficient_funds","payment_method":{"type":"card","card":{"brand":"visa","last4":"0002"}}}}' => ['Visa **** 0002', 'Insufficient funds.'],
     '{"last_payment_error":{"code":"card_declined"}}' => [null, 'This payment was declined.']] as $failure => [$label, $reason]) {
-    DB::transaction(fn () => $record->invoke($gateway, (object) ['id' => 2, 'invoice_id' => 13], json_decode($failure), false, true));
+    DB::transaction(fn () => $record((object) ['id' => 2, 'invoice_id' => 13], json_decode($failure), false, true));
     $settled = TransactionMethods::recorded($transaction(2));
     ConsumerFixtures::recordTransactionMethod($transaction(2), null);
     verifyNative($settled === ['label' => $label, 'failure_reason' => $reason] && TransactionMethods::recorded($transaction(2)) === null);
@@ -106,7 +95,7 @@ try {
 } catch (Illuminate\Database\QueryException) { verifyNative(Schema::hasTable('ae_stripe_receipts') && !ReceiptPresence::hasForInvoice($ledgerInvoice)); }
 try {
     DB::transaction(function () use ($record, $gateway, $intent) {
-        $record->invoke($gateway, (object) ['id' => 2, 'invoice_id' => 12], $intent, false);
+        $record((object) ['id' => 2, 'invoice_id' => 12], $intent, false);
         throw new RuntimeException('rollback');
     });
 } catch (RuntimeException $e) { if ($e->getMessage() !== 'rollback') throw $e; }

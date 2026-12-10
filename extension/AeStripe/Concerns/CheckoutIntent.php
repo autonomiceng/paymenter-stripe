@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
 trait CheckoutIntent
 {
@@ -46,8 +47,8 @@ trait CheckoutIntent
                     }
                     continue;
                 }
-                $intent = $creating ? $this->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
-                    : $this->request('get', '/payment_intents/' . $attempt->intent_id);
+                $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
+                    : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
             } catch (RequestException | ConnectionException $e) {
                 $refused = $e instanceof RequestException && $this->definitePaymentRefusal($e);
                 if ($refused && $creating && !in_array($e->response->status(), [401, 403], true)) {
@@ -317,7 +318,7 @@ trait CheckoutIntent
     {
         $funding = $this->invoiceFunding($invoice);
         $held = $funding['hold'];
-        return $this->toMinorUnits($funding['remaining'], $invoice->currency_code);
+        return Money::toMinorUnits($funding['remaining'], $invoice->currency_code);
     }
 
     /** Read extension properties under the customer's extension scope, without locking shared index gaps. */
@@ -395,10 +396,10 @@ trait CheckoutIntent
     {
         $refusal = $result = $command = $renewing = null;
         try {
-            $intent = $this->request('get', '/payment_intents/' . $intentId);
+            $intent = $this->client->request('get', '/payment_intents/' . $intentId);
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
             $method = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
-                ? $this->request('get', '/payment_methods/' . $fact->card) : null;
+                ? $this->client->request('get', '/payment_methods/' . $fact->card) : null;
             $send = $this->withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering, &$command, &$renewing) {
                 $command = $stored = Attempt::find($user, $current);
                 $renewal = Attempt::schedule($user, $current);
@@ -442,16 +443,16 @@ trait CheckoutIntent
                 }
                 if ($intent->customer !== $user->properties()->where('key', 'stripe_id')->first()?->value) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
                 if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
-                    && !self::matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
+                    && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
                 return Attempt::claim($user, $current, $step, $elements ? [] : $params);
             });
             if (!$send instanceof DisplayException && $send !== $intent) {
                 $command = $send;
-                try { $result = $this->request('post', '/payment_intents/' . $intentId . '/confirm',
+                try { $result = $this->client->request('post', '/payment_intents/' . $intentId . '/confirm',
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
                     if (!$this->definitePaymentRefusal($e)) throw $e;
-                    $result = $this->request('get', '/payment_intents/' . $intentId);
+                    $result = $this->client->request('get', '/payment_intents/' . $intentId);
                     $refusal = $e;
                 }
             } elseif ($send instanceof DisplayException && $command->state === 'sent') {

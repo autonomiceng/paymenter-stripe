@@ -109,7 +109,7 @@ trait AutoPay
         $gateway = Gateway::where('extension', 'AeStripe')->first();
         $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id) : null;
-        $agreement = $query ? ($lock ? $query : $query)->first() : null;
+        $agreement = $query?->first();
         return $agreement ? $record : null;
     }
 
@@ -125,7 +125,7 @@ trait AutoPay
         $gateway = Gateway::where('extension', 'AeStripe')->first();
         $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])->where('user_id', $user->id)
             ->where('gateway_id', $gateway->id) : null;
-        return $query && ($lock ? $query : $query)->first() ? $record['agreement_id'] : null;
+        return $query?->first() ? $record['agreement_id'] : null;
     }
 
     private function rememberAutoPayCard(User $user, int $agreementId): void

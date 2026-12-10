@@ -172,7 +172,7 @@ function rejects($callback, $message) {
     }
     throw new RuntimeException('Expected: ' . $message);
 }
-function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
+require_once __DIR__ . '/Support/invoke.php';
 function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
     if (str_starts_with($type, 'charge.') && !str_starts_with($type, 'charge.dispute.')) $object = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $object);
     // Consumers sign events with the same fixture, so every native suite proves the webhook accepts it.
@@ -265,11 +265,6 @@ $staffRole = App\Models\Role::create(['name' => 'Staff', 'permissions' => ['admi
     'admin.gateways.viewAny', 'admin.gateways.update', 'admin.audit.viewAny']]);
 $staff = App\Models\User::forceCreate(['id' => 99, 'first_name' => 'Staff', 'last_name' => 'Member', 'email' => 'staff@example.test', 'password' => 'synthetic', 'role_id' => $staffRole->id]);
 $nativeGateway = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
-// Paymenter autoloads installed extensions from extensions/; this fixture loads AeStripe from the checkout the same way.
-spl_autoload_register(function (string $class) {
-    $prefix = 'Paymenter\\Extensions\\Gateways\\AeStripe\\';
-    if (str_starts_with($class, $prefix) && is_file($file = __DIR__ . '/../extension/AeStripe/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php')) require $file;
-});
 // Webhook endpoint continuity is covered by its own suite; mark it current so sweeps make no account calls.
 require_once __DIR__ . '/../extension/AeStripe/AeStripe.php';
 require_once __DIR__ . '/Support/ConsumerFixtures.php';

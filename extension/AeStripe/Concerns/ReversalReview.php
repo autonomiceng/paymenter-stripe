@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\{Audit, Invoice};
 use Illuminate\Support\Facades\{Auth, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
 /** Review decisions only. Canonical reversals and money-return guards are never changed here. */
 trait ReversalReview
@@ -31,7 +32,7 @@ trait ReversalReview
             if (!$invoice = Invoice::find($invoiceId)) continue;
             $reviews = $this->invoiceReversalReviews($invoice);
             foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
-                'amount' => $invoice->formattedTotal->format($this->fromMinorUnits((int) $row->amount_minor, $this->receiptRow($row)->currency)),
+                'amount' => $invoice->formattedTotal->format(Money::fromMinorUnits((int) $row->amount_minor, $this->receiptRow($row)->currency)),
                 'invoice' => $this->invoiceLabel($invoice), 'url' => $this->adminInvoiceUrl($invoice)];
         }
         return $lost;

@@ -12,7 +12,7 @@ if (!function_exists('check')) {
     require __DIR__ . '/../extension/AeStripe/AeStripe.php';
     $count = 0;
     function check($value, $label) { global $count; if (!$value) throw new RuntimeException($label); ++$count; }
-    function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
+    require_once __DIR__ . '/Support/invoke.php';
     function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
         $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]]);
         $time ??= time();

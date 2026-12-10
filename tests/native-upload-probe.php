@@ -49,6 +49,10 @@ if ($expected === $extracted) {
     $destination = base_path('extensions/Gateways/AeStripe');
     mkdir(dirname($destination), 0700, true);
     rename($extracted, $destination);
+    // Core maps extensions/ by PSR-4, so classes the gateway has not loaded yet come from the moved copy.
+    spl_autoload_register(function ($class) use ($prefix, $destination) {
+        if (str_starts_with($class, $prefix) && is_file($file = $destination . '/' . strtr(substr($class, strlen($prefix)), '\\', '/') . '.php')) require_once $file;
+    });
     $gateway = new ($prefix . 'AeStripe');
     $gateway->installed();
     if (!isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'])) {

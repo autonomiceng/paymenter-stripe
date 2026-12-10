@@ -27,7 +27,7 @@ trait SetupConsent
         abort_unless($request->boolean('consent'), 422);
         $version = $request->input('version') ?? 'off_session_v1';
         abort_unless(in_array($version, self::SAVE_CONSENTS, true), 422);
-        $intent = $this->request('get', '/setup_intents/' . $request->input('intent'));
+        $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         $user = User::findOrFail(Auth::id());
         $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
@@ -41,7 +41,7 @@ trait SetupConsent
         }
         abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation']), 409);
         // Record the versioned terms and authenticated acceptance before confirmation.
-        $this->request('post', '/setup_intents/' . $intent->id, ['metadata' => [
+        $this->client->request('post', '/setup_intents/' . $intent->id, ['metadata' => [
             'ae_stripe_setup_consent' => $version,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),

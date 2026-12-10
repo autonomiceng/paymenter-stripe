@@ -62,7 +62,7 @@ require_once __DIR__ . '/../extension/AeStripe/AeStripe.php';
 App\Models\Invoice::creating(function ($invoice) { $invoice->send_create_email = false; });
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
 $gateway->boot();
-function invoke($gateway, $method, ...$args) { return (new ReflectionMethod($gateway, $method))->invoke($gateway, ...$args); }
+require_once __DIR__ . '/Support/invoke.php';
 
 // A process stops before the first statement or Stripe request matching a pause pattern, says "paused" on stdout and
 // waits for a line on stdin. The driver uses it to hold one session at a chosen point while the other runs.

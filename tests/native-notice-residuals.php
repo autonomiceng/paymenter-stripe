@@ -12,7 +12,7 @@ if ($case === 'final-residual-retry' || $case === 'final-residual-prune') {
         // Evict cache state between cron processes while keeping the required shared lock store.
         Cache::flush(); Cache::purge('database');
         $worker = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
-        (new ReflectionMethod($worker, $retry ? 'retrySavedMethodNotices' : 'pruneSavedMethodNotices'))->invoke($worker);
+        invoke($worker, $retry ? 'retrySavedMethodNotices' : 'pruneSavedMethodNotices');
     };
     $run();
     $assert($user->properties()->where('key', $key)->exists()

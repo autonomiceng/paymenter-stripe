@@ -8,8 +8,6 @@ use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
 use Illuminate\Support\Facades\{Auth, DB};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
-require_once __DIR__ . '/../SavedMethodBusyException.php';
-
 trait SavedMethodBindings
 {
     private const BINDING_RETRY = 'Saved payment methods are being updated. Try again in a moment.';

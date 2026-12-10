@@ -32,7 +32,7 @@ trait SubscriptionAttempt
         if ($attempt['key'] !== $key) {
             // A failed service write can leave a live subscription on another setup key.
             try {
-                $subscription = $this->request('get', '/subscriptions/' . $attempt['subscription']);
+                $subscription = $this->client->request('get', '/subscriptions/' . $attempt['subscription']);
             } catch (ConnectionException | RequestException | \JsonException $e) {
                 abort(409);
             }
@@ -54,7 +54,7 @@ trait SubscriptionAttempt
         }
         if (isset($attempt['subscription'])) return $attempt['subscription'];
         abort_unless(time() - $attempt['created'] < 23 * 3600, 409);
-        $schedule = $this->request('post', '/subscription_schedules', $attempt['data'], $attempt['key']);
+        $schedule = $this->client->request('post', '/subscription_schedules', $attempt['data'], $attempt['key']);
         $attempt['subscription'] = $schedule->subscription;
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt) {
             User::where('id', $user->id)->firstOrFail();

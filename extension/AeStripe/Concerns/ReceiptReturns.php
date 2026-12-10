@@ -3,14 +3,12 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money};
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-
-require_once __DIR__ . '/../Stripe/RefundRead.php';
 
 trait ReceiptReturns
 {
@@ -94,11 +92,11 @@ trait ReceiptReturns
                 $invalid = true; continue;
             }
             $plan = $this->receiptPostingPlan($id, $gross, $entries);
-            $plan['invalid'] = $plan['invalid'] || $this->toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
+            $plan['invalid'] = $plan['invalid'] || Money::toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
             foreach ($plan['movements'] as $key => [$minor, $credit]) {
                 $row = isset($payments[$key]) ? $this->receiptMovement($invoice, $key, $credit, $native, $locked) : null;
                 $plan['invalid'] = $plan['invalid'] || $row === false || ($minor === null ? $row !== null
-                    : $this->toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
+                    : Money::toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
             }
             $plan['hold'] = $plan['hold'] || $plan['invalid'];
             $reason = $plan['invalid'] ? 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another payment or return.'
@@ -115,7 +113,7 @@ trait ReceiptReturns
     {
         $facts = $this->receiptPostingFacts($invoice, locked: true);
         $held = array_sum(array_column($facts['receipts'], 'reservation'));
-        $remaining = $invoice->remaining + $this->fromMinorUnits($held, $invoice->currency_code);
+        $remaining = $invoice->remaining + Money::fromMinorUnits($held, $invoice->currency_code);
         return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $facts['hold'], 'invalid' => $facts['invalid']];
     }
 
@@ -366,7 +364,7 @@ trait ReceiptReturns
         $allocation = $snapshot['allocations'][$key];
         if (in_array($allocation['state'], ['credited', 'void'], true) || $allocation['state'] === 'refunded' && !$refundEvent) return;
         try {
-            $intent = $this->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
+            $intent = $this->client->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
             $invoiceMatches = $this->receiptInvoiceMatches($snapshot);
             $otherRefunds = [];
             $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
@@ -377,7 +375,7 @@ trait ReceiptReturns
                 abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
                     && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
                     && !$payment->is_credit_transaction
-                    && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+                    && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
                 foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
                     abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                 }
@@ -453,7 +451,7 @@ trait ReceiptReturns
                             // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
                             abort_unless(DB::transactionLevel() === 1, 409);
                             $sending = true;
-                            $refund = $this->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
+                            $refund = $this->client->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
                                 'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
                             abort_unless(is_object($refund), 409);
                             return true; // Apply the response under the locks it needs.
@@ -467,7 +465,7 @@ trait ReceiptReturns
                         if ($a['state'] === 'credited') {
                             if (!$credit) $credit = Credit::create(['user_id' => $user->id, 'currency_code' => $receipt['currency_code'], 'amount' => 0]);
                             $a['credit_id'] = $credit->id;
-                            $credit->update(['amount' => $this->fromMinorUnits($this->toMinorUnits($credit->amount, $receipt['currency']) + $a['amount_minor'], $receipt['currency'])]);
+                            $credit->update(['amount' => Money::fromMinorUnits(Money::toMinorUnits($credit->amount, $receipt['currency']) + $a['amount_minor'], $receipt['currency'])]);
                         }
                         if (in_array($a['state'], ['refunded', 'credited'], true)) {
                             unset($a['reason']);
@@ -535,7 +533,7 @@ trait ReceiptReturns
     /** Staff evidence for a held return: our own refund, then each recorded Stripe refund and dispute. No manual refund step. */
     private function heldReturnReason(array $receipt, iterable $reversals, array $own): string
     {
-        $money = fn ($amount) => $this->fromMinorUnits((int) $amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
+        $money = fn ($amount) => Money::fromMinorUnits((int) $amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
         $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
         foreach ($reversals as $row) {
             [, $kind, $id] = explode(':', $row->allocation_key, 3);
@@ -549,13 +547,13 @@ trait ReceiptReturns
     {
         if (!$receipt['closed_invoice'] || $receipt['subscription_invoice_id'] === null) return true;
         // Subscription intents need no checkout metadata. Revalidate their stored invoice and exact paid receipt.
-        $invoice = $this->request('get', '/invoices/' . $receipt['subscription_invoice_id']);
+        $invoice = $this->client->request('get', '/invoices/' . $receipt['subscription_invoice_id']);
         if (($invoice->id ?? null) !== $receipt['subscription_invoice_id'] || ($invoice->status ?? null) !== 'paid'
             || (int) ($invoice->metadata->ae_stripe_invoice_id ?? 0) !== $receipt['invoice_id']
             || ($invoice->customer ?? null) !== $receipt['customer'] || strtolower($invoice->currency ?? '') !== $receipt['currency']
             || ($invoice->amount_paid ?? null) !== $receipt['received_minor']
             || ($invoice->parent->type ?? null) !== 'subscription_details' || empty($invoice->parent->subscription_details->subscription)) return false;
-        $payments = $this->request('get', '/invoice_payments', ['invoice' => $invoice->id, 'limit' => 100]);
+        $payments = $this->client->request('get', '/invoice_payments', ['invoice' => $invoice->id, 'limit' => 100]);
         $paid = array_values(array_filter($payments->data ?? [], fn ($p) => ($p->status ?? null) === 'paid'));
         return ($payments->has_more ?? true) === false && count($paid) === 1
             && ($paid[0]->amount_paid ?? null) === $receipt['received_minor']
@@ -575,7 +573,7 @@ trait ReceiptReturns
         $payment = $payments[0] ?? null;
         return count($payments) === 1 && $payment->transaction_id === $id && $payment->invoice->id === $invoice->id
             && ($payment->gateway->extension ?? null) === 'AeStripe' && !$payment->is_credit_transaction
-            && $this->toMinorUnits($payment->amount, $invoice->currency_code) === $gross ? $payment : null;
+            && Money::toMinorUnits($payment->amount, $invoice->currency_code) === $gross ? $payment : null;
     }
 
     /** Actual native debits and worst additional exposure from the same receipt evidence. */
@@ -650,9 +648,9 @@ trait ReceiptReturns
         $plan = $this->receiptPostingPlan($id, $receipt['received_minor'], $entries);
         if ($plan['invalid']) abort(409, 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another return.');
         $refunded = $plan['refunded'];
-        if ($this->toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
+        if (Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([
-                'refunded_amount' => $this->fromMinorUnits($refunded, $receipt['currency']),
+                'refunded_amount' => Money::fromMinorUnits($refunded, $receipt['currency']),
             ]);
         }
         foreach ($plan['movements'] as $key => [$minor, $credit]) {
@@ -676,13 +674,13 @@ trait ReceiptReturns
         $row = $this->receiptMovement($invoice, $key, $credit);
         abort_if($row === false, 409);
         if ($row) {
-            if ($this->toMinorUnits($row->amount, $receipt['currency']) !== $minor) {
+            if (Money::toMinorUnits($row->amount, $receipt['currency']) !== $minor) {
                 abort_if($credit, 409); // Only a dispute's unreturned share may change.
-                DB::table('invoice_transactions')->where('id', $row->id)->update(['amount' => $this->fromMinorUnits($minor, $receipt['currency'])]);
+                DB::table('invoice_transactions')->where('id', $row->id)->update(['amount' => Money::fromMinorUnits($minor, $receipt['currency'])]);
             }
         } elseif ($minor !== 0) {
             $post = fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
-                $this->fromMinorUnits($minor, $receipt['currency']), null, $key, isCreditTransaction: $credit);
+                Money::fromMinorUnits($minor, $receipt['currency']), null, $key, isCreditTransaction: $credit);
             $this->writeNativeTransaction($invoice, $post, $receipt['closed_invoice']);
         }
     }
@@ -691,7 +689,7 @@ trait ReceiptReturns
     {
         $cursor = null; $found = null;
         for ($page = 0; $page < 10; $page++) {
-            $list = $this->request('get', '/refunds', array_filter(['payment_intent' => $receipt['payment_intent_id'], 'limit' => 100, 'starting_after' => $cursor]));
+            $list = $this->client->request('get', '/refunds', array_filter(['payment_intent' => $receipt['payment_intent_id'], 'limit' => 100, 'starting_after' => $cursor]));
             abort_unless(is_array($list->data ?? null) && is_bool($list->has_more ?? null), 409);
             foreach ($list->data as $refund) {
                 if (($refund->metadata->ae_stripe_return ?? null) === $allocation['key']) {
@@ -718,7 +716,7 @@ trait ReceiptReturns
             $notices = [];
             if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'title' => 'Payment return', 'url' => route('invoices.show', $current),
                 'body' => match ($a['state']) {
-                    'refunded' => 'A payment of ' . number_format($this->fromMinorUnits($a['amount_minor'], $receipt['currency']), $this->currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']) . ' has been returned to your original payment method.',
+                    'refunded' => 'A payment of ' . number_format(Money::fromMinorUnits($a['amount_minor'], $receipt['currency']), Money::currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']) . ' has been returned to your original payment method.',
                     'credited' => 'Stripe could not refund your original payment method. The returned amount is now account credit. Open the invoice or contact support for help.',
                     'pending' => 'Your payment return is processing. We are checking it automatically. Open the invoice or contact support for help.',
                     default => 'Your payment return needs attention. We are checking it automatically. Contact support with invoice ' . $this->invoiceLabel($current) . ' for help.',

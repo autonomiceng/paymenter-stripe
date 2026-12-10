@@ -169,8 +169,8 @@ trait ChargeRecovery
             try {
                 $id = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
                 ExtensionLocks::transaction('gateway', function () use ($id) {
-                    $gateway = $this->gatewayRowForUpdate($id)->firstOrFail();
-                    $fingerprint = hash('sha256', $this->config('stripe_secret_key'));
+                    $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
+                    $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));
                     $audit = Audit::where('auditable_type', $gateway->getMorphClass())->where('auditable_id', $gateway->id)
                         ->where('event', 'ae_stripe_access_refused')->where('new_values->key_fingerprint', $fingerprint)->first();
                     $audit ??= Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
@@ -200,7 +200,7 @@ trait ChargeRecovery
         $heldIntent = $held->intent_id;
         if ($accountedEvidence !== '' && !$heldIntent) throw new DisplayException('Link the verified payment before accounting for its funds.');
         $readId = $release || $accountedEvidence !== '' ? $heldIntent : $intentId;
-        try { $intent = $readId ? $this->request('get', '/payment_intents/' . $readId) : null; }
+        try { $intent = $readId ? $this->client->request('get', '/payment_intents/' . $readId) : null; }
         catch (\Illuminate\Http\Client\RequestException $e) {
             if (!$release || $e->response->status() !== 404) throw $e;
             throw new DisplayException(Attempt::MISSING);

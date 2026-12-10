@@ -12,6 +12,27 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns {
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
     function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
 }
+namespace Paymenter\Extensions\Gateways\AeStripe\Stripe {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Receipts {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Adoption {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions {
+    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+}
 namespace Illuminate\Console {
     class Command {
         const SUCCESS = 0, FAILURE = 1;

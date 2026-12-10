@@ -5,6 +5,7 @@ $release = getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php') || file_exists($release . '/.env')) throw new RuntimeException('Use a pristine PAYMENTER_TEST_APP with vendor and no .env');
 require $release . '/vendor/autoload.php';
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require_once __DIR__ . '/Support/invoke.php';
 
 use App\Events\InvoiceTransaction\{Created, Updated};
 use App\Helpers\ExtensionHelper;
@@ -44,7 +45,7 @@ $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
 $gateway = new AeStripe([]);
 verifyReturn(!ReceiptPresence::settlementGuardActive(), 'An autoloadable owner is not a booted settlement guard');
-$read = new ReflectionMethod($gateway, 'readReceipt'); $write = new ReflectionMethod($gateway, 'writeReceipt');
+$read = fn (...$args) => invoke($gateway, 'readReceipt', ...$args); $write = fn (...$args) => invoke($gateway, 'writeReceipt', ...$args);
 $user = (object) ['id' => 1];
 $receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd', 'currency_code' => 'USD',
     'received_minor' => 20000, 'closed_invoice' => false, 'subscription_invoice_id' => 'in_storage', 'allocations' => []];
@@ -65,14 +66,14 @@ for ($n = 0; $n < 167; ++$n) {
     $key = str_pad('domains:' . $n . ':', 180, 'x');
     $receipt['allocations'][$key] = ['amount_minor' => 100, 'key' => 'ae-return-' . hash('sha256', $key), 'sent_at' => time(),
         'state' => 'reserved', 'refund_id' => null, 'provider_created_at' => 1793400000];
-    DB::transaction(fn () => $write->invoke($gateway, $user, 'pi_storage', $receipt, $key));
+    DB::transaction(fn () => $write($user, 'pi_storage', $receipt, $key));
 }
 foreach ($receipt['allocations'] as $key => &$a) {
     $a['state'] = 'refunded'; $a['refund_id'] = 're_' . hash('sha256', $key);
-    DB::transaction(fn () => $write->invoke($gateway, $user, 'pi_storage', $receipt, $key));
+    DB::transaction(fn () => $write($user, 'pi_storage', $receipt, $key));
 }
 unset($a);
-$stored = DB::transaction(fn () => $read->invoke($gateway, $user, 'pi_storage'));
+$stored = DB::transaction(fn () => $read($user, 'pi_storage'));
 verifyReturn(count($stored['allocations']) === 167 && array_sum(array_column($stored['allocations'], 'amount_minor')) === 16700, 'Independent SQL rows retain every completed allocation past the old aggregate TEXT limit');
 verifyReturn($stored['subscription_invoice_id'] === 'in_storage', 'Subscription invoice binding survives native storage for recovery');
 verifyReturn(count(array_unique(array_column($stored['allocations'], 'provider_created_at'))) === 1
@@ -109,7 +110,7 @@ $create = function ($id, $intent, $closed) use (&$receipt) {
 };
 $record = function (array $allocation) use (&$receipt, $write, $gateway, $user) {
     $receipt['allocations']['test'] = $allocation + ['sent_at' => null];
-    DB::transaction(fn () => $write->invoke($gateway, $user, $receipt['payment_intent_id'], $receipt, 'test', Invoice::findOrFail($receipt['invoice_id'])));
+    DB::transaction(fn () => $write($user, $receipt['payment_intent_id'], $receipt, 'test', Invoice::findOrFail($receipt['invoice_id'])));
 };
 $cash = fn ($id) => (float) DB::table('invoice_transactions')->where('invoice_id', $id)->where('status', 'succeeded')
     ->where('is_credit_transaction', false)->selectRaw('SUM(amount - refunded_amount) as cash')->value('cash');

@@ -5,8 +5,8 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
+// Adoption.php also declares AdoptionRefusal, which this command throws before it uses Adoption.
 require_once __DIR__ . '/Adoption.php';
-require_once __DIR__ . '/AdoptionStore.php';
 
 final class AdoptBundledCommand extends Command
 {

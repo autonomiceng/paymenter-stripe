@@ -1,0 +1,178 @@
+<?php
+
+namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
+
+use App\Exceptions\DisplayException;
+
+/**
+ * The gateway's settings: the form fields, the saved values, and the account-checked API credentials that replace them
+ * at runtime. Core finds the gateway row through the calling class, so the gateway passes its own reader and writer.
+ */
+final class Settings
+{
+    public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+
+    public function __construct(private \Closure $read, private \Closure $replace) {}
+
+    /** The saved value as core reads it, before account-checked credentials replace it. */
+    public function coreConfig($key)
+    {
+        return ($this->read)($key);
+    }
+
+    /** Values core's cached settings take for the rest of this request. */
+    public function replaceConfig(array ...$values): void
+    {
+        ($this->replace)(...$values);
+    }
+
+    public function gatewayRowForUpdate(?int $id)
+    {
+        // The caller holds the gateway extension scope. Core gateway rows stay free for payment foreign keys.
+        return \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $id);
+    }
+
+    public function continuityState(): array
+    {
+        $value = $this->coreConfig(self::WEBHOOK_STATE);
+        return $value ? json_decode($value, true, flags: JSON_THROW_ON_ERROR) : [];
+    }
+
+    public function savedContinuityState(): array
+    {
+        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
+        return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
+    }
+
+    public function config($key)
+    {
+        // Runtime uses account-checked API credentials, including while an admin save is being checked.
+        if (!in_array($key, ['stripe_secret_key', 'stripe_publishable_key', 'stripe_webhook_secret'], true)) return $this->coreConfig($key);
+        return $this->savedContinuityState()['credentials'][$key] ?? $this->coreConfig($key);
+    }
+
+    public function stripeKeyMode(string $key): string
+    {
+        if (!preg_match('/^(?:sk|rk|pk)_(test|live)_/', $key, $match)) throw new DisplayException('Enter valid Stripe API and publishable keys from the same account and mode.');
+        return $match[1];
+    }
+
+    // Paymenter's Company Name; null lets Stripe fall back to the account name.
+    public function stripeBusinessName(): ?string
+    {
+        $name = trim((string) config('settings.company_name', ''));
+        return $name === '' ? null : $name;
+    }
+
+    public function stripeLinkDisplay(): string
+    {
+        $value = $this->config('stripe_link_display');
+        return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
+    }
+
+    public function getConfig($values = [])
+    {
+        $state = $this->savedContinuityState();
+        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
+            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
+        $savedKey = $this->savedSecretSetting('stripe_secret_key');
+        $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
+        return [
+            [
+                'name' => 'stripe_secret_key',
+                'label' => 'Stripe restricted API key',
+                'placeholder' => $savedKey === '' ? 'Enter your restricted API key' : $this->savedSecretPlaceholder($savedKey),
+                'type' => 'password',
+                'encrypted' => true,
+                // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
+                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the <a class="domains-link font-medium" style="text-decoration: underline"'
+                    . ' href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer">Stripe dashboard'
+                    . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
+                    . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
+                    . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
+                    . ' (opens in a new tab)</span></a>.'),
+                // A saved key stays when the field is left blank.
+                'required' => $savedKey === '',
+            ],
+            [
+                'name' => 'stripe_publishable_key',
+                'label' => 'Stripe publishable key',
+                'placeholder' => 'Enter your publishable key',
+                'type' => 'text',
+                'required' => true,
+            ],
+            [
+                'name' => 'stripe_create_customers',
+                'label' => 'Send address and phone to Stripe',
+                'type' => 'checkbox',
+                'description' => 'Copy the customer\'s address, phone and company to Stripe when their Stripe customer is first created. Used on Stripe receipts. Later profile changes are not sent.',
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_link_display',
+                'label' => 'Link at checkout',
+                'type' => 'select',
+                'options' => ['above_card' => 'Small Link button below the form', 'inside_card' => 'Inside card form',
+                    'stripe_default' => 'Stripe default'],
+                'default' => 'above_card',
+                'description' => 'Stripe default also prefills the customer email.',
+                // Gateways saved before this setting have no value; they read as the default.
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_webhook_secret',
+                'label' => 'Stripe webhook signing secret',
+                'placeholder' => $savedWebhookSecret === '' ? null : $this->savedSecretPlaceholder($savedWebhookSecret),
+                'type' => 'password',
+                'encrypted' => true,
+                'description' => $webhookDescription,
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_revoke_previous_secrets',
+                'label' => 'Revoke previous signing secrets',
+                'type' => 'checkbox',
+                'description' => 'If a secret leaked, save its replacement and select this to stop accepting old secrets immediately. Clears after saving.',
+                'required' => false,
+            ],
+        ];
+    }
+
+    private const SECRET_SETTINGS = ['stripe_secret_key', 'stripe_webhook_secret'];
+
+    private function savedSecretSetting(string $name): string
+    {
+        return (string) (\App\Models\Gateway::where('extension', 'AeStripe')->first()?->settings()->where('key', $name)->first()?->value ?? '');
+    }
+
+    private function savedSecretPlaceholder(string $value): string
+    {
+        return 'Saved, ends in ' . substr($value, -4) . '. Leave blank to keep it.';
+    }
+
+    // The native gateway editor fills every saved setting into the page and saves blank fields as empty.
+    // Keep saved secrets out of the page, and keep the saved value when the field is left blank.
+    public function configureSecretSettings(): void
+    {
+        if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
+        \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
+            $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
+            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
+            $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
+            $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
+            $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
+                if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
+            })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
+        });
+    }
+
+    // The native gateway editor also fills internal settings into the page, such as the webhook
+    // state with every credential. Send only the editor's own fields.
+    public function hideInternalSettings($component): void
+    {
+        if (!$component instanceof \App\Admin\Resources\GatewayResource\Pages\EditGateway || !is_array($component->data['settings'] ?? null)
+            || $component->getRecord()?->extension !== 'AeStripe') return;
+        $component->data['settings'] = array_intersect_key($component->data['settings'], array_flip(array_column($this->getConfig(), 'name')));
+    }
+}
