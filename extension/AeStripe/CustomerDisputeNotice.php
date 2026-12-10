@@ -11,6 +11,7 @@ use Livewire\Livewire;
 use Paymenter\Extensions\Gateways\AeStripe\Panel\{Row, Value};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\{Reader, State};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\Sheet;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 
 /** A lost dispute on any of the customer's invoices, under the native customer page head until staff resolve its invoice
  * review. The same page notice as the Domains account hold, through a public, page-scoped render hook. Staff only. */
@@ -20,7 +21,7 @@ final class CustomerDisputeNotice
     {
         FilamentView::registerRenderHook(PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function () use ($gateway): string {
             $page = Livewire::current(); $staff = auth()->user();
-            if (!$page instanceof \App\Admin\Resources\UserResource\Pages\EditUser || !$staff || !AeStripe::canOpen($staff, 'invoice')) return '';
+            if (!$page instanceof \App\Admin\Resources\UserResource\Pages\EditUser || !$staff || !Staff::canOpen($staff, 'invoice')) return '';
             $rows = [];
             foreach ($gateway->customerLostDisputes((int) $page->getRecord()->getKey()) as $i => $lost) {
                 $value = Value::state(State::NeedsReview, Reader::Staff, $lost['amount'] . ' on invoice ' . $lost['invoice']

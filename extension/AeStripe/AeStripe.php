@@ -20,7 +20,6 @@ use App\Models\User;
 use Carbon\Carbon;
 use Exception;
 use Filament\Notifications\Notification;
-use Filament\Facades\Filament;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Client\RequestException;
@@ -40,8 +39,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionAttempt;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\SubscriptionPayments;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\Webhooks;
 use Paymenter\Extensions\Gateways\AeStripe\Concerns\TransactionMethod;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Outcome, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -59,7 +59,6 @@ require_once __DIR__ . '/Concerns/SubscriptionPayments.php';
 require_once __DIR__ . '/Concerns/CheckoutIntent.php';
 require_once __DIR__ . '/Concerns/PaymentActions.php';
 require_once __DIR__ . '/Concerns/ChargeRecovery.php';
-require_once __DIR__ . '/Concerns/PaymentNotices.php';
 require_once __DIR__ . '/Concerns/RenewalRetry.php';
 require_once __DIR__ . '/Concerns/InvoicePayments.php';
 require_once __DIR__ . '/Concerns/ReceiptReversals.php';
@@ -82,7 +81,7 @@ require_once __DIR__ . '/Concerns/TransactionMethod.php';
 )]
 class AeStripe extends Gateway implements ReceiptOwner
 {
-    use Concerns\PaymentActions, Concerns\PaymentNotices, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
+    use Concerns\PaymentActions, Concerns\SavedMethodNotices, Concerns\AutoPayInheritance, Concerns\ReversalReview, Concerns\ReceiptReversals, Concerns\RenewalRetry, Concerns\AutoPay, Concerns\InvoicePayments, CardDuplicates, Concerns\SavedMethods, Concerns\SavedMethodBindings, PaymentFees, Checkout, SubscriptionAttempt, SubscriptionPayments, CheckoutIntent, ChargeRecovery, SetupConsent, SetupIntent, Webhooks, TransactionMethod;
 
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     private const API_VERSION = StripeRequest::API_VERSION;
@@ -111,43 +110,6 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function getConfig($values = [])
     {
         return $this->settings->getConfig($values);
-    }
-
-    private function adminInvoiceUrl(Invoice $invoice): string
-    {
-        // Paymenter places InvoiceResource inside InvoiceCluster.
-        return url('/admin/invoice/invoices/' . $invoice->id . '/edit');
-    }
-
-    private function invoiceLabel(Invoice $invoice): string
-    {
-        return $invoice->number ? (string) $invoice->number : __('invoices.proforma_invoice', ['id' => $invoice->id]);
-    }
-
-    /** Whether a staff member can open a notice destination, so no page shows details or links they cannot follow. */
-    public static function canOpen(User $staff, string $destination): bool
-    {
-        // Filament checks resource viewAny before the edit page's own permissions.
-        $permissions = match ($destination) {
-            'invoice' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update'],
-            'audit' => ['admin.audit.viewAny'],
-            'gateway' => ['admin.gateways.viewAny', 'admin.gateways.update'],
-        };
-        return $staff->role_id !== null && !array_filter($permissions, fn ($permission) => !$staff->hasPermission($permission));
-    }
-
-    private function noticeStaff(string $destination): array
-    {
-        $recipients = [];
-        foreach (User::whereNotNull('role_id')->get() as $candidate) if (self::canOpen($candidate, $destination)) $recipients[] = $candidate;
-        return $recipients;
-    }
-
-    private function invoiceNoticeBody(string $type, string $short, string $details): string
-    {
-        // These types have their complete next step in the native invoice Audit Log.
-        // Payment/return reviews retain their full body until the destination has a resolution action/return state.
-        return in_array($type, ['reversal', 'fee'], true) ? $short : $details;
     }
 
     public function boot()
@@ -208,7 +170,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         require __DIR__ . '/routes.php';
         // Register webhook route
         View::addNamespace('gateways.ae-stripe', __DIR__ . '/resources/views');
-        FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => $this->gatewayWarning());
+        FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
@@ -219,7 +181,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         Service::updating(fn ($service) => $this->invalidatePendingAutoPay($service));
         Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->applyNewServiceAutoPay($event->service));
         // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
-        if (!$this->bundledInactive(requireAbsent: true)) {
+        if (!Bundled::bundledInactive(requireAbsent: true)) {
             return;
         }
 
@@ -228,7 +190,7 @@ class AeStripe extends Gateway implements ReceiptOwner
                 // If the service is not a stripe subscription, skip
                 return;
             }
-            if ($this->gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
+            if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
                 try {
                     $this->updateSubscription($event->service);
                 } catch (Exception $e) {
@@ -253,30 +215,9 @@ class AeStripe extends Gateway implements ReceiptOwner
         });
     }
 
-    private function bundledInactive(bool $requireAbsent = false): bool
-    {
-        // Soft-deleted rows are excluded by the native model scope. Disabled rows still boot listeners.
-        $bundled = \App\Models\Gateway::where('extension', 'Stripe');
-        if (!$requireAbsent) $bundled->where('enabled', true);
-        return !$bundled->exists();
-    }
-
     public function canUseGateway($total, $currency, $type, $items): bool
     {
-        return $this->gatewayEnabled() && $this->bundledInactive();
-    }
-
-    public function gatewayWarning()
-    {
-        $panel = Filament::getCurrentPanel();
-        $user = Auth::user();
-        if (!$panel || $panel->getId() !== 'admin' || !$user || !$user->canAccessPanel($panel) || !$this->gatewayEnabled()) return '';
-        $gateways = [];
-        foreach (\App\Models\Gateway::where('extension', 'Stripe')->where('enabled', true)->get() as $bundled) {
-            $gateways[] = ['id' => $bundled->id, 'hasReferences' => GatewayLifecycle::hasReferences($bundled),
-                'canUpdate' => $user->can('update', $bundled)];
-        }
-        return $gateways ? view('gateways.ae-stripe::gateway-warning', compact('gateways')) : '';
+        return Bundled::gatewayEnabled() && Bundled::bundledInactive();
     }
 
     public function disableCore(Request $request)
@@ -284,7 +225,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         $request->validate(['gateway_id' => 'required|integer']);
         $bundled = \App\Models\Gateway::where('extension', 'Stripe')->where('id', $request->input('gateway_id'))->firstOrFail();
         abort_unless(Auth::user()?->can('update', $bundled), 403);
-        abort_unless($this->gatewayEnabled() && !GatewayLifecycle::hasReferences($bundled), 409);
+        abort_unless(Bundled::gatewayEnabled() && !GatewayLifecycle::hasReferences($bundled), 409);
         GatewayLifecycle::disable($bundled);
         Notification::make()->title('Core Stripe was turned off.')->success()->send();
         return redirect()->route('filament.admin.resources.gateways.index');
@@ -293,26 +234,14 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function enabled(Extension $gateway)
     {
         $this->updated($gateway);
-        $this->disableEmptyBundled();
-    }
-
-    private function disableEmptyBundled(): void
-    {
-        $disabled = false;
-        foreach (\App\Models\Gateway::where('extension', 'Stripe')->where('enabled', true)->get() as $bundled) {
-            if (!GatewayLifecycle::hasReferences($bundled)) {
-                GatewayLifecycle::disable($bundled);
-                $disabled = true;
-            }
-        }
-        if ($disabled) Notification::make()->title('Core Stripe was turned off.')->success()->send();
+        Bundled::disableEmptyBundled();
     }
 
     public function updated(Extension $gateway)
     {
         $this->endpoint->updateWebhookContinuity($gateway);
 
-        if ($gateway->enabled && $gateway->wasChanged('enabled')) $this->disableEmptyBundled();
+        if ($gateway->enabled && $gateway->wasChanged('enabled')) Bundled::disableEmptyBundled();
     }
 
     private function setupSubscription($setupIntent)
@@ -572,7 +501,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     private function attemptSubscriptionCancellation(int $id): void
     {
         try {
-            if (!$this->bundledInactive(requireAbsent: true)) return;
+            if (!Bundled::bundledInactive(requireAbsent: true)) return;
             $service = Service::where('id', $id)->first();
             if (!$service || !$service->subscription_id
                 || $service->properties()->where('key', 'has_stripe_subscription')->first()?->value !== '1'
@@ -585,7 +514,7 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function retrySubscriptionCancellations(): void
     {
-        if (!$this->bundledInactive(requireAbsent: true)) return;
+        if (!Bundled::bundledInactive(requireAbsent: true)) return;
         Service::whereNotNull('subscription_id')
             ->whereHas('properties', fn ($query) => $query->where('key', 'has_stripe_subscription')->where('value', '1'))
             ->where(fn ($query) => $query->where('status', Service::STATUS_CANCELLED)->orWhereHas('cancellation'))
@@ -609,13 +538,13 @@ class AeStripe extends Gateway implements ReceiptOwner
     private function createOrGetStripeCustomer($user, $includeDetails = true)
     {
         $previous = ExtensionLocks::transaction('user:' . $user->id, function () use ($user) {
-            $stored = $this->lockedUserProperty($user, 'ae_stripe_customer_create');
+            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
             if ($stored) {
                 $age = time() - json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR)['created'];
                 // The quiet interval also excludes provider reads of the previous binding.
                 abort_unless($age < self::CUSTOMER_POST_CUTOFF_SECONDS || $age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             }
-            return $this->lockedUserProperty($user, 'stripe_id')?->value;
+            return PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
         });
         if ($previous) {
             try {
@@ -626,8 +555,8 @@ class AeStripe extends Gateway implements ReceiptOwner
             }
         }
         $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $includeDetails, $previous) {
-            abort_unless($this->lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
-            $stored = $this->lockedUserProperty($user, 'ae_stripe_customer_create');
+            abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
+            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
             if ($stored) return json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR);
             $claim = $this->customerCreationClaim($user, $includeDetails, $previous);
             $user->properties()->updateOrCreate(['key' => 'ae_stripe_customer_create'], ['value' => json_encode($claim, JSON_THROW_ON_ERROR)]);
@@ -642,8 +571,8 @@ class AeStripe extends Gateway implements ReceiptOwner
             abort_unless($age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             $customer = $this->recoverCustomerCreation($user, $claim);
             $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
-                abort_unless($this->lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
-                $stored = $this->lockedUserProperty($user, 'ae_stripe_customer_create');
+                abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
+                $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
                 abort_unless($stored && json_decode($stored->value, true)['key'] === $claim['key'], 409);
                 if ($customer) return $claim;
                 // A complete listing found no customer from this claim. Never replay its expired key.
@@ -658,9 +587,9 @@ class AeStripe extends Gateway implements ReceiptOwner
             $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
         }
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
-            $current = $this->lockedUserProperty($user, 'stripe_id')?->value;
+            $current = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
             abort_unless(in_array($current, [$previous, $customer->id], true), 409);
-            $stored = $this->lockedUserProperty($user, 'ae_stripe_customer_create');
+            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
             abort_unless($stored ? json_decode($stored->value, true)['key'] === $claim['key'] : $current === $customer->id, 409);
             $user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => $customer->id]);
             $user->properties()->where('key', 'ae_stripe_customer_create')->delete();
@@ -742,7 +671,7 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function createBillingAgreement($user)
     {
-        abort_unless($this->gatewayEnabled(), 409);
+        abort_unless(Bundled::gatewayEnabled(), 409);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
@@ -784,7 +713,7 @@ class AeStripe extends Gateway implements ReceiptOwner
 
     public function setupAgreement(Request $request)
     {
-        abort_unless($this->gatewayEnabled(), 409);
+        abort_unless(Bundled::gatewayEnabled(), 409);
         $request->validate([
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);
@@ -954,7 +883,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             if ($requireAutoPay) $data['auto_pay_agreement'] = (int) $billingAgreement->id;
             // Kept with the payment attempt, so every confirmation of it, recovered or not, carries the consent.
             if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
-            if (!$this->gatewayEnabled()) {
+            if (!Bundled::gatewayEnabled()) {
                 $this->reserveCommand($invoice, $data, paused: true);
                 $this->paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
@@ -979,7 +908,7 @@ class AeStripe extends Gateway implements ReceiptOwner
             throw $e;
         } catch (DisplayException $e) {
             if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
-            if (app()->runningInConsole() && isset($command) && $this->withPaymentLock($invoice, function ($user, $current) use ($command) {
+            if (app()->runningInConsole() && isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
                 return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
                     && $this->invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.

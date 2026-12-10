@@ -12,6 +12,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{Cache, DB, Log};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 trait SavedMethods
@@ -179,7 +180,7 @@ trait SavedMethods
                 $references = array_fill_keys(array_keys($copies), null);
                 foreach ($matched as $match) $references[$match->external_reference] = $match->id;
                 if ($this->savedMethodCopiesInUse($user, $references)) return false;
-                $old = json_decode($this->lockedUserProperty($user, $journalKey)?->value ?? 'null', true);
+                $old = json_decode(PaymentLock::lockedUserProperty($user, $journalKey)?->value ?? 'null', true);
                 $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
                     'identity' => $identity, 'copies' => [], 'detached' => []];
                 if (($old['customer'] ?? null) === $customer && ($old['gateway_id'] ?? null) == $gateway->id) {
@@ -304,7 +305,7 @@ trait SavedMethods
             User::where('id', $user->id)->firstOrFail();
             if (!$receipt) {
                 $sequenceKey = 'ae_stripe_save_sequence';
-                $sequence = 1 + (int) ($this->lockedUserProperty($user, $sequenceKey)?->value ?? 0);
+                $sequence = 1 + (int) (PaymentLock::lockedUserProperty($user, $sequenceKey)?->value ?? 0);
                 $user->properties()->updateOrCreate(['key' => $sequenceKey], ['value' => (string) $sequence]);
                 $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id, 'sequence' => $sequence]];
                 $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);

@@ -7,6 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
 use Illuminate\Support\Facades\{Auth, DB};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 trait SavedMethodBindings
 {
@@ -92,7 +93,7 @@ trait SavedMethodBindings
                 ExtensionLocks::transaction('user:' . Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
                     $user = User::where('id', Auth::id())->firstOrFail();
                     $current = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->lockForUpdate()->first();
-                    if (!$current || !$this->gatewayEnabled()) throw new SavedMethodRetryException(self::BINDING_RETRY);
+                    if (!$current || !Bundled::gatewayEnabled()) throw new SavedMethodRetryException(self::BINDING_RETRY);
                     $this->assertSavedMethodBindable($user, $current);
                     if ($servicePage) {
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();

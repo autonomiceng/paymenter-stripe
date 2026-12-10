@@ -6,6 +6,8 @@ use App\Models\{Audit, Invoice};
 use Illuminate\Support\Facades\{Auth, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 
 /** Review decisions only. Canonical reversals and money-return guards are never changed here. */
 trait ReversalReview
@@ -33,7 +35,7 @@ trait ReversalReview
             $reviews = $this->invoiceReversalReviews($invoice);
             foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
                 'amount' => $invoice->formattedTotal->format(Money::fromMinorUnits((int) $row->amount_minor, $this->receiptRow($row)->currency)),
-                'invoice' => $this->invoiceLabel($invoice), 'url' => $this->adminInvoiceUrl($invoice)];
+                'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
         }
         return $lost;
     }
@@ -45,7 +47,7 @@ trait ReversalReview
         $note = trim($note);
         abort_unless($note !== '' && strlen($note) <= 1000, 422);
         abort_unless(in_array($kind, ['refund', 'dispute'], true) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
-        $this->withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
             $receipt = $this->readReceipt($user, $paymentId);
             abort_unless($receipt && $receipt['invoice_id'] === $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
             $entry = $this->receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', 'stripe:' . $kind . ':' . $id);
@@ -99,7 +101,7 @@ trait ReversalReview
         if (array_sum($refunds) > (int) $receipt['received_minor']) $safe = false;
         $payments = $invoice->transactions();
         $creditEvidence = [];
-        foreach (($locked ? $this->lockedTransactions($payments) : $payments->get()) as $payment) {
+        foreach (($locked ? PaymentLock::lockedTransactions($payments) : $payments->get()) as $payment) {
             if ($payment->is_credit_transaction ?? false) {
                 $safe = false;
                 $creditEvidence[$payment->transaction_id ?? $payment->id] = [$payment->amount, $payment->status];

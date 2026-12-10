@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Models\{BillingAgreement, Service, User};
 use Illuminate\Support\Facades\{Auth, DB, Log};
@@ -77,7 +78,7 @@ trait AutoPayInheritance
                     $service->properties()->where('key', self::AUTO_PAY_PENDING)->delete();
                     return;
                 }
-                if (($pending['retry']['state'] ?? null) === 'stopped' || !$this->gatewayEnabled() || !$this->bundledInactive()) return;
+                if (($pending['retry']['state'] ?? null) === 'stopped' || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
                 $agreement = BillingAgreement::where('id', $record['agreement_id'])->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
                 $this->assertSavedMethodBindable($user, $agreement);
                 $service->update(['billing_agreement_id' => $agreement->id]);
@@ -86,7 +87,7 @@ trait AutoPayInheritance
         } catch (\Throwable $e) {
             if ($e instanceof \Paymenter\Extensions\Gateways\AeStripe\SavedMethodBusyException) return;
             try {
-                if (!$this->gatewayEnabled() || !$this->bundledInactive()) return;
+                if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
                 // Persist bounded retry state without the busy cache lock; user then service rows still serialize opt-out.
                 ExtensionLocks::transaction('user:' . $ownerId, function () use ($ownerId, $serviceId, $value) {
                     User::where('id', $ownerId)->first();
@@ -122,7 +123,7 @@ trait AutoPayInheritance
                 || ($pending['user_id'] ?? null) != Auth::id() || !is_int($pending['agreement_id'] ?? null)
                 || $service->subscription_id || $service->status === Service::STATUS_CANCELLED || ($service->plan?->type ?? null) !== 'recurring') continue;
             $state = ($pending['retry']['state'] ?? null) === 'stopped' ? 'stopped'
-                : (!$this->gatewayEnabled() || !$this->bundledInactive() ? 'paused' : 'pending');
+                : (!Bundled::gatewayEnabled() || !Bundled::bundledInactive() ? 'paused' : 'pending');
             $states[$service->id] = [$state, array_diff_key($pending, ['retry' => true])];
         }
         ksort($states);

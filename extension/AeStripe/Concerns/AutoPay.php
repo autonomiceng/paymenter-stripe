@@ -4,7 +4,11 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Property, Service, User};
 use Illuminate\Http\Request;
@@ -49,7 +53,7 @@ trait AutoPay
     /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off and this gateway takes card payments. */
     public function autoPayOffered(User $user): bool
     {
-        return $this->gatewayEnabled() && $this->bundledInactive() && !$this->autoPayOn($user);
+        return Bundled::gatewayEnabled() && Bundled::bundledInactive() && !$this->autoPayOn($user);
     }
 
     /**
@@ -75,7 +79,7 @@ trait AutoPay
     public function autoPayGeneration(User $user, bool $lock = false): int
     {
         $key = self::AUTO_PAY_GENERATION;
-        return (int) (($lock ? $this->lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value ?? 0);
+        return (int) (($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value ?? 0);
     }
 
     /**
@@ -101,7 +105,7 @@ trait AutoPay
     public function autoPayDefault(User $user, bool $lock = false): ?array
     {
         $key = self::AUTO_PAY_PROPERTY;
-        $value = ($lock ? $this->lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
+        $value = ($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
         $record = $value ? json_decode($value, true) : null;
         if (!is_array($record) || !in_array($record['version'] ?? null, self::AUTO_PAY_CONSENTS, true)
             || ($record['user_id'] ?? null) != $user->id || empty($record['accepted_at'])
@@ -118,7 +122,7 @@ trait AutoPay
     {
         if ($default = $this->autoPayDefault($user, $lock)) return $default['agreement_id'];
         $key = self::AUTO_PAY_CARD;
-        $value = ($lock ? $this->lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
+        $value = ($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
         $record = $value ? json_decode($value, true) : null;
         if (!is_array($record)) return null;
         if (($record['user_id'] ?? null) != $user->id || !is_int($record['agreement_id'] ?? null)) return null;
@@ -149,7 +153,7 @@ trait AutoPay
             'consent' => 'accepted_if:enabled,true',
             'version' => 'required_if:enabled,true|string',
         ]);
-        abort_unless(!$request->boolean('enabled') || $this->gatewayEnabled() && $this->bundledInactive(), 409);
+        abort_unless(!$request->boolean('enabled') || Bundled::gatewayEnabled() && Bundled::bundledInactive(), 409);
         $change = fn () => ExtensionLocks::transaction('user:' . Auth::id(), function () use ($request) {
             $user = User::where('id', Auth::id())->firstOrFail();
             // A picker change alone saves a preference, never enables or disables any service.
@@ -198,7 +202,7 @@ trait AutoPay
      */
     public function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array
     {
-        abort_unless(!$customerAgreed || $this->gatewayEnabled() && $this->bundledInactive(), 409);
+        abort_unless(!$customerAgreed || Bundled::gatewayEnabled() && Bundled::bundledInactive(), 409);
         return $this->withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::transaction('user:' . $user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();
@@ -285,7 +289,7 @@ trait AutoPay
         if ($version !== self::AUTO_PAY_CONSENT || !$invoices) {
             return ['message' => 'Refresh the page and try again.'] + $result;
         }
-        if (!$this->gatewayEnabled() || !$this->bundledInactive()) {
+        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) {
             return ['message' => 'Payments are paused. Please check back later.'] + $result;
         }
         [$first, $amount] = $invoices[0];
@@ -320,7 +324,7 @@ trait AutoPay
         $this->enrollPaidAutoPayConsent((int) $user->id, $key, $consent['id']);
         $state = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $paid) {
             $locked = User::where('id', $user->id)->firstOrFail();
-            $stored = json_decode($this->lockedUserProperty($locked, $key)?->value ?? 'null', true);
+            $stored = json_decode(PaymentLock::lockedUserProperty($locked, $key)?->value ?? 'null', true);
             if (($stored['id'] ?? null) !== $consent['id']) return 'ended';
             // A paid consent stays for retryAutoPayConsents() when this enrollment could not finish.
             if (in_array($stored['state'], ['enrolled', 'changed', 'failed'], true) || $stored['state'] === 'charging' && $paid['status'] !== 'processing') {
@@ -366,7 +370,7 @@ trait AutoPay
         try {
             ExtensionLocks::transaction('user:' . $userId, function () use ($intent, $invoice, $userId, $key, $version) {
                 $user = User::where('id', $userId)->firstOrFail();
-                $stored = json_decode($this->lockedUserProperty($user, $key)?->value ?? 'null', true);
+                $stored = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
                 // Stored already for this payment, or another consent for this invoice is still open.
                 if (($stored['id'] ?? null) === 'apc_' . $intent->id || in_array($stored['state'] ?? null, ['charging', 'paid'], true)) return;
                 // The save receipt names the card kept for this payment, which is an older copy when it was a duplicate.
@@ -398,7 +402,7 @@ trait AutoPay
     private function settleAutoPayConsent(User $user, $invoice, $intent, string $status): void
     {
         $key = self::AUTO_PAY_CONSENT_KEY . $invoice->id;
-        $consent = json_decode($this->lockedUserProperty($user, $key)?->value ?? 'null', true);
+        $consent = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
         if (!is_array($consent) || !in_array($status, ['succeeded', 'failed'], true) || ($consent['state'] ?? null) !== 'charging') return;
         $own = is_string($consent['id'] ?? null) && ($intent->metadata->ae_stripe_auto_pay_consent ?? null) === $consent['id'];
         if ($status === 'failed') {
@@ -432,11 +436,11 @@ trait AutoPay
     {
         $peek = json_decode(User::where('id', $userId)->first()?->properties()->where('key', $key)->first()?->value ?? 'null', true);
         if (($peek['state'] ?? null) !== 'paid' || $consentId && $peek['id'] !== $consentId || $intentId && $peek['intent'] !== $intentId) return;
-        if (!$this->gatewayEnabled() || !$this->bundledInactive()) return;
+        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
         try {
             $this->withSavedMethodBindingLock($userId, fn () => ExtensionLocks::transaction('user:' . $userId, function () use ($userId, $key, $peek) {
                 $user = User::where('id', $userId)->firstOrFail();
-                $consent = json_decode($this->lockedUserProperty($user, $key)?->value ?? 'null', true);
+                $consent = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
                 if (($consent['state'] ?? null) !== 'paid' || $consent['id'] !== $peek['id']) return;
                 // A newer choice comes first: whatever happened to the card since, the customer's own choice stands.
                 $state = match (true) {
@@ -477,7 +481,7 @@ trait AutoPay
         try {
             ExtensionLocks::transaction('user:' . $userId, function () use ($userId, $key, $consentId, &$first) {
                 $user = User::where('id', $userId)->firstOrFail();
-                $consent = json_decode($this->lockedUserProperty($user, $key)?->value ?? 'null', true);
+                $consent = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
                 if (($consent['state'] ?? null) !== 'paid' || $consent['id'] !== $consentId) return;
                 $now = time();
                 $tries = ($consent['tries'] ?? 0) + 1;
@@ -502,11 +506,11 @@ trait AutoPay
     private function queueAutoPayConsentNotices(User $user, array $consent, bool $failed): void
     {
         $invoice = Invoice::where('id', $consent['invoice_id'])->first();
-        $label = $invoice ? $this->invoiceLabel($invoice) : '#' . $consent['invoice_id'];
+        $label = $invoice ? Staff::invoiceLabel($invoice) : '#' . $consent['invoice_id'];
         $identities = [];
         if ($failed) {
             $identities[] = $identity = ['kind' => 'ae_stripe_auto_pay_mail:failed', 'source' => 'consent_' . $consent['id']];
-            $this->storePaymentNotices($identity, [[
+            Outbox::storePaymentNotices($identity, [[
                 'user_id' => (int) $user->id, 'title' => __('Auto Pay is not on'),
                 'body' => __('Your payment for invoice :invoice went through, but Auto Pay did not turn on because the card is no longer saved. To turn on Auto Pay, add a card in Payment methods.',
                     ['invoice' => $label]),
@@ -515,16 +519,16 @@ trait AutoPay
         }
         $identities[] = $identity = ['kind' => 'ae_stripe_auto_pay_consent:' . ($failed ? 'failed' : 'retrying'), 'source' => 'consent_' . $consent['id']];
         $customer = 'customer #' . $user->id . ($user->email ? ' (' . $user->email . ')' : '');
-        $this->storePaymentNotices($identity, $this->staffPaymentNotices('invoice', [
+        Outbox::storePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
             'title' => $failed ? 'Auto Pay did not turn on after payment' : 'Auto Pay after payment keeps failing',
             'body' => 'Invoice ' . $label . ' was paid by ' . $customer . ' with Pay and turn on Auto Pay. ' . ($failed
                 ? 'Auto Pay did not turn on because the card is no longer saved. The customer was emailed.'
                 : 'Turning on Auto Pay keeps failing and is still retrying. Check the logs for "AeStripe Auto Pay after payment will retry".'),
-            'url' => $invoice ? $this->adminInvoiceUrl($invoice) : url('/admin'),
+            'url' => $invoice ? Staff::adminInvoiceUrl($invoice) : url('/admin'),
         ]));
         DB::afterCommit(function () use ($identities) {
             foreach ($identities as $identity) foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-                ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get() as $row) $this->deliverPaymentNotices($row->id);
+                ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get() as $row) Outbox::deliverPaymentNotices($row->id);
         });
     }
 
@@ -576,13 +580,13 @@ trait AutoPay
     private function queueAutoPayMail(User $user, string $kind, int $generation, string $title, string $body): void
     {
         $identity = ['kind' => 'ae_stripe_auto_pay_mail:' . $kind, 'source' => 'user_' . $user->id . '_' . $kind . '_' . $generation];
-        $this->storePaymentNotices($identity, [[
+        Outbox::storePaymentNotices($identity, [[
             'user_id' => (int) $user->id, 'title' => $title, 'body' => $body,
             'url' => route('account.payment-methods'), 'link_label' => __('Open Payment methods'),
         ]]);
         DB::afterCommit(function () use ($identity) {
             foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-                ->where('kind', $identity['kind'] . ':customer')->get() as $row) $this->deliverPaymentNotices($row->id);
+                ->where('kind', $identity['kind'] . ':customer')->get() as $row) Outbox::deliverPaymentNotices($row->id);
         });
     }
 

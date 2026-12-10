@@ -4,6 +4,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
@@ -149,7 +153,7 @@ trait ReceiptReturns
             $receipt = $this->receiptWithAllocations((int) $current->user_id, $header, locked: true);
             return $receipt['allocations'][$allocationKey] ?? null;
         }
-        return $this->withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey) {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey) {
             $receipt = $this->readReceipt($user, $paymentIntentId);
             abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
             return $receipt['allocations'][$allocationKey] ?? null;
@@ -169,7 +173,7 @@ trait ReceiptReturns
     {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !$this->isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
         if (DB::transactionLevel() === 0) {
-            $this->withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
+            PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
                 $user, $current, $paymentIntentId, $allocationKey, $amountMinor));
         } else {
             abort_unless(ExtensionLocks::holds('user:' . $invoice->user_id), 409);
@@ -272,7 +276,7 @@ trait ReceiptReturns
 
     public function retryReceiptReturns(): void
     {
-        if (!$this->gatewayEnabled()) return;
+        if (!Bundled::gatewayEnabled()) return;
         $this->receiptStripeUnavailable = false;
         foreach ($this->receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)->get() as $row) {
             try {
@@ -323,7 +327,7 @@ trait ReceiptReturns
         if ($invoice->status !== 'pending') return;
         DB::afterCommit(function () use ($invoice) {
             try {
-                $this->withPaymentLock($invoice, fn ($user, $current) => NativeMoneyGuard::settleReleasedFunding($this, $current));
+                PaymentLock::withPaymentLock($invoice, fn ($user, $current) => NativeMoneyGuard::settleReleasedFunding($this, $current));
             } catch (\Throwable $e) {
                 // Payment-lock retries have finished. The invoice and its recorded payments remain available for staff.
                 report($e);
@@ -334,9 +338,9 @@ trait ReceiptReturns
     /** The worker and each settlement run the step for one return, or for every return of a payment; a failed step is reported, never thrown. */
     private function processReceiptReturns($invoice, string $id, ?string $onlyKey = null): void
     {
-        if (!$this->gatewayEnabled()) return;
+        if (!Bundled::gatewayEnabled()) return;
         try {
-            $keys = $onlyKey !== null ? [$onlyKey] : $this->withPaymentLock($invoice, fn ($user) => array_keys($this->readReceipt($user, $id)['allocations'] ?? []));
+            $keys = $onlyKey !== null ? [$onlyKey] : PaymentLock::withPaymentLock($invoice, fn ($user) => array_keys($this->readReceipt($user, $id)['allocations'] ?? []));
             foreach ($keys as $key) {
                 try { $this->advanceReceiptReturn($invoice, $id, $key); } catch (\Throwable $e) { report($e); }
                 if ($this->receiptStripeUnavailable) break;
@@ -354,7 +358,7 @@ trait ReceiptReturns
     {
         $this->receiptStripeUnavailable = false;
         // Rotate checked receipts, including failures, so one outage cannot starve the queue.
-        $snapshot = $this->withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
+        $snapshot = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
             $receipt = $this->readReceipt($user, $id);
             abort_unless(($receipt['invoice_id'] ?? null) === $current->id, 409);
             $this->receiptEntries()->where('payment_intent_id', $id)->where('kind', 'allocation')->where('allocation_key', $key)
@@ -370,7 +374,7 @@ trait ReceiptReturns
             $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
             // Remote observations belong to the immutable receipt checked before HTTP, not to the allocation's state.
             $bound = function ($user, $current, array $receipt) use ($id, $snapshot, $intent, $invoiceMatches) {
-                $payments = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+                $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
                 $payment = $payments[0] ?? null;
                 abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
                     && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
@@ -387,7 +391,7 @@ trait ReceiptReturns
             };
             // Commit each outside refund this complete list shows, as its webhook would, before any decision or exit,
             // so neither a skipped decision nor a rolled back settlement can discard it.
-            if ($otherRefunds) $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $bound, $otherRefunds) {
+            if ($otherRefunds) PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $bound, $otherRefunds) {
                 $receipt = $this->readReceipt($user, $id);
                 $bound($user, $current, $receipt);
                 $released = false;
@@ -492,11 +496,11 @@ trait ReceiptReturns
                 return false;
             };
             // Each pass reserves, sends or applies a response. A lock conflict reruns a pass only before its send.
-            while ($this->withPaymentLock($invoice, $process, fn () => !$sending, withCredit: RefundRead::classify($refund)->failed())) $sending = false;
+            while (PaymentLock::withPaymentLock($invoice, $process, fn () => !$sending, withCredit: RefundRead::classify($refund)->failed())) $sending = false;
         } catch (\Throwable $e) {
             if ($e instanceof ConnectionException || $e instanceof RequestException
                 && (in_array($e->response->status(), [401, 403], true) || $e->response->status() >= 500)) $this->receiptStripeUnavailable = true;
-            $this->withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
+            PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = $this->readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];
                 // A lost commit acknowledgement can follow a successful local commit. A refund event that could not be
@@ -563,7 +567,7 @@ trait ReceiptReturns
 
     private function receiptTransactions($query, ?string $status, bool $native, bool $locked): array
     {
-        if ($locked) return $this->lockedTransactions($query, $status, $native);
+        if ($locked) return PaymentLock::lockedTransactions($query, $status, $native);
         return ($status === null ? $query : $query->where('status', $status))->orderBy('id')->get()->all();
     }
 
@@ -719,16 +723,16 @@ trait ReceiptReturns
                     'refunded' => 'A payment of ' . number_format(Money::fromMinorUnits($a['amount_minor'], $receipt['currency']), Money::currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']) . ' has been returned to your original payment method.',
                     'credited' => 'Stripe could not refund your original payment method. The returned amount is now account credit. Open the invoice or contact support for help.',
                     'pending' => 'Your payment return is processing. We are checking it automatically. Open the invoice or contact support for help.',
-                    default => 'Your payment return needs attention. We are checking it automatically. Contact support with invoice ' . $this->invoiceLabel($current) . ' for help.',
+                    default => 'Your payment return needs attention. We are checking it automatically. Contact support with invoice ' . Staff::invoiceLabel($current) . ' for help.',
                 }];
             if ($a['state'] === 'review' || $needsAction) {
-                $notices = array_merge($notices, $this->staffPaymentNotices('invoice', [
-                    'title' => 'Stripe payment return needs attention', 'url' => $this->adminInvoiceUrl($current),
-                    'body' => 'Invoice ' . $this->invoiceLabel($current) . ', payment ' . $id . ': ' . $a['reason']]));
+                $notices = array_merge($notices, Staff::staffPaymentNotices('invoice', [
+                    'title' => 'Stripe payment return needs attention', 'url' => Staff::adminInvoiceUrl($current),
+                    'body' => 'Invoice ' . Staff::invoiceLabel($current) . ', payment ' . $id . ': ' . $a['reason']]));
             }
-            $this->queuePaymentNotices($audit, $notices);
+            Outbox::queuePaymentNotices($audit, $notices);
             if (!$this->receiptStripeUnavailable && in_array($a['state'], ['refunded', 'credited'], true)) {
-                $this->queuePaymentNotices($audit, [$notices[0]], [
+                Outbox::queuePaymentNotices($audit, [$notices[0]], [
                     'kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key'],
                 ]);
             }

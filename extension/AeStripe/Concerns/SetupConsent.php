@@ -2,6 +2,8 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -18,7 +20,7 @@ trait SetupConsent
 
     public function setupConsent(Request $request)
     {
-        abort_unless($this->gatewayEnabled(), 409);
+        abort_unless(Bundled::gatewayEnabled(), 409);
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',

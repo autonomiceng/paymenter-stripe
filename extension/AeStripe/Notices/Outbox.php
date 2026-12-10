@@ -1,15 +1,16 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
+namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 
 use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 use Paymenter\Extensions\Gateways\AeStripe\DeliverReturnMail;
 
-trait PaymentNotices
+/** The payment notice outbox: one durable entry per recipient, delivered after commit and retried until sent. */
+final class Outbox
 {
-    private function noticeIdentity($audit, bool $staff = false): array
+    public static function noticeIdentity($audit, bool $staff = false): array
     {
         $v = $audit->new_values;
         if (isset($v['notice_identity'])) return $v['notice_identity'];
@@ -29,24 +30,24 @@ trait PaymentNotices
     }
 
     // Runs in the transaction recording the event. Delivery acquires only its own outbox row.
-    private function queuePaymentNotices($audit, array $notices, ?array $identity = null): void
+    public static function queuePaymentNotices($audit, array $notices, ?array $identity = null): void
     {
         $identities = [];
         foreach ($notices as $notice) {
             if (!isset($notice['staff_scope'])) $notice['invoice_id'] = $audit->auditable_type === (new Invoice)->getMorphClass() ? (int) $audit->auditable_id : null;
-            $key = $identity ?? $this->noticeIdentity($audit, isset($notice['staff_scope']));
-            $this->storePaymentNotices($key, [$notice]);
+            $key = $identity ?? self::noticeIdentity($audit, isset($notice['staff_scope']));
+            self::storePaymentNotices($key, [$notice]);
             $identities[$key['kind'] . ':' . $key['source']] = $key;
         }
         DB::afterCommit(function () use ($identities) {
             foreach ($identities as $identity) foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
                 ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get() as $row) {
-                $this->deliverPaymentNotices($row->id);
+                self::deliverPaymentNotices($row->id);
             }
         });
     }
 
-    private function storePaymentNotices(array $identity, array $notices): void
+    public static function storePaymentNotices(array $identity, array $notices): void
     {
         foreach ($notices as $notice) DB::table('ae_stripe_outbox')->insertOrIgnore([
             'kind' => $identity['kind'] . (isset($notice['staff_scope']) ? ':staff' : ':customer'),
@@ -56,20 +57,13 @@ trait PaymentNotices
         ]);
     }
 
-    private function staffPaymentNotices(string $scope, array $notice): array
-    {
-        $notices = [];
-        foreach ($this->noticeStaff($scope) as $staff) $notices[] = ['user_id' => $staff->id, 'staff_scope' => $scope] + $notice;
-        return $notices;
-    }
-
     // The queued job contains only the durable recipient entry's id, never mail content or credentials.
-    public function deliverReturnMail(int $id): void
+    public static function deliverReturnMail(int $id): void
     {
-        $this->deliverPaymentNotices($id, true);
+        self::deliverPaymentNotices($id, true);
     }
 
-    private function deliverPaymentNotices(int $id, bool $sendMail = false): void
+    public static function deliverPaymentNotices(int $id, bool $sendMail = false): void
     {
         try {
             DB::transaction(function () use ($id, $sendMail) {
@@ -89,7 +83,7 @@ trait PaymentNotices
                 foreach (User::whereIn('id', [$row->recipient_id])->get() as $recipient) $live = true;
                 if ($isMail && config('settings.mail_disable')) $live = false;
                 if (isset($notice['staff_scope'])) {
-                    $audience = array_map(fn ($staff) => (int) $staff->id, $this->noticeStaff($notice['staff_scope']));
+                    $audience = array_map(fn ($staff) => (int) $staff->id, Staff::noticeStaff($notice['staff_scope']));
                     $live = $live && in_array((int) $row->recipient_id, $audience, true);
                 } elseif (!$accountMail) $live = $live && isset($notice['invoice_id']) && Invoice::where('id', $notice['invoice_id'])
                     ->where('user_id', $row->recipient_id)->exists();
@@ -130,9 +124,9 @@ trait PaymentNotices
         }
     }
 
-    private function retryPaymentNotices(): void
+    public static function retryPaymentNotices(): void
     {
         foreach (DB::table('ae_stripe_outbox')->where('state', 'pending')->where('next_at', '<=', time())
-            ->orderBy('next_at')->orderBy('id')->limit(100)->get() as $row) $this->deliverPaymentNotices($row->id);
+            ->orderBy('next_at')->orderBy('id')->limit(100)->get() as $row) self::deliverPaymentNotices($row->id);
     }
 }

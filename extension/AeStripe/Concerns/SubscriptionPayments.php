@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 
 use App\Models\{InvoiceTransaction, Service, User};
 use Illuminate\Support\Facades\{DB, Log};
@@ -128,14 +129,14 @@ trait SubscriptionPayments
         if (!$invoice) { $this->recordSubscriptionReview($stripeInvoice, 'Invoice binding missing or unrelated'); return; }
         abort_unless($invoice->user_id === $seed->user_id, 409);
 
-        $this->withPaymentLock($invoice, function ($user, $invoice) use ($stripeInvoice, $subscriptionId, $paymentId, $intent, $seed) {
-            $service = $this->lockPaymentServices([$seed->id])[$seed->id] ?? null;
+        PaymentLock::withPaymentLock($invoice, function ($user, $invoice) use ($stripeInvoice, $subscriptionId, $paymentId, $intent, $seed) {
+            $service = PaymentLock::lockPaymentServices([$seed->id])[$seed->id] ?? null;
             if ($service?->subscription_id !== $subscriptionId) {
                 $this->recordSubscriptionReview($stripeInvoice, 'Service missing');
                 return;
             }
             abort_unless($service->user_id === $user->id, 409);
-            if ($this->lockedTransactions($invoice->transactions()->where('transaction_id', $paymentId), 'succeeded')) {
+            if (PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $paymentId), 'succeeded')) {
                 $this->schedulePaymentReviewAlert($invoice, $paymentId);
                 return;
             }

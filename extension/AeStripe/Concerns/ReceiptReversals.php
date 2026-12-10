@@ -5,6 +5,9 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 
 trait ReceiptReversals
 {
@@ -165,9 +168,9 @@ trait ReceiptReversals
             abort_unless(($charge->id ?? null) === $latest->charge, 409);
             $latestPayment = $charge->payment_intent ?? null;
         }
-        $this->withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
             $receipt = $this->readReceipt($user, $paymentId) ?? $this->refuseMissingReceipt();
-            $payment = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
+            $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
             abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
                 && !empty($intent->customer) && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
@@ -229,7 +232,7 @@ trait ReceiptReversals
             'won' => 'Dispute won on invoice ', 'cleared' => 'Inquiry closed on invoice ',
             'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
             default => $amount . ' disputed on invoice ',
-        }) . $this->invoiceLabel($current) . '.';
+        }) . Staff::invoiceLabel($current) . '.';
         $failedReview = $state === 'failed' && $details['needs_review'];
         if ($failedReview) [$auditStep, $bellText] = $this->failedRefundWords($user, $current, $receipt, $id, $latest->amount);
         $values['reason'] = $auditStep;
@@ -242,9 +245,9 @@ trait ReceiptReversals
         $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
-        $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
+        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
             'title' => $failedReview ? 'Failed Stripe refund needs review' : ($details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared'),
-            'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $auditStep)]));
+            'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }
 
@@ -256,7 +259,7 @@ trait ReceiptReversals
             . ' Check this refund in Stripe, then retry the refund or add account credit, and resolve this review on the invoice with a note. Nothing is returned automatically.';
         return ['Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $receipt['payment_intent_id']
             . ': refund ' . $refundId . ' failed, ' . $amount . ' ' . strtoupper($receipt['currency']) . '.' . $steps,
-            $current->formattedTotal->format($amount) . ' refund failed on invoice ' . $this->invoiceLabel($current) . '.' . $steps];
+            $current->formattedTotal->format($amount) . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
     }
 
     /** A return voided after an outside refund failed: each such refund now needs review, with one notice. */
@@ -276,8 +279,8 @@ trait ReceiptReversals
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
                     'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
-            $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', ['title' => 'Failed Stripe refund needs review',
-                'url' => $this->adminInvoiceUrl($current), 'body' => $this->invoiceNoticeBody('reversal', $bellText, $reason)]));
+            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => 'Failed Stripe refund needs review',
+                'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $reason)]));
         }
     }
 }

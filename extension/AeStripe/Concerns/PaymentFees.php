@@ -4,6 +4,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, InvoiceTransaction};
@@ -28,7 +32,7 @@ trait PaymentFees
 
     public function retryPaymentFees(): void
     {
-        if (!$this->gatewayEnabled()) return;
+        if (!Bundled::gatewayEnabled()) return;
         foreach ($this->feeRows()->orderBy('created_at')->limit(100)->get() as $row) {
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();
@@ -74,11 +78,11 @@ trait PaymentFees
         }
         if ($invoiceId && Audit::where('event', 'ae_stripe_subscription_review')
             ->where('new_values->stripe_invoice_id', $invoiceId)->first()) return false;
-        if (isset($intent->metadata->invoice_id) && $this->ownsWebhookObject($intent, 'charge.succeeded')) return true;
+        if (isset($intent->metadata->invoice_id) && Bundled::ownsWebhookObject($intent, 'charge.succeeded')) return true;
         if (!$invoiceId) return false;
         $invoice = $this->client->request('get', '/invoices/' . $invoiceId);
         return ($invoice->parent->type ?? null) === 'subscription_details'
-            && isset($invoice->metadata->ae_stripe_invoice_id) && $this->ownsWebhookObject($invoice, 'charge.succeeded');
+            && isset($invoice->metadata->ae_stripe_invoice_id) && Bundled::ownsWebhookObject($invoice, 'charge.succeeded');
     }
 
     private function recordChargeFee($charge): bool
@@ -108,8 +112,8 @@ trait PaymentFees
                 report($e);
             }
         }
-        $this->withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
-            $current = $this->lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
+        PaymentLock::withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
+            $current = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
             abort_unless(($current->gateway->extension ?? null) === 'AeStripe'
                 && $current->invoice->id === $invoice->id, 409);
             // Every insert of a fee row holds this owner lock, so a plain read finds it, and only an existing row is locked.
@@ -164,11 +168,11 @@ trait PaymentFees
             'old_values' => [], 'new_values' => ['payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id,
                 'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.'],
         ]);
-        $this->queuePaymentNotices($audit, $this->staffPaymentNotices('invoice', [
+        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
             'title' => 'Stripe payment fee needs review',
-            'url' => $this->adminInvoiceUrl($invoice),
-            'body' => $this->invoiceNoticeBody('fee', 'Fee missing on invoice ' . $this->invoiceLabel($invoice) . '.',
-                'Stripe fee missing for invoice ' . $this->invoiceLabel($invoice) . ', PaymentIntent ' . $paymentId
+            'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => Staff::invoiceNoticeBody('fee', 'Fee missing on invoice ' . Staff::invoiceLabel($invoice) . '.',
+                'Stripe fee missing for invoice ' . Staff::invoiceLabel($invoice) . ', PaymentIntent ' . $paymentId
                     . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
         ]));
         $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
