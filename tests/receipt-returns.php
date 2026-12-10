@@ -48,7 +48,8 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
             if ($path !== '/refunds' || $verb !== 'post') throw new RuntimeException('Unexpected return fixture request: ' . $path);
             check(DB::transactionLevel() === 0 || DB::transactionLevel() === 1 && holdsScope('user:7'), 'Refund HTTP never runs in a caller transaction');
             $key = idempotencyKey($request);
-            $stored = DB::table('ae_stripe_receipt_entries')->where('return_key', $key)->first();
+            $stored = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $data['payment_intent'])->where('kind', 'allocation')->get()
+                ->first(fn ($row) => invoke($GLOBALS['gateway'], 'returnKey', $row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor) === $key);
             check(!empty($stored->sent_at), 'First-send marker survives outside the external-write transaction');
             $this->marker = $stored->sent_at;
             $this->posts[] = [$key, $data];

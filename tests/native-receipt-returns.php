@@ -48,7 +48,7 @@ $read = new ReflectionMethod($gateway, 'readReceipt'); $write = new ReflectionMe
 $user = (object) ['id' => 1];
 $receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd', 'currency_code' => 'USD',
     'received_minor' => 20000, 'closed_invoice' => false, 'subscription_invoice_id' => 'in_storage', 'allocations' => []];
-DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_storage'] + array_diff_key($receipt, ['payment_intent_id' => true, 'allocations' => true]));
+DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_storage'] + array_diff_key($receipt, ['payment_intent_id' => true, 'currency' => true, 'allocations' => true]));
 verifyReturn(!ReceiptPresence::settlementGuardActive(), 'Retained receipts do not prove that the settlement guard was booted');
 // No configured gateway or native payment row: the retained receipt is still present.
 $connection = DB::connection();
@@ -104,7 +104,7 @@ DB::table('invoice_items')->whereIn('invoice_id', [2, 3])->update(['price' => 0]
 $create = function ($id, $intent, $closed) use (&$receipt) {
     $receipt['invoice_id'] = $id; $receipt['payment_intent_id'] = $intent; $receipt['closed_invoice'] = $closed;
     $receipt['allocations'] = [];
-    DB::table('ae_stripe_receipts')->insert(['intent_id' => $intent] + array_diff_key($receipt, ['payment_intent_id' => true, 'allocations' => true]));
+    DB::table('ae_stripe_receipts')->insert(['intent_id' => $intent] + array_diff_key($receipt, ['payment_intent_id' => true, 'currency' => true, 'allocations' => true]));
     InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail($id), 'AeStripe', 20, null, $intent));
 };
 $record = function (array $allocation) use (&$receipt, $write, $gateway, $user) {
@@ -129,7 +129,8 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 3)->count() 
 DB::table('invoices')->insert(['id' => 4, 'user_id' => 1, 'currency_code' => 'USD', 'status' => 'paid']);
 DB::table('invoice_items')->insert(['invoice_id' => 4, 'price' => 10, 'quantity' => 1]);
 $create(4, 'pi_guarded', false);
-$allocation = ['amount_minor' => 1000, 'key' => 'ae-return-guarded', 'refund_id' => 're_guarded', 'state' => 'refunded', 'cash_status' => 'confirmed'];
+// A literal key: the formula fixes the idempotency key of a return already sent, so it must never change.
+$allocation = ['amount_minor' => 1000, 'key' => 'ae-return-ada1185810cf967778a08cb63e20cda274cc973a739edbc6bc3feb26dbe58547', 'refund_id' => 're_guarded', 'state' => 'refunded', 'cash_status' => 'confirmed']; // gitleaks:allow (a derived return key for a made-up payment, not a credential)
 $record($allocation);
 $allocation['state'] = 'review';
 $record($allocation);
@@ -141,34 +142,16 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() 
     && (bool) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->value('is_credit_transaction')
     && $cash(4) === 20.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Proved failure withdraws cash refund and posts one keyed credit transfer');
 
-// Legacy signed cash returns must not silently coexist with native refund fields.
-DB::beginTransaction();
-try {
-    DB::table('ae_stripe_receipt_entries')->delete();
-    DB::table('invoice_transactions')->delete();
-    InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment(Invoice::findOrFail(4), 'AeStripe', -2, null, 'ae-return-legacy'));
-    $legacyBefore = DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first();
-    try {
-        (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000001_add_receipt_cash_status.php')->up();
-        throw new LogicException('Legacy cash return accepted');
-    } catch (RuntimeException $e) {
-        verifyReturn(str_contains($e->getMessage(), 'rebuild or accounting conversion') && (array) DB::table('invoice_transactions')->where('transaction_id', 'ae-return-legacy')->first() === (array) $legacyBefore,
-            'Upgrade refuses legacy signed cash rows without changing them');
-    }
-} finally {
-    DB::rollBack(); // Restore the earlier ledger and native rows for the remaining cases.
-}
-
 // Display reads use the real SQL builder: no locks, transactions, migrations, provider calls or writes.
 $sample = (array) DB::table('ae_stripe_receipt_entries')->first();
 $historyRow = function (string $key, array $changes = []) use ($sample) {
-    $header = $changes + ['invoice_id' => 54, 'user_id' => 1, 'currency' => 'usd', 'received_minor' => 1200];
-    $binding = array_intersect_key($header, array_flip(['invoice_id', 'user_id', 'currency', 'received_minor']));
+    $header = $changes + ['invoice_id' => 54, 'user_id' => 1, 'currency_code' => 'USD', 'received_minor' => 1200];
+    $binding = array_intersect_key($header, array_flip(['invoice_id', 'user_id', 'currency_code', 'received_minor']));
     $intent = $changes['payment_intent_id'] ?? 'pi_visible_' . implode('_', $binding);
-    DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $intent, 'currency_code' => 'USD'] + $binding);
+    DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $intent] + $binding);
     $kind = str_starts_with($key, 'stripe:') ? explode(':', $key)[1] : 'allocation';
     DB::table('ae_stripe_receipt_entries')->insert(array_replace($sample, [
-        'payment_intent_id' => $intent, 'kind' => $kind, 'allocation_key' => $key, 'return_key' => hash('sha256', $key.serialize($changes)),
+        'payment_intent_id' => $intent, 'kind' => $kind, 'allocation_key' => $key,
         'amount_minor' => 100, 'state' => 'refunded', 'updated_at' => 1793489520, 'provider_created_at' => null,
         'refund_id' => $kind === 'refund' ? substr($key, strlen('stripe:refund:')) : null,
         'cash_status' => $kind === 'allocation' ? 'confirmed' : null,
@@ -181,7 +164,7 @@ $historyRow('domains:owned', ['refund_id' => 're_owned', 'provider_created_at' =
 $historyRow('stripe:refund:re_owned'); // Same money is displayed and totalled once.
 $historyRow('stripe:refund:re_other_invoice', ['invoice_id' => 55]);
 $historyRow('stripe:refund:re_other_owner', ['user_id' => 2]);
-$historyRow('stripe:refund:re_other_currency', ['currency' => 'eur']);
+$historyRow('stripe:refund:re_other_currency', ['currency_code' => 'EUR']);
 $unchanged = DB::table('ae_stripe_receipt_entries')->get()->toJson();
 $queries = []; DB::listen(function ($event) use (&$queries) { $queries[] = $event->sql; });
 $history = $gateway->invoiceReversalHistory($historyInvoice);
@@ -194,7 +177,7 @@ verifyReturn(count(array_filter($history, fn ($row) => $row['id'] === 're_owned'
 verifyReturn(!array_filter($queries, fn ($sql) => !str_starts_with(strtolower($sql), 'select') || str_contains(strtolower($sql), 'for update'))
     && DB::transactionLevel() === 0 && DB::table('ae_stripe_receipt_entries')->get()->toJson() === $unchanged,
     'History emits only unlocked SELECTs and leaves the ledger unchanged');
-$historyRow('stripe:refund:re_yen', ['currency' => 'jpy']);
+$historyRow('stripe:refund:re_yen', ['currency_code' => 'JPY']);
 $historyInvoice->currency_code = 'JPY';
 verifyReturn($gateway->invoiceReversalHistory($historyInvoice)[0]['amount'] === 100.0, 'History reuses the gateway zero-decimal currency conversion');
 

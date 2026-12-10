@@ -265,11 +265,12 @@ $cases = [
     'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601), 'waits' => true,
         'pause' => '#^POST /refunds$#', 'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler'];
-            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler) {
+            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($handler, $gateway) {
                 if ($verb === 'post' && $path === '/refunds') {
                     check(DB::transactionLevel() === 1, 'Receipt HTTP runs only under its own payment lock');
-                    $row = DB::table('ae_stripe_receipt_entries')->where('return_key', $data['metadata']['ae_stripe_return'])->first();
-                    check($row->sent_at !== null && $request->header('Idempotency-Key')[0] === $row->return_key,
+                    $row = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $data['payment_intent'])->where('kind', 'allocation')->sole();
+                    $key = invoke($gateway, 'returnKey', $row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
+                    check($row->sent_at !== null && $request->header('Idempotency-Key')[0] === $key && $data['metadata']['ae_stripe_return'] === $key,
                         'Refund uses its committed reservation and key');
                 }
                 return $handler($verb, $path, $data, $request);
@@ -669,9 +670,9 @@ $cases = [
     'receipt-returns' => ['seed' => function () {
             customerInvoice(7, 601); customerInvoice(8, 602); customerInvoice(9, 6015);
             DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_6015', 'invoice_id' => 6015, 'user_id' => 9,
-                'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 3000]);
+                'currency_code' => 'USD', 'received_minor' => 3000]);
             DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => 'pi_6015', 'allocation_key' => 'excess', 'kind' => 'allocation',
-                'amount_minor' => 1000, 'return_key' => 'ae-return-6015', 'state' => 'refunded', 'updated_at' => time()]);
+                'amount_minor' => 1000, 'state' => 'refunded', 'updated_at' => time()]);
         }, 'pause' => '/^insert into `credits`/', 'a' => fn ($gateway) => settle($gateway, 601, 3000), 'b' => fn ($gateway) => settle($gateway, 602, 3000),
         'check' => fn () => $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]] && $rows(602) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && DB::table('credits')->orderBy('user_id')->get(['user_id', 'amount'])->map(fn ($c) => [$c->user_id, (float) $c->amount])->all() === [[7, 10.0], [8, 10.0]]
@@ -859,7 +860,7 @@ $cases['outbox-return-credit-deposit'] = ['seed' => function () {
             . '; spendable_usd=' . $credit?->amount . '; return=' . $return->state . '; returned_minor=' . $return->amount_minor . "\n";
         return DB::table('credits')->count() === 1 && (float) $credit?->amount === 30.0
             && $return->state === 'credited' && (int) $return->amount_minor === 1000
-            && (int) $return->credit_id === $credit->id && $return->due_at === null && !$return->recheck
+            && (int) $return->credit_id === $credit->id && $return->due_at === null
             && $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && $rows(970) === [[20.0, 'succeeded', false]] && Invoice::find(970)->status === 'paid'
             && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 1;
@@ -1116,10 +1117,10 @@ $cases['subscription-core-upgrade'] = [
 // Ledger fixtures use only local rows. No settlement, allocation or provider calls are needed.
 $ledgerRow = function (int $invoice, string $payment, string $key, string $state, int $at): void {
     DB::table('ae_stripe_receipts')->insertOrIgnore(['intent_id' => $payment, 'invoice_id' => $invoice,
-        'user_id' => Invoice::findOrFail($invoice)->user_id, 'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 10000]);
+        'user_id' => Invoice::findOrFail($invoice)->user_id, 'currency_code' => 'USD', 'received_minor' => 10000]);
     DB::table('ae_stripe_receipt_entries')->insert(['payment_intent_id' => $payment, 'allocation_key' => $key,
         'kind' => explode(':', $key)[1] ?? 'allocation',
-        'amount_minor' => 1000, 'return_key' => hash('sha256', $payment . ':' . $key), 'state' => $state, 'updated_at' => $at]);
+        'amount_minor' => 1000, 'state' => $state, 'updated_at' => $at]);
 };
 $ledgerSeed = function () use ($ledgerRow) {
     customerInvoice(7, 943, 100); customerInvoice(8, 944, 100);
@@ -1216,20 +1217,13 @@ if ($install) {
         'Native invoice columns keyed by AE changed; update the receipt key before bumping Paymenter');
     customerInvoice(9, 6015);
     DB::table('ae_stripe_receipts')->insert(['intent_id' => 'schema_fixture', 'invoice_id' => 6015, 'user_id' => 9,
-        'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 3000]);
+        'currency_code' => 'USD', 'received_minor' => 3000]);
     $nativeMigration = require database_path('migrations/2026_05_15_140242_change_default_invoice_status_to_draft.php');
     $nativeMigration->down();
     $nativeMigration->up();
     check(Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code'])
         && DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->value('currency_code') === 'USD',
         'Native nullable user migration preserves receipt binding');
-    $retention = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_07_000002_retain_receipt_invoices.php';
-    $retention->down();
-    check(!Schema::hasForeignKey('ae_stripe_receipts', ['invoice_id', 'user_id', 'currency_code'])
-        && !Schema::hasIndex('invoices', 'ae_stripe_invoice_binding'), 'AE rollback removes the receipt key and native index');
-    $retention->up();
-    check(DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->value('currency_code') === 'USD',
-        'AE reinstalls the native binding on an ordinary header');
 }
 // Install once, then give each independent concurrency scenario its own process-tree budget.
 if (getenv('PAY_TEST_CGROUP') && !in_array($argv[1] ?? null, ['worker', 'case'], true)) {

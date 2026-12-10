@@ -15,7 +15,8 @@ trait ReversalReview
         if (!$invoice->exists) return [];
         $reviews = [];
         foreach ($this->receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
-            ->where('currency', strtolower($invoice->currency_code))->whereIn('kind', ['refund', 'dispute'])->get() as $row) {
+            ->where('currency_code', $invoice->currency_code)->whereIn('kind', ['refund', 'dispute'])->get() as $row) {
+            $row = $this->receiptRow($row);
             $reviews[substr($row->allocation_key, strlen('stripe:'))] = $this->reversalReview($invoice, $row, (array) $row, false);
         }
         return $reviews;
@@ -30,7 +31,7 @@ trait ReversalReview
             if (!$invoice = Invoice::find($invoiceId)) continue;
             $reviews = $this->invoiceReversalReviews($invoice);
             foreach ($rows as $row) if ($reviews[substr($row->allocation_key, strlen('stripe:'))]['needs_review'] ?? false) $lost[] = [
-                'amount' => $invoice->formattedTotal->format($this->fromMinorUnits((int) $row->amount_minor, $row->currency)),
+                'amount' => $invoice->formattedTotal->format($this->fromMinorUnits((int) $row->amount_minor, $this->receiptRow($row)->currency)),
                 'invoice' => $this->invoiceLabel($invoice), 'url' => $this->adminInvoiceUrl($invoice)];
         }
         return $lost;
@@ -75,7 +76,6 @@ trait ReversalReview
                 'kind', 'amount_minor', 'state', 'cash_status', 'refund_id', 'credit_id', 'updated_at',
             ]));
             $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
-            $evidence[$key]['recheck'] = false; // Returns no longer set the flag; the constant keeps resolved keys until the column is dropped.
             // Allocation retry/notification touches are not new financial evidence.
             if (!$this->isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
             ksort($evidence[$key]);
