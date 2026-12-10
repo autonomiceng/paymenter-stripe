@@ -127,6 +127,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
 // The invoice bought hosting with ten paid days left; the store sends invoices five days before they are due.
 $lostHosting = nativeService(null, [$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
+$noExpiry = nativeService(null); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
 $marked = fn ($service) => $service->properties()->where('key', Disputes::SUSPENDED)->exists();
 $s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
@@ -193,6 +194,7 @@ check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'ac
     && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed' && !$flagged($staff, $owner),
     'Paying the bill unsuspends the held service for the paid days it had left, adds no term and closes the dispute');
+check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 $staffRole->update(['permissions' => array_values(array_diff($staffRole->permissions, ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']))]);
 $staff->unsetRelation('role'); auth()->login($owner);
 
@@ -218,7 +220,7 @@ check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('d
     'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
 
 // A failed outside refund can release enough funding even while creating a new signed loss row.
-[$i, $s] = $setup(6000, 100); $deliver($s);
+[$i, $s] = $setup(6000, 100); $deliver($s); $bothHeld = nativeService(null, [$i]);
 $s->refunds['overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['overlap'], type: 'refund.created'));
@@ -248,6 +250,8 @@ check($returns()['pi_return:stripe:refund:re_overlap']['state'] === 'failed'
     && $loss('du_b') && (float) $loss('du_b')->amount === -10.0 && $net() === 100.0
     && $i->fresh()->remaining === 0.0 && $i->fresh()->status === 'pending' && count(payments()) === 4 && !credits(),
     'Paid refusal preserves the failed refund and both loss postings with no remaining debt');
+$i->fresh()->update(['status' => 'paid']);
+check($bothHeld->fresh()->status === 'active' && !$marked($bothHeld), 'Paying a pending invoice that bills two lost disputes restores what either holds');
 
 // Equal gross receipts have different spendable shares after one loss.
 [$i, $s] = $setup(10000, 200); $deliver($s);

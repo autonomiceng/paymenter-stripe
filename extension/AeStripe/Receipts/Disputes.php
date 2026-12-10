@@ -26,7 +26,7 @@ final class Disputes
     public const SUSPENDED = 'ae_stripe_dispute_suspended';
     /** Beside the mark: the service's paid-through date when the hold began, empty when it had none. */
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
-    /** On a bill, its dispute's ledger key. On the disputed invoice, suffixed with that key: the bill's id, empty when none was needed. */
+    /** On the disputed invoice, suffixed with the dispute's ledger key: its bill's id, empty when none was needed. */
     public const BILL = 'ae_stripe_dispute_bill';
     /** On the disputed invoice, suffixed with the dispute's ledger key: Stripe's evidence due date when it opened, in epoch seconds. */
     public const EVIDENCE_DUE = 'ae_stripe_dispute_evidence_due';
@@ -39,7 +39,7 @@ final class Disputes
         $facts = in_array($state, ['won', 'cleared'], true) ? self::restore($key) : [];
         // The money is already back, so nothing is suspended; Auto Pay goes off so the card is not charged again.
         if ($state === 'cleared' && DisputeRead::refunded($dispute)) $facts['auto_pay'] = self::notify($user, $current, $dispute, $key,
-            'prevented', 'Disputed payment refunded', 'Your bank refunded your payment of %s after you disputed it.', []);
+            'prevented', 'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', []);
         if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null)) {
             $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
         }
@@ -118,7 +118,6 @@ final class Disputes
         };
         $current->properties()->create(['key' => self::BILL . ':' . $key, 'value' => (string) $bill?->id]);
         if (!$bill) return self::restore($key);
-        $bill->properties()->updateOrCreate(['key' => self::BILL], ['value' => $key]);
         self::$billing = true;
         try {
             foreach (self::held($key) as $service) $service->update(['expires_at' => $bill->due_at]);
@@ -154,21 +153,26 @@ final class Disputes
             return;
         }
         $paid = $hold[self::PAID_THROUGH]->value ?? '';
-        if (!$service->isDirty('expires_at') && $paid !== '') {
-            // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date.
-            $service->expires_at = $service->status === Service::STATUS_ACTIVE
-                ? now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp()))
-                : Carbon::parse($paid);
+        if (!$service->isDirty('expires_at')) {
+            // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date,
+            // and one with none before the hold has none again.
+            $service->expires_at = match (true) {
+                $paid === '' => null,
+                $service->status === Service::STATUS_ACTIVE => now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp())),
+                default => Carbon::parse($paid),
+            };
         }
         $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
     }
 
-    /** Paying a bill ends the hold on what its dispute still holds, in the payment's own transaction. */
+    /** Paying a bill ends the hold on what each dispute it bills still holds, in the payment's own transaction. */
     public static function billPaid(Invoice $invoice): void
     {
         // No dirty check: restoring acts only on services still held, so a later save of the paid bill does nothing.
-        if ($invoice->status === 'paid'
-            && ($key = $invoice->properties()->where('key', self::BILL)->value('value'))) self::restore($key);
+        if ($invoice->status !== 'paid') return;
+        $keys = Property::where('model_type', $invoice->getMorphClass())->where('key', 'like', self::BILL . ':%')
+            ->where('value', (string) $invoice->id)->orderBy('id')->pluck('key');
+        foreach ($keys as $key) self::restore(substr($key, strlen(self::BILL) + 1));
     }
 
     /**

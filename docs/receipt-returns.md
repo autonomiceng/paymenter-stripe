@@ -276,6 +276,10 @@ recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. These rows do not consume allocation budget and never enter
 the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
+A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
+invoice that names no service, such as a staff invoice or a dispute loss bill, carries it
+too: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund
+a paid registration.
 
 Each signed delivery retrieves the current Stripe object under the customer and
 invoice locks. It must match the succeeded native AE Stripe receipt or an existing

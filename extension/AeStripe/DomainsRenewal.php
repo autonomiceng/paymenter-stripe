@@ -25,7 +25,8 @@ final class DomainsRenewal
 
     /**
      * Whether paying the invoice pays for a domain: a line for a Domains service, or the one line with no reference that
-     * Domains issues for a renewal or paid privacy. A staff invoice or dispute bill of one plain line reads as one too.
+     * Domains issues for a renewal or paid privacy. A staff invoice or dispute bill of one plain line reads as one too, on
+     * purpose: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund a paid registration.
      */
     public static function paysForDomain($invoice): bool
     {
