@@ -1302,6 +1302,7 @@ if (($argv[1] ?? null) === 'worker') {
     }
     if ($argv[3] === 'a') pauseBefore($case['pause']);
     fwrite(STDOUT, 'ready ' . DB::selectOne('select connection_id() as id')->id . "\n"); fflush(STDOUT);
+    if (fgets(STDIN) === false) throw new RuntimeException('The driver stopped before this session ran.');
     try { $result = ['ok' => $case[$argv[3]]($gateway)]; } catch (Throwable $e) { $result = ['error' => get_class($e) . ': ' . $e->getMessage()]; }
     fwrite(STDOUT, 'done ' . json_encode($result) . "\n");
     exit(0);
@@ -1330,10 +1331,15 @@ foreach ($cases as $name => $case) {
     $case['seed']();
     $before = $deadlocks();
     $workers = [];
-    foreach (!empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'] as $role) {
+    foreach ($roles = !empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'] as $role) {
         $process = proc_open([$php, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=256M', __FILE__, 'worker', $name, $role],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes); // Errors go to the inherited stderr; passing it would rewind a log file.
-        $workers[$role] = [$process, $pipes[0], $pipes[1], (int) substr(workerLine([$process, $pipes[0], $pipes[1]]), 6)];
+        $workers[$role] = [$process, $pipes[0], $pipes[1]];
+    }
+    // Both sessions boot at once; each starts its request only when told, the first until its pause point.
+    foreach ($roles as $role) {
+        $workers[$role][3] = (int) substr(workerLine($workers[$role]), 6);
+        fwrite($workers[$role][1], "run\n");
         if ($role === 'b' && !empty($case['prepared_b'])) check(workerLine($workers['b']) === 'paused', $name . ': B prepares consent before its final save locks');
         if ($role === 'a') check(($line = workerLine($workers['a'])) === 'paused', $name . ': request A reaches its pause point: ' . $line);
     }
