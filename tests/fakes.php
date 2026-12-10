@@ -6,35 +6,34 @@ namespace Paymenter\Extensions\Gateways\AeStripe {
         return is_callable($clock) ? $clock() : ($clock ?? \time());
     }
 }
-namespace Paymenter\Extensions\Gateways\AeStripe\Concerns {
-    function time(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); }
-}
+// Every extension namespace that reads time() needs a block here; tests/native-upgrade.php fails on a missing one.
+namespace { function fakeStripeClock(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); } }
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
     function time(): int {
         $clock = $GLOBALS['fakeCustomerTime'] ?? null;
-        return is_callable($clock) ? $clock() : ($clock ?? \Paymenter\Extensions\Gateways\AeStripe\Concerns\time());
+        return is_callable($clock) ? $clock() : ($clock ?? \fakeStripeClock());
     }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Adoption {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions {
-    function time(): int { return \Paymenter\Extensions\Gateways\AeStripe\Concerns\time(); }
+    function time(): int { return \fakeStripeClock(); }
 }
 namespace Illuminate\Console {
     class Command {
