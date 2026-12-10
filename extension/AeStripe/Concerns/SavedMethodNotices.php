@@ -206,7 +206,7 @@ trait SavedMethodNotices
     {
         try {
             // Aggregate by configured account key, without logging the key or provider response.
-            if (!Cache::add('ae-stripe-notice-warning-' . hash('sha256', $this->config('stripe_secret_key') . ':' . $reason), true, 3600)) return;
+            if (!Cache::add('ae-stripe-notice-warning-' . hash('sha256', $this->settings->config('stripe_secret_key') . ':' . $reason), true, 3600)) return;
             $notice = json_decode($property->value, true);
             $this->noticeWarning('AeStripe saved method confirmation delayed: ' . $reason,
                 ['invoice_id' => $notice['invoice_id'] ?? null, 'intent_id' => $notice['intent_id'] ?? null, 'stage' => $stage]);
@@ -269,7 +269,7 @@ trait SavedMethodNotices
                 if (($notice['retry_at'] ?? 0) > now()->timestamp) {
                     continue;
                 }
-                $intent = $this->request('get', '/payment_intents/' . $notice['intent_id']);
+                $intent = $this->client->request('get', '/payment_intents/' . $notice['intent_id']);
                 $confirmed = ($intent->id ?? null) === $notice['intent_id'] && ($intent->metadata->invoice_id ?? null) == $invoice->id && IntentRead::classify($intent) === IntentRead::Succeeded;
                 if ($confirmed) {
                     $saving = true;

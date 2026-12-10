@@ -26,9 +26,9 @@ trait SubscriptionPayments
         ExtensionLocks::provider('subscription:' . $service->user_id, function () use ($stripeInvoice, $service) {
             if (!$this->bindSubscriptionInvoice($stripeInvoice, $service)) return;
             if (!$this->subscriptionCanCollect($service)) return;
-            $this->request('post', '/invoices/' . $stripeInvoice->id . '/finalize', [], 'finalize_' . $stripeInvoice->id);
+            $this->client->request('post', '/invoices/' . $stripeInvoice->id . '/finalize', [], 'finalize_' . $stripeInvoice->id);
             if (!$this->subscriptionCanCollect($service)) return;
-            $this->request('post', '/invoices/' . $stripeInvoice->id . '/pay', [], 'pay_' . $stripeInvoice->id);
+            $this->client->request('post', '/invoices/' . $stripeInvoice->id . '/pay', [], 'pay_' . $stripeInvoice->id);
         });
     }
 
@@ -44,7 +44,7 @@ trait SubscriptionPayments
 
     private function bindSubscriptionInvoice($stripeInvoice, Service $service): bool
     {
-        $current = $this->request('get', '/invoices/' . $stripeInvoice->id);
+        $current = $this->client->request('get', '/invoices/' . $stripeInvoice->id);
         $property = 'ae_stripe_invoice_binding_' . $stripeInvoice->id;
         $claim = ExtensionLocks::transaction('user:' . $service->user_id, function () use ($stripeInvoice, $service, $current, $property) {
             $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
@@ -68,7 +68,7 @@ trait SubscriptionPayments
             return $claim;
         });
         if (!$claim) return false;
-        if (empty($current->metadata->ae_stripe_invoice_id)) $this->request('post', '/invoices/' . $stripeInvoice->id,
+        if (empty($current->metadata->ae_stripe_invoice_id)) $this->client->request('post', '/invoices/' . $stripeInvoice->id,
             ['metadata' => ['ae_stripe_invoice_id' => $claim['invoice_id']]], $claim['key']);
         return true;
     }
@@ -102,7 +102,7 @@ trait SubscriptionPayments
         if (($stripeInvoice->parent->type ?? null) !== 'subscription_details') return;
         $subscriptionId = $stripeInvoice->parent->subscription_details->subscription ?? null;
         if (!$subscriptionId) { $this->recordSubscriptionReview($stripeInvoice, 'Subscription missing'); return; }
-        $payments = $this->request('get', '/invoice_payments', ['invoice' => $stripeInvoice->id]);
+        $payments = $this->client->request('get', '/invoice_payments', ['invoice' => $stripeInvoice->id]);
         $paymentIds = [];
         $paidAmount = null;
         foreach ($payments->data ?? [] as $entry) {
@@ -118,7 +118,7 @@ trait SubscriptionPayments
         }
         $paymentId = $paymentIds[0];
         // Expand before settlement locks; no optional charge request belongs inside them.
-        $intent = $this->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge']]);
+        $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge']]);
         abort_unless($intent->id === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded, 409);
         $seed = Service::where('subscription_id', $subscriptionId)->first();
         if (!$seed) { $this->recordSubscriptionReview($stripeInvoice, 'Service missing'); return; }

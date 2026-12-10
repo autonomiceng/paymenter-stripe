@@ -73,7 +73,7 @@ trait InvoicePayments
             return false;
         }
         $refusal = null;
-        try { $fact = IntentFact::of($intent = $this->request('get', '/payment_intents/' . $attempt->intent_id), $attempt->intent_id); }
+        try { $fact = IntentFact::of($intent = $this->client->request('get', '/payment_intents/' . $attempt->intent_id), $attempt->intent_id); }
         catch (\Illuminate\Http\Client\RequestException $e) {
             if ($e->response->status() !== 404) throw $e;
             $fact = IntentFact::missing($attempt->intent_id);
@@ -83,7 +83,7 @@ trait InvoicePayments
             catch (PaymentPendingException $e) { return false; }
             catch (\Illuminate\Http\Client\RequestException $refusal) {
                 if ($refusal->response->status() !== 400) throw $refusal;
-                $fact = IntentFact::of($this->request('get', '/payment_intents/' . $intent->id), $attempt->intent_id);
+                $fact = IntentFact::of($this->client->request('get', '/payment_intents/' . $intent->id), $attempt->intent_id);
             }
         }
         // A success is posted, funds wait, and lost or partly funded payments go to staff: none of them frees the invoice.

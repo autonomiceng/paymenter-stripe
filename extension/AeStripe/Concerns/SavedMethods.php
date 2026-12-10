@@ -38,7 +38,7 @@ trait SavedMethods
         foreach ($agreements as $agreement) {
             if ($agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id || $agreement->trashed()) continue;
             try {
-                $method = $this->request('get', '/payment_methods/' . $agreement->external_reference);
+                $method = $this->client->request('get', '/payment_methods/' . $agreement->external_reference);
                 if (($method->id ?? null) === $agreement->external_reference && ($method->customer ?? null) === $customer && ($identity = $this->savedMethodIdentity($method))) {
                     $identities[$agreement->id] = $identity;
                 }
@@ -53,7 +53,7 @@ trait SavedMethods
     private function readSavedMethod(string $reference): ?object
     {
         try {
-            return $this->request('get', '/payment_methods/' . $reference);
+            return $this->client->request('get', '/payment_methods/' . $reference);
         } catch (RequestException $e) {
             if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
             return null;
@@ -204,7 +204,7 @@ trait SavedMethods
             $copies[$current->external_reference] = $visible;
             foreach ($copies as $reference => $remote) {
                 if (ExtensionLocks::transaction('user:' . $user->id, fn () => $this->savedMethodCopiesInUse($user, $journal['copies']))) return false;
-                if (($remote->customer ?? null) === $customer) $this->request('post', '/payment_methods/' . $reference . '/detach');
+                if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
                 $journal['detached'][$reference] = true;
                 ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
                     User::where('id', $user->id)->firstOrFail();
@@ -319,7 +319,7 @@ trait SavedMethods
         if (isset($this->savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
             throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
         }
-        $method = $this->request('get', '/payment_methods/' . $incomingId);
+        $method = $this->client->request('get', '/payment_methods/' . $incomingId);
         if (($method->customer ?? null) === null) {
             // An unfinished return from the previous release may refer to a duplicate it already detached.
             $legacy = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incomingId)->first()?->value ?? 'null');
@@ -327,7 +327,7 @@ trait SavedMethods
                 $retained = null;
                 foreach ($rows as $row) if ($row->external_reference === ($legacy->kept ?? null)) $retained = $row;
                 if (!$retained) throw new DisplayException('This payment method was removed. Add a new payment method.');
-                $remote = $this->request('get', '/payment_methods/' . $retained->external_reference);
+                $remote = $this->client->request('get', '/payment_methods/' . $retained->external_reference);
                 if (($remote->customer ?? null) === $customer && ($identity = $this->savedMethodIdentity($method)) !== null
                     && $this->savedMethodIdentity($remote) === $identity) {
                     if ($this->savedMethodUnavailable($user, $retained->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
@@ -351,7 +351,7 @@ trait SavedMethods
                 && ($known['identity'] ?? null) !== null && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
                 try {
-                    $remotes[$row->external_reference] = $this->request('get', '/payment_methods/' . $row->external_reference);
+                    $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
                 } catch (RequestException $e) {
                     if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
                     Log::warning('ae_stripe_duplicate_candidate_missing', ['error' => get_class($e)]);
@@ -453,7 +453,7 @@ trait SavedMethods
             }
             // Every retained copy can still be used by Auto Pay, a service or a Stripe subscription.
             // Update them all without holding the database owner lock. Never detach on save.
-            $this->request('post', '/payment_methods/' . $target, $update);
+            $this->client->request('post', '/payment_methods/' . $target, $update);
         }
         $data = $updates[$reference]['data'];
         $message = $duplicate ? (($method->type ?? null) === 'card'

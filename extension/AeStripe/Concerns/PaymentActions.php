@@ -34,7 +34,7 @@ trait PaymentActions
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
             if ($attempt->state !== 'hold') Attempt::retire($current, $reason);
         });
-        return $this->request('post', '/payment_intents/' . $intent->id . '/cancel', [], 'action_' . bin2hex(random_bytes(16)));
+        return $this->client->request('post', '/payment_intents/' . $intent->id . '/cancel', [], 'action_' . bin2hex(random_bytes(16)));
     }
 
     private function canCancelPayment($intent): bool

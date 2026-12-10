@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, RefundRead, Money};
 
 trait ReceiptReversals
 {
@@ -41,7 +41,7 @@ trait ReceiptReversals
             $result[$key] = ['kind' => $kind, 'id' => $id, 'status' => $row->state, 'entry_key' => $key,
                 'payment_intent_id' => $row->payment_intent_id, 'received_minor' => (int) $row->received_minor,
                 'amount_minor' => (int) $row->amount_minor, 'currency' => $row->currency,
-                'amount' => $this->fromMinorUnits((int) $row->amount_minor, $row->currency),
+                'amount' => Money::fromMinorUnits((int) $row->amount_minor, $row->currency),
                 'provider_created_at' => $created === null ? null : (int) $created,
                 'recorded_at' => (int) $row->updated_at,
                 'cash_confirmed' => isset($plans[$row->payment_intent_id]['confirmed_refunds'][$key])];
@@ -59,7 +59,7 @@ trait ReceiptReversals
         foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
             ->where('is_credit_transaction', false)->get() as $payment) {
             if ($payment->gateway?->extension !== 'AeStripe' || !str_starts_with($payment->transaction_id ?? '', 'pi_')) continue;
-            $payments[$payment->transaction_id] = ['received_minor' => $this->toMinorUnits($payment->amount, $invoice->currency_code)];
+            $payments[$payment->transaction_id] = ['received_minor' => Money::toMinorUnits($payment->amount, $invoice->currency_code)];
         }
         foreach ($rows as $row) {
             $payment = &$payments[$row['payment_intent_id']];
@@ -83,7 +83,7 @@ trait ReceiptReversals
             $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
-        return ['rows' => $rows, 'totals' => array_map(fn ($amount) => $this->fromMinorUnits($amount, $invoice->currency_code), $totals),
+        return ['rows' => $rows, 'totals' => array_map(fn ($amount) => Money::fromMinorUnits($amount, $invoice->currency_code), $totals),
             'overlap' => $overlap];
     }
 
@@ -129,7 +129,7 @@ trait ReceiptReversals
             'payment_intent_id' => $receipt['payment_intent_id'], 'currency' => $receipt['currency'],
             'amount_minor' => (int) $row->amount_minor,
             'credited_minor' => array_sum(array_map(fn ($a) => $a['state'] === 'credited' ? $a['amount_minor'] : 0, $receipt['allocations'])),
-            'credit_balance_minor' => $credit ? $this->toMinorUnits($credit->amount, $receipt['currency']) : 0]
+            'credit_balance_minor' => $credit ? Money::toMinorUnits($credit->amount, $receipt['currency']) : 0]
             + $this->reversalReview($invoice, $row, $receipt, $locked);
     }
 
@@ -141,7 +141,7 @@ trait ReceiptReversals
         // The signed event locates the receipt; only canonical state is recorded below.
         $paymentId = $object->payment_intent ?? null;
         if (!$paymentId && is_string($object->charge ?? null)) {
-            $charge = $this->request('get', '/charges/' . $object->charge);
+            $charge = $this->client->request('get', '/charges/' . $object->charge);
             abort_unless(($charge->id ?? null) === $object->charge, 409);
             $paymentId = $charge->payment_intent ?? null;
         }
@@ -157,11 +157,11 @@ trait ReceiptReversals
             return;
         }
         $invoice = $payment?->invoice ?? Invoice::findOrFail($row->invoice_id);
-        $intent = $this->request('get', '/payment_intents/' . $paymentId);
-        $latest = $this->request('get', ($kind === 'refund' ? '/refunds/' : '/disputes/') . $id);
+        $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
+        $latest = $this->client->request('get', ($kind === 'refund' ? '/refunds/' : '/disputes/') . $id);
         $latestPayment = $latest->payment_intent ?? null;
         if (!$latestPayment && is_string($latest->charge ?? null)) {
-            $charge = $this->request('get', '/charges/' . $latest->charge);
+            $charge = $this->client->request('get', '/charges/' . $latest->charge);
             abort_unless(($charge->id ?? null) === $latest->charge, 409);
             $latestPayment = $charge->payment_intent ?? null;
         }
@@ -174,7 +174,7 @@ trait ReceiptReversals
                 && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
-                && $payment && $this->toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+                && $payment && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($this->recordReceiptReversal($user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
                 $this->settleReleasedFundingAfterCommit($current);
@@ -212,7 +212,7 @@ trait ReceiptReversals
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
             'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
         $details = $this->receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
-        $money = fn ($amount) => $this->fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
+        $money = fn ($amount) => Money::fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
             . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
@@ -221,7 +221,7 @@ trait ReceiptReversals
                 : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
                     : 'Check this refund or dispute in Stripe against the invoice and customer credit history; ')
                 . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
-        $amount = $current->formattedTotal->format($this->fromMinorUnits($latest->amount, $receipt['currency']));
+        $amount = $current->formattedTotal->format(Money::fromMinorUnits($latest->amount, $receipt['currency']));
         $bellText = ($kind === 'refund' ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
@@ -251,7 +251,7 @@ trait ReceiptReversals
     /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
     private function failedRefundWords($user, $current, array $receipt, string $refundId, int $amountMinor): array
     {
-        $amount = $this->fromMinorUnits($amountMinor, $receipt['currency']);
+        $amount = Money::fromMinorUnits($amountMinor, $receipt['currency']);
         $steps = ' A payment return on this invoice was cancelled, so the customer may not have been paid back.'
             . ' Check this refund in Stripe, then retry the refund or add account credit, and resolve this review on the invoice with a note. Nothing is returned automatically.';
         return ['Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $receipt['payment_intent_id']

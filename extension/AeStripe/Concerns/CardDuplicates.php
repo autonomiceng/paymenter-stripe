@@ -72,7 +72,7 @@ trait CardDuplicates
     // No transaction may surround this provider verification, including detached receipt retries.
     private function cleanupCandidate($user, $gateway, $incoming, array $snapshot, bool $apply, callable $report): ?array
     {
-        $method = $this->request('get', '/payment_methods/' . $incoming->external_reference);
+        $method = $this->client->request('get', '/payment_methods/' . $incoming->external_reference);
         if (($method->id ?? null) !== $incoming->external_reference || !($identity = $this->cardIdentity($method))) {
             if (isset($snapshot['properties']['ae_stripe_duplicate_' . $incoming->external_reference]) || ($method->customer ?? null) === null) {
                 throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
@@ -108,7 +108,7 @@ trait CardDuplicates
                 continue;
             }
             try {
-                $remote = $this->request('get', '/payment_methods/' . $kept->external_reference);
+                $remote = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
             } catch (RequestException $e) {
                 if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
                 Log::warning('ae_stripe_duplicate_candidate_missing', ['error' => get_class($e)]);
@@ -147,8 +147,8 @@ trait CardDuplicates
             return;
         }
         // Verify provider state again before reserving the exact local plan.
-        $fresh = $this->request('get', '/payment_methods/' . $method->id);
-        $remote = $this->request('get', '/payment_methods/' . $kept->external_reference);
+        $fresh = $this->client->request('get', '/payment_methods/' . $method->id);
+        $remote = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
         if (($fresh->id ?? null) !== $method->id || ($fresh->customer ?? null) !== ($method->customer ?? null)
             || $this->cardIdentity($fresh) !== $this->cardIdentity($method)
             || ($remote->id ?? null) !== $kept->external_reference || ($remote->customer ?? null) !== $snapshot['customer']
@@ -164,10 +164,10 @@ trait CardDuplicates
         if (!$reserved) return;
         $rank = ['unspecified' => 0, 'limited' => 1, 'always' => 2];
         if (($rank[$fresh->allow_redisplay ?? 'unspecified'] ?? 0) > ($rank[$remote->allow_redisplay ?? 'unspecified'] ?? 0)) {
-            $this->request('post', '/payment_methods/' . $kept->external_reference, ['allow_redisplay' => $fresh->allow_redisplay]);
+            $this->client->request('post', '/payment_methods/' . $kept->external_reference, ['allow_redisplay' => $fresh->allow_redisplay]);
         }
-        if (($fresh->customer ?? null) !== null) $this->request('post', '/payment_methods/' . $method->id . '/detach');
-        $verified = $this->request('get', '/payment_methods/' . $kept->external_reference);
+        if (($fresh->customer ?? null) !== null) $this->client->request('post', '/payment_methods/' . $method->id . '/detach');
+        $verified = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
         if (($verified->id ?? null) !== $kept->external_reference || ($verified->customer ?? null) !== $snapshot['customer']
             || $this->cardIdentity($verified) !== $this->cardIdentity($method)) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {

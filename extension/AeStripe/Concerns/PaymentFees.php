@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Concerns;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, InvoiceTransaction};
@@ -54,13 +55,13 @@ trait PaymentFees
 
     private function feeSettlementExpected($charge, string $paymentId): bool
     {
-        $intent = $this->request('get', '/payment_intents/' . $paymentId);
+        $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
         if (Audit::where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $paymentId)->first()) return false;
         $invoiceId = $charge->invoice ?? $intent->invoice ?? null;
         if (is_object($invoiceId)) $invoiceId = $invoiceId->id ?? null;
         if (!$invoiceId && !isset($intent->metadata->invoice_id)) {
-            $payments = $this->request('get', '/invoice_payments', [
+            $payments = $this->client->request('get', '/invoice_payments', [
                 'payment' => ['type' => 'payment_intent', 'payment_intent' => $paymentId],
                 'status' => 'paid', 'limit' => 2,
             ]);
@@ -75,7 +76,7 @@ trait PaymentFees
             ->where('new_values->stripe_invoice_id', $invoiceId)->first()) return false;
         if (isset($intent->metadata->invoice_id) && $this->ownsWebhookObject($intent, 'charge.succeeded')) return true;
         if (!$invoiceId) return false;
-        $invoice = $this->request('get', '/invoices/' . $invoiceId);
+        $invoice = $this->client->request('get', '/invoices/' . $invoiceId);
         return ($invoice->parent->type ?? null) === 'subscription_details'
             && isset($invoice->metadata->ae_stripe_invoice_id) && $this->ownsWebhookObject($invoice, 'charge.succeeded');
     }
@@ -100,7 +101,7 @@ trait PaymentFees
         $balance = null;
         if (!$pending || time() - $pending->created_at < 72 * 3600) {
             try {
-                $intent = $this->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
+                $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
                 abort_unless(($intent->id ?? null) === $paymentId, 409);
                 $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
             } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) {
@@ -147,13 +148,13 @@ trait PaymentFees
             || !is_string($balance->currency ?? null) || !preg_match('/^[a-z]{3}$/i', $balance->currency)) {
             throw new \InvalidArgumentException('Invalid balance transaction fee');
         }
-        $fee = $this->fromMinorUnits($balance->fee, $balance->currency);
+        $fee = Money::fromMinorUnits($balance->fee, $balance->currency);
         if (strtolower($balance->currency) === strtolower($currency)) return $fee;
         $rate = $balance->exchange_rate ?? null;
         if (!is_numeric($rate) || !is_finite((float) $rate) || $rate <= 0) {
             throw new \InvalidArgumentException('Invalid exchange rate');
         }
-        return $this->fromMinorUnits($this->toMinorUnits($fee / $rate, $currency), $currency);
+        return Money::fromMinorUnits(Money::toMinorUnits($fee / $rate, $currency), $currency);
     }
 
     private function stopPaymentFee(string $paymentId, $invoice): void

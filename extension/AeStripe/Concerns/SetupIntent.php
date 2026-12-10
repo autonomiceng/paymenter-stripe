@@ -30,7 +30,7 @@ trait SetupIntent
         };
         $attempt = $reserve();
         while (isset($attempt['intent'])) {
-            $intent = $this->request('get', '/setup_intents/' . $attempt['intent']);
+            $intent = $this->client->request('get', '/setup_intents/' . $attempt['intent']);
             if (in_array($intent->status, ['succeeded', 'canceled'], true)) {
                 // Only rotate the terminal attempt we inspected; another opener may have advanced it.
                 $attempt = $reserve($attempt['key']);
@@ -42,14 +42,14 @@ trait SetupIntent
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
             abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
             if (isset($data['allowed_payment_method_types'], $intent->payment_method_types)
-                && !self::matchesRequestedMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
+                && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
                 // An unfinished intent from an earlier release offers other methods. Replace it with the current set.
                 try {
-                    $canceled = $this->request('post', '/setup_intents/' . $intent->id . '/cancel');
+                    $canceled = $this->client->request('post', '/setup_intents/' . $intent->id . '/cancel');
                 } catch (RequestException $error) {
                     if ($error->response->json('error.code') !== 'setup_intent_unexpected_state') throw $error;
                     // Another request may have completed or canceled this intent after our lookup.
-                    $canceled = $this->request('get', '/setup_intents/' . $intent->id);
+                    $canceled = $this->client->request('get', '/setup_intents/' . $intent->id);
                     if (!in_array($canceled->status, ['succeeded', 'canceled'], true)) throw $error;
                 }
                 abort_unless(($canceled->id ?? null) === $intent->id
@@ -61,7 +61,7 @@ trait SetupIntent
         }
         // Commit the retry key before HTTP. An ambiguous response must never create a second intent.
         abort_unless(time() - $attempt['created'] < 23 * 3600, 409);
-        $intent = $this->request('post', '/setup_intents', $data, $attempt['key']);
+        $intent = $this->client->request('post', '/setup_intents', $data, $attempt['key']);
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt, $intent) {
             $owner = User::where('id', $user->id)->firstOrFail();
             $current = json_decode($owner->properties()->where('key', $property)->first()->value, true, flags: JSON_THROW_ON_ERROR);

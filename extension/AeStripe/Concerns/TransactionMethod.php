@@ -28,7 +28,7 @@ trait TransactionMethod
         if ($status === 'processing' && $existing && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id)->exists()) return $intent;
         if (is_string($charge) && preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
             try {
-                $charge = $this->request('get', '/charges/' . $charge);
+                $charge = $this->client->request('get', '/charges/' . $charge);
             } catch (ConnectionException | RequestException $e) {
                 Log::warning('AeStripe transaction method lookup failed', ['invoice_id' => $invoice->id]);
                 return $intent;
