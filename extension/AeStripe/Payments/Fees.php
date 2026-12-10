@@ -159,11 +159,10 @@ final class Fees
                 'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.'],
         ]);
         Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe payment fee needs review',
+            'title' => 'Stripe fee missing',
             'url' => Staff::adminInvoiceUrl($invoice),
             'body' => Staff::invoiceNoticeBody('fee', 'Fee missing on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Stripe fee missing for invoice ' . Staff::invoiceLabel($invoice) . ', PaymentIntent ' . $paymentId
-                    . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
+                'Stripe fee missing for invoice ' . Staff::invoiceLabel($invoice) . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
         ]));
         $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
     }

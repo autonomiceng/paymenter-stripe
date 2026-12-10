@@ -48,7 +48,7 @@ final class SavedNotices
                 if (($notice['intent_id'] ?? null) !== $intent->id || ($notice['invoice_id'] ?? null) != $invoice->id
                     || ($notice['user_id'] ?? null) != $user->id || !in_array($notice['state'] ?? null, ['pending', 'failed'], true) || ($notice['consumed'] ?? false)) continue;
                 $notice['state'] = 'ready';
-                $notice['notice'] = ['type' => 'success', 'message' => is_array($saved) ? $saved['message'] : 'Payment method added successfully.'];
+                $notice['notice'] = ['type' => 'success', 'message' => is_array($saved) ? $saved['message'] : 'Payment method added.'];
                 $user->properties()->updateOrCreate(['key' => $property->key], ['value' => json_encode($notice, JSON_THROW_ON_ERROR)]);
             }
         });

@@ -138,7 +138,7 @@ final class Enrollment
                 $current = Account::autoPayDefault($user, lock: true);
                 if (!$current && !$customerAgreed) {
                     // On through services linked one by one: a saved preference would not move their charges, so ask for consent.
-                    abort_unless(!Account::autoPayOn($user, lock: true), 409, 'Auto Pay is on through linked services; the customer must agree again.');
+                    abort_unless(!Account::autoPayOn($user, lock: true), 409, 'Auto Pay is on through linked services. The customer must agree again.');
                     self::rememberAutoPayCard($user, (int) $agreement->id);
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }

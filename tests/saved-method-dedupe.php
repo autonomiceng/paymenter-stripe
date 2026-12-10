@@ -172,7 +172,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         ExtensionHelper::$agreements = [];
         $setup->id = 'seti_new_method_notice';
         check($gateway->setupAgreement(new Request(['setup_intent' => $setup->id])) === [
-            'type' => 'success', 'message' => 'Payment method added successfully.',
+            'type' => 'success', 'message' => 'Payment method added.',
         ], 'A first save keeps the default success notification');
     }
     // Masked display labels and billing contact emails cannot identify a Link account.

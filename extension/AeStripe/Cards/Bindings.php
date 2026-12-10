@@ -30,7 +30,7 @@ final class Bindings
                     ExtensionLocks::transaction('user:' . $record->user_id, function () use ($record) {
                         User::where('id', $record->user_id)->firstOrFail();
                         $service = Service::where('id', $record->id)->where('user_id', $record->user_id)->lockForUpdate()->firstOrFail();
-                        abort_if((bool) $service->subscription_id, 409, 'This service uses its Stripe subscription billing method.');
+                        abort_if((bool) $service->subscription_id, 409, 'This service pays through a Stripe subscription, so Auto Pay cannot change here. Change its card on the subscription in Stripe.');
                         $current = $service->billingAgreement;
                         abort_if($current && $current->gateway?->extension !== 'AeStripe', 409, 'The payment method changed. Refresh this service and try again.');
                         $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
@@ -74,7 +74,7 @@ final class Bindings
                     Index::assertSavedMethodBindable($user, $current);
                     if ($servicePage) {
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
-                        if ($service->subscription_id) throw new SavedMethodRetryException('This service uses its Stripe subscription billing method.');
+                        if ($service->subscription_id) throw new SavedMethodRetryException('This service pays through a Stripe subscription, so its payment method cannot change here. Open a ticket to change it.');
                         $service->update(['billing_agreement_id' => $current->id]);
                         $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
                         $component->service = $service;
@@ -91,7 +91,7 @@ final class Bindings
                         $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
                         ++$count;
                     }
-                    if ($count) $component->notify('Default payment method has been updated for recurring services.', 'success');
+                    if ($count) $component->notify('Your services now renew with this payment method.', 'success');
                     $component->setAsDefault = false;
                 });
             });

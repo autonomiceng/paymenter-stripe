@@ -107,7 +107,7 @@ final class Returns
         $receipt = Ledger::readReceipt($user, $id) ?? Ledger::refuseMissingReceipt();
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
         if (!isset($receipt['allocations'][$key])) abort_if(Ledger::invoiceFunding($invoice)['invalid'], 409,
-            'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before requesting another return.');
+            'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.');
         Ledger::reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
@@ -134,7 +134,7 @@ final class Returns
                 // Unusable native bindings cannot send money; keep them off the due queue.
                 Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'allocation')
                     ->where('allocation_key', $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
-                    'reason' => 'Automatic checks for this return stopped. Check the error log and verify the original invoice, its customer and payment against Stripe. Restore the original invoice and its original customer if missing or changed. Do not issue another refund or credit until the error is resolved.']);
+                    'reason' => 'Automatic checks for this return stopped. Check the error log. Compare the invoice and its customer with Stripe and restore them if they changed. Do not send another refund or credit until it is fixed.']);
             }
             if ($this->receiptStripeUnavailable) break;
         }
@@ -281,7 +281,7 @@ final class Returns
                         return true;
                     }
                     if (!$found && time() - $a['sent_at'] >= 23 * 3600) {
-                        $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log; do not send another refund or credit.';
+                        $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
                     } else {
                         if (!$found) {
                             // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
@@ -317,7 +317,7 @@ final class Returns
                 $worstBefore = $canRelease ? Ledger::receiptPostingPlan($id, $receipt['received_minor'],
                     ExtensionLocks::currentRead($entries)->get())['worst'] : null;
                 $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
-                if ($a['state'] === 'void') Reversals::flagFailedRefunds($user, $current, $receipt);
+                if ($a['state'] === 'void') Reversals::flagFailedRefunds($current, $receipt);
                 if ($worstBefore !== null && Ledger::receiptPostingPlan($id, $receipt['received_minor'],
                     ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
                     Settlement::release($current);
@@ -337,7 +337,7 @@ final class Returns
                 // read or applied leaves even a refunded return unproved, so the worker checks it again.
                 if (in_array($a['state'], ['credited', 'void'], true) || $a['state'] === 'refunded' && !$refundEvent) return;
                 $a['state'] = 'review';
-                $a['reason'] = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks will continue; do not issue another refund or credit.';
+                $a['reason'] = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
                 $this->writeReceipt($user, $id, $receipt, $key);
                 $this->queueReceiptReturn($user, $current, $receipt, $key);
             });
@@ -411,17 +411,17 @@ final class Returns
             $audit = Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => [], 'new_values' => $outcome + $a]);
             $notices = [];
-            if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'title' => 'Payment return', 'url' => route('invoices.show', $current),
-                'body' => match ($a['state']) {
-                    'refunded' => 'A payment of ' . number_format(Money::fromMinorUnits($a['amount_minor'], $receipt['currency']), Money::currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']) . ' has been returned to your original payment method.',
-                    'credited' => 'Stripe could not refund your original payment method. The returned amount is now account credit. Open the invoice or contact support for help.',
-                    'pending' => 'Your payment return is processing. We are checking it automatically. Open the invoice or contact support for help.',
-                    default => 'Your payment return needs attention. We are checking it automatically. Contact support with invoice ' . Staff::invoiceLabel($current) . ' for help.',
-                }];
+            $amount = number_format(Money::fromMinorUnits($a['amount_minor'], $receipt['currency']), Money::currencyDecimals($receipt['currency']), '.', '') . ' ' . strtoupper($receipt['currency']);
+            if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
+                'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
+                'credited' => ['title' => 'Refund added as credit', 'body' => 'We could not refund your payment method, so ' . $amount . ' is now account credit.'],
+                'pending' => ['title' => 'Refund on its way', 'body' => 'Your refund of ' . $amount . ' is on its way.'],
+                default => ['title' => 'Refund delayed', 'body' => 'Your refund of ' . $amount . ' is delayed while we check it. Open a ticket if you have questions.'],
+            };
             if ($a['state'] === 'review' || $needsAction) {
                 $notices = array_merge($notices, Staff::staffPaymentNotices('invoice', [
-                    'title' => 'Stripe payment return needs attention', 'url' => Staff::adminInvoiceUrl($current),
-                    'body' => 'Invoice ' . Staff::invoiceLabel($current) . ', payment ' . $id . ': ' . $a['reason']]));
+                    'title' => 'Payment return needs review', 'url' => Staff::adminInvoiceUrl($current),
+                    'body' => 'Invoice ' . Staff::invoiceLabel($current) . ': ' . $a['reason']]));
             }
             Outbox::queuePaymentNotices($audit, $notices);
             if (!$this->receiptStripeUnavailable && in_array($a['state'], ['refunded', 'credited'], true)) {
@@ -511,26 +511,30 @@ final class Returns
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
             'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
-        $money = fn ($amount) => Money::fromMinorUnits($amount, $receipt['currency']) . ' ' . strtoupper($receipt['currency']);
-        // A pooled balance cannot prove which credit was spent or what can be debited.
-        $auditStep = 'Invoice ' . $current->id . ', customer ' . $user->id . ' (' . $receipt['customer'] . '), payment ' . $paymentId
-            . ': ' . $kind . ' ' . $id . ' ' . $state . ', ' . $money($latest->amount)
-            . '; total returned as account credit for this payment ' . $money($details['credited_minor']) . ', current account credit ' . $money($details['credit_balance_minor']) . '. '
-            . (!$details['needs_review'] ? 'Finance work cleared; check any earlier manual adjustment against Stripe.'
-                : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? 'Review the dispute in Stripe and submit evidence before its deadline; '
-                    : 'Check this refund or dispute in Stripe against the invoice and customer credit history; ')
-                . 'only staff can confirm spent credit and any recovery amount. Do not issue another refund or debit without that proof.');
         $amount = $current->formattedTotal->format(Money::fromMinorUnits($latest->amount, $receipt['currency']));
+        // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
+        $cleared = $kind === 'dispute' && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Inquiry closed';
+        $event = $kind === 'refund' ? match ($state) {
+            'refunded' => 'Refund sent', 'failed' => 'Refund failed', default => 'Refund pending',
+        } : match ($state) {
+            'won' => 'Dispute won', 'cleared' => $cleared, 'lost' => 'Dispute lost', 'inquiry' => 'Stripe inquiry',
+            default => 'Dispute opened',
+        };
+        // A pooled balance cannot prove which credit was spent or what can be debited.
+        $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
+            : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? ' Submit evidence in Stripe before the deadline.'
+                : ($kind === 'dispute' && $state === 'lost' ? ' Collect it from the customer or accept the loss. Then mark it resolved.'
+                    : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.')));
         $bellText = ($kind === 'refund' ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
         } : match ($state) {
-            'won' => 'Dispute won on invoice ', 'cleared' => 'Inquiry closed on invoice ',
+            'won' => 'Dispute won on invoice ', 'cleared' => $cleared . ' on invoice ',
             'lost' => $amount . ' lost to a dispute on invoice ', 'inquiry' => 'Stripe inquiry on invoice ',
             default => $amount . ' disputed on invoice ',
         }) . Staff::invoiceLabel($current) . '.';
         $failedReview = $state === 'failed' && $details['needs_review'];
-        if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($user, $current, $receipt, $id, $latest->amount);
+        if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($current, $receipt, $latest->amount);
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         Settlement::project($current, $receipt);
@@ -542,7 +546,7 @@ final class Returns
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep]]);
         Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => $failedReview ? 'Failed Stripe refund needs review' : ($details['needs_review'] ? 'Stripe reversal needs review' : 'Stripe reversal cleared'),
+            'title' => $failedReview ? 'Refund failed' : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }

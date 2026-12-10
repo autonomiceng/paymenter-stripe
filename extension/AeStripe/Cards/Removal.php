@@ -172,7 +172,7 @@ final class Removal
         }
         $removed = ExtensionLocks::transaction('user:' . $user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, $current->external_reference));
         if ($removed && !$method && $identity === null) {
-            $notice = ['type' => 'warning', 'message' => 'This payment method was already gone. We removed its saved entry, but could not verify or remove other copies.'];
+            $notice = ['type' => 'warning', 'message' => 'This payment method was already removed in Stripe. We removed it here, but other copies of this card may remain. Open a ticket to have them removed.'];
             \Illuminate\Support\Facades\Session::flash('notification', $notice);
             // Native removal runs after bootHasNotifications. Notify before Livewire collects dispatched events.
             if (function_exists('Livewire\\on')) app(\Livewire\EventBus::class)->before('dehydrate', static function ($component) use ($notice) {

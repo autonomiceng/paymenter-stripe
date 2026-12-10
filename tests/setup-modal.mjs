@@ -134,7 +134,7 @@ try {
         if (cycle === 1) {
             await page.evaluate(() => { probe.failConsent = true; });
             await page.getByRole('button', { name: 'Save card' }).click();
-            await page.getByRole('alert').filter({ hasText: 'Could not record your agreement' }).waitFor();
+            await page.getByRole('alert').filter({ hasText: 'Could not save your payment method' }).waitFor();
             assert.equal(await page.evaluate(() => probe.confirms), 0, 'Failed consent cannot reach confirmation');
             await page.evaluate(() => { probe.failConsent = false; });
             holdConsent = true;

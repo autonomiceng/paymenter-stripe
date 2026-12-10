@@ -173,7 +173,7 @@ final class Endpoint
                 if ($endpoint) {
                     // Stripe signs endpoint deliveries with the endpoint's own secret, not the CLI one.
                     $keepsCliSecret = ($state['delivery'] ?? null) === 'stripe_cli' && $credentials['stripe_webhook_secret'] === $old['stripe_webhook_secret'];
-                    if ($credentials['stripe_webhook_secret'] === '' || $keepsCliSecret) throw new DisplayException('Copy this endpoint\'s signing secret from Stripe, then save again. Its existing deliveries have been preserved.');
+                    if ($credentials['stripe_webhook_secret'] === '' || $keepsCliSecret) throw new DisplayException('Copy this endpoint\'s signing secret from Stripe, then save again. Its deliveries were kept.');
                     // Editing the existing endpoint keeps its signing secret and pending deliveries.
                     $existingEvents = $endpoint->enabled_events ?? [];
                     $params['enabled_events'] = $this->webhookEvents($existingEvents);

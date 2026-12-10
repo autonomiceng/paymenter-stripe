@@ -64,7 +64,7 @@ final class Checkout
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
             ]);
-            throw new DisplayException('Could not prepare your payment. Try again.');
+            throw $e instanceof DisplayException ? $e : new DisplayException('Could not prepare your payment. Try again.');
         }
         if ($intent && $intent->customer !== $customer->id) Rules::paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.
@@ -184,7 +184,7 @@ final class Checkout
             abort_unless(Auth::id() == $invoice->user_id, 403);
         }
         try {
-            if (!Bundled::gatewayEnabled()) throw new DisplayException('Payments are paused. Please check back later.');
+            if (!Bundled::gatewayEnabled()) throw new DisplayException('Payments are paused. Try again later or open a ticket.');
             $id = $request->input('payment_intent');
             if (!is_string($id) || !preg_match('/^pi_[a-zA-Z0-9]+$/', $id)) throw new DisplayException('Could not check this payment. Open the invoice to check its status.');
             $intent = $this->client->request('get', '/payment_intents/' . $id);

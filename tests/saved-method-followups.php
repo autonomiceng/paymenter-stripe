@@ -160,7 +160,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     $GLOBALS['fakeConfig']['cache.stores.array.driver'] = 'array';
     $before = count(Http::$calls);
     try { $save(); throw new RuntimeException('An isolated cache must refuse saving'); }
-    catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(str_contains($e->getMessage(), 'shared'), 'Unsupported caches explain the shared store requirement'); }
+    catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(str_contains($e->getMessage(), 'Open a ticket'), 'Unsupported caches explain the shared store requirement'); }
     check(!$remove() && $gateway->deduplicateCards(true, fn ($line) => null) > 0, 'Removal and cleanup refuse the same isolated cache');
     check(count(Http::$calls) === $before, 'Isolated-cache refusal precedes all provider reads and writes');
     $GLOBALS['fakeConfig']['cache.default'] = 'database';

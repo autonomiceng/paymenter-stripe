@@ -99,7 +99,7 @@ final class Ledger
 
     public static function refuseMissingReceipt(): never
     {
-        abort(409, 'This Stripe payment has no receipt record, so it cannot be returned automatically. Check that the AE Stripe gateway took this payment on this invoice; if it did, report the invoice to support. Do not refund it in Stripe by hand.');
+        abort(409, 'This payment has no AE Stripe record, so it cannot be returned here. Report the invoice to support. Do not refund it in Stripe by hand.');
     }
 
     public static function readReceipt($user, string $id): ?array
@@ -167,7 +167,7 @@ final class Ledger
             $found[] = $kind . ' ' . $id . ' (' . ($kind === 'refund' ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
         }
         return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
-            . 'Checks continue automatically; do not send another refund or credit.';
+            . 'Checks continue automatically. Do not send another refund or credit.';
     }
 
     public static function receiptTransactions($query, ?string $status, bool $native, bool $locked): array

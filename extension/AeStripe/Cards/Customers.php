@@ -6,6 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
+use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\RequestException;
 
 /** The Stripe customer a user pays as: the stored one, or one created once even when Stripe's reply is lost. */
@@ -72,7 +73,20 @@ final class Customers
         if (!$customer) {
             // Recheck immediately before sending, including when the earlier age check was still before expiry.
             abort_unless(time() - $claim['created'] < self::CUSTOMER_POST_CUTOFF_SECONDS, 409);
-            $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
+            try {
+                $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
+            } catch (RequestException $e) {
+                if ($e->response->status() !== 400 || $e->response->json('error.type') !== 'invalid_request_error') throw $e;
+                // Stripe keeps no result for a request that failed validation, so the next try sends the corrected profile.
+                ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $claim) {
+                    $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
+                    if ($stored && json_decode($stored->value, true)['key'] === $claim['key']) $stored->delete();
+                });
+                \Illuminate\Support\Facades\Log::warning('AeStripe customer create refused', [
+                    'user_id' => $user->id, 'code' => $e->response->json('error.code'), 'param' => $e->response->json('error.param'),
+                ]);
+                throw new DisplayException('We could not use your billing details. Check the address and phone in your account details, then try again.', previous: $e);
+            }
         }
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
             $current = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
@@ -136,13 +150,15 @@ final class Customers
                 $payload['description'] = $props['company_name'];
             }
 
+            // Paymenter stores the country name; Stripe takes the two-letter code, as Paymenter's tax lookup converts it.
+            $country = $props['country'] ?? null;
             $address = array_filter([
                 'line1' => $props['address'] ?? null,
                 'line2' => $props['address2'] ?? null,
                 'city' => $props['city'] ?? null,
                 'state' => $props['state'] ?? null,
                 'postal_code' => $props['zip'] ?? null,
-                'country' => $props['country'] ?? null,
+                'country' => array_search($country, config('app.countries', []), true) ?: $country,
             ]);
 
             if ($address) {

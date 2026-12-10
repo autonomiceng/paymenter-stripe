@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
 final class Commands
 {
-    public const RETURN_HOLD = 'A payment return is unresolved. Check the invoice payment history or contact support before paying again.';
+    public const RETURN_HOLD = 'A payment return on this invoice is still open. Open a ticket before you pay again.';
     private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
 
     public bool $paymentStripeUnavailable = false;

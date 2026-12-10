@@ -153,18 +153,17 @@ final class Consent
             $identities[] = $identity = ['kind' => 'ae_stripe_auto_pay_mail:failed', 'source' => 'consent_' . $consent['id']];
             Outbox::storePaymentNotices($identity, [[
                 'user_id' => (int) $user->id, 'title' => __('Auto Pay is not on'),
-                'body' => __('Your payment for invoice :invoice went through, but Auto Pay did not turn on because the card is no longer saved. To turn on Auto Pay, add a card in Payment methods.',
+                'body' => __('Your payment for invoice :invoice went through. Auto Pay did not turn on because the card is no longer saved. Add a card in Payment methods to turn it on.',
                     ['invoice' => $label]),
                 'url' => route('account.payment-methods'), 'link_label' => __('Turn on Auto Pay'),
             ]]);
         }
         $identities[] = $identity = ['kind' => 'ae_stripe_auto_pay_consent:' . ($failed ? 'failed' : 'retrying'), 'source' => 'consent_' . $consent['id']];
-        $customer = 'customer #' . $user->id . ($user->email ? ' (' . $user->email . ')' : '');
         Outbox::storePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
-            'title' => $failed ? 'Auto Pay did not turn on after payment' : 'Auto Pay after payment keeps failing',
-            'body' => 'Invoice ' . $label . ' was paid by ' . $customer . ' with Pay and turn on Auto Pay. ' . ($failed
-                ? 'Auto Pay did not turn on because the card is no longer saved. The customer was emailed.'
-                : 'Turning on Auto Pay keeps failing and is still retrying. Check the logs for "AeStripe Auto Pay after payment will retry".'),
+            'title' => $failed ? 'Auto Pay did not turn on' : 'Auto Pay is retrying',
+            'body' => 'Invoice ' . $label . ' was paid. ' . ($failed
+                ? 'Its card is no longer saved. The customer was emailed.'
+                : 'Turning on Auto Pay keeps failing. Search the logs for "AeStripe Auto Pay after payment will retry".'),
             'url' => $invoice ? Staff::adminInvoiceUrl($invoice) : url('/admin'),
         ]));
         DB::afterCommit(function () use ($identities) {

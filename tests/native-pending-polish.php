@@ -258,7 +258,7 @@ if (str_starts_with($case, 'polish-staff')) {
         if ($page) $page->call('$refresh');
         else $page = Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
         $assert(count($delivered($page)) === 1, 'Original invoice receives deferred success before load or on its next poll.');
-        $expected = str_contains($case, 'first') ? 'added successfully' : 'already saved';
+        $expected = str_contains($case, 'first') ? 'Payment method added.' : 'already saved';
         $assert(str_contains($delivered($page)[0]['params'][0]['message'] ?? '', $expected), 'Deferred first and duplicate saves keep the correct confirmation.');
         $page->call('$refresh'); $assert(!$delivered($page), 'Deferred confirmation is delivered once.');
     } elseif ($case === 'polish-token') {
@@ -281,7 +281,7 @@ if (str_starts_with($case, 'polish-staff')) {
             $legacyToken = str_repeat($consumed ? 'd' : 'c', 32);
             $key = 'ae_stripe_notice_' . hash('sha256', $legacyToken);
             $legacy = ['user_id' => $user->id, 'invoice_id' => $invoice->id, 'consumed' => $consumed,
-                'notice' => ['type' => 'success', 'message' => 'Payment method added successfully.']];
+                'notice' => ['type' => 'success', 'message' => 'Payment method added.']];
             $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($legacy)]);
             $intent->id .= $consumed ? 'consumed' : 'ready';
             $result = $save($intent, $legacyToken);

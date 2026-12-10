@@ -39,7 +39,7 @@ final class Reviews
                 'title' => 'Stripe payment needs review',
                 'body' => Staff::invoiceNoticeBody('payment',
                     'Payment on invoice ' . Staff::invoiceLabel($current) . '.',
-                    'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason . ' Use ae-stripe:resolve-charge.'),
+                    'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason),
                 'url' => Staff::adminInvoiceUrl($current),
             ]));
         });
@@ -75,7 +75,7 @@ final class Reviews
                 'payment_intent_id' => $intent->id,
                 'amount_minor' => $intent->amount_received,
                 'currency' => $intent->currency ?? '', 'reason' => $reason,
-                'resolution' => 'Check Stripe and choose a refund or account credit; this needs your decision.',
+                'resolution' => 'Check Stripe, then choose a refund or account credit.',
             ],
         ]);
         $key = 'ae_stripe_payment_alert_' . $invoice->id . '_' . $intent->id;
@@ -109,8 +109,7 @@ final class Reviews
             'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
             'body' => Staff::invoiceNoticeBody('payment',
                 'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Invoice ' . Staff::invoiceLabel($invoice) . ', payment ' . $intentId . ': ' . $alert['reason']
-                    . '. Check Stripe and choose a refund or account credit; this needs your decision.'),
+                'Invoice ' . Staff::invoiceLabel($invoice) . ': ' . $alert['reason'] . '. Check Stripe, then choose a refund or account credit.'),
         ]));
         $alert['sent'] = true; // Delivery is now owned by the outbox, independently of this property.
         $invoice->user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($alert, JSON_THROW_ON_ERROR)]);
