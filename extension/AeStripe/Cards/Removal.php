@@ -66,100 +66,12 @@ final class Removal
         [$user, $current, $customer, $rows, $receipts] = $snapshot;
         if (!$customer) return false;
         try {
-            $method = $this->saving->readSavedMethod($current->external_reference);
-            if (($method->customer ?? null) !== null && ($method->customer ?? null) !== $customer) return false;
-            if ($method && ($method->id ?? null) !== $current->external_reference) return false;
-            $identity = Details::savedMethodIdentity($method);
-            // Only a server-verified, customer-scoped index can recover a missing method's identity.
-            if (!$method) $identity = Index::savedMethodIndex($user, $current->external_reference, $customer, $gateway)['identity'] ?? null;
-            $copies = [$current->external_reference => $method];
-            $matched = [$current];
-            if ($identity !== null) {
-                foreach ($rows as $row) {
-                    if ($row->external_reference === $current->external_reference) continue;
-                    $remote = $this->saving->readSavedMethod($row->external_reference);
-                    if (($remote->id ?? null) === $row->external_reference && in_array($remote->customer ?? null, [null, $customer], true)
-                        && Details::savedMethodIdentity($remote) === $identity) {
-                        $copies[$row->external_reference] = $remote;
-                        $matched[] = $row;
-                    }
-                }
-                // Hidden copies have no local row: saved before saving detached them, or their detach failed. Their receipts find them.
-                foreach ($receipts as $receipt) {
-                    $incoming = $receipt['incoming'] ?? null;
-                    if (!$incoming || array_key_exists($incoming, $copies) || !Records::savedBy($receipt, $user)) continue;
-                    $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
-                    if (isset($known['identity']) && $known['identity'] !== $identity) continue;
-                    $remote = $this->saving->readSavedMethod($incoming);
-                    if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
-                        && Details::savedMethodIdentity($remote) === $identity) $copies[$incoming] = $remote;
-                }
-            }
-            // Resume receipt-only copies even after a previous detach lost its response or became a 404.
-            if (Records::scoped($previous, $customer, $gateway)) {
-                foreach ($previous['copies'] as $reference => $id) {
-                    if (array_key_exists($reference, $copies)) continue;
-                    $remote = $this->saving->readSavedMethod($reference);
-                    if ($remote && (($remote->id ?? null) !== $reference || !in_array($remote->customer ?? null, [null, $customer], true)
-                        || Details::savedMethodIdentity($remote) !== $identity)) return false;
-                    $copies[$reference] = $remote;
-                    if ($id !== null) {
-                        $row = BillingAgreement::withTrashed()->where('external_reference', $reference)->first();
-                        if (!$row || $row->id != $id || $row->user_id != $user->id || $row->gateway_id != $gateway->id) return false;
-                        $matched[] = $row;
-                    }
-                }
-            }
-            $journal = ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $copies, $matched, $journalKey, $identity) {
-                User::where('id', $user->id)->firstOrFail();
-                if (!Customers::owns($user, $customer)) return false;
-                foreach ($copies as $reference => $remote) {
-                    $row = BillingAgreement::withTrashed()->where('external_reference', $reference)->first();
-                    if ($row && ($row->user_id != $user->id || $row->gateway_id != $gateway->id)) return false;
-                }
-                foreach ($matched as $match) {
-                    $row = BillingAgreement::withTrashed()->where('external_reference', $match->external_reference)->first();
-                    if (!$row || $row->id != $match->id) return false;
-                }
-                $references = array_fill_keys(array_keys($copies), null);
-                foreach ($matched as $match) $references[$match->external_reference] = $match->id;
-                if (Index::savedMethodCopiesInUse($user, $references)) return false;
-                $old = Records::read($user, $journalKey);
-                $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
-                    'identity' => $identity, 'copies' => [], 'detached' => []];
-                if (Records::scoped($old, $customer, $gateway)) {
-                    $journal['copies'] = $old['copies'];
-                    $journal['detached'] = $old['detached'];
-                }
-                foreach ($copies as $reference => $remote) {
-                    $journal['copies'][$reference] = null;
-                    foreach ($matched as $match) if ($match->external_reference === $reference) $journal['copies'][$reference] = $match->id;
-                    // A removal in progress cannot be undone by a delayed or differently sourced save.
-                    $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
-                    Records::write($user, Records::methodKey($reference),
-                        array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]));
-                }
-                Records::write($user, $journalKey, $journal);
-                return $journal;
-            });
+            $found = $this->removalCopies($user, $gateway, $customer, $current, $rows, $receipts, $previous);
+            if (!$found) return false;
+            [$method, $identity, $copies, $matched] = $found;
+            $journal = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $copies, $matched, $journalKey, $identity));
             if (!$journal) return false;
-            // Detach the visible method last. If any copy fails, keep the local rows and retry the same removal.
-            $visible = $copies[$current->external_reference];
-            unset($copies[$current->external_reference]);
-            $copies[$current->external_reference] = $visible;
-            foreach ($copies as $reference => $remote) {
-                if (ExtensionLocks::user($user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
-                if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
-                $journal['detached'][$reference] = true;
-                ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
-                    User::where('id', $user->id)->firstOrFail();
-                    $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
-                    unset($index['removing']);
-                    $index['removed'] = true;
-                    Records::write($user, Records::methodKey($reference), $index);
-                    Records::write($user, $journalKey, $journal);
-                });
-            }
+            if (!$this->detachRemovalCopies($user, $gateway, $customer, $current->external_reference, $copies, $journalKey, $journal)) return false;
         } catch (ConnectionException | RequestException $e) {
             Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             if (isset($journal) && is_array($journal)) ExtensionLocks::user($user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, ''));
@@ -177,6 +89,114 @@ final class Removal
             });
         }
         return $removed;
+    }
+
+    /** The clicked method and every Stripe copy of its card, with their rows; null when one is not this customer's. */
+    private function removalCopies($user, $gateway, $customer, $current, $rows, array $receipts, $previous): ?array
+    {
+        $method = $this->saving->readSavedMethod($current->external_reference);
+        if (($method->customer ?? null) !== null && ($method->customer ?? null) !== $customer) return null;
+        if ($method && ($method->id ?? null) !== $current->external_reference) return null;
+        $identity = Details::savedMethodIdentity($method);
+        // Only a server-verified, customer-scoped index can recover a missing method's identity.
+        if (!$method) $identity = Index::savedMethodIndex($user, $current->external_reference, $customer, $gateway)['identity'] ?? null;
+        $copies = [$current->external_reference => $method];
+        $matched = [$current];
+        if ($identity !== null) {
+            foreach ($rows as $row) {
+                if ($row->external_reference === $current->external_reference) continue;
+                $remote = $this->saving->readSavedMethod($row->external_reference);
+                if (($remote->id ?? null) === $row->external_reference && in_array($remote->customer ?? null, [null, $customer], true)
+                    && Details::savedMethodIdentity($remote) === $identity) {
+                    $copies[$row->external_reference] = $remote;
+                    $matched[] = $row;
+                }
+            }
+            // Hidden copies have no local row: saved before saving detached them, or their detach failed. Their receipts find them.
+            foreach ($receipts as $receipt) {
+                $incoming = $receipt['incoming'] ?? null;
+                if (!$incoming || array_key_exists($incoming, $copies) || !Records::savedBy($receipt, $user)) continue;
+                $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
+                if (isset($known['identity']) && $known['identity'] !== $identity) continue;
+                $remote = $this->saving->readSavedMethod($incoming);
+                if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
+                    && Details::savedMethodIdentity($remote) === $identity) $copies[$incoming] = $remote;
+            }
+        }
+        // Resume receipt-only copies even after a previous detach lost its response or became a 404.
+        if (Records::scoped($previous, $customer, $gateway)) {
+            foreach ($previous['copies'] as $reference => $id) {
+                if (array_key_exists($reference, $copies)) continue;
+                $remote = $this->saving->readSavedMethod($reference);
+                if ($remote && (($remote->id ?? null) !== $reference || !in_array($remote->customer ?? null, [null, $customer], true)
+                    || Details::savedMethodIdentity($remote) !== $identity)) return null;
+                $copies[$reference] = $remote;
+                if ($id !== null) {
+                    $row = BillingAgreement::withTrashed()->where('external_reference', $reference)->first();
+                    if (!$row || $row->id != $id || $row->user_id != $user->id || $row->gateway_id != $gateway->id) return null;
+                    $matched[] = $row;
+                }
+            }
+        }
+        return [$method, $identity, $copies, $matched];
+    }
+
+    /** Under the user lock: the copies are still this user's and unused; marks each one removing and records the journal. */
+    private function planRemoval($user, $gateway, $customer, array $copies, array $matched, string $journalKey, ?string $identity)
+    {
+        User::where('id', $user->id)->firstOrFail();
+        if (!Customers::owns($user, $customer)) return false;
+        foreach ($copies as $reference => $remote) {
+            $row = BillingAgreement::withTrashed()->where('external_reference', $reference)->first();
+            if ($row && ($row->user_id != $user->id || $row->gateway_id != $gateway->id)) return false;
+        }
+        foreach ($matched as $match) {
+            $row = BillingAgreement::withTrashed()->where('external_reference', $match->external_reference)->first();
+            if (!$row || $row->id != $match->id) return false;
+        }
+        $references = array_fill_keys(array_keys($copies), null);
+        foreach ($matched as $match) $references[$match->external_reference] = $match->id;
+        if (Index::savedMethodCopiesInUse($user, $references)) return false;
+        $old = Records::read($user, $journalKey);
+        $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
+            'identity' => $identity, 'copies' => [], 'detached' => []];
+        if (Records::scoped($old, $customer, $gateway)) {
+            $journal['copies'] = $old['copies'];
+            $journal['detached'] = $old['detached'];
+        }
+        foreach ($copies as $reference => $remote) {
+            $journal['copies'][$reference] = null;
+            foreach ($matched as $match) if ($match->external_reference === $reference) $journal['copies'][$reference] = $match->id;
+            // A removal in progress cannot be undone by a delayed or differently sourced save.
+            $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
+            Records::write($user, Records::methodKey($reference),
+                array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]));
+        }
+        Records::write($user, $journalKey, $journal);
+        return $journal;
+    }
+
+    /** Detaches every copy, the clicked one last, recording each in the journal; false when a payment starts using one. */
+    private function detachRemovalCopies($user, $gateway, $customer, string $clicked, array $copies, string $journalKey, array &$journal): bool
+    {
+        // Detach the visible method last. If any copy fails, keep the local rows and retry the same removal.
+        $visible = $copies[$clicked];
+        unset($copies[$clicked]);
+        $copies[$clicked] = $visible;
+        foreach ($copies as $reference => $remote) {
+            if (ExtensionLocks::user($user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
+            if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
+            $journal['detached'][$reference] = true;
+            ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
+                User::where('id', $user->id)->firstOrFail();
+                $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
+                unset($index['removing']);
+                $index['removed'] = true;
+                Records::write($user, Records::methodKey($reference), $index);
+                Records::write($user, $journalKey, $journal);
+            });
+        }
+        return true;
     }
 
     // The journal records the original authorization and proven provider outcomes, independently of stripe_id changes.
