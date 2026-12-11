@@ -47,6 +47,21 @@ final class ConsumerFixtures
             ['HTTP_STRIPE_SIGNATURE' => 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, $webhookSecret)], $body);
     }
 
+    /**
+     * Compare all receipts and their entries for an invoice before and after a consumer test's action.
+     * The digest is only for equality within the pinned fixture, not a public storage format.
+     */
+    public static function invoiceStateDigest(int $invoiceId): string
+    {
+        $receipts = DB::table('ae_stripe_receipts')->where('invoice_id', $invoiceId)
+            ->orderBy('intent_id')->get();
+        $entries = DB::table('ae_stripe_receipt_entries')
+            ->whereIn('payment_intent_id', $receipts->pluck('intent_id'))
+            ->orderBy('payment_intent_id')->orderBy('kind')->orderBy('allocation_key')->get();
+
+        return hash('sha256', json_encode([$receipts->all(), $entries->all()], JSON_THROW_ON_ERROR));
+    }
+
     /** Runs work while the receipt ledger is unreadable, then restores it, so a consumer can prove it refuses. */
     public static function withoutReceiptLedger(callable $work): mixed
     {

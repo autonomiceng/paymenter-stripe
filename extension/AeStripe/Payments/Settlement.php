@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
@@ -96,14 +96,19 @@ final class Settlement
         return false;
     }
 
-    /** The intent's one native row, after its Auto Pay consent is settled and before its card label. */
+    /** The intent's one native row, after a turn-on and pay's own success turned Auto Pay on, and before its card label. */
     private static function writeOutcome($user, $invoice, $intent, string $status): void
     {
         $helper = match ($status) {
             'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',
         };
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
-        Account::settleAutoPayConsent($user, $invoice, $intent, $status);
+        // A saved card's consent turns Auto Pay on with its payment; a new card's waits for its card save. Core upgrades
+        // lock a service before its owner, so the services are locked in PaymentLock's way before any is relinked.
+        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
+            PaymentLock::lockPaymentServices(array_map(fn ($service) => (int) $service->id, Account::autoPayServices($user)));
+            Enrollment::enableFromPayment($user, (string) ($intent->payment_method ?? ''), $intent->metadata);
+        }
         // One send per intent, so its one outcome row is keyed by the intent.
         $transaction = self::write($invoice, fn () => ExtensionHelper::{$helper}(
             $invoice, 'AeStripe', Money::fromMinorUnits($amount, $intent->currency), null, $intent->id));

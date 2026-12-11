@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Fees, PaymentLock, Settlement};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
 use App\Models\{Invoice, Property, Service};
@@ -16,81 +16,133 @@ use Illuminate\Support\Facades\DB;
 /**
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
- * term, turns Auto Pay off and emails the customer once. Won restores what open still holds; Auto Pay stays off. Lost
- * records Stripe's dispute fee and bills the lost amount once.
+ * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
+ * Prevention that refunded the cardholder suspends what the payment bought for good: the hold on it ends with the
+ * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
+ * Lost records Stripe's dispute fee and bills the lost amount once.
  */
 final class Disputes
 {
-    /** On a service a dispute holds; the value is that dispute's ledger key and its creation time is when the hold began. */
+    /** On a service the account's disputes hold; its creation time is when the hold began. Older marks name a dispute, unread. */
     public const SUSPENDED = 'ae_stripe_dispute_suspended';
     /** Beside the mark: the service's paid-through date when the hold began, empty when it had none. */
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
-    /** On a bill, its dispute's ledger key. On the disputed invoice, suffixed with that key: the bill's id, empty when none was needed. */
+    /** On the disputed invoice, suffixed with the dispute's ledger key: its bill's id, empty when none was needed. */
     public const BILL = 'ae_stripe_dispute_bill';
-    /** True only while a loss gives its held services the bill's due date as their expiry. */
-    private static bool $billing = false;
+    /** On the disputed invoice, suffixed with the dispute's ledger key: Stripe's evidence due date when it opened, in epoch seconds. */
+    public const EVIDENCE_DUE = 'ae_stripe_dispute_evidence_due';
+    /** True only while settle() sets the expiry of held services. */
+    private static bool $settling = false;
 
     /** @return array<string, string> labelled facts for the staff audit */
     public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
     {
-        $facts = $state === 'won' ? self::restore($key) : [];
-        if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::open($user, $current, $dispute, $key);
+        $prevented = $state === 'cleared' && DisputeRead::refunded($dispute);
+        $facts = [];
+        // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
+        // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
+        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
+            'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($current));
+        // Stripe sends 0 when the issuer takes no response, which is no deadline.
+        if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
+            $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
+        }
+        if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
+            'Payment disputed', 'You disputed your payment of %s with your bank.');
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
         if ($state === 'lost' && ($loss['amount_minor'] ?? 0) > 0 && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
             Settlement::fee($current, $loss['key'], $fee);
             $facts['dispute_fee'] = Money::display(Money::toMinorUnits($fee, $current->currency_code), $current->currency_code, $current);
         }
-        return $facts;
+        return $facts + self::settle((int) $user->id);
     }
 
-    private static function open($user, Invoice $current, object $dispute, string $key): array
+    /**
+     * Suspends the invoice's active services, held while the dispute is open when $hold, then turns Auto Pay off and emails
+     * once. $kept: services already suspended that stay so, named apart from what this suspends.
+     */
+    private static function stop($user, Invoice $current, object $dispute, string $key, bool $hold, string $kind, string $title, string $what, array $kept = []): array
     {
         $suspended = [];
         foreach (self::services($current) as $service) {
             // Suspending a domain does nothing at the registrar, and unsuspending one registers it again.
             if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
-            // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
-            $service->properties()->updateOrCreate(['key' => self::PAID_THROUGH], ['value' => (string) $service->expires_at]);
-            $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
-            $service->properties()->updateOrCreate(['key' => self::SUSPENDED], ['value' => $key]);
+            if ($hold) {
+                // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
+                $service->properties()->updateOrCreate(['key' => self::PAID_THROUGH], ['value' => (string) $service->expires_at]);
+                $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
+                $service->properties()->updateOrCreate(['key' => self::SUSPENDED], ['value' => '1']);
+            } else {
+                // Nothing ends this one: keeping the expiry lets core terminate it by the host's setting.
+                $service->update(['status' => Service::STATUS_SUSPENDED]);
+            }
             // After commit, so a rolled back recording suspends nothing. The dispute email replaces core's notice.
             DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
             $suspended[] = $service->label;
         }
+        $stopped = array_values(array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $kept ? 'kept ' . implode(', ', $kept) . ' suspended' : null]));
+        $autoPay = self::notify($user, $current, $dispute, $key, $kind, $title, $what, $stopped);
+        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay] + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
+    }
+
+    /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
+    private static function notify($user, Invoice $current, object $dispute, string $key, string $kind, string $title, string $what, array $stopped): string
+    {
         $autoPay = Account::autoPayOn($user, lock: true);
         Enrollment::disableAutoPay($user);
-        $stopped = array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $autoPay ? 'turned off Auto Pay' : null]);
+        if ($autoPay) $stopped[] = 'turned off Auto Pay';
         $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);
-        Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:open', 'source' => $key], [
-            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => 'Payment disputed',
-            'body' => 'You disputed your payment of ' . $amount . ' with your bank.'
-                . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
+        Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:' . $kind, 'source' => $key], [
+            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $title,
+            'body' => sprintf($what, $amount) . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
             'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
-        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay ? 'Turned off' : 'Already off'];
-    }
-
-    /** Unsuspends what this dispute still holds; the update hook ends each hold. */
-    private static function restore(string $key): array
-    {
-        $restored = [];
-        foreach (self::held($key) as $service) {
-            $service->update(['status' => Service::STATUS_ACTIVE]);
-            DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
-            $restored[] = $service->label;
-        }
-        return $restored ? ['unsuspended' => implode(', ', $restored)] : [];
-    }
-
-    /** Services this dispute still holds, locked. Leaving Suspended drops the mark, so each one is suspended. */
-    private static function held(string $key)
-    {
-        return Service::whereHas('properties', fn ($q) => $q->where('key', self::SUSPENDED)->where('value', $key))->orderBy('id')->lockForUpdate()->get();
+        return $autoPay ? 'Turned off' : 'Already off';
     }
 
     /**
-     * Once per lost dispute. Held services expire on the bill's due date, so core's overdue settings apply to them; with
-     * nothing to bill they resume at once.
+     * Settles the account's holds from its disputes, after every dispute event and when a dispute bill is paid or
+     * cancelled. Any dispute open: held services stay suspended with no expiry, so core cannot terminate them. None open
+     * but a loss bill unpaid: they expire on the earliest such bill's due date, so the host's overdue settings apply.
+     * Neither: they resume, and the update hook gives back the paid time they had left.
      */
+    private static function settle(int $userId): array
+    {
+        $disputes = self::accountDisputes($userId);
+        $open = in_array('open', array_column($disputes, 'state'), true);
+        $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
+        $held = Service::where('user_id', $userId)->whereHas('properties', fn ($q) => $q->where('key', self::SUSPENDED))->orderBy('id')->lockForUpdate()->get();
+        if ($open || $bills) {
+            $expiry = $open ? null : Invoice::whereIn('id', $bills)->min('due_at');
+            self::$settling = true;
+            try {
+                foreach ($held as $service) $service->update(['expires_at' => $expiry]);
+            } finally {
+                self::$settling = false;
+            }
+            return [];
+        }
+        foreach ($held as $service) {
+            $service->update(['status' => Service::STATUS_ACTIVE]);
+            DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
+        }
+        return $held->isEmpty() ? [] : ['unsuspended' => $held->map(fn ($service) => $service->label)->implode(', ')];
+    }
+
+    /** Ends the hold on the invoice's held services, which stay suspended with their saved paid-through date: no provider job. */
+    private static function release(Invoice $current): array
+    {
+        $released = [];
+        foreach (self::services($current) as $service) {
+            $paid = $service->properties()->where('key', self::PAID_THROUGH)->value('value');
+            // Marks first: the update hook keeps a held service's expiry empty.
+            if (!$service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete()) continue;
+            $service->update(['expires_at' => $paid ? Carbon::parse($paid) : null]);
+            $released[] = $service->label;
+        }
+        return $released;
+    }
+
+    /** Once per lost dispute: its bill, or a record that none was needed. settle() then applies it to what is held. */
     private static function bill(Invoice $current, string $key, int $minor): array
     {
         if ($current->properties()->where('key', self::BILL . ':' . $key)->exists()) return [];
@@ -101,15 +153,7 @@ final class Disputes
             default => self::newBill($current, $minor),
         };
         $current->properties()->create(['key' => self::BILL . ':' . $key, 'value' => (string) $bill?->id]);
-        if (!$bill) return self::restore($key);
-        $bill->properties()->updateOrCreate(['key' => self::BILL], ['value' => $key]);
-        self::$billing = true;
-        try {
-            foreach (self::held($key) as $service) $service->update(['expires_at' => $bill->due_at]);
-        } finally {
-            self::$billing = false;
-        }
-        return ['bill' => Staff::invoiceLabel($bill)];
+        return $bill ? ['bill' => Staff::invoiceLabel($bill)] : [];
     }
 
     /** A plain invoice for the lost amount, due after the configured invoice notice. No service line, so paying it renews nothing. */
@@ -123,9 +167,9 @@ final class Disputes
     }
 
     /**
-     * The one end of a hold, from the service update hook: a held service leaving Suspended by any path (won, bill paid,
-     * staff unsuspend, an older renewal paid, cancelled) loses the mark and gets its expiry back. An edit that keeps it
-     * Suspended while the dispute is open keeps the expiry empty.
+     * The one end of a hold, from the service update hook: a held service leaving Suspended by any path (settled, staff
+     * unsuspend, an older renewal paid, cancelled) loses the mark and gets its expiry back. An edit that keeps it
+     * Suspended while a dispute is open keeps the expiry empty.
      */
     public static function resumed(Service $service): void
     {
@@ -133,31 +177,35 @@ final class Disputes
         $hold = $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->get()->keyBy('key');
         if (!$mark = $hold[self::SUSPENDED] ?? null) return;
         if ($service->status === Service::STATUS_SUSPENDED) {
-            // Core's edit form demands an expiry. While the dispute is open the hold keeps it empty, so core cannot terminate.
-            if (!self::$billing && $service->getOriginal('expires_at') === null) $service->expires_at = null;
+            // Core's edit form demands an expiry. While a dispute is open the hold keeps it empty, so core cannot terminate.
+            if (!self::$settling && $service->getOriginal('expires_at') === null) $service->expires_at = null;
             return;
         }
         $paid = $hold[self::PAID_THROUGH]->value ?? '';
-        if (!$service->isDirty('expires_at') && $paid !== '') {
-            // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date.
-            $service->expires_at = $service->status === Service::STATUS_ACTIVE
-                ? now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp()))
-                : Carbon::parse($paid);
+        if (!$service->isDirty('expires_at')) {
+            // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date,
+            // and one with none before the hold has none again.
+            $service->expires_at = match (true) {
+                $paid === '' => null,
+                $service->status === Service::STATUS_ACTIVE => now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp())),
+                default => Carbon::parse($paid),
+            };
         }
         $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
     }
 
-    /** Paying a bill ends the hold on what its dispute still holds, in the payment's own transaction. */
-    public static function billPaid(Invoice $invoice): void
+    /** A dispute bill paid, cancelled or deleted settles its customer's holds, in the same transaction. */
+    public static function billClosed(Invoice $invoice, bool $gone = false): void
     {
-        // No dirty check: restoring acts only on services still held, so a later save of the paid bill does nothing.
-        if ($invoice->status === 'paid'
-            && ($key = $invoice->properties()->where('key', self::BILL)->value('value'))) self::restore($key);
+        // No dirty check: settling again changes nothing, so a later save of the closed bill does nothing.
+        if (!$gone && !in_array($invoice->status, ['paid', 'cancelled'], true)) return;
+        if (Property::where('model_type', $invoice->getMorphClass())->where('key', 'like', self::BILL . ':%')
+            ->where('value', (string) $invoice->id)->exists()) self::settle((int) $invoice->user_id);
     }
 
     /**
-     * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid or
-     * cancelled, or when it needed none; one recorded before bills existed reads lost. Read-only, no provider call, safe
+     * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid,
+     * cancelled or deleted, or when it needed none; one recorded before bills existed reads lost. Read-only, no provider call, safe
      * inside the caller's transaction.
      * @return list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>
      */
@@ -168,21 +216,33 @@ final class Disputes
             ->orderBy('invoice_id')->orderBy('allocation_key')->get() as $row) {
             $bill = Property::where('model_type', (new Invoice)->getMorphClass())->where('model_id', $row->invoice_id)
                 ->where('key', self::BILL . ':' . $row->allocation_key)->value('value');
-            $closed = $row->state === 'lost' && ($bill === '' || in_array(Invoice::find($bill)?->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true));
+            // A bill staff deleted no longer asks for anything, so its loss is closed.
+            $closed = $row->state === 'lost' && $bill !== null
+                && ($bill === '' || !($invoice = Invoice::find($bill)) || in_array($invoice->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true));
             $disputes[] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
                 'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $bill ? (int) $bill : null];
         }
         return $disputes;
     }
 
-    /** The services the disputed invoice bills, locked. An upgrade line names an upgrade, not a service. */
+    /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
+    public static function evidenceDue(Invoice $invoice, array $keys): ?int
+    {
+        $due = $keys ? $invoice->properties()->whereIn('key', array_map(fn ($key) => self::EVIDENCE_DUE . ':' . $key, $keys))->pluck('value')->min() : null;
+        return $due === null ? null : (int) $due;
+    }
+
+    /**
+     * The services the disputed invoice bills that its customer still owns, locked. An upgrade line names an upgrade, not a
+     * service; a service staff moved to another customer stays theirs.
+     */
     private static function services(Invoice $current): array
     {
         $ids = [];
         foreach ($current->items as $item) {
             if ($item->reference_type === (new Service)->getMorphClass() && $item->reference_id) $ids[(int) $item->reference_id] = (int) $item->reference_id;
         }
-        return PaymentLock::lockPaymentServices(array_values($ids));
+        return array_filter(PaymentLock::lockPaymentServices(array_values($ids)), fn ($service) => (int) $service->user_id === (int) $current->user_id);
     }
 
     /** Stripe's dispute fee in the invoice currency, from the balance transactions the dispute object carries. */

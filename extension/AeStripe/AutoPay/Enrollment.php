@@ -64,6 +64,28 @@ final class Enrollment
     }
 
     /**
+     * The Auto Pay consent carried on a PaymentIntent ($metadata) turns Auto Pay on with the saved card $card in the
+     * transaction that records the payment: the card save for a new card, settlement for a saved card's turn-on and
+     * pay. Every refusal is checked first and none throws, because an exception here would roll back that record: the
+     * words are not ours, the choice count moved since the consent (a newer choice), Auto Pay is already on, payments
+     * are paused, or the card is not this customer's saved card here or is being removed. A refused consent leaves the
+     * payment as it is, with Auto Pay off. The caller holds the user lock.
+     */
+    public static function enableFromPayment(User $user, string $card, object $metadata): void
+    {
+        $version = $metadata->ae_stripe_auto_pay ?? null;
+        $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
+        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        if (!$gateway || !in_array($version, Account::AUTO_PAY_CONSENTS, true) || !preg_match('/\A\d+\z/', $generation)
+            || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()
+            || (int) $generation !== Account::autoPayGeneration($user, lock: true) || Account::autoPayOn($user, lock: true)) return;
+        $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
+        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
+        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(), $version);
+    }
+
+    /**
      * Off for the account, by the customer's switch or an opened dispute: stops waiting renewal retries, keeps the card
      * choice, deletes the consent record and unlinks every service, including links set per service. The caller holds
      * the user lock.

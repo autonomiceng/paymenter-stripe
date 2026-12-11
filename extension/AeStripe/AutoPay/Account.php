@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
 
-/** The account's Auto Pay state and its keys, and settlement's mark on a turn-on and pay consent. */
+/** The account's Auto Pay state and its keys, and the consent a payment carries to turn it on. */
 final class Account
 {
     // Account scope: every recurring service, current and new. Older new-services-only consent does not carry over.
@@ -22,8 +22,6 @@ final class Account
     // Counts every Off and every new turn-on. A consent given before the count moved is older than the customer's
     // latest choice, so a payment that lands later never turns Auto Pay on over it.
     public const AUTO_PAY_GENERATION = 'ae_stripe_auto_pay_gen';
-    // A saved-card turn-on and pay's consent, per invoice, bound to one payment before it is charged.
-    public const AUTO_PAY_CONSENT_KEY = 'ae_stripe_auto_pay_consent_';
     public const AUTO_PAY_PENDING = 'ae_stripe_auto_pay_pending';
 
     /**
@@ -80,8 +78,9 @@ final class Account
     }
 
     /**
-     * The pay dialog's Auto Pay consent as PaymentIntent metadata: the words' version, when it was given, and the
-     * choice count then. Its paid consent turns Auto Pay on only while the count is unchanged.
+     * An Auto Pay consent as PaymentIntent metadata, from the pay dialog or a saved card's turn-on and pay: the words'
+     * version, when it was given, and the choice count then. Its payment turns Auto Pay on only while the count is
+     * unchanged (Enrollment::enableFromPayment).
      */
     public static function autoPayIntentConsent(User $user, bool $autoPay): array
     {
@@ -190,30 +189,5 @@ final class Account
             }
         }
         return $dates;
-    }
-
-    /**
-     * Settlement's half of a turn-on and pay, called by recordIntentPayment() under the user and invoice locks for
-     * every payment it records on an invoice. The consent counts only for its own PaymentIntent: a success of that
-     * intent with the consent's card marks it paid; its failure, or a success of any other payment, ends it.
-     */
-    public static function settleAutoPayConsent(User $user, $invoice, $intent, string $status): void
-    {
-        $key = self::AUTO_PAY_CONSENT_KEY . $invoice->id;
-        $consent = json_decode(PaymentLock::lockedUserProperty($user, $key)?->value ?? 'null', true);
-        if (!is_array($consent) || !in_array($status, ['succeeded', 'failed'], true) || ($consent['state'] ?? null) !== 'charging') return;
-        $own = is_string($consent['id'] ?? null) && ($intent->metadata->ae_stripe_auto_pay_consent ?? null) === $consent['id'];
-        if ($status === 'failed') {
-            if ($own) $user->properties()->where('key', $key)->delete();
-            return;
-        }
-        $agreement = is_int($consent['agreement_id'] ?? null) ? BillingAgreement::where('id', $consent['agreement_id'])
-            ->where('user_id', $user->id)->first() : null;
-        if (!$own || !$agreement || $agreement->external_reference !== ($intent->payment_method ?? null)) {
-            $user->properties()->where('key', $key)->delete();
-            return;
-        }
-        $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode(
-            array_replace($consent, ['state' => 'paid', 'intent' => $intent->id]), JSON_THROW_ON_ERROR)]);
     }
 }

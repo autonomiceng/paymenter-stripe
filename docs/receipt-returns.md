@@ -276,6 +276,10 @@ recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. These rows do not consume allocation budget and never enter
 the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
+A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
+invoice that names no service, such as a staff invoice or a dispute loss bill, carries it
+too: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund
+a paid registration.
 
 Each signed delivery retrieves the current Stripe object under the customer and
 invoice locks. It must match the succeeded native AE Stripe receipt or an existing
@@ -287,7 +291,18 @@ and propagates a non-2xx response so Stripe can retry; the original payment stay
 recorded. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt; lost disputes post a keyed negative
 cash transaction for the unreturned share, recomputed when overlap changes. No
-invoice status, service or account credit changes are made by observation.
+invoice status or account credit changes are made by observation.
+
+A dispute hold belongs to the customer's account, not to one dispute. An open
+dispute, or a lost one whose opening was never recorded, suspends the active hosting
+on its invoice that the customer still owns; domains are left alone. While any of the
+customer's disputes is open, held services stay suspended with no expiry, so Paymenter
+cannot terminate them. When none is open but a lost dispute's bill is unpaid, they
+expire on the earliest such bill's due date, so the overdue settings apply. Once no
+dispute is open and every bill is paid or cancelled, they resume with the paid time
+they had left when the hold began. Staff unsuspending a held service ends its hold at
+once. A prevention refund ends the hold on its invoice's services, which stay
+suspended with their paid-through dates.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe
@@ -323,6 +338,8 @@ deduct zero. A refund plus any dispute other than won/cleared on the same paymen
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
+`evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
+kept from the dispute when it opened; null when no dispute is open or Stripe gave none.
 
 `receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:

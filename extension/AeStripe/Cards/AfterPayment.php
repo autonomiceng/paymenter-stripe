@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Exceptions\DisplayException;
@@ -87,7 +86,6 @@ final class AfterPayment
             if ($recoveryNotice) $this->savedNotices->savedNoticeAccessWarning('notice completion unavailable', $recoveryNotice, 'local');
             else $this->savedNotices->noticeWarning('AeStripe saved method notice will retry');
         }
-        if ($saved === true || is_array($saved)) Consent::turnOnPaidAutoPay($intent);
         return $saved;
     }
 
@@ -112,9 +110,10 @@ final class AfterPayment
         if (($intent->payment_method_options->{$method->type}->setup_future_usage ?? null) !== 'off_session') return;
         // Payments confirmed before versions were recorded showed the v1 box.
         $version = $intent->metadata->ae_stripe_consent_version ?? null;
-        $saved = $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
-            'version' => in_array($version, Saving::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id]);
-        return $saved;
+        // The pay dialog's "Turn on Auto Pay" for this card: the save turns it on, for a payment that succeeded only.
+        return $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
+            'version' => in_array($version, Saving::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id],
+            IntentRead::classify($intent) === IntentRead::Succeeded ? $intent->metadata : null);
     }
 
     public function retrySavedMethodNotices(): void

@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
@@ -69,7 +70,8 @@ final class Saving
 
     private static function receiptKey(string $source, string $incomingId): string { return 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId); }
 
-    public function persistAgreement($user, $method, array $consent = [])
+    /** $autoPay: the paid PaymentIntent's metadata, whose Auto Pay consent turns Auto Pay on with the saved card. */
+    public function persistAgreement($user, $method, array $consent = [], ?object $autoPay = null)
     {
         if (empty($method->id)) return false;
         // Serialize provider updates without holding a database owner lock across HTTP. Contention is retryable.
@@ -81,13 +83,13 @@ final class Saving
             throw new SavedMethodRetryException('Another saved payment method update is in progress. Try again.');
         }
         try {
-            return $this->persistSavedMethod($user, $method, $consent);
+            return $this->persistSavedMethod($user, $method, $consent, $autoPay);
         } finally {
             $lock->release();
         }
     }
 
-    private function persistSavedMethod($user, $method, array $consent, bool $conflictRetried = false)
+    private function persistSavedMethod($user, $method, array $consent, ?object $autoPay = null, bool $conflictRetried = false)
     {
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
         $incomingId = $method->id;
@@ -265,7 +267,7 @@ final class Saving
         $message = $duplicate ? (($method->type ?? null) === 'card'
             ? 'This card is already saved. We updated its expiry to ' . substr($data['expiry'], 5, 2) . '/' . substr($data['expiry'], 0, 4) . '.'
             : 'This Link account is already saved. We updated it.') : null;
-        try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references) {
+        try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
             User::where('id', $user->id)->firstOrFail();
             abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
             $validate(true, $references);
@@ -286,13 +288,15 @@ final class Saving
                 ], JSON_THROW_ON_ERROR)]);
             }
             $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt + ['reference' => $reference, 'message' => $message], JSON_THROW_ON_ERROR)]);
+            // The card is saved with Auto Pay on, or neither; a finished save's retries return above and turn nothing on.
+            if ($autoPay) Enrollment::enableFromPayment($user, $reference, $autoPay);
             return $message ? ['message' => $message] : true;
         }); } catch (UniqueConstraintViolationException $e) {
             // A duplicate may have been committed after this transaction's snapshot. Roll back first, then validate
             // from a fresh snapshot. Never update or acknowledge the row found only by the failed insert.
             if ($conflictRetried || DB::transactionLevel() > 0
                 || !BillingAgreement::withTrashed()->where('external_reference', $incomingId)->first()) throw $e;
-            return $this->persistSavedMethod($user, $method, $consent, true);
+            return $this->persistSavedMethod($user, $method, $consent, $autoPay, true);
         }
         try {
             // The card is bound to its local row: detach this save's copy, with a send key frozen by its receipt. A failed

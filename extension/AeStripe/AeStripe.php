@@ -24,7 +24,6 @@ use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Consent;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
@@ -94,7 +93,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
-        $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation);
+        $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
         $this->charges = new Payments\Charges($this->commands, $this->cancellation);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
@@ -135,8 +134,6 @@ class AeStripe extends Gateway implements ReceiptOwner
                 ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
                 ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => Consent::retryAutoPayConsents())
-                ->name('ae-stripe:auto-pay-consents')->everyMinute()->onOneServer()->withoutOverlapping(5));
             app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
                 $this->charges->retryChargeAttempts();
                 $this->afterPayment->retrySavedMethodNotices();
@@ -184,12 +181,13 @@ class AeStripe extends Gateway implements ReceiptOwner
         FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
-            Disputes::billPaid($event->invoice);
+            Disputes::billClosed($event->invoice);
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
                 try { $this->cancellation->cancelInvoicePayments($event->invoice); }
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
             });
         });
+        Event::listen(\App\Events\Invoice\Deleted::class, fn ($event) => Disputes::billClosed($event->invoice, gone: true));
         Service::updating(fn ($service) => $this->inheritance->invalidatePendingAutoPay($service));
         Service::updating(fn ($service) => Disputes::resumed($service));
         Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->inheritance->applyNewServiceAutoPay($event->service));
@@ -427,7 +425,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         Reversals::resolveReceiptReversal($invoice, $paymentId, $id, $kind, $reviewKey, $note);
     }
 
-    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
+    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
     }
@@ -437,7 +435,7 @@ class AeStripe extends Gateway implements ReceiptOwner
         return $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
     }
 
-    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
+    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         return $this->charges->charge($invoice, $amount, $billingAgreement, $acceptedAmount, $requireAutoPay, $acceptedCurrency, $autoPayConsent);
     }

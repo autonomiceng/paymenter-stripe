@@ -36,9 +36,10 @@ When the Turn on dialog also pays open invoices, call
 `turnOnAutoPayAndPay($user, $agreement, [[$invoice, $amount], ...], $version)` once, with
 the invoices oldest first, after checking they are the customer's own at the amounts
 shown. It charges the first invoice with `chargeAccepted()` before anything turns on, so a
-card that saves but declines leaves Auto Pay off. Once that payment succeeds or is
-processing, it turns Auto Pay on with the card and pays the rest with
-`chargeAutoPayAccepted()`. It returns `enabled`, each invoice's `id` and `status`, and a
+card that declines leaves Auto Pay off. The consent goes on that payment, and recording
+its success turns Auto Pay on with the card; then it pays the rest with
+`chargeAutoPayAccepted()`. A first payment still processing turns Auto Pay on once it
+goes through. It returns `enabled`, each invoice's `id` and `status`, and a
 customer `message` when the first payment or the switch failed; keep the dialog open and
 show that message. Later invoice results have an optional `message` when a payment
 fails. A `processing` result means the payment is pending and may have no message;

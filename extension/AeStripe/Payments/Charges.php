@@ -159,7 +159,7 @@ class Charges
      * A customer's saved-method payment of the amount they accepted. Unlike charge(), which always confirms today's
      * balance, confirmation refuses a different balance under the payment lock, so a raised invoice is never charged.
      */
-    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?string $autoPayConsent = null)
+    public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return $this->charge($invoice, $amount, $billingAgreement, Money::toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
     }
@@ -170,8 +170,8 @@ class Charges
         return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
     }
 
-    /** $autoPayConsent: a turn-on and pay's consent id. The attempt keeps it and every confirmation puts it on the PaymentIntent. */
-    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?string $autoPayConsent = null)
+    /** $autoPayConsent: a turn-on and pay's consent (Account::autoPayIntentConsent), frozen in the attempt's PaymentIntent metadata. */
+    public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         $renewalStart = app()->runningInConsole();
         if ($renewalStart && Renewals::retainedRenewalInvoice($invoice)) {
@@ -198,8 +198,13 @@ class Charges
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
             [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data);
+            // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
+            // present turns the bank step into an action the pay page finishes, where off session it would be a decline.
+            $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
+                ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
+                : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($outcome === null) $this->commands->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $command->key, outcome: $outcome);
+            if ($outcome === null) $this->commands->confirmAttempt($invoice, $intent->id, $params, $command->key, outcome: $outcome);
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();

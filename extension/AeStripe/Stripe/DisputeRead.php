@@ -27,4 +27,10 @@ enum DisputeRead: string
             'warning_needs_response', 'warning_under_review' => self::Inquiry, default => self::Open,
         };
     }
+
+    /** Prevention resolved it by refunding the cardholder. A block refunds nothing and the sale stands. */
+    public static function refunded(object $dispute): bool
+    {
+        return ($dispute->status ?? null) === 'prevented' && ($dispute->payment_method_details->card->case_type ?? null) === 'resolution';
+    }
 }

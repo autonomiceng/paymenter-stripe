@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use App\Models\Service;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
 final class DomainsRenewal
@@ -20,6 +21,37 @@ final class DomainsRenewal
     public static function isService(Service $service): bool
     {
         return $service->product?->server?->extension === 'Domains';
+    }
+
+    /**
+     * Whether paying the invoice pays for a domain: a line for a Domains service, or the one line with no reference that
+     * Domains issues for a renewal or paid privacy. A staff invoice or dispute bill of one plain line reads as one too, on
+     * purpose: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund a paid registration.
+     */
+    public static function paysForDomain($invoice): bool
+    {
+        return Renewals::retainedRenewalInvoice($invoice) || self::domainServices($invoice) !== [];
+    }
+
+    /**
+     * Whether the invoice buys a domain: a line for a Domains service still pending, a registration or transfer. Domains
+     * renews through its own unreferenced line, and keeps its services' expiry empty, so core never bills a renewal line.
+     */
+    public static function buysDomain($invoice): bool
+    {
+        foreach (self::domainServices($invoice) as $service) if ($service->status === Service::STATUS_PENDING) return true;
+        return false;
+    }
+
+    /** @return list<Service> the Domains services the invoice has a line for */
+    private static function domainServices($invoice): array
+    {
+        $services = [];
+        foreach ($invoice->items as $item) {
+            if ($item->reference_type === (new Service)->getMorphClass()
+                && ($service = Service::where('id', $item->reference_id)->first()) && self::isService($service)) $services[] = $service;
+        }
+        return $services;
     }
 
     /** Retry scans ask on every scheduler run, each a new process, so a shared cache key reports it once an hour. */

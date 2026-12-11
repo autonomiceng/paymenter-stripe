@@ -23,10 +23,10 @@ $run('accepted-sending-opt-out', function ($invoice, $stripe) use ($gateway) {
 
 $run('one-time-pay-consent', function ($invoice, $stripe) use ($gateway) {
     $stripe->loseCreate = true;
-    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, 'apc_fixture'));
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, ['ae_stripe_auto_pay' => 'auto_pay_account_v2']));
     $gateway->charge($invoice, 20, new BillingAgreement);
     $intent = $stripe->intents[$stripe->charges[0][0] ?? ''] ?? null;
-    check(count($stripe->charges) === 1 && $intent && !isset($intent->metadata->ae_stripe_auto_pay_consent) && $stripe->intents['pi_test1']->status === 'canceled',
+    check(count($stripe->charges) === 1 && $intent && !isset($intent->metadata->ae_stripe_auto_pay) && $stripe->intents['pi_test1']->status === 'canceled',
         'A one-time Pay never carries an earlier unsent turn-on and pay consent');
 });
 
@@ -115,56 +115,26 @@ $run('revoked-native-confirmation', function ($invoice, $stripe) use ($gateway) 
 
 $run('auto-pay-consent-recovery', function ($invoice, $stripe) use ($gateway) {
     // A turn-on and pay whose create response is lost before confirmation: recovery still confirms with the consent.
-    $consent = ['id' => 'apc_fixture', 'user_id' => 7, 'invoice_id' => 920, 'agreement_id' => 4, 'version' => 'auto_pay_account_v2',
-        'accepted_at' => 1794071800, 'generation' => 0, 'state' => 'charging', 'intent' => null];
-    User::$row->props->values['ae_stripe_auto_pay_consent_920'] = json_encode($consent);
+    $consent = ['ae_stripe_auto_pay' => 'auto_pay_account_v2', 'ae_stripe_auto_pay_at' => '1794071800', 'ae_stripe_auto_pay_gen' => '0'];
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
     $onMail = fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:on:customer';
     $mailsBefore = count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], $onMail));
     $stripe->loseCreate = true;
-    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, 'apc_fixture'));
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, $consent));
     check(!$stripe->charges && !$stripe->confirms, 'The lost create stopped before any confirmation');
     $gateway->retryChargeAttempts();
     $intent = $stripe->intents['pi_test1'] ?? null;
-    check(count($stripe->charges) === 1 && ($intent->metadata->ae_stripe_auto_pay_consent ?? null) === 'apc_fixture',
+    check(count($stripe->charges) === 1 && array_intersect_key((array) ($intent->metadata ?? []), $consent) === $consent,
         'Recovery confirms the payment with its turn-on and pay consent on it');
-    $stored = json_decode(User::$row->props->values['ae_stripe_auto_pay_consent_920'] ?? 'null', true);
-    check(($stored['state'] ?? null) === 'enrolled' && ($stored['intent'] ?? null) === 'pi_test1'
-        && ($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4
+    check(($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4
         && count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], $onMail)) === $mailsBefore + 1,
-        'The recovered success is that consent\'s own payment, so Auto Pay turns on with one email');
+        'The recovered success carries the consent, so settlement turns Auto Pay on with one email');
     $stripe->status = 'succeeded'; $invoice->status = 'pending';
     $other = new Invoice(User::$row); $other->id = 922; Invoice::$rows[922] = $other;
     $gateway->charge($other, 20, new BillingAgreement);
     $plain = end($stripe->intents);
-    check(!isset($plain->metadata->ae_stripe_auto_pay_consent), 'A plain charge carries no turn-on and pay consent');
-});
-
-$run('auto-pay-consent-recovery-busy', function ($invoice, $stripe) use ($gateway) {
-    // Recovery settles the payment while another saved-card operation holds the lock: the sweep enrolls it later.
-    $consent = ['id' => 'apc_fixture', 'user_id' => 7, 'invoice_id' => 920, 'agreement_id' => 4, 'version' => 'auto_pay_account_v2',
-        'accepted_at' => 1794071800, 'generation' => 5, 'state' => 'charging', 'intent' => null];
-    User::$row->props->values['ae_stripe_auto_pay_consent_920'] = json_encode($consent);
-    User::$row->props->values['ae_stripe_auto_pay_gen'] = '5'; // Its own Off-to-On, so its email is not the earlier case's.
-    if (\App\Models\Service::$row) \App\Models\Service::$row->billing_agreement_id = null; // Auto Pay starts off.
-    foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
-    unset($row);
-    $stripe->loseCreate = true;
-    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, 'apc_fixture'));
-    \Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-7'] = true;
-    $gateway->retryChargeAttempts();
-    $stored = fn () => json_decode(User::$row->props->values['ae_stripe_auto_pay_consent_920'] ?? 'null', true);
-    $mails = fn () => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:on:customer'));
-    $mailsBefore = $mails();
-    check(count($stripe->charges) === 1 && ($stored()['state'] ?? null) === 'paid' && $gateway->autoPayDefault(User::$row) === null,
-        'A recovered success that meets a busy lock keeps its paid consent');
-    unset(\Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-7']);
-    User::$row->props->values['ae_stripe_auto_pay_consent_920'] = json_encode(array_replace($stored(), ['next_at' => 0])); // Its backoff is over.
-    invoke($gateway, 'retryAutoPayConsents');
-    invoke($gateway, 'retryAutoPayConsents');
-    check(($stored()['state'] ?? null) === 'enrolled' && ($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4
-        && $mails() === $mailsBefore + 1 && count($stripe->charges) === 1, 'Once the lock clears the sweep turns Auto Pay on with one email and no new charge');
+    check(!isset($plain->metadata->ae_stripe_auto_pay), 'A plain charge carries no turn-on and pay consent');
 });
 
 $run('replacement-renewal', function ($invoice, $stripe) use ($gateway) {

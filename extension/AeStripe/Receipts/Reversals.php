@@ -58,11 +58,14 @@ final class Reversals
         return [array_values($result), $plans];
     }
 
-    /** Gross Stripe cash position, before fees, and the dispute fees recorded on loss rows. Each payment has its own deduction ceiling. */
+    /**
+     * Gross Stripe cash position, before fees, and the dispute fees recorded on loss rows. Each payment has its own deduction
+     * ceiling. evidence_due: the earliest evidence due date of an open dispute, in epoch seconds, or null.
+     */
     public static function invoiceReversalSummary(Invoice $invoice): array
     {
         [$rows, $plans] = self::reversalHistory($invoice);
-        $payments = [];
+        $payments = $opened = [];
         foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
             ->where('is_credit_transaction', false)->get() as $payment) {
             if ($payment->gateway?->extension !== 'AeStripe' || !str_starts_with($payment->transaction_id ?? '', 'pi_')) continue;
@@ -75,7 +78,10 @@ final class Reversals
             if ($row['kind'] === 'refund') {
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
             } else {
-                if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
+                if ($row['status'] === 'open') {
+                    $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
+                    $opened[] = 'stripe:dispute:' . $row['id'];
+                }
                 if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
             }
         }
@@ -94,7 +100,8 @@ final class Reversals
         $fees = $losses ? $invoice->transactions()->whereIn('transaction_id', $losses)->get()
             ->sum(fn ($loss) => Money::toMinorUnits($loss->fee ?? 0, $invoice->currency_code)) : 0;
         return ['rows' => $rows, 'totals' => array_map(fn ($amount) => Money::fromMinorUnits($amount, $invoice->currency_code), $totals),
-            'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits($fees, $invoice->currency_code)];
+            'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits($fees, $invoice->currency_code),
+            'evidence_due' => Disputes::evidenceDue($invoice, $opened)];
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
@@ -171,13 +178,15 @@ final class Reversals
         return $reviews;
     }
 
-    /** Lost disputes on any of the customer's invoices whose bill is unpaid, oldest invoice first. Read-only.
+    /** Lost disputes on any of the customer's invoices whose bill is unpaid or, with no bill, unresolved, oldest invoice first. Read-only.
      * @return list<array{amount: string, invoice: string, url: string}> */
     public static function customerLostDisputes(int $userId): array
     {
         $lost = [];
         foreach (Disputes::accountDisputes($userId) as $dispute) {
             if ($dispute['state'] !== 'lost' || !$invoice = Invoice::find($dispute['invoice_id'])) continue;
+            // A loss recorded before bills has none to close it, so staff resolve it as before.
+            if ($dispute['bill_invoice_id'] === null && !(self::invoiceReversalReviews($invoice)[substr($dispute['dispute'], strlen('stripe:'))]['needs_review'] ?? false)) continue;
             $lost[] = ['amount' => Money::display($dispute['amount_minor'], $invoice->currency_code, $invoice),
                 'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
         }
@@ -214,6 +223,7 @@ final class Reversals
         foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
             $rows[$sibling->allocation_key] = $sibling;
         }
+        $stored = $rows[$row->allocation_key]->state ?? null;
         $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
         ksort($rows);
         $safe = str_starts_with($row->allocation_key, 'stripe:refund:') && $row->state === 'refunded';
@@ -257,8 +267,10 @@ final class Reversals
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:refund:') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
-        // A lost dispute closes through its bill, so it is never a review of its own.
-        $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        // A loss closes through its bill, written once it is recorded, so it is never a review of its own. One recorded
+        // before bills has none, and staff resolve it as before.
+        $billed = $row->state === 'lost' && ($stored !== 'lost' || $invoice->properties()->where('key', Disputes::BILL . ':' . $row->allocation_key)->exists());
+        $cleared = in_array($row->state, ['won', 'cleared'], true) || $billed || $safe || $row->state === 'failed' && !$failedReview;
         $resolution = null;
         if (!$cleared && ($locked || Schema::hasTable('audits'))) {
             $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)

@@ -1,0 +1,83 @@
+# Stripe Dashboard setup
+
+What to set in the Stripe Dashboard for AE Stripe, and why. Keys and webhooks are separate in test and live
+mode: set them up in test mode first, then again in live mode.
+
+## Keys
+
+- [ ] Create a restricted API key with the permissions in [Stripe API permissions](settings.md#stripe-api-permissions),
+  and paste it with the publishable key from the same account and mode. A restricted key limits what a leaked key can
+  do. A missing permission makes the action that needs it fail, for example saving a card or sending a refund.
+
+## Webhook
+
+- [ ] Enable the gateway, then check that the **Webhooks** tab in Workbench (**Developers > Workbench > Webhooks**) lists
+  `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-11-18.endive` and the
+  events below. The site must answer over HTTPS. Without these events, payments finished after a bank check, Auto Pay
+  renewals, and refunds or disputes made in the Dashboard never reach Paymenter.
+
+| Events | What AE Stripe does with them |
+| --- | --- |
+| `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed` | Marks the invoice paid, pending or failed; saves the card if the customer chose to |
+| `setup_intent.succeeded` | Saves a card added in **Account > Payment methods** |
+| `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
+| `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
+| `invoice.created`, `invoice.payment_succeeded`, `subscription_schedule.canceled` | Keeps subscriptions moved from Paymenter's bundled Stripe gateway in step |
+
+If you edit the endpoint, keep these events. An existing endpoint on another API version is refused when you save;
+the message says how to replace it.
+
+## Payment methods
+
+- [ ] In the **Payment methods** settings, keep **Cards** and **Link** on. AE Stripe offers only these two, because they
+  are the ones a saved payment and Auto Pay can charge later. Other methods you turn on are not shown.
+
+## Customer emails
+
+In the **Customer emails** settings:
+
+- [ ] Turn off **Successful payments**. Paymenter already emails the customer when an invoice is paid, so they would
+  get two receipts. AE Stripe sets no `receipt_email`, which would make Stripe send a receipt anyway.
+- [ ] Leave **Refunds** on. AE Stripe emails the customer only about refunds it sends itself (an overpayment returned
+  automatically). A refund you make in the Dashboard reaches the customer only through this email.
+
+## Statement descriptor
+
+- [ ] In the **Public details** settings, set a statement descriptor and a shortened descriptor that customers
+  recognize, plus a support phone and support site URL. Card statements show the descriptor, and Stripe's email
+  receipts show the support details. A charge the customer does not recognize is a common cause of fraud disputes.
+  Payments for invoices with a domain add the suffix `DOMAIN` to the shortened descriptor (the statement shows
+  `PREFIX* DOMAIN`).
+
+## 3D Secure
+
+- [ ] Keep **Request 3D Secure for domain purchases** on in the gateway settings. A customer paying for a domain
+  registration or transfer is then asked for 3D Secure; renewals and Auto Pay charges are not. A registered domain
+  cannot be taken back, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer instead
+  of you. Stripe does not promise this, and other dispute reasons, such as product not received, are not covered. In
+  the US, asking for 3D Secure can lower approval rates, which is why it stays on domain purchases and larger payments.
+- [ ] Check **Request 3D Secure for payments over**: 200 by default, empty for off. A payment the customer makes above it is asked too.
+- Optional: a Radar rule such as `Request 3D Secure if :risk_level: != 'normal'` covers other payments, but custom rules
+  need Radar Plus or Pro, billed per screened payment (stripe.com/radar/pricing).
+
+## Dispute prevention (optional)
+
+Each resolution costs as much as a dispute fee or more ($15 Visa, $29 Mastercard on standard US pricing, against the $15
+dispute fee) and always refunds the payment. Resolved disputes do not count toward your dispute rate, so this suits a
+host that must lower that rate; otherwise contest disputes with evidence.
+
+- [ ] Enroll in the **Dispute settings**, then add a resolution rule in **Radar > Rules** with a cap you choose:
+
+  ```
+  Resolve dispute if :amount_in_usd: <= 20.00 and not (:statement_descriptor: INCLUDES 'DOMAIN')
+  ```
+
+  Check the rule in test mode first: Stripe does not document whether `:statement_descriptor:` includes the `DOMAIN`
+  suffix, so open a test dispute on a domain payment and backtest the rule. Domains are left out because the registrar
+  is already paid; contest those with the registration record. Resolution covers only Visa and Mastercard, full-amount
+  disputes on payments not yet refunded, and disputes opened after you enroll.
+
+  AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
+  and emails the customer once. The service keeps its paid-through date, so Paymenter terminates it by your
+  termination setting unless staff unsuspend it.

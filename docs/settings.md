@@ -6,6 +6,14 @@
 - **Send address and phone to Stripe**: off by default. Includes optional address,
   phone and company details for Stripe Tax and addresses on Stripe receipts. Customer creation failures stop checkout rather than
   falling back to an anonymous PaymentIntent.
+- **Request 3D Secure for domain purchases**: on by default. When the customer pays an invoice
+  for a domain registration or transfer, the PaymentIntent sets
+  `payment_method_options[card][request_three_d_secure]=any`. Renewals and automatic charges never do,
+  since no customer is there to answer.
+- **Request 3D Secure for payments over**: 200 by default; clearing the field turns it off. A card payment the
+  customer makes now for more than this amount asks for 3D Secure the same way. The amount is compared in the
+  invoice's own currency, with no conversion. A saved-card payment that asks, by either setting, confirms with
+  the customer present, so a bank step finishes on the invoice's card form.
 - **Stripe webhook signing secret**: encrypted endpoint signing secret; never expose it
   in browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.
@@ -20,7 +28,7 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 
 | Resource | Read | Write |
 | --- | --- | --- |
-| Accounts (migration) | `/account` | None |
+| Accounts | `/account` (checked on every save) | None |
 | Balance transactions | Expanded on `/payment_intents/{id}` | None |
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |

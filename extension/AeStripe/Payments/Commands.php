@@ -2,18 +2,18 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{Auth, DB};
 
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
 final class Commands
@@ -24,7 +24,7 @@ final class Commands
     public bool $paymentStripeUnavailable = false;
     public bool $paymentRetryReserved = false;
 
-    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation) {}
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
@@ -147,7 +147,7 @@ final class Commands
             if (!empty($data['renewal_start']) && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
-                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements);
+                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements, $customerPay);
             if ($customerPay) {
                 if ($renewal) Attempt::move($current, ['renewal' => 'stopped']);
             } elseif (!empty($data['renewal_start']) && !$command['by_customer']
@@ -190,11 +190,32 @@ final class Commands
         });
     }
 
-    /** A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. */
-    public function newCommand($invoice, array $data, int $amount, bool $elements = false): array
+    /**
+     * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now, signed in, for a
+     * domain purchase or more than the set amount in the invoice's own currency. An automatic or staff charge has no one to
+     * ask. Create carries the answer, and Confirm reads it from the frozen Create.
+     */
+    private function asksThreeDSecure($invoice, int $amount, bool $customerPay): bool
+    {
+        if (!$customerPay || Auth::id() != $invoice->user_id) return false;
+        $over = $this->settings->threeDSecureOver();
+        return $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)
+            || $over !== null && $amount > Money::toMinorUnits($over, $invoice->currency_code);
+    }
+
+    /**
+     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: a
+     * person is paying now rather than an automatic charge.
+     */
+    public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
         $key = 'checkout_' . bin2hex(random_bytes(16));
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
+        // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
+        if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
+        if ($this->asksThreeDSecure($invoice, $amount, $customerPay)) {
+            $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
+        }
         $params['metadata']['ae_stripe_attempt'] = $key;
         $command = ['key' => $key, 'customer' => $data['customer'], 'amount_minor' => $amount, 'agreement_id' => null];
         if ($elements) {
@@ -204,7 +225,7 @@ final class Commands
             $card = BillingAgreement::where('id', $data['agreement_id'])->first()?->external_reference;
             if (!$card) throw new DisplayException('This payment method was removed. Choose another payment method.');
             $params += ['confirmation_method' => 'manual', 'payment_method' => $card];
-            if (isset($data['auto_pay_consent'])) $params['metadata']['ae_stripe_auto_pay_consent'] = $data['auto_pay_consent'];
+            if (isset($data['auto_pay_consent'])) $params['metadata'] += $data['auto_pay_consent'];
             $command = ['agreement_id' => $data['agreement_id'], 'card' => $card, 'needs_auto_pay' => isset($data['auto_pay_agreement'])] + $command;
         }
         return $command + ['request' => $params];

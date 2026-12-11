@@ -11,6 +11,7 @@ use App\Exceptions\DisplayException;
 final class Settings
 {
     public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+    private const THREE_D_SECURE_OVER = '200';
 
     public function __construct(private \Closure $read, private \Closure $replace) {}
 
@@ -71,6 +72,20 @@ final class Settings
         return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
     }
 
+    // Gateways saved before this setting have no value; they read as on.
+    public function domainThreeDSecure(): bool
+    {
+        return (bool) ($this->config('stripe_domain_3ds') ?? true);
+    }
+
+    // In the invoice's own currency. A gateway saved before this setting has no value and reads the default; a cleared
+    // field saves as empty, which turns it off.
+    public function threeDSecureOver(): ?float
+    {
+        $value = $this->config('stripe_3ds_over') ?? self::THREE_D_SECURE_OVER;
+        return is_numeric($value) ? (float) $value : null;
+    }
+
     public function getConfig($values = [])
     {
         $state = $this->savedContinuityState();
@@ -86,12 +101,9 @@ final class Settings
                 'type' => 'password',
                 'encrypted' => true,
                 // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
-                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the <a class="domains-link font-medium" style="text-decoration: underline"'
-                    . ' href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer">Stripe dashboard'
-                    . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
-                    . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
-                    . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
-                    . ' (opens in a new tab)</span></a>.'),
+                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the '
+                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe dashboard') . '. What else to set in Stripe: '
+                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'setup guide') . '.'),
                 // A saved key stays when the field is left blank.
                 'required' => $savedKey === '',
             ],
@@ -121,6 +133,23 @@ final class Settings
                 'required' => false,
             ],
             [
+                'name' => 'stripe_domain_3ds',
+                'label' => 'Request 3D Secure for domain purchases',
+                'type' => 'checkbox',
+                'default' => true,
+                'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_3ds_over',
+                'label' => 'Request 3D Secure for payments over',
+                'type' => 'number',
+                'min_value' => 0,
+                'default' => self::THREE_D_SECURE_OVER,
+                'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
+                'required' => false,
+            ],
+            [
                 'name' => 'stripe_webhook_secret',
                 'label' => 'Stripe webhook signing secret',
                 'placeholder' => $savedWebhookSecret === '' ? null : $this->savedSecretPlaceholder($savedWebhookSecret),
@@ -137,6 +166,15 @@ final class Settings
                 'required' => false,
             ],
         ];
+    }
+
+    private static function externalLink(string $href, string $text): string
+    {
+        return '<a class="domains-link font-medium" style="text-decoration: underline" href="' . $href . '" target="_blank" rel="noopener noreferrer">' . $text
+            . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
+            . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
+            . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
+            . ' (opens in a new tab)</span></a>';
     }
 
     private const SECRET_SETTINGS = ['stripe_secret_key', 'stripe_webhook_secret'];
@@ -158,8 +196,13 @@ final class Settings
         if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
-            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
+            // The editor fills no default for a setting never saved, so it shows it here and a save keeps it. Core saves a
+            // blank field as null, which reads as the default, so a cleared one saves as empty.
+            if ($count && $name === 'stripe_3ds_over') $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $name) {
+                if ($isAeStripe($record) && !$record->settings()->where('key', $name)->exists()) $component->state(self::THREE_D_SECURE_OVER);
+            })->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
+            if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);

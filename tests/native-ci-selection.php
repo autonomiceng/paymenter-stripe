@@ -111,7 +111,10 @@ file_put_contents($fixture . '/app/vendor/autoload.php', '<?php'); file_put_cont
 $stubs = $fixture . '/ci-bin';
 mkdir($stubs);
 foreach (['php', 'python3'] as $stub) {
-    file_put_contents($stubs . '/' . $stub, '#!/bin/sh' . "\n" . 'printf \'%s\t%s\t%s\t%s\n\' "${0##*/}" "${PAY_TEST_ENTERED-}" "${PAY_PENDING_MATRIX-}" "$*" >> "$CI_CALLS"' . "\n");
+    // Record each linted file, whether PHP receives one file or a batch.
+    file_put_contents($stubs . '/' . $stub, '#!/bin/sh' . "\n"
+        . 'if [ "$1" = -n ] && [ "$2" = -l ]; then shift 2; for source do printf \'%s\t%s\t%s\t%s\n\' "${0##*/}" "${PAY_TEST_ENTERED-}" "${PAY_PENDING_MATRIX-}" "-n -l $source" >> "$CI_CALLS"; done; exit; fi' . "\n"
+        . 'printf \'%s\t%s\t%s\t%s\n\' "${0##*/}" "${PAY_TEST_ENTERED-}" "${PAY_PENDING_MATRIX-}" "$*" >> "$CI_CALLS"' . "\n");
     chmod($stubs . '/' . $stub, 0700);
 }
 $entered = $fixture . '/entered';

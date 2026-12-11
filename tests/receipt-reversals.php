@@ -127,6 +127,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
 // The invoice bought hosting with ten paid days left; the store sends invoices five days before they are due.
 $lostHosting = nativeService(null, [$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
+$noExpiry = nativeService(null); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
 $marked = fn ($service) => $service->properties()->where('key', Disputes::SUSPENDED)->exists();
 $s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
@@ -188,11 +189,17 @@ $flagged = function ($actor, User $customer) use ($i): bool {
 };
 check($flagged($staff, $owner) && !$flagged($staff, $other) && !$flagged($usersOnly, $owner) && !$flagged($invoiceViewOnly, $owner),
     'Only the owner\'s admin page shows the lost dispute, linked to its invoice, and only to staff who can open invoices');
+// A loss recorded before bills has no bill property: once staff resolve it, the notice goes.
+$billProperty = $i->properties()->where('key', 'like', Disputes::BILL . ':%')->sole(); $billProperty->delete(); auth()->login($staff);
+$gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
+check(!$flagged($staff, $owner), 'A resolved loss with no bill leaves the owner\'s admin page');
+$i->properties()->create(['key' => $billProperty->key, 'value' => $billProperty->value]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
     && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed' && !$flagged($staff, $owner),
     'Paying the bill unsuspends the held service for the paid days it had left, adds no term and closes the dispute');
+check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 $staffRole->update(['permissions' => array_values(array_diff($staffRole->permissions, ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']))]);
 $staff->unsetRelation('role'); auth()->login($owner);
 
@@ -357,21 +364,22 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
 // and hosting with ten paid days left.
 $card = BillingAgreement::create(['user_id' => 7, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_dispute']);
 $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
-[$hosting, $held, $domain, $second] = [nativeService(null, [$i]), nativeService(null), nativeService(null), nativeService(null)];
+[$hosting, $held, $domain, $second, $moved] = [nativeService(null, [$i]), nativeService(null), nativeService(null), nativeService(null), nativeService(null)];
+$moved->update(['user_id' => $other->id]); // Staff moved it to another customer after the invoice was paid.
 $hosting->update(['billing_agreement_id' => $card->id, 'expires_at' => now()->subDay()]); $held->update(['status' => 'suspended']);
 $second->update(['expires_at' => now()->addDays(10)]);
 $registrar = Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
 $domain->update(['product_id' => Product::create(['category_id' => $hosting->product->category_id, 'name' => 'Domain', 'slug' => 'dispute-domain', 'server_id' => $registrar->id])->id]);
-foreach ([$held, $domain, $second] as $service) $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $service->id]);
+foreach ([$held, $domain, $second, $moved] as $service) $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $service->id]);
 $mails = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:open:customer')->count();
 $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $opened = eventRequest($s->dispute, type: 'charge.dispute.created');
 $gateway->webhook($opened); $gateway->webhook($opened);
 $audits = audits();
-check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status] === ['suspended', 'suspended', 'active']
+check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status, $moved->fresh()->status] === ['suspended', 'suspended', 'active', 'active']
     && $marked($hosting) && !$marked($held) && !$marked($domain) && end($audits)['new_values']['suspended'] === $hosting->label . ', ' . $second->label && $mails() === 1,
-    'Open suspends the invoice\'s active hosting but not its domain and queues one email, which a replay does not repeat');
+    'Open suspends the invoice\'s active hosting but not its domain or another customer\'s service and queues one email, which a replay does not repeat');
 // Core's cron set to delete a suspended server the day its term ends: the held hosting, whose term ended yesterday, stays.
 config(['settings.cronjob_order_terminate' => 0]); Artisan::call('app:cron-job'); config(['settings.cronjob_order_terminate' => null]);
 check($hosting->fresh()->status === 'suspended' && $hosting->fresh()->expires_at === null && $gateway->accountDisputes($owner)[0]['state'] === 'open',
@@ -394,16 +402,32 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
 check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->status] === ['active', 'suspended', 'suspended'] && !$marked($hosting)
     && $hosting->fresh()->expires_at->toDateString() === now()->toDateString() && $gateway->accountDisputes($owner)[0]['state'] === 'won'
     && !$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $mails() === 1,
-    'Won unsuspends only what the dispute still holds, from today, leaves Auto Pay off and sends no second email');
+    'Won with no other dispute open or billed unsuspends only what is still held, from today, leaves Auto Pay off and sends no second email');
 
-// Lost with no open recorded: staff cancel the bill, which closes the dispute; the service waits on core's overdue settings.
+// Lost with no open recorded: staff cancel the bill, which closes the dispute, so nothing holds the service any more.
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
 $s->dispute = (object) ['id' => 'du_cancelled', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $bill = Invoice::where('id', '!=', $i->id)->sole(); $bill->update(['status' => 'cancelled']);
-check($kept->fresh()->status === 'suspended' && $kept->fresh()->expires_at->toDateString() === $bill->due_at->toDateString()
-    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and leaves the service suspended');
+check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and resumes the service with its paid days');
+
+// Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+$disputed = fn ($id, $status) => $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1000, 'status' => $status];
+foreach (['du_first', 'du_second'] as $id) $gateway->webhook(eventRequest($disputed($id, 'needs_response'), type: 'charge.dispute.created'));
+$gateway->webhook(eventRequest($disputed('du_first', 'lost'), type: 'charge.dispute.closed'));
+check($kept->fresh()->status === 'suspended' && $kept->fresh()->expires_at === null && $marked($kept),
+    'Ending one of two open disputes on a service keeps it held with no expiry');
+$gateway->webhook(eventRequest($disputed('du_second', 'lost'), type: 'charge.dispute.closed'));
+[$billA, $billB] = Invoice::where('id', '!=', $i->id)->orderBy('id')->get()->all();
+App\Helpers\ExtensionHelper::addPayment($billA, null, 10); $afterOne = [$kept->fresh()->status, $kept->fresh()->expires_at?->toDateString()];
+App\Helpers\ExtensionHelper::addPayment($billB, null, 10);
+check($afterOne === ['suspended', $billB->due_at->toDateString()] && $kept->fresh()->status === 'active' && !$marked($kept)
+    && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString(),
+    'Paying one of two loss bills keeps the service held to the other\'s due date; paying both resumes it with its paid days');
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
@@ -413,6 +437,34 @@ $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:prevented', 
 check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] && $return['state'] === 'refunded'
     && $gateway->invoiceReversalSummary($i)['totals']['open_disputes'] === 0.0,
     'A prevented dispute holds no money and no return: its refund arrives as its own refund');
+
+// Prevention refunds the cardholder (resolution) or blocks the dispute (block), with or without open recorded first.
+foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$case, $opened]) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
+    $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]); $paidThrough = $kept->fresh()->expires_at->toDateString();
+    $s->dispute = (object) ['id' => 'du_' . $case . (int) $opened, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd',
+        'amount' => 2000, 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
+    if ($opened) $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    check(!$opened || $kept->fresh()->status === 'suspended' && $gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399,
+        'The summary gives an open dispute\'s evidence due date');
+    // Prevention arrives days after the dispute opened; the queue keeps what the recording dispatches.
+    Carbon::setTestNow(now()->addDays(3)); config(['queue.default' => 'database']);
+    $s->dispute->status = 'prevented';
+    $s->dispute->payment_method_details = (object) ['type' => 'card', 'card' => (object) ['case_type' => $case]];
+    $prevented = eventRequest($s->dispute, type: 'charge.dispute.updated');
+    $gateway->webhook($prevented); $gateway->webhook($prevented);
+    $jobs = DB::table('jobs')->where('payload', 'like', '%SuspendJob%')->count(); DB::table('jobs')->delete(); config(['queue.default' => 'sync']); Carbon::setTestNow();
+    check(!$opened || $jobs === 0, 'Prevention after open queues no suspend or unsuspend job for the service open already holds');
+    check($kept->fresh()->status === ($case === 'block' ? 'active' : 'suspended') && $kept->fresh()->expires_at->toDateString() === $paidThrough
+        && $owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() === ($case === 'block')
+        && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:prevented:customer')->count() === ($case === 'block' ? 0 : 1)
+        && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, match (true) {
+            $opened => 'Prevention that refunds after open ends the hold but keeps the service suspended with its paid days, and Auto Pay stays off',
+            $case === 'block' => 'A blocked dispute changes nothing: the sale stands and Auto Pay stays on',
+            default => 'A prevention refund suspends the service with its paid-through date for core to terminate, turns Auto Pay off and queues one email, which a replay does not repeat',
+        });
+}
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';

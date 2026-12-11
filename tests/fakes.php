@@ -108,16 +108,14 @@ namespace App\Models {
             private int $rowLimit = PHP_INT_MAX;
             public function where(...$args) { return $this; }
             public function orderBy($key) { return $this; }
+            public function exists() { return false; } // The fake holds no dispute bills.
             public function limit($n) { $this->rowLimit = $n; return $this; }
             public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
             public function get() {
                 $result = [];
                 foreach (User::$row?->props->values ?? [] as $key => $value) {
                     $record = json_decode($value, true);
-                    $selected = str_contains($this->pattern, 'payment_alert')
-                        ? str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)
-                        : str_starts_with($key, 'ae_stripe_auto_pay_consent_') && ($record['state'] ?? null) === 'paid';
-                    if ($selected) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
+                    if (str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
                 }
                 return array_slice($result, 0, $this->rowLimit);
             }
@@ -294,6 +292,7 @@ namespace App\Models {
         public static function updated($callback) { self::$updatedCallbacks[] = $callback; }
         public static function updating($callback) { self::$updatedCallbacks[] = $callback; }
         public const STATUS_CANCELLED = 'cancelled';
+        public const STATUS_PENDING = 'pending';
         public static function whereIn($key, $values) { return NativeModelQuery::table('services')->whereIn($key, $values); }
         public static function whereNull($key) { return NativeModelQuery::table('services')->whereNull($key); }
         public $user_id = 7, $status = 'active';
