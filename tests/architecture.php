@@ -22,6 +22,8 @@ $owners = [
     'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
     // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
+    // Payments/Attempt.php reads and writes the attempts table; migrations own it.
+    'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
 ];
