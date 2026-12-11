@@ -16,9 +16,10 @@ use Illuminate\Support\Facades\Log;
 /** Records the refunds and disputes Stripe reports on a receipt; a refund that withdraws a return's completion holds it in `Returns`. */
 final class Observations
 {
-    private const UNMATCHED = 'A %s on invoice %s was made in Stripe for a payment the bundled Stripe gateway took before the move. '
+    private const UNMATCHED = 'Stripe reported a %s on invoice %s for a payment the bundled Stripe gateway took before the move. '
         . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
-        . 'Compare the payment in Stripe with the invoice and record the change on the invoice if it is not there yet.';
+        . 'Open the payment in Stripe. Record a refund on the invoice only if Stripe shows it completed and the invoice does not have it yet. '
+        . 'Answer a dispute in Stripe before its evidence deadline.';
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
 
