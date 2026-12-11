@@ -173,7 +173,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
 } elseif (str_starts_with($case, 'notice-')) {
     $intent = json_decode(json_encode(['id' => 'pi_notice', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
-        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
+        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']]));
     $token = invoke($gateway, 'saveConsentedMethod', $intent, str_repeat('a', 32));
     $sessionSnapshot = session()->all();
     if ($case === 'notice-tab') {

@@ -5,7 +5,7 @@ cleanup](#copies-removal-and-cleanup) says how copies are matched.
 
 Explicit setup consent permits `allow_redisplay=always` on the retained card. A
 private user property records the duplicate and retained references before detach,
-so setup retries can recognize an already detached duplicate. The latest confirmed
+so an interrupted cleanup can resume an already detached duplicate. The latest confirmed
 save is recorded for the retained card, so an older unfinished save cannot undo it.
 Removing the retained agreement still prevents reuse. The setup redirect returns one native notification:
 “This card is already saved. We updated its expiry to MM/YYYY.” (for Link: “This Link account is already saved. We updated it.”)

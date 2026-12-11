@@ -19,7 +19,7 @@ final class Outbox
         $kind = $audit->event;
         $source = match ($kind) {
             'ae_stripe_attempt_review' => $v['attempt_key'] ?? null,
-            'ae_stripe_payment_refused' => $v['notice_source'] ?? $v['notice_key'] ?? null,
+            'ae_stripe_payment_refused' => $v['notice_source'] ?? null,
             'ae_stripe_access_refused' => $v['key_fingerprint'] ?? null,
             'ae_stripe_payment_review', 'ae_stripe_fee_review' => $v['payment_intent_id'] ?? null,
             'ae_stripe_receipt_return' => $v['refund_id'] ?? $v['key'] ?? null,

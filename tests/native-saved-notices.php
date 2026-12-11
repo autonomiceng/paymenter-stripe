@@ -79,7 +79,7 @@ $method = fn ($id) => ['id' => $id, 'type' => 'card', 'customer' => 'cus_fixture
 $methods = ['pm_old' => $method('pm_old'), 'pm_new' => $method('pm_new')];
 $setupId = 'seti_' . str_repeat('s', 24);
 $setup = ['id' => $setupId, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new', 'latest_attempt' => null,
-    'metadata' => ['user_id' => (string) $user->id, 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
+    'metadata' => ['user_id' => (string) $user->id, 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
         'ae_stripe_setup_consent_user' => (string) $user->id, 'ae_stripe_setup_consent_at' => '1794071700']];
 Illuminate\Support\Facades\Http::fake(function ($request) use (&$methods, $setup, $setupId, $assert) {
     $assert(Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Provider I/O stays outside transactions.');
@@ -122,7 +122,7 @@ foreach (['first', 'duplicate'] as $case) {
     if ($case === 'duplicate') App\Models\BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_old']);
     $intent = json_decode(json_encode(['id' => 'pi_notice_' . $case, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
-        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
+        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']]));
     $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
     // Finish the JSON response and one unrelated session request before loading the destination.
     session()->save(); session()->start(); session()->save(); session()->start();

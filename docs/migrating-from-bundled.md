@@ -128,8 +128,7 @@ This restores the bundled gateway row (`deleted_at` back to null), its exact ori
 enabled state, original gateway ownership, duplicate deleted states and service
 references in one locked transaction, only if all scoped rows/settings still match
 its recorded after-state, except for the bundled row's retirement `deleted_at`.
-Older manifests do not record enabled state; rollback preserves its current value
-for those manifests. Any other drift (including renewal updates to a referenced service)
+Any other drift (including renewal updates to a referenced service)
 refuses rollback. There is no override or reviewed-continuation mode: use a
 separately reviewed recovery/backup procedure instead, accounting for settled payments. It never reverses
 Stripe redisplay, charges, invoices or webhook changes. Verify the restored bundled gateway is active; the fork hides at checkout while bundled is active. Enable only the bundled

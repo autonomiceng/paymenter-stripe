@@ -78,14 +78,13 @@ final class Settings
         return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
     }
 
-    // Gateways saved before this setting have no value; they read as on.
+    // An unset value reads as on.
     public function domainThreeDSecure(): bool
     {
         return (bool) ($this->config('stripe_domain_3ds') ?? true);
     }
 
-    // In the invoice's own currency. A gateway saved before this setting has no value and reads the default; a cleared
-    // field saves as empty, which turns it off.
+    // In the invoice's own currency. An unset value reads the default; a cleared field saves as empty, which turns it off.
     public function threeDSecureOver(): ?float
     {
         $value = $this->config('stripe_3ds_over') ?? self::THREE_D_SECURE_OVER;
@@ -135,7 +134,6 @@ final class Settings
                     'stripe_default' => 'Stripe default'],
                 'default' => 'above_card',
                 'description' => 'Stripe default also prefills the customer email.',
-                // Gateways saved before this setting have no value; they read as the default.
                 'required' => false,
             ],
             [

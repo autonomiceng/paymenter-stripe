@@ -18,16 +18,11 @@ use Illuminate\Support\Facades\{DB, Log};
 /** Saving a card or Link account the customer agreed to keep: one saved copy each, with its consent receipt. */
 final class Saving
 {
-    /**
-     * Saving a card for later charges. v3: "Save this card" in the pay dialog, or Save card in the Add card dialog,
-     * with no agreement sentence. v2 was the Add card sentence, v1 the earlier pay box and Add card line. Older
-     * versions stay accepted so a form opened before an upgrade still saves.
-     */
     public const ADDED = 'Payment method added.';
     private const REMOVED = 'This payment method was removed. Add a new payment method.';
     private const EXPIRY_UPDATED = 'This card is already saved. We updated its expiry to %s/%s.';
+    /** Saving a card for later charges: "Save this card" in the pay dialog, or Save card in the Add card dialog. */
     public const SAVE_CONSENT = 'off_session_v3';
-    public const SAVE_CONSENTS = ['off_session_v1', 'off_session_v2', self::SAVE_CONSENT];
 
     public function __construct(private Client $client) {}
 
@@ -110,21 +105,6 @@ final class Saving
             return $receipt['message'] ? ['message' => $receipt['message']] : true;
         }
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
-        if (($method->customer ?? null) === null) {
-            // An unfinished return from the previous release may refer to a duplicate it already detached.
-            $legacy = Records::read($user, Records::reservationKey($incomingId));
-            if (Records::reservedFor($legacy, $customer, $gateway)) {
-                $retained = null;
-                foreach ($rows as $row) if ($row->external_reference === ($legacy['kept'] ?? null)) $retained = $row;
-                if (!$retained) throw new DisplayException(self::REMOVED);
-                $remote = $this->client->request('get', '/payment_methods/' . $retained->external_reference);
-                if (($remote->customer ?? null) === $customer && ($identity = Details::savedMethodIdentity($method)) !== null
-                    && Details::savedMethodIdentity($remote) === $identity) {
-                    if (Index::savedMethodUnavailable($user, $retained->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
-                    return ['message' => sprintf(self::EXPIRY_UPDATED, substr($retained->expiry, 5, 2), substr($retained->expiry, 0, 4))];
-                }
-            }
-        }
         if (!Details::methodCustomerMatches($user, $method)) return false;
         $identity = Details::savedMethodIdentity($method);
         [$matches, $kept] = $this->saveCandidates($user, $gateway, $customer, $incomingId, $rows, $method, $identity);
@@ -329,7 +309,7 @@ final class Saving
     private function detachSaveCopy($rows, string $incomingId, string $reference, string $key): void
     {
         // This save's own new Stripe copy binds to an older local row, so no service, Auto Pay, consent, renewal or
-        // payment attempt names it. Copies saved before saving detached stay attached for Stripe references.
+        // payment attempt names it.
         if ($reference === $incomingId) return;
         foreach ($rows as $row) if ($row->external_reference === $incomingId) return;
         try {
@@ -343,43 +323,18 @@ final class Saving
 
     public function setupBillingAgreement($setupIntent)
     {
-        // Get setup intent with expanded data
-        $setupIntent = $this->client->request('get', '/setup_intents/' . $setupIntent->id, [
-            'expand' => ['latest_attempt'],
-        ]);
+        $setupIntent = $this->client->request('get', '/setup_intents/' . $setupIntent->id);
 
         if (($setupIntent->metadata->is_billing_agreement ?? null) !== '1'
-            || !in_array($setupIntent->metadata->ae_stripe_setup_consent ?? null, self::SAVE_CONSENTS, true)
+            || ($setupIntent->metadata->ae_stripe_setup_consent ?? null) !== self::SAVE_CONSENT
             || empty($setupIntent->metadata->ae_stripe_setup_consent_at)
             || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)
             || $setupIntent->status !== 'succeeded') return false;
         $user = User::findOrFail($setupIntent->metadata->user_id);
         if (!Customers::owns($user, $setupIntent)) return false;
-
-        // Get the actual payment method that will be used for future charges
-        $actualPaymentMethod = $this->getActualPaymentMethod($setupIntent);
-
-        return $this->persistAgreement($user, $actualPaymentMethod, ['source' => $setupIntent->id,
+        // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
+        return $this->persistAgreement($user, (object) ['id' => $setupIntent->payment_method], ['source' => $setupIntent->id,
             'version' => $setupIntent->metadata->ae_stripe_setup_consent,
             'accepted_at' => (int) $setupIntent->metadata->ae_stripe_setup_consent_at, 'user_id' => $user->id]);
-    }
-
-    private function getActualPaymentMethod($setupIntent)
-    {
-        // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
-        $latestAttempt = $setupIntent->latest_attempt;
-
-        // Check if the payment method was converted to another type
-        if ($latestAttempt && isset($latestAttempt->payment_method_details)) {
-            $details = $latestAttempt->payment_method_details;
-
-            if (in_array($details->type, ['ideal', 'bancontact', 'sofort'])) {
-                // These payment methods can be converted to SEPA Direct Debit
-                return (object) ['id' => $details->{$details->type}->generated_sepa_debit];
-            }
-        }
-
-        // If no conversion, use the original payment method
-        return (object) ['id' => $setupIntent->payment_method];
     }
 }

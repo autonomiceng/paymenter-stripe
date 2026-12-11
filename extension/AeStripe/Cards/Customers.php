@@ -109,8 +109,7 @@ final class Customers
     private function recoverCustomerCreation($user, array $claim): ?object
     {
         // Search is eventually consistent. Enumerate the entire customer list before declaring creation absent.
-        // Old claims lack a marker: only a unique customer with this owner, excluding the old binding, is safe.
-        $marker = $claim['payload']['metadata']['ae_stripe_customer_claim'] ?? null;
+        $marker = $claim['payload']['metadata']['ae_stripe_customer_claim'];
         $params = ['limit' => 100];
         $matches = [];
         do {
@@ -119,7 +118,7 @@ final class Customers
             foreach ($page->data as $candidate) {
                 if (($candidate->deleted ?? false) || $candidate->id === $claim['previous']
                     || (string) ($candidate->metadata->user_id ?? '') !== (string) $user->id) continue;
-                if ($marker !== null && ($candidate->metadata->ae_stripe_customer_claim ?? null) !== $marker) continue;
+                if (($candidate->metadata->ae_stripe_customer_claim ?? null) !== $marker) continue;
                 $matches[$candidate->id] = $candidate;
             }
             if ($page->has_more) {

@@ -209,14 +209,14 @@ if (str_starts_with($case, 'polish-staff')) {
         $page->call('notify', 'Payment not completed.', 'error');
         $assert(count($delivered($page)) === 1 && ($delivered($page)[0]['params'][0]['type'] ?? null) === 'error', 'Actual payment feedback is preserved without another pending warning.');
     }
-} elseif (str_starts_with($case, 'polish-deferred') || in_array($case, ['polish-token', 'polish-prune', 'polish-refused', 'polish-legacy'], true)) {
+} elseif (str_starts_with($case, 'polish-deferred') || in_array($case, ['polish-token', 'polish-prune', 'polish-refused', 'polish-token-collision'], true)) {
     $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->delete();
     $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
     if (str_contains($case, 'first')) $old->forceDelete();
     $intent = json_decode(json_encode(['id' => 'pi_noticepolish', 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
         'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000,
         'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
-        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
+        'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']]));
     $save = fn ($object, $token) => invoke($gateway, 'saveConsentedMethod', $object, $token);
     $token = str_repeat('b', 32);
     if (str_starts_with($case, 'polish-deferred')) {
@@ -274,16 +274,16 @@ if (str_starts_with($case, 'polish-staff')) {
         $thirdIntent = unserialize(serialize($intent)); $thirdIntent->id = 'pi_other_invoice'; $thirdIntent->metadata->invoice_id = $other->id;
         $third = $save($thirdIntent, $token);
         $assert(is_string($third) && $third !== $first && $third !== $second, 'Other invoice cannot turn a notice token collision into a settled-payment error.');
-    } elseif ($case === 'polish-legacy') {
+    } elseif ($case === 'polish-token-collision') {
         foreach ([false, true] as $consumed) {
-            $legacyToken = str_repeat($consumed ? 'd' : 'c', 32);
-            $key = DB::table('ae_stripe_card_notices')->insertGetId(['user_id' => $user->id, 'token' => $legacyToken, 'invoice_id' => $invoice->id, 'intent_id' => 'pi_legacy',
+            $takenToken = str_repeat($consumed ? 'd' : 'c', 32);
+            $key = DB::table('ae_stripe_card_notices')->insertGetId(['user_id' => $user->id, 'token' => $takenToken, 'invoice_id' => $invoice->id, 'intent_id' => 'pi_earlier',
                 'state' => $consumed ? 'shown' : 'ready', 'message' => 'Payment method added.', 'created_at' => now()->timestamp]);
-            $legacy = DB::table('ae_stripe_card_notices')->find($key);
+            $earlier = DB::table('ae_stripe_card_notices')->find($key);
             $intent->id .= $consumed ? 'consumed' : 'ready';
-            $result = $save($intent, $legacyToken);
-            $assert(is_string($result) && $result !== $legacyToken, 'Another intent\'s notice on the same token cannot suppress a new payment confirmation.');
-            $assert(DB::table('ae_stripe_card_notices')->find($key) == $legacy, 'Earlier notices keep their original delivery state.');
+            $result = $save($intent, $takenToken);
+            $assert(is_string($result) && $result !== $takenToken, 'Another intent\'s notice on the same token cannot suppress a new payment confirmation.');
+            $assert(DB::table('ae_stripe_card_notices')->find($key) == $earlier, 'Earlier notices keep their original delivery state.');
         }
         $expired = clone $intent; $expired->id = 'pi_expirednotice'; $expired->created = now()->subDays(31)->timestamp;
         $assert($save($expired, str_repeat('f', 32)) === null, 'Expired payment confirmation is not recreated after notice retention.');

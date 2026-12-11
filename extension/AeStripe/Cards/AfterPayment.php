@@ -71,7 +71,8 @@ final class AfterPayment
     private function savePaidMethodDetails($intent)
     {
         if (($intent->metadata->ae_stripe_gateway ?? null) !== '1'
-            || ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
+            || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
+            || ($intent->metadata->ae_stripe_consent_version ?? null) !== Saving::SAVE_CONSENT) {
             return;
         }
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
@@ -86,11 +87,9 @@ final class AfterPayment
             return; // The checkout opt-in authorizes saving a card or Link only.
         }
         if (($intent->payment_method_options->{$method->type}->setup_future_usage ?? null) !== 'off_session') return;
-        // Payments confirmed before versions were recorded showed the v1 box.
-        $version = $intent->metadata->ae_stripe_consent_version ?? null;
         // The pay dialog's "Turn on Auto Pay" for this card: the save turns it on, for a payment that succeeded only.
         return $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
-            'version' => in_array($version, Saving::SAVE_CONSENTS, true) ? $version : 'off_session_v1', 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id],
+            'version' => Saving::SAVE_CONSENT, 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id],
             IntentRead::classify($intent) === IntentRead::Succeeded ? $intent->metadata : null);
     }
 

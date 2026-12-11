@@ -113,7 +113,7 @@ final class Removal
                     $matched[] = $row;
                 }
             }
-            // Hidden copies have no local row: saved before saving detached them, or their detach failed. Their receipts find them.
+            // Hidden copies have no local row: their detach failed. Their receipts find them.
             foreach ($receipts as $receipt) {
                 $incoming = $receipt['incoming'] ?? null;
                 if (!$incoming || array_key_exists($incoming, $copies) || !Records::savedBy($receipt, $user)) continue;

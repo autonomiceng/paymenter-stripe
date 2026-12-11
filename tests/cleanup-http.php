@@ -169,7 +169,7 @@ if ($case === 'http') {
     check(is_array($journal) && count($journal['detached'] ?? []) === 2, 'Durable removal progress records both detached copies');
 } elseif ($case === 'notice-first') {
     $setup = (object) ['id' => 'seti_first', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'latest_attempt' => null,
-        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v1',
+        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1700000000']];
     $handler = Http::$handler;
     Http::$handler = fn ($verb, $path, $data) => $path === '/setup_intents/seti_first' ? $setup : $handler($verb, $path, $data);
@@ -177,7 +177,7 @@ if ($case === 'http') {
     $expected = $gateway->setupAgreement(new Request(['setup_intent' => 'seti_first']));
     ExtensionHelper::$agreements = []; $user->props->values = []; Session::$flashes = Session::$values = [];
     $intent = (object) ['id' => 'pi_first', 'customer' => 'cus_owner', 'payment_method' => 'pm_new',
-        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1'],
+        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'],
         'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']]];
     $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
     $checkoutNotice = savedNotice($user, $noticeToken);

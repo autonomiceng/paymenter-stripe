@@ -56,7 +56,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     try { $save('pm_new', 'seti_other'); throw new RuntimeException('A new source must not restore a removed reference'); }
     catch (\App\Exceptions\DisplayException $e) { check(str_contains($e->getMessage(), 'removed'), 'New sources cannot restore removed provider references'); }
     $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'latest_attempt' => null,
-        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
+        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
     $handler = Http::$handler;
     Http::$handler = fn ($verb, $path, $data) => $path === '/setup_intents/seti_followup' ? $setup : $handler($verb, $path, $data);
@@ -66,7 +66,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check((bool) array_filter(array_slice(\Illuminate\Support\Facades\Log::$warnings, $warnings), fn ($warning) => str_contains($warning[1]['reason'] ?? '', 'removed')), 'The setup webhook reaches the removed-source refusal');
     $paid = (object) ['id' => 'pi_removed', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'status' => 'succeeded',
         'amount' => 2000, 'amount_received' => 2000, 'currency' => 'usd', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']];
+        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']];
     check($gateway->webhook(eventRequest($paid))['status'] === 200 && ExtensionHelper::$agreements === $before, 'A delayed payment webhook cannot restore the removed method');
     check(count(ExtensionHelper::$payments) === 1 && (ExtensionHelper::$payments['12:pi_removed']['status'] ?? null) === 'succeeded', 'Refusing to restore the saved method still records the completed payment exactly once');
 } elseif (in_array($case, ['cleanup-replay', 'cleanup-removal'], true)) {
@@ -134,11 +134,11 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
     $methods['pm_old']->allow_redisplay = 'unspecified';
     $setup = (object) ['id' => 'seti_cleanup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias', 'latest_attempt' => null,
-        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
+        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
     $paid = (object) ['id' => 'pi_cleanup', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias',
         'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']];
+        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']];
     $saveEntry = $case === 'cleanup-setup' ? fn () => $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]))
         : fn () => invoke($gateway, 'savePaidMethod', $paid);
     $handler = Http::$handler;

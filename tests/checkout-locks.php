@@ -372,7 +372,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) {
 };
 $notice = fn (int $invoiceId, int $userId) => (object) ['id' => 'pi_notice_' . $invoiceId, 'status' => 'succeeded', 'customer' => 'cus_' . $userId,
     'payment_method' => 'pm_notice_' . $invoiceId, 'created' => time(), 'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id,
-        'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1']];
+        'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3']];
 $firstNotice = $notice(313, 11);
 $secondNotice = $notice(314, 12);
 $indexNow();
@@ -651,12 +651,12 @@ check($victims === 0 && $view instanceof Illuminate\Database\QueryException && $
 // Expired customer claims: remote success is recovered, failed creation can be retried, and stale readers cannot bind.
 if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $customer) {
     $failures = [];
-    foreach (['lost', 'failed', 'legacy', 'incomplete', 'ambiguous', 'replaced'] as $case) {
+    foreach (['lost', 'failed', 'incomplete', 'ambiguous', 'replaced'] as $case) {
         try {
-            $owner = $customer(100 + array_search($case, ['lost', 'failed', 'legacy', 'incomplete', 'ambiguous', 'replaced']), null);
+            $owner = $customer(100 + array_search($case, ['lost', 'failed', 'incomplete', 'ambiguous', 'replaced']), null);
             $claim = ['key' => 'customer_expired_' . $case, 'previous' => null, 'created' => time() - 25 * 3600,
                 'payload' => ['email' => $owner->email, 'name' => $owner->name, 'metadata' => ['user_id' => $owner->id]]];
-            if ($case !== 'legacy') $claim['payload']['metadata']['ae_stripe_customer_claim'] = $claim['key'];
+            $claim['payload']['metadata']['ae_stripe_customer_claim'] = $claim['key'];
             $owner->properties()->create(['key' => 'ae_stripe_customer_create', 'value' => json_encode($claim)]);
             $posts = $pages = 0;
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($owner, $claim, $case, &$posts, &$pages) {

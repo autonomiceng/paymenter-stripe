@@ -32,11 +32,11 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         $tables = DB::$tables;
         $setup = (object) ['id' => 'seti_dedupe_new', 'status' => 'succeeded', 'customer' => 'cus_owner',
             'payment_method' => 'pm_new', 'latest_attempt' => null, 'metadata' => (object) ['user_id' => '7',
-                'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
+                'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
                 'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
         $intent = (object) ['id' => 'pi_dedupe_new', 'status' => 'succeeded', 'customer' => 'cus_owner',
             'payment_method' => 'pm_new', 'payment_method_options' => (object) [$type => (object) ['setup_future_usage' => 'off_session']],
-            'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']];
+            'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']];
         Http::$handler = function ($verb, $path, $data) use (&$methods, $setup, &$heldLocks, &$lost) {
             $heldLocks[] = DB::$userLocked;
             if ($path === '/setup_intents/' . $setup->id) return $setup;
@@ -282,15 +282,4 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             'Removal retries skip detached copies and finish the remaining copy');
         Http::$handler = $native;
     }
-    // An in-flight return from the old dedupe path still resolves without reviving a removed method.
-    $user->props->values = ['ae_stripe_duplicate_pm_new' => json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => 'pm_old'])];
-    $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new')];
-    $methods['pm_new']->customer = null;
-    ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card')];
-    $setup->id = 'seti_legacy_detached';
-    $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
-    check(str_contains($result['message'], 'already saved') && count(ExtensionHelper::$agreements) === 1, 'Legacy detached duplicate receipts still resolve');
-    ExtensionHelper::$agreements['pm_old']['deleted_at'] = '2026-11-08';
-    $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
-    check($result['type'] === 'danger' && str_contains($result['message'], 'removed'), 'Legacy receipts never revive removed agreements');
 })();

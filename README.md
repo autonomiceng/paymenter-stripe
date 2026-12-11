@@ -38,15 +38,6 @@ Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload i
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 
-An installation from an earlier version upgrades in place: one migration brings each table an
-earlier version created to the current shape and fills each receipt's native currency code from
-the currency it stored. A fee row now means a pending fee, so completed and staff review fee rows
-are removed. One case stays held: returns, refunds and disputes recorded before 7 December 2026
-stay as recorded, because those records do not say whether the refund money settled. AE Stripe
-refuses another return on such an invoice with "Payment records on this invoice do not agree",
-or, for a payment made before 4 December 2026, "This payment has no AE Stripe record". The old
-`ae_stripe_receipt_returns` and `ae_stripe_settlements` tables are left as they are.
-
 While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
 action can record verified refunds of other gateways locally but cannot send
 refunds through any gateway. Send those refunds in the provider's dashboard,

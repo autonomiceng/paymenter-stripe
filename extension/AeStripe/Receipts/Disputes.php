@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class Disputes
 {
-    /** On a service the account's disputes hold; its creation time is when the hold began. Older marks name a dispute, unread. */
+    /** On a service the account's disputes hold; its creation time is when the hold began. */
     public const SUSPENDED = 'ae_stripe_dispute_suspended';
     /** Beside the mark: the service's paid-through date when the hold began, empty when it had none. */
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
@@ -52,7 +52,7 @@ final class Disputes
         return $facts + self::settle((int) $user->id);
     }
 
-    /** Also on a replay of an open dispute, so one opened before deadlines were stored gets its deadline. */
+    /** Also on a replay of an open dispute. */
     public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
     {
         // Stripe sends 0 when the issuer takes no response, which is no deadline.
