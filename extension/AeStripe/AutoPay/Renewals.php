@@ -12,9 +12,26 @@ use App\Models\{BillingAgreement, Service, User};
 /** Whether a renewal may still charge the Auto Pay card: native and Domains authority, and its retries. */
 final class Renewals
 {
-    // Three retries 48 hours apart let temporary card problems clear within a seven-day renewal window.
+    // Three retries two days apart let temporary card problems clear within a seven-day renewal window.
     public const RENEWAL_RETRIES = 3;
-    public const RENEWAL_RETRY_SECONDS = 48 * 3600;
+    public const RENEWAL_RETRY_DAYS = 2;
+
+    /**
+     * After a definite decline of a renewal debit: whether its card is tried again, and when the next try is due. Only a
+     * temporary decline retries, while retries remain and the next try falls before the cutoff. The caller still checks
+     * Auto Pay authority before it promises the retry.
+     */
+    public static function nextRetry(object $renewal, object $error, int $now): array
+    {
+        $due = $now + self::RENEWAL_RETRY_DAYS * 86400;
+        $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
+        $retry = in_array($error->code, ['card_declined', 'processing_error'], true)
+            && in_array($error->decline, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
+            && !in_array($error->advice, ['do_not_try_again', 'confirm_card_data'], true)
+            && $renewal->retries < self::RENEWAL_RETRIES
+            && ($domains ? $due < $domains['cutoff'] : date('Y-m-d', $due) < $renewal->cutoff);
+        return [$retry, $due];
+    }
 
     public static function requireDomainsRenewalAttempt(?object $attempt, ?object $renewal, ?string $key): void
     {

@@ -6,7 +6,6 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
@@ -16,6 +15,9 @@ use Illuminate\Support\Facades\DB;
 /** Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. */
 final class Refusals
 {
+    // Renewals::RENEWAL_RETRY_DAYS in the refusal notice's words, for a delay of up to six days.
+    private const RETRY_DELAY = [1 => 'one day', 2 => 'two days', 3 => 'three days', 4 => 'four days', 5 => 'five days', 6 => 'six days'];
+
     public function __construct(private Settings $settings) {}
 
     /** Retire this command, returning whether its linked refusal notice was queued under the same lock. */
@@ -94,19 +96,13 @@ final class Refusals
         $renewal = Attempt::schedule($user, $invoice);
         if ($renewal?->renewal !== 'active') return;
         $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
-        $retryable = in_array($error->code, ['card_declined', 'processing_error'], true)
-            && in_array($error->decline, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
-            && !in_array($error->advice, ['do_not_try_again', 'confirm_card_data'], true);
-        $next = time() + Renewals::RENEWAL_RETRY_SECONDS;
-        $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
-        $willRetry = $retryable && $renewal->retries < Renewals::RENEWAL_RETRIES
-            && ($domains ? $next < $domains['cutoff'] : date('Y-m-d', $next) < $renewal->cutoff)
-            // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
-            && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
-        Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $next]);
+        [$retry, $due] = Renewals::nextRetry($renewal, $error, time());
+        // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
+        $willRetry = $retry && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
+        Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $due]);
         if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
             Rules::paymentFailureReason($error, $invoice)
-            . ($willRetry ? ' We will try this card again in two days. To pay now with another card, open the invoice.'
+            . ($willRetry ? ' We will try this card again in ' . self::RETRY_DELAY[Renewals::RENEWAL_RETRY_DAYS] . '. To pay now with another card, open the invoice.'
                 . ' A new Auto Pay card stops these retries.'
                 : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
             $attempt->key);
