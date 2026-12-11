@@ -88,12 +88,12 @@ final class Refusals
     public function renewalRefused($user, $invoice, object $attempt, $intent): void
     {
         $renewal = Attempt::schedule($user, $invoice);
-        if ($renewal?->renewal !== 'active') return;
+        if ($renewal?->state !== RenewalState::Active) return;
         $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
         [$retry, $due] = Renewals::nextRetry($renewal, $error, time());
         // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
         $willRetry = $retry && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
-        Attempt::moveSchedule($invoice, $willRetry ? 'waiting' : 'stopped', due: $due);
+        Attempt::moveSchedule($invoice, $willRetry ? RenewalState::Waiting : RenewalState::Stopped, due: $due);
         if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
             Rules::paymentFailureReason($error, $invoice)
             . ($willRetry ? ' We will try this card again in ' . Renewals::retryDelayWords() . '. To pay now with another card, open the invoice.'

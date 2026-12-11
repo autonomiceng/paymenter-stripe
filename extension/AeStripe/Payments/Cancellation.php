@@ -43,7 +43,7 @@ final class Cancellation
     {
         if (Attempt::find($user, $invoice)) return true;
         $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
-        if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->renewal === 'waiting'
+        if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->state === RenewalState::Waiting
             && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) return true;
         foreach (PaymentLock::lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;

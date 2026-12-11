@@ -6,6 +6,7 @@ use App\Models\{BillingAgreement, Gateway, Invoice, Service};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth, DB, Event, Http, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState;
 
 (function () use ($user, $gateway) {
 $oldAgreements = ExtensionHelper::$agreements;
@@ -157,24 +158,24 @@ Gateway::$enabled = false;
 check($gateway->saveAutoPayDefault(new Request($choice))['status'] === 409, 'Turning Auto Pay on while this gateway is off is refused');
 $waitingInvoice = new Invoice($user); $waitingInvoice->id = 18;
 $activeInvoice = new Invoice($user); $activeInvoice->id = 19;
-$retry = fn ($state) => ['renewal' => $state, 'agreement_id' => 91, 'retries' => 1];
-seedRenewalSchedule($waitingInvoice, $retry('waiting'));
-seedRenewalSchedule($activeInvoice, $retry('active'));
+$retry = fn ($state) => ['state' => $state, 'agreement_id' => 91, 'retries' => 1];
+seedRenewalSchedule($waitingInvoice, $retry(RenewalState::Waiting));
+seedRenewalSchedule($activeInvoice, $retry(RenewalState::Active));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 Gateway::$enabled = true;
 check($current->billing_agreement_id === null, 'Turning Auto Pay off unlinks current services, even while the gateway is paused');
-check(renewalSchedule($waitingInvoice)['renewal'] === 'stopped'
-    && renewalSchedule($activeInvoice)['renewal'] === 'active', 'Turning Auto Pay off stops a waiting renewal retry and leaves a charge in flight');
+check(renewalSchedule($waitingInvoice)['state'] === RenewalState::Stopped
+    && renewalSchedule($activeInvoice)['state'] === RenewalState::Active, 'Turning Auto Pay off stops a waiting renewal retry and leaves a charge in flight');
 // A service linked before the account switch (no account record) is also unlinked by Off.
 $legacy = $newService(); $legacy->billing_agreement_id = 91;
 check($gateway->autoPayDefault($user) === null, 'Legacy link has no account record');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check($legacy->billing_agreement_id === null, 'Off unlinks a service linked per service before the account switch');
 // Turning it on never lets a waiting retry charge an open invoice: the confirm says open invoices are not charged.
-seedRenewalSchedule($waitingInvoice, $retry('waiting'));
+seedRenewalSchedule($waitingInvoice, $retry(RenewalState::Waiting));
 $gateway->saveAutoPayDefault(new Request($choice));
-check(renewalSchedule($waitingInvoice)['renewal'] === 'stopped', 'Turning Auto Pay on stops a waiting renewal retry');
-DB::$tables['ae_stripe_attempts'] = [];
+check(renewalSchedule($waitingInvoice)['state'] === RenewalState::Stopped, 'Turning Auto Pay on stops a waiting renewal retry');
+DB::$tables['ae_stripe_renewals'] = [];
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 $service = $newService(); $created($service);
 check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Off enrolls no new service');
@@ -386,9 +387,9 @@ check($result['enabled'] === true && $result['message'] === null
 // The invoice page says when Auto Pay will not pay an open invoice.
 $open = new Invoice($user); $open->id = 33;
 check($payer->autoPayCoversInvoice($open) === false, 'With Auto Pay on, an open invoice with no planned renewal charge is not covered');
-seedRenewalSchedule($open, ['renewal' => 'waiting', 'authority' => ['generation' => $payer->autoPayGeneration($user)]]);
+seedRenewalSchedule($open, ['state' => RenewalState::Waiting, 'authority' => ['generation' => $payer->autoPayGeneration($user)]]);
 check($payer->autoPayCoversInvoice($open) === true, 'A renewal retry still planned covers the invoice');
-DB::$tables['ae_stripe_attempts'] = [];
+DB::$tables['ae_stripe_renewals'] = [];
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check($payer->autoPayCoversInvoice($open) === null, 'With Auto Pay off there is nothing to say');
 // Every turn-on stores the current consent version and queues one "Auto Pay is on" email; off and a declined

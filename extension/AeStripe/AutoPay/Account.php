@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
@@ -261,7 +261,7 @@ final class Account
         $user = $invoice->user;
         if (!$user || !self::autoPayOn($user)) return null;
         $renewal = Attempt::schedule($user, $invoice);
-        if (!in_array($renewal?->renewal, ['active', 'waiting'], true)) return false;
+        if (!in_array($renewal?->state, [RenewalState::Active, RenewalState::Waiting], true)) return false;
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal->authority[DomainsRenewal::CONTEXT])
             || ($renewal->authority['generation'] ?? null) === self::autoPayGeneration($user);

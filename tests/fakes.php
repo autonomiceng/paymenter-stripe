@@ -580,7 +580,8 @@ namespace Illuminate\Support\Facades {
         public static $tables = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts', 'ae_stripe_renewals' => new \AttemptQuery($name),
+            'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
             'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),
             'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]) }; }
@@ -979,26 +980,25 @@ namespace {
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { $rows = $this->get(); foreach ($rows as $row) unset(\Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}]); return count($rows); }
     }
-    class AttemptQuery {
-        public static $beforeWrite = null;
-        private array $filters = [], $present = [];
-        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-        public function whereNotNull($key) { $this->present[] = $key; return $this; }
+    class AttemptQuery extends KeyedQuery {
+        public static $beforeRenewalWrite = null;
+        public function __construct(private string $name) {
+            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null]
+                : array_fill_keys(['intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'agreement_id'], null)
+                    + ['by_customer' => false, 'needs_auto_pay' => false]);
+        }
         public function orderBy($key) { return $this; }
         public function orderByDesc($key) { return $this; }
         public function limit($value) { return $this; }
-        public function get() {
-            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'] ?? [], fn ($row) => array_intersect_key($row, $this->filters) == $this->filters
-                && !array_filter($this->present, fn ($key) => $row[$key] === null));
-            return array_values(array_map(fn ($row) => (object) $row, $rows));
-        }
-        public function first() { return $this->get()[0] ?? null; }
+        public function exists() { return (bool) $this->get(); }
         public function insert($row) {
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row['invoice_id']] = $row + array_fill_keys(['key', 'state', 'intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'request', 'created_at', 'renewal', 'cutoff', 'due_at', 'agreement_id', 'authority'], null)
-                + ['by_customer' => false, 'needs_auto_pay' => false, 'retries' => 0];
+            if (isset(\Illuminate\Support\Facades\DB::$tables[$this->name][$row['invoice_id']])) throw new \RuntimeException('Duplicate invoice');
+            return $this->updateOrInsert(['invoice_id' => $row['invoice_id']], $row);
         }
-        public function update($values) { if (self::$beforeWrite) (self::$beforeWrite)(); foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id] = array_replace((array) $row, $values); }
-        public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id]); }
+        public function update($values) {
+            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite) (self::$beforeRenewalWrite)();
+            return parent::update($values);
+        }
     }
     class ReceiptReturnQuery {
         private $filters = [], $order = [], $limit = PHP_INT_MAX, $joined = false;

@@ -103,9 +103,9 @@ also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
 
 Saved-card Pay, Elements and scheduled collection share one live command per invoice: the debit
-columns of the invoice's row in `ae_stripe_attempts`. Each command owns one PaymentIntent.
+stored in `ae_stripe_attempts`. Each command owns one PaymentIntent.
 An automatic renewal's schedule (state, retry count, next retry, cutoff and frozen authority) is
-on the same row. It outlives each command while the invoice is owed.
+stored in `ae_stripe_renewals`. It outlives each command while the invoice is owed.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic

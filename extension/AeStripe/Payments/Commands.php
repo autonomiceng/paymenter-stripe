@@ -148,13 +148,13 @@ final class Commands
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
                 + $this->newCommand($current, $request, $request->customer ?? Customers::id($user), $amount, $customerPay);
             if ($customerPay) {
-                if ($renewal) Attempt::moveSchedule($current, 'stopped');
+                if ($renewal) Attempt::moveSchedule($current, RenewalState::Stopped);
             } elseif ($request->payer === Payer::Renewal && !$command['by_customer']
                 && $renewalServices !== null && !$renewal) {
                 // A renewal without authority is refused here, before a row is written or Stripe is called.
-                Attempt::start($user, $current, Renewals::nativeRenewal($user, $current, (int) $request->agreementId, $renewalServices)
-                    ?? throw new DisplayException(self::AUTO_PAY_STOPPED));
-                $renewal = Attempt::schedule($user, $current);
+                $renewal = Renewals::nativeRenewal($user, $current, (int) $request->agreementId, $renewalServices)
+                    ?? throw new DisplayException(self::AUTO_PAY_STOPPED);
+                Attempt::start($user, $current, $renewal);
             }
             $command = Attempt::admit($user, $current, $command);
             return new Reservation($command, false, Attempt::automatic($command, $renewal));
@@ -312,10 +312,10 @@ final class Commands
     {
         [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === 'sent'];
         if ($renewing) {
-            $authority = $renewal->renewal === 'active' ? Renewals::renewalAuthority($user, $current, $renewal) : false;
+            $authority = $renewal->state === RenewalState::Active ? Renewals::renewalAuthority($user, $current, $renewal) : false;
             if ($authority === null) Rules::paymentPending();
             if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
-            if (!$authority && !$replay) Attempt::moveSchedule($current, 'stopped');
+            if (!$authority && !$replay) Attempt::moveSchedule($current, RenewalState::Stopped);
         }
         if ($stored->needs_auto_pay
             && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= self::AUTO_PAY_CARD_CHANGED;

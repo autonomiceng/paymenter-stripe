@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
@@ -24,7 +24,7 @@ final class Renewals
 
     public static function retryDue(object $renewal): bool
     {
-        return $renewal->renewal === 'waiting' && ($renewal->due_at ?? PHP_INT_MAX) <= time();
+        return $renewal->state === RenewalState::Waiting && ($renewal->due_at ?? PHP_INT_MAX) <= time();
     }
 
     /**
@@ -62,7 +62,7 @@ final class Renewals
     {
         if (($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
-        return (object) ['renewal' => 'active', 'retries' => 0, 'cutoff' => date('Y-m-d', $domains['cutoff']),
+        return (object) ['state' => RenewalState::Active, 'retries' => 0, 'cutoff' => date('Y-m-d', $domains['cutoff']),
             'agreement_id' => $agreementId, 'authority' => [DomainsRenewal::CONTEXT => $domains]];
     }
 
@@ -74,7 +74,7 @@ final class Renewals
         $overdue = $cutoff <= now()->format('Y-m-d');
         $ids = self::nativeRenewalServices($invoice);
         if (!$ids) return null;
-        $renewal = (object) ['renewal' => 'active', 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'cutoff' => $cutoff,
+        $renewal = (object) ['state' => RenewalState::Active, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'cutoff' => $cutoff,
             'agreement_id' => $agreementId, 'authority' => ['services' => $ids, 'generation' => Account::autoPayGeneration($user)]];
         if ($overdue) $renewal->authority['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
         return self::renewalAuthority($user, $invoice, $renewal, $services) ? $renewal : null;

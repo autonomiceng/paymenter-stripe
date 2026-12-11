@@ -22,8 +22,9 @@ $owners = [
     'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
     // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
-    // Payments/Attempt.php reads and writes the attempts table; migrations own it.
+    // Payments/Attempt.php reads and writes attempts and renewals; migrations own the tables.
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
+    'the renewals table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_renewals[\x27"]/'],
     // AutoPay/Account reads and writes the Auto Pay tables; migrations own them.
     'an Auto Pay table' => [['AutoPay/Account.php', 'database/'], '/[\x27"]ae_stripe_auto_pay(?:_pending)?[\x27"]/'],
     // Receipts/Disputes reads and writes the dispute holds; migrations own the table.
