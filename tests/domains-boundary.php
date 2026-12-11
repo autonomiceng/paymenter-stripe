@@ -16,7 +16,7 @@
             $name = str_replace(["\\'", '\\"'], ["'", '"'], $name);
             // The adapter names the published contract as a type, never as a class-name string.
             if ($adapter && ($token[0] !== T_CONSTANT_ENCAPSED_STRING && strtolower(ltrim($name, '\\')) === 'paymenter\\extensions\\servers\\domains\\contracts\\renewalauthority'
-                || $token[0] === T_CONSTANT_ENCAPSED_STRING && in_array($name, ['Domains', 'domains', 'domains.time_zone'], true))) continue;
+                || $token[0] === T_CONSTANT_ENCAPSED_STRING && in_array($name, ['Domains', 'domains'], true))) continue;
             if (preg_match('~(?:^|\\\\)domains(?:\\\\|$)|\bdomains_|^domains(?:\\.|::)~i', $name)) return true;
         }
         return false;
@@ -85,7 +85,7 @@ CODE,
     foreach ($fixtures as $form => $source) {
         if (!$violates($source, !str_starts_with($source, '<?php'))) throw new RuntimeException("Missed Domains reference: $form");
         if (str_starts_with($source, '<?php') && $peer(token_get_all($source), true) === in_array($form, [
-            'fully qualified class', 'extension identity', 'configuration',
+            'fully qualified class', 'extension identity',
         ], true)) throw new RuntimeException("Incorrect adapter allowance: $form");
     }
     if ($violates('<?php /* Servers\\Domains */ $class = "domains-panel-row";')

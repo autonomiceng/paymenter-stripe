@@ -98,9 +98,7 @@ def metrics(files):
     rows["Files over 400 lines"] = len(large)
     for path, count in sorted(large.items()):
         rows[f"Large {path}"] = count
-    for label, subset in [("Traits outside Panel", [s for p, s in prod.items() if not p.startswith("Panel/")]),
-                          ("Traits in Panel", [s for p, s in prod.items() if p.startswith("Panel/")])]:
-        rows[label] = sum(len(re.findall(r"^\s*trait\s+\w+", s, re.M)) for s in subset)
+    rows["Traits"] = sum(len(re.findall(r"^\s*trait\s+\w+", s, re.M)) for s in prod.values())
     tables = schema(migrations)
     rows["Migrations"] = len(migrations)
     rows["Own tables"] = len(tables)

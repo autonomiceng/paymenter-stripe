@@ -23,12 +23,6 @@
    ]
     },
     {
-      "area": "panel",
-      "paths": ["extension/AeStripe/Panel/**", "extension/AeStripe/resources/views/panel/**", "tools/panel_sync.py", "tools/panel_sync.lock.json"],
-      "offline": ["all"],
-      "jobs": ["native"]
-    },
-    {
       "area": "Stripe subscriptions: the native subscription suite and the MariaDB subscription cases run them; no browser check creates or bills a subscription",
       "paths": ["extension/AeStripe/Subscriptions/**"],
       "offline": ["all"],
@@ -77,7 +71,7 @@
         "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/converted-metadata.php", "tests/domains-boundary.php", "tests/failures.php",
         "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
-        "tests/native-upload-probe.php", "tests/ownership.php", "tests/panel-sync.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
+        "tests/native-upload-probe.php", "tests/ownership.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
         "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
         "tests/saved-method-followups.php", "tests/schema-scheduler.php", "tests/settings.php", "tests/setup-consent.php", "tests/setup-intents.php",
         "tests/staff-auto-pay.php", "tests/subscription-attempts.php", "tests/subscription-listeners.php", "tests/transaction-method.php",
