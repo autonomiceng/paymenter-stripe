@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Gateway, BillingAgreement, Invoice};
 use Illuminate\Support\Facades\{Http, Log};
 
-Gateway::$enabled = Gateway::$bundledEnabled = true;
+Gateway::$enabled = Gateway::$bundled = Gateway::$bundledEnabled = true;
 $invoice->status = 'pending';
 $invoice->currency_code = 'usd';
 $user->props->customer = 'cus_owner';
@@ -71,9 +71,11 @@ ExtensionHelper::$payments['12:pi_foreign'] = ['gateway' => 'Stripe', 'status' =
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_foreign', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
 check(count(Http::$calls) === $before && !isset(ExtensionHelper::$fees['pi_foreign']), 'Fee updates never touch bundled transactions after cutover');
+unset(ExtensionHelper::$payments['12:pi_foreign']);
 Gateway::$bundledEnabled = true;
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_ownership', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
 check(ExtensionHelper::$fees['pi_ownership'] === 0.1, 'Recorded fork ownership permits fee update even without charge metadata');
+Gateway::$bundled = false;
 Http::$handler = fn () => ['id' => 'pi_ownercharge', 'status' => 'requires_action', 'amount_received' => 0, 'confirmation_method' => 'manual', 'currency' => 'usd', 'customer' => 'cus_owner'];
 $ownerInvoice = clone $invoice; $ownerInvoice->id = 917; $ownerInvoice->status = 'pending'; Invoice::$rows[917] = $ownerInvoice;
 [$console, $GLOBALS['fakeConsole']] = [$GLOBALS['fakeConsole'] ?? true, false]; // A customer's Pay: a console renewal without authority never reaches Stripe.

@@ -100,7 +100,7 @@ if (str_starts_with($case, 'polish-staff')) {
         invoke($gateway, 'retryAutoPayInheritance');
         $assert(!$pending($service), 'Revocation and invalid eligibility are cancelled even during operational pause.');
     }
-    if ($bundled) $bundled->update(['enabled' => false]); else $native->update(['enabled' => true]);
+    if ($bundled) $bundled->delete(); else $native->update(['enabled' => true]);
     if (str_ends_with($case, '-failure')) {
         $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
         invoke($gateway, 'retryAutoPayInheritance');

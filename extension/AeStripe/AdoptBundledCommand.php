@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\{Adoption, AdoptionStore, Bundled};
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\{Adoption, AdoptionStore};
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -53,7 +53,7 @@ final class AdoptBundledCommand extends Command
                     if ($old != $service['billing_agreement_id']) $this->line(json_encode(['service' => $id, 'from' => $old, 'to' => $service['billing_agreement_id']]));
                 }
                 $this->line('Plan: ' . $plan['digest']);
-                if ($apply) $this->info('Committed. ' . Bundled::TURNED_OFF . ' Manifest: ' . $plan['manifest'] . '; redisplay is a separate step.');
+                if ($apply) $this->info('Committed. Bundled Stripe was turned off; delete it under Gateways to turn on AE Stripe. Manifest: ' . $plan['manifest'] . '; redisplay is a separate step.');
             }
             return self::SUCCESS;
         } catch (\Throwable $e) {

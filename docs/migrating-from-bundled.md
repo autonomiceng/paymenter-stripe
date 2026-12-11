@@ -26,9 +26,9 @@ soft delete (`deleted_at`), which preserves the row for rollback.
    mode alone does not pause workers or incoming webhook work. Paymenter 1.5.9
    exposes no unified collection-pause state; `--confirm-paused` attests this checklist.
 2. Install/configure and enable the fork while checkout/collection remain paused.
-   The fork stays hidden at checkout while bundled Stripe is active (`enabled=1`
-   and not soft-deleted). Changing bundled to `enabled=0` does not hide bundled
-   from Paymenter's checkout; use the native retirement action in step 4.
+   The fork takes no payments and saves no cards while any bundled Stripe row exists,
+   even with `enabled=0`: Paymenter 1.6 still boots and lists a disabled gateway, and
+   its webhook would record the fork's payments too. Deleting bundled in step 4 turns the fork on.
    Verify its endpoint/signing secret in a sandbox before taking the plan snapshot.
    Keep both endpoints disabled during the database and redisplay steps.
    Each gateway needs its configured secret, publishable and webhook signing keys.

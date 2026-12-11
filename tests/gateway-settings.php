@@ -119,3 +119,10 @@ $gateway->enabled($nativeGateway);
 check(json_decode($saved('ae_stripe_webhook_continuity'), true)['endpoint'] === 'we_fixture'
     && count($GLOBALS['stripeCalls']) === $calls + 2,
     'First enable matches the encoded named-route endpoint without a provider write');
+
+// Core still boots and lists a disabled gateway, so AE Stripe stays out of checkout and card setup until the bundled row is deleted.
+$listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
+    [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
+same('A disabled bundled row keeps AE Stripe out of checkout and saved-method setup', [['Stripe'], ['Stripe']], $listed());
+$bundled->delete();
+same('Deleting the bundled row offers AE Stripe again', [['AeStripe'], ['AeStripe']], $listed());

@@ -12,7 +12,7 @@ ExtensionHelper::$payments = [];
 DB::$tables['ae_stripe_receipts'] = DB::$tables['ae_stripe_receipt_entries'] = [];
 Gateway::$enabled = true;
 Gateway::$rows = null;
-Gateway::$bundled = true;
+Gateway::$bundled = false;
 $user = User::$row = new User(new Properties('cus_owner'));
 $invoice = Invoice::$row = new Invoice($user);
 $invoice->total = 1000; // Independent label receipts stay below the invoice balance; return behavior has its own fixtures.

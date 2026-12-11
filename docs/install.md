@@ -19,7 +19,8 @@ before accepting live payments; see [verification](verification.md).
    to the events automatically registered by the gateway; do not reuse the
    bundled endpoint's signing secret for a newly created Stripe endpoint.
 7. Follow [migration](migrating-from-bundled.md) before switching existing users.
-   The fork stays hidden at checkout while bundled Stripe is active. After adoption
+   AE Stripe takes no payments and saves no cards while bundled Stripe is installed,
+   even disabled, because Paymenter still runs a disabled gateway. After adoption
    apply and optional redisplay, use **Delete** on bundled **Stripe** in Paymenter's
    admin gateway list (soft delete). Bundled disappears from checkout and its
    webhook route stops booting; adoption rollback restores the bundled row.

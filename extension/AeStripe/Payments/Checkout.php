@@ -28,7 +28,7 @@ final class Checkout
 
     public function pay($invoice, $total)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
+        abort_unless(Bundled::takesPayments(), 409);
         abort_unless(Auth::id() == $invoice->user_id, 403);
         try {
             [$attempt, $quote, $status] = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => [
@@ -106,7 +106,7 @@ final class Checkout
 
     public function confirmPayment(Request $request)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
+        abort_unless(Bundled::takesPayments(), 409);
         $request->validate([
             'invoice' => 'required_with:confirmation_token|integer|min:1',
             'intent' => 'required_without:confirmation_token|string|regex:/^pi_[a-zA-Z0-9]+$/|max:255',

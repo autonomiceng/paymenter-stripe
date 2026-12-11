@@ -21,7 +21,7 @@ final class Setup
 
     public function createBillingAgreement($user)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
+        abort_unless(Bundled::takesPayments(), 409);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
@@ -48,7 +48,7 @@ final class Setup
 
     public function setupAgreement(Request $request)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
+        abort_unless(Bundled::takesPayments(), 409);
         $request->validate([
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);
@@ -85,7 +85,7 @@ final class Setup
 
     public function setupConsent(Request $request)
     {
-        abort_unless(Bundled::gatewayEnabled(), 409);
+        abort_unless(Bundled::takesPayments(), 409);
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',
