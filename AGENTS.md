@@ -44,7 +44,10 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - HTTP edges answer a refusal with 409 and its message: JSON for fetch calls (`Payments/Checkout.php`), a redirect with
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
-- Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`); audit is history.
+- Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
+- Audit: history, except nine events the code reads back to decide, only through `Payments/Reviews.php`:
+  `ae_stripe_attempt_review`, `_attempt_resolved`, `_payment_review`, `_subscription_review`, `_payment_refused`,
+  `_access_refused`, `_receipt_return`, `_receipt_reversal` and `_reversal_resolved`.
 - Attempts: an invoice's `ae_stripe_attempts` row may hold a debit, a renewal schedule or both, and a null debit `state`
   does not mean no schedule; `Attempt::find` reads the debit, `Attempt::schedule` the schedule, and only
   `Payments/Attempt.php` touches the table.

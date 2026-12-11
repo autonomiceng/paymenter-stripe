@@ -256,13 +256,7 @@ final class Reversals
         // before bills has none, and staff resolve it as before.
         $billed = $row->state === 'lost' && ($stored?->state !== 'lost' || isset($stored->bill_invoice_id));
         $cleared = in_array($row->state, ['won', 'cleared'], true) || $billed || $safe || $row->state === 'failed' && !$failedReview;
-        $resolution = null;
-        if (!$cleared && ($locked || Schema::hasTable('audits'))) {
-            $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
-                ->where('event', 'ae_stripe_reversal_resolved')->where('new_values->review_key', $reviewKey);
-            // Locked callers hold the owner lock that every resolution writer holds (see invoiceAuditExists).
-            $resolution = $query->first();
-        }
+        $resolution = !$cleared && ($locked || Schema::hasTable('audits')) && Reviews::reversalResolved($invoice, $reviewKey);
         return ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
             'review_status' => $cleared ? 'cleared' : ($resolution ? 'resolved' : 'needs_review')];
     }

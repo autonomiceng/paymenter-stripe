@@ -417,7 +417,7 @@ final class Returns
         $id = $receipt['payment_intent_id'];
         $outcome = ['payment_intent_id' => $id, 'allocation' => $key, 'state' => $a['state'],
             'reason' => $a['reason'] ?? '', 'staff_only' => (int) $this->receiptStripeUnavailable];
-        if (!Reviews::invoiceAuditExists($current, 'ae_stripe_receipt_return', $outcome)) {
+        if (!Reviews::receiptReturnRecorded($current, $outcome)) {
             $audit = Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => [], 'new_values' => $outcome + $a]);
             $notices = [];
