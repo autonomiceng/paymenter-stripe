@@ -40,8 +40,8 @@ card that declines leaves Auto Pay off. The consent goes on that payment, and re
 its success turns Auto Pay on with the card; then it pays the rest with
 `chargeAutoPayAccepted()`. Auto Pay turns on with the consent recorded on the first
 payment's attempt, which a later request can reuse, once that payment goes through. An
-earlier payment of the first invoice that is still processing does not turn it on. While the first payment is processing, the
-other open invoices wait for the customer to pay them. It returns `enabled`, each invoice's `id` and `status`, and a
+earlier payment of the first invoice made without that consent, such as a one-time payment still processing, does
+not turn it on. While the first payment is processing, the other open invoices wait for the customer to pay them. It returns `enabled`, each invoice's `id` and `status`, and a
 customer `message` when the first payment or the switch failed; keep the dialog open and
 show that message. Later invoice results have an optional `message` when a payment
 fails. A `processing` result means the payment is pending and may have no message;
