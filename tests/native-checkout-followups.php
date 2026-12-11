@@ -169,6 +169,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $page = Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()])->set('selectedMethod', $old->ulid)->set('setAsDefault', true)->call('processPayment');
     $assert($service->fresh()->billing_agreement_id === ($case === 'subscription' ? null : $old->id), 'Invoice default selection binds only ordinary recurring services.');
     $assert($payments === 1, 'Native invoice payment continues exactly once after default selection.');
+    $assert((bool) DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->value('by_customer'), 'Invoice Pay records a customer payment even when setting a default.');
     $page->assertSet('setAsDefault', false);
 } elseif (str_starts_with($case, 'notice-')) {
     $intent = json_decode(json_encode(['id' => 'pi_notice', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',

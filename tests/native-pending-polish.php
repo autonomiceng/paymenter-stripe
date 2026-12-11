@@ -145,10 +145,7 @@ if (str_starts_with($case, 'polish-staff')) {
             if (str_ends_with($request->url(), '/payment_intents')) { ++$payments; return Illuminate\Support\Facades\Http::response(['error' => ['message' => 'Synthetic continuation']], 503); }
             throw new RuntimeException('Unexpected native invoice request');
         });
-        // The invoice page is a web request. A console charge is a renewal debit, refused before Stripe without renewal authority.
-        $console = new ReflectionProperty(app(), 'isRunningInConsole'); $console->setValue(app(), false);
         Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()])->set('selectedMethod', $selected->ulid)->set('setAsDefault', true)->call('processPayment');
-        $console->setValue(app(), true);
         $assert($payments === 1, 'Invoice payment continues exactly once after choosing a recurring card.');
     }
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $selected->id, 'Explicit selection cancels pending setup synchronously.');

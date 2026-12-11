@@ -243,7 +243,7 @@ foreach (['1' => [__DIR__ . '/run.php'], 'browser' => [__DIR__ . '/run.php'], ''
 check($selected['browser'] === $browser, 'The browser matrix runs final-browser, payment-errors.mjs and setup-modal.mjs with only their own selections and the release Livewire script');
 // Written out on purpose: a case dropped from or added to the matrix list must fail here.
 $expectedCases = [
-    'transaction', 'checkout', 'pending-retry', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
+    'transaction', 'checkout', 'subscription', 'pending-retry', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
     'polish-owner', 'polish-owner-callback', 'polish-exhausted', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
     'polish-select-service', 'polish-select-invoice', 'polish-select-account', 'polish-deferred', 'polish-deferred-first', 'polish-deferred-before',
     'polish-deferred-recovery', 'polish-token', 'polish-token-collision', 'polish-prune', 'polish-refused', 'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage',
