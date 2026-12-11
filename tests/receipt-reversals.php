@@ -527,4 +527,23 @@ $gateway->webhook($request);
 check(array_column(notices(), 'user_id') === [99], 'Only staff who can open the invoice edit destination receive a reversal notice');
 foreach ($restricted as $limited) { $role = $limited->role; $limited->delete(); $role->delete(); }
 
+// A Stripe refund on a payment the bundled gateway took before the move: claimed once when it matches, else one staff notice.
+$bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$bundled->delete();
+foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
+    [$i, $s] = $setup(2000, 20);
+    $i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
+    $s->intent->customer = $customer; $s->intent->metadata = (object) ['invoice_id' => '810'];
+    $s->refunds['foreign'] = (object) ['id' => 're_premove', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 500,
+        'created' => 1793400000, 'status' => 'succeeded', 'metadata' => (object) []];
+    foreach (['refund.created', 'refund.created', 'refund.updated'] as $type) $gateway->webhook(eventRequest($s->refunds['foreign'], type: $type));
+    $titles = array_column(notices(), 'title');
+    check($claimed ? payments()['810:pi_return']['gateway'] === 'AeStripe' && $refunded() === 5.0 && count(audits()) === 1
+            && array_keys($returns()) === ['pi_return:stripe:refund:re_premove'] && $titles === ['Refund sent']
+        : payments()['810:pi_return']['gateway'] === null && $refunded() === 0.0 && !audits() && !$returns()
+            && !DB::table('ae_stripe_receipts')->exists() && $titles === ['Stripe refund not recorded'] && notices()[0]['user_id'] === 99,
+        $claimed ? 'A matching refund on a pre-move payment is claimed and recorded once' : 'A mismatched refund on a pre-move payment records nothing and tells staff once');
+}
+$bundled->forceDelete();
+
 require __DIR__ . '/reversal-review.php';

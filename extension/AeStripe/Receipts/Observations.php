@@ -8,12 +8,18 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
-use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
+use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction};
+use Illuminate\Support\Facades\Log;
 
 /** Records the refunds and disputes Stripe reports on a receipt; a refund that withdraws a return's completion holds it in `Returns`. */
 final class Observations
 {
+    private const UNMATCHED = 'A %s on invoice %s was made in Stripe for a payment the bundled Stripe gateway took before the move. '
+        . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
+        . 'Compare the payment in Stripe with the invoice and record the change on the invoice if it is not there yet.';
+
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
 
     public function recordReceiptReversalEvent($object, string $kind): void
@@ -31,7 +37,9 @@ final class Observations
         if (!$paymentId) return; // Not a PaymentIntent receipt.
         abort_unless(is_string($paymentId) && preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
         $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
-        if ($payment && ($payment->gateway->extension ?? null) !== 'AeStripe') return;
+        // A payment the bundled gateway took before the move is claimed under the lock below; another gateway's is not ours.
+        $bundled = $payment && ($payment->gateway->extension ?? null) !== 'AeStripe';
+        if ($bundled && !(Bundled::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return;
         $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
         if (!$payment && !$row) {
             // Reuse the gateway's checkout/subscription ownership checks. A reversal can
@@ -48,7 +56,8 @@ final class Observations
             abort_unless(($charge->id ?? null) === $latest->charge, 409);
             $latestPayment = $charge->payment_intent ?? null;
         }
-        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
+            if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $id)) return;
             $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
             $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
@@ -63,6 +72,22 @@ final class Observations
                 Settlement::release($current);
             }
         }, withCredit: true);
+    }
+
+    /** Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing was recorded. */
+    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, string $kind, string $id): bool
+    {
+        $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded');
+        $payment = count($payments) === 1 ? $payments[0] : null;
+        // Another event for the same payment may have claimed it since the unlocked read.
+        if ($payment && (($payment->gateway->extension ?? null) === 'AeStripe'
+            || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
+        Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
+        // Staff notices take their identity from the reversal, not from an audit, so its replays share one notice.
+        Outbox::queuePaymentNotices(null, Staff::staffPaymentNotices('invoice', ['title' => 'Stripe ' . $kind . ' not recorded',
+            'url' => Staff::adminInvoiceUrl($invoice), 'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice))]),
+            ['kind' => 'ae_stripe_premove_reversal', 'source' => $id]);
+        return false;
     }
 
     /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
