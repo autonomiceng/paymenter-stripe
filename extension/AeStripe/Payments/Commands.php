@@ -30,7 +30,7 @@ final class Commands
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
      * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
-     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds (PR 1b's check).
+     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal). Returns [command, intent].
      */
     public function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null): array
@@ -165,7 +165,7 @@ final class Commands
     }
 
     /**
-     * Ends an unsent or canceled command once Stripe confirms its intent canceled with no funds (PR 1b's check).
+     * Ends an unsent or canceled command once Stripe confirms its intent canceled with no funds.
      * $notice: an automatic caller's refusal, sent once with a link while the invoice still has a balance. A refusal
      * stops a renewal; a plain retirement keeps its due retry. When recovery ends a customer's unsent quoted saved-card
      * Pay, it tells them why; every other external cancel retires silently.

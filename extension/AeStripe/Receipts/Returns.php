@@ -86,8 +86,8 @@ final class Returns
         return null;
     }
 
-    /** Under caller locks, reserve from the current ledger. The prepared argument is kept for the contract and unused. */
-    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
+    /** Under caller locks, reserve from the current ledger. */
+    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !Ledger::isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
         if (DB::transactionLevel() === 0) {
@@ -251,7 +251,7 @@ final class Returns
                 }
                 $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
                 $charge = $intent->latest_charge ?? null;
-                // D15 voids keep priority. Otherwise only recorded disputes that ended in our favor allow a match.
+                // A void keeps priority. Otherwise only recorded disputes that ended in our favor allow a match.
                 $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
                     ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds, $reversals) : null;
                 $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.

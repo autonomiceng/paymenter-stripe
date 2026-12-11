@@ -230,7 +230,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function canUseGateway($total, $currency, $type, $items): bool
     {
-        return Bundled::gatewayEnabled() && Bundled::bundledInactive();
+        return Bundled::takesPayments();
     }
 
     public function disableCore(Request $request)
@@ -317,18 +317,17 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Account::autoPayConsent($card);
     }
 
-    // $lock stays for callers of the contract; these are plain reads, and the caller's user scope makes them current.
-    public function autoPayGeneration(User $user, bool $lock = false): int
+    public function autoPayGeneration(User $user): int
     {
         return Account::autoPayGeneration($user);
     }
 
-    public function autoPayDefault(User $user, bool $lock = false): ?array
+    public function autoPayDefault(User $user): ?array
     {
         return Account::autoPayDefault($user);
     }
 
-    public function autoPayCard(User $user, bool $lock = false): ?int
+    public function autoPayCard(User $user): ?int
     {
         return Account::autoPayCard($user);
     }
@@ -373,9 +372,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->returns->prepareReceiptReturn($invoice, $paymentIntentId);
     }
 
-    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor, ?array $preparedReceipt = null): array
+    public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
-        return $this->returns->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $preparedReceipt);
+        return $this->returns->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor);
     }
 
     public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array

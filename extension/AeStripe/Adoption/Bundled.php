@@ -20,6 +20,12 @@ final class Bundled
         return !$bundled->exists();
     }
 
+    /** Whether this gateway takes card payments: it is enabled and the bundled Stripe gateway is not. */
+    public static function takesPayments(): bool
+    {
+        return self::gatewayEnabled() && self::bundledInactive();
+    }
+
     public static function gatewayEnabled(): bool
     {
         return (bool) Settings::gatewayQuery()->first()?->enabled;
