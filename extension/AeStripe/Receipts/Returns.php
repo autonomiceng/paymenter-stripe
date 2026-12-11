@@ -309,7 +309,21 @@ final class Returns
             abort_unless(is_object($refund), 409);
             return true; // Apply the response under the locks it needs.
         } else {
-            $a = $this->withRefundOutcome($user, $credit, $receipt, $a, $found, $external, $read, $reversals);
+            $a['state'] = match (true) {
+                $read->failed() => 'credited',
+                $read === RefundRead::Succeeded => $external || $a['cash_status'] === 'confirmed' ? 'refunded' : 'review',
+                default => 'pending',
+            };
+            if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
+            if ($a['state'] === 'credited') {
+                $a['credit_id'] = Settlement::credit($user, $receipt, $a['amount_minor'], $credit)->id;
+            }
+            if (in_array($a['state'], ['refunded', 'credited'], true)) {
+                unset($a['reason']);
+            } else {
+                $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
+                    : ($read === RefundRead::NeedsAction ? 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.' : 'Stripe is processing the refund. We will check it automatically.');
+            }
         }
         $this->recordReturnPass($user, $current, $receipt, $id, $key, $found, $read);
         return false;
@@ -327,26 +341,6 @@ final class Returns
         // A failure is final: no later read counts this refund's cash again.
         if ($read->failed()) $a['cash_status'] = 'failed';
         elseif ($read === RefundRead::Succeeded && ($a['cash_status'] ?? null) !== 'failed') $a['cash_status'] = 'confirmed';
-        return $a;
-    }
-
-    private function withRefundOutcome($user, ?Credit $credit, array $receipt, array $a, object $found, ?object $external, RefundRead $read, $reversals): array
-    {
-        $a['state'] = match (true) {
-            $read->failed() => 'credited',
-            $read === RefundRead::Succeeded => $external || $a['cash_status'] === 'confirmed' ? 'refunded' : 'review',
-            default => 'pending',
-        };
-        if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
-        if ($a['state'] === 'credited') {
-            $a['credit_id'] = Settlement::credit($user, $receipt, $a['amount_minor'], $credit)->id;
-        }
-        if (in_array($a['state'], ['refunded', 'credited'], true)) {
-            unset($a['reason']);
-        } else {
-            $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
-                : ($read === RefundRead::NeedsAction ? 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.' : 'Stripe is processing the refund. We will check it automatically.');
-        }
         return $a;
     }
 
