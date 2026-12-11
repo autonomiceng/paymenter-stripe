@@ -41,13 +41,18 @@ def sources(rev):
 
 
 def schema(migrations):
-    """Replay literal Blueprint operations in up(), excluding native tables."""
+    """Replay Blueprint operations in up(), excluding native tables.
+
+    A table may be named by a literal, a class constant or a local variable assigned a literal in the same file."""
     tables = {}
     for _, source in sorted(migrations.items()):
         up = re.split(r"\bfunction\s+down\s*\(", source, maxsplit=1)[0]
+        aliases = {f"self::{k}": v for k, v in re.findall(r"\bconst\s+(\w+)\s*=\s*['\"]([^'\"]+)['\"]", source)}
+        aliases.update((f"${k}", v) for k, v in re.findall(r"\$(\w+)\s*=\s*['\"]([^'\"]+)['\"]", up))
         # A new Schema operation ends the previous Blueprint's scope.
-        chunks = re.split(r"Schema::(create|table|dropIfExists|drop|rename)\s*\(\s*['\"]([^'\"]+)['\"]", up)
+        chunks = re.split(r"Schema::(create|table|dropIfExists|drop|rename)\s*\(\s*(['\"][^'\"]+['\"]|self::\w+|\$\w+)", up)
         for action, name, body in zip(chunks[1::3], chunks[2::3], chunks[3::3]):
+            name = name.strip("'\"") if name[0] in "'\"" else aliases.get(name, "")
             if action == "rename":
                 target = re.match(r"\s*,\s*['\"]([^'\"]+)['\"]", body)
                 if name in tables and target:
@@ -105,13 +110,18 @@ def metrics(files):
     rows["Own columns"] = sum(map(len, tables.values()))
     for name, columns in sorted(tables.items()):
         rows[f"Columns {name}"] = len(columns)
-    source = "\n".join(prod.values())
-    literals = set(re.findall(r"['\"]((?:ae_stripe_|stripe_|has_stripe_)[a-z_]+)['\"]", source))
+    source = "\n".join(s for p, s in prod.items() if p not in migrations)
+    # A key prefix may end at a separator or a LIKE wildcard: 'ae_stripe_notice_%', 'ae_stripe_dispute_bill:'.
+    find = lambda text: set(re.findall(r"['\"]((?:ae_stripe_|stripe_|has_stripe_)[a-z_]+)[:%]?['\"]", text))
+    literals = find(source)
     props = sorted(literals & {"ae_stripe_" + key for key in PROPERTIES})
+    # Families that only migrations still name: old keys they copy or delete, not current owners.
+    old = sorted(find("\n".join(migrations.values())) & {"ae_stripe_" + key for key in PROPERTIES} - literals)
     state = sorted(literals & {"ae_stripe_" + key for key in STATE})
     settings = sorted(set(re.findall(r"['\"]name['\"]\s*=>\s*['\"](stripe_\w+)['\"]", source)))
     bundled = sorted(literals & {"stripe_id", "has_stripe_subscription"})
-    for name, keys in [("Own properties", props), ("Bundled properties", bundled),
+    # Settings are the visible config fields only, not internal or legacy reads.
+    for name, keys in [("Own properties", props), ("Migration-only properties", old), ("Bundled properties", bundled),
                        ("Gateway settings", settings), ("Gateway state", state)]:
         rows[name] = len(keys)
         rows[f"{name} families"] = ", ".join(keys)
