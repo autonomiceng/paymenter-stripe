@@ -29,8 +29,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
-// the uploader and tests load it.
+// the uploader and tests load it. A mail job queued before its class moved into Notices/ still names the old class.
 spl_autoload_register(function (string $class): void {
+    if ($class === __NAMESPACE__ . '\DeliverReturnMail') class_alias(Notices\DeliverReturnMail::class, $class);
     $file = __DIR__ . '/' . strtr(substr($class, strlen(__NAMESPACE__) + 1), '\\', '/') . '.php';
     if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
 });
@@ -125,7 +126,7 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function boot()
     {
         NativeMoneyGuard::boot();
-        CustomerDisputeNotice::boot();
+        Notices\CustomerDisputeNotice::boot();
         Bindings::configureStaffAutoPay();
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {

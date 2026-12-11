@@ -89,6 +89,8 @@ $owners = [
     'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
     // ExtensionLocks::user and holdsUser name the user's scope.
     'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
+    // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
+    'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -110,8 +112,10 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
     if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
         || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
         $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
-    foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $code))
-        $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
+    foreach ($owners as $what => [$allowed, $pattern]) {
+        $owned = array_filter($allowed, fn ($owner) => str_ends_with($owner, '/') ? str_starts_with($path, $owner) : $path === $owner);
+        if (!$owned && preg_match($pattern, $code)) $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
+    }
 }
 check($misplaced === [], implode('; ', $misplaced));
 check($moneyWriters === [], 'Only Payments/Settlement.php may add payments, credit or invoice_transactions rows: ' . implode(', ', $moneyWriters));

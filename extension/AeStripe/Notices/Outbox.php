@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
-use Paymenter\Extensions\Gateways\AeStripe\DeliverReturnMail;
 
 /** The payment notice outbox: one durable entry per recipient, delivered after commit and retried until sent. */
 final class Outbox

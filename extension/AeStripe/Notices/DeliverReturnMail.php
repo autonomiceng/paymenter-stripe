@@ -1,8 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-namespace Paymenter\Extensions\Gateways\AeStripe;
-
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 
 use Illuminate\Contracts\Queue\ShouldQueue;
 
