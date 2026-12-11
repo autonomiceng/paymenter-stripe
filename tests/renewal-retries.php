@@ -5,6 +5,7 @@ use App\Models\{BillingAgreement, Gateway, Notification, Service, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
 use function fakeStripeClock as time;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 // Match the fixed calendar used by now(), and release the clock after every case.
 $runUnfrozen = $run;
@@ -552,7 +553,7 @@ try {
         $initialRefusal($invoice);
         $asks = function ($minor, $over, $by = 7) use ($gateway, $invoice) {
             [$gateway->config['stripe_3ds_over'], Illuminate\Support\Facades\Auth::$id] = [$over, $by]; // null: never saved; '': cleared.
-            try { return invoke($gateway, 'newCommand', $invoice, ['customer' => 'cus_owner'], $minor, true, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null; }
+            try { return invoke($gateway, 'newCommand', $invoice, new PaymentRequest(Payer::Form), 'cus_owner', $minor, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null; }
             finally { Illuminate\Support\Facades\Auth::$id = 7; }
         };
         check([$asks(2001, '20'), $asks(2000, '20'), $asks(20001, null), $asks(20000, null), $asks(20001, ''), $asks(20001, null, 99)] === ['any', null, 'any', null, null, null],

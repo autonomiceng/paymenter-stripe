@@ -3,6 +3,7 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\{Gateway, Invoice, Service, User};
 use Illuminate\Support\Facades\{DB, Event, Http, Log};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 Gateway::$enabled = true;
 $oldHandler = Http::$handler;
@@ -20,15 +21,15 @@ Http::$handler = function ($verb, $path, $data) use (&$posts, &$lost, $checkoutI
     throw new RuntimeException('Unexpected intent request');
 };
 $checkoutInvoice = clone $invoice; $checkoutInvoice->id = 919; $checkoutInvoice->total = 0.29; Invoice::$rows[919] = $checkoutInvoice;
-$data = ['amount' => 29, 'currency' => 'usd', 'customer' => 'cus_owner'];
-rejects(fn () => invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true), 'Lost response');
+$data = new PaymentRequest(Payer::Form, 'cus_owner');
+rejects(fn () => invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data), 'Lost response');
 $key = end(Http::$calls)[3]['Idempotency-Key'];
 $resume = (object) checkoutCommand($checkoutInvoice);
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true, resume: $resume);
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, resume: $resume);
 check($posts === 2 && Http::$calls[count(Http::$calls) - 2][3]['Idempotency-Key'] === $key,
     'Recovery retries a lost unconfirmed Create with its persisted key');
 seedCheckoutCommand($checkoutInvoice, ['intent_id' => null, 'created_at' => time() - 86400]);
-invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
+invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data);
 same('An expired unconfirmed creation can safely start again without a hold', 3, $posts);
 
 unset(Invoice::$rows[919]);

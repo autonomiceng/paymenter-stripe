@@ -4,6 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
@@ -375,7 +376,7 @@ $run('lock-before-confirm', function ($invoice, $stripe) use ($gateway) {
 });
 
 foreach ([false, true] as $knownId) $run($knownId ? 'r3-stranded-known' : 'r3-stranded-create', function ($invoice, $stripe) use ($gateway, $knownId) {
-    invoke($gateway, 'checkoutIntent', $invoice, invoke($gateway, 'checkoutPaymentData', $invoice, 2000, 'cus_owner') + ['agreement_id' => 4]);
+    invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Retry, 'cus_owner', 4));
     if (!$knownId) seedCheckoutCommand($invoice, ['intent_id' => null]);
     $gateway->retryChargeAttempts();
     check(count($stripe->charges) === 1, 'An older saved instruction stranded without retry:true resumes automatically');
@@ -563,7 +564,7 @@ $run('conflict', function ($invoice, $stripe) use ($gateway) {
 });
 
 $run('confirm-lookup-outage', function ($invoice, $stripe) use ($gateway) {
-    invoke($gateway, 'checkoutIntent', $invoice, invoke($gateway, 'checkoutPaymentData', $invoice, 2000, 'cus_owner') + ['agreement_id' => 4]);
+    invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Retry, 'cus_owner', 4));
     $gets = 0; $GLOBALS['fakeConsole'] = true;
     $stripe->failure = function ($verb, $path) use (&$gets) {
         if ($verb === 'get' && $path === '/payment_intents/pi_test1' && ++$gets === 2) throw new RequestException(403);

@@ -9,6 +9,7 @@
 use App\Models\{Invoice, User};
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\{DB, Event};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 // Deferred retirement belongs to the attempt observed before the core transaction committed.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'cancel') (function () use ($gateway, $owner) {
@@ -50,7 +51,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') foreac
             $claim = checkoutClaim($invoice);
             check(checkoutCommand($invoice)['state'] === ['reserved' => 'prepared', 'sending' => 'sent'][$phase], 'The competing caller enters during the requested confirmation phase');
             try {
-                invoke($gateway, 'checkoutIntent', $invoice, ['customer' => 'cus_owner', 'agreement_id' => $second->id, 'renewal_start' => false]);
+                invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::SavedCard, 'cus_owner', $second->id));
             } catch (Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) { $reservationBlocked = true; }
             try {
                 invoke($gateway, 'confirmAttempt', $invoice, $intent->id,
@@ -216,7 +217,7 @@ $open = function ($gateway, Invoice $invoice, bool $reserve = false): array {
     $GLOBALS['gapTrace'] = [];
     try {
         $view = $reserve
-            ? invoke($gateway, 'checkoutIntent', $invoice, ['accepted_amount' => 2000, 'accepted_currency' => 'usd'], true)[1]
+            ? invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))[1]
             : $gateway->pay($invoice, 20);
     } finally { $trace = $GLOBALS['gapTrace']; $GLOBALS['gapTrace'] = null; }
     return [$view, $trace];

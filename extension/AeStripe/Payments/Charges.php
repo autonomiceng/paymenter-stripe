@@ -70,7 +70,7 @@ class Charges
      */
     private function recoverChargeAttempt($invoice, object $attempt, ?array $scan = null, ?array $domains = null): void
     {
-        [$attempt, $intent, $outcome] = $this->commands->checkoutIntent($invoice, [], expectedRenewalKey: $domains ? $attempt->key : null, resume: $attempt);
+        [$attempt, $intent, $outcome] = $this->commands->checkoutIntent($invoice, null, expectedRenewalKey: $domains ? $attempt->key : null, resume: $attempt);
         if ($outcome !== Outcome::Action && $outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
         $stored = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
         if (!Attempt::same($stored, $attempt) || $stored->intent_id !== $intent->id) return;
@@ -107,7 +107,7 @@ class Charges
                 if (!$customer) return null;
                 $amount = Ledger::paymentBalance($current, $held);
                 if ($held) return null;
-                $attempt = Attempt::admit($user, $current, $this->commands->newCommand($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount));
+                $attempt = Attempt::admit($user, $current, $this->commands->newCommand($current, new PaymentRequest(Payer::Renewal, agreementId: $agreementId), $customer, $amount));
                 Attempt::start($user, $current, $renewal);
                 return $attempt;
             });
@@ -147,10 +147,9 @@ class Charges
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
             if ($attempt?->step !== null || $attempt?->agreement_id !== null) return $attempt;
             if ($attempt || $this->cancellation->lockedPaymentOpen($user, $current)) return null;
-            $data = Rules::checkoutPaymentData($current, Ledger::paymentBalance($current),
-                Customers::id($user) ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'))
-                + ['agreement_id' => $renewal->agreement_id];
-            [$next] = $this->commands->reserveCommand($current, $data);
+            $retry = new PaymentRequest(Payer::Retry, Customers::id($user)
+                ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'), $renewal->agreement_id);
+            [$next] = $this->commands->reserveCommand($current, $retry);
             Attempt::moveSchedule($current, 'active', retries: $renewal->retries + 1);
             return $next;
         });
@@ -171,13 +170,13 @@ class Charges
         return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
     }
 
-    /** $autoPayConsent: a turn-on and pay's consent (Account::autoPayIntentConsent), frozen in the attempt's PaymentIntent metadata. */
+    /** $amount is core's; the balance locked at reservation is charged. $autoPayConsent (Account::autoPayIntentConsent) is frozen in the intent metadata. */
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
-        $renewalStart = app()->runningInConsole();
-        if ($renewalStart && Renewals::retainedRenewalInvoice($invoice)) {
+        $payer = app()->runningInConsole() ? Payer::Renewal : Payer::SavedCard;
+        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) {
             if ($acceptedAmount === null) Rules::paymentPending(); // Domains owns first dispatch.
-            $renewalStart = false;
+            $payer = Payer::SavedCard;
         }
         $reserved = false;
         $customer = Customers::id($invoice->user);
@@ -185,21 +184,15 @@ class Charges
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
         }
         try {
-            $data = Rules::checkoutPaymentData($invoice, Money::toMinorUnits($amount, $invoice->currency_code), $customer)
-                + ['agreement_id' => $billingAgreement->id, 'renewal_start' => $renewalStart];
-            if ($acceptedAmount !== null) {
-                $data['accepted_amount'] = $acceptedAmount;
-                $data['accepted_currency'] = strtolower($acceptedCurrency ?? $invoice->currency_code);
-            }
-            if ($requireAutoPay) $data['auto_pay_agreement'] = (int) $billingAgreement->id;
-            // Kept with the payment attempt, so every confirmation of it, recovered or not, carries the consent.
-            if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
+            // The consent is kept with the payment attempt, so every confirmation of it, recovered or not, carries it.
+            $request = new PaymentRequest($payer, $customer, $billingAgreement->id, $acceptedAmount,
+                $acceptedAmount === null ? null : strtolower($acceptedCurrency ?? $invoice->currency_code), $requireAutoPay, $autoPayConsent ?? []);
             if (!Bundled::gatewayEnabled()) {
-                $this->commands->reserveCommand($invoice, $data, paused: true);
+                $this->commands->reserveCommand($invoice, $request, paused: true);
                 $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
-            [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, reserved: $reserved);
+            [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $request, reserved: $reserved);
             // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
             // present turns the bank step into an action the pay page finishes, where off session it would be a decline.
             $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])

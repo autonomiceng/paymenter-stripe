@@ -5,6 +5,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 require __DIR__ . '/Support/receipt-return-fixture.php';
 
@@ -413,13 +414,13 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $s->refunds['outside'] = $refund;
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         $reserve = fn (...$args) => invoke($gateway, 'reserveCommand', ...$args);
-        $quote = ['accepted_amount' => 6000, 'accepted_currency' => 'usd'];
-        rejects(fn () => $reserve($i, $quote, true),
+        $quote = new PaymentRequest(Payer::Form, acceptedAmount: 6000, acceptedCurrency: 'usd');
+        rejects(fn () => $reserve($i, $quote),
             'A payment return on this invoice is still open. Open a ticket before you pay again.');
         check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
         $refund->status = 'succeeded';
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
-        [$command, $earlier] = $reserve($i, $quote, true);
+        [$command, $earlier] = $reserve($i, $quote);
         check(!$earlier && $command->amount_minor === 6000 && checkoutCommand($i)['key'] === $command->key,
             'The same current quote can reserve a payment once the outside refund is confirmed');
     }

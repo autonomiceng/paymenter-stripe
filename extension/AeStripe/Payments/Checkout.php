@@ -129,13 +129,13 @@ final class Checkout
             if ($token) {
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
                 if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException(Account::AUTO_PAY_CHANGED);
-                $data = ['customer' => $customer, 'accepted_amount' => (int) $request->input('amount'),
-                    'accepted_currency' => strtolower($request->input('currency')), 'metadata' => [
+                $form = new PaymentRequest(Payer::Form, $customer, acceptedAmount: (int) $request->input('amount'),
+                    acceptedCurrency: strtolower($request->input('currency')), metadata: [
                         'ae_stripe_consent' => $save ? '1' : '0',
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
-                    ] + Account::autoPayIntentConsent($invoice->user, $autoPay)];
-                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, elements: true, reserved: $reserved);
+                    ] + Account::autoPayIntentConsent($invoice->user, $autoPay));
+                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $form, reserved: $reserved);
                 if ($outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
                     $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
