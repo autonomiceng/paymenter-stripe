@@ -23,7 +23,7 @@ final class Bindings
             $field->hintAction(\Filament\Actions\Action::make('aeStripeAutoPayOff')->label('Turn off Auto Pay')
                 ->visible(fn ($livewire) => $livewire instanceof \App\Admin\Resources\ServiceResource\Pages\EditService
                     && !$livewire->getRecord()->subscription_id
-                    && ($livewire->getRecord()->properties()->where('key', Account::AUTO_PAY_PENDING)->exists()
+                    && (Account::pendingAutoPay($livewire->getRecord()) !== null
                         || $livewire->getRecord()->billingAgreement?->gateway?->extension === 'AeStripe'))
                 ->action(function ($livewire) {
                     $record = $livewire->getRecord();
@@ -34,7 +34,7 @@ final class Bindings
                         abort_if((bool) $service->subscription_id, 409, 'This service pays through a Stripe subscription, so Auto Pay cannot change here. Change its card on the subscription in Stripe.');
                         $current = $service->billingAgreement;
                         abort_if($current && $current->gateway?->extension !== 'AeStripe', 409, 'The payment method changed. Refresh this service and try again.');
-                        $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                        Account::clearPendingAutoPay($service);
                         $service->update(['billing_agreement_id' => null]);
                     });
                     $livewire->data['billing_agreement_id'] = null;
@@ -47,11 +47,11 @@ final class Bindings
     public static function bindNativeSavedMethod($component, string $method, callable $returnEarly): void
     {
         if ($component instanceof \App\Livewire\Services\Show && $method === 'clearBillingAgreement'
-            && $component->service->properties()->where('key', Account::AUTO_PAY_PENDING)->exists()) {
+            && Account::pendingAutoPay($component->service) !== null) {
             ExtensionLocks::user(Auth::id(), function () use ($component) {
                 User::where('id', Auth::id())->firstOrFail();
                 $service = Service::where('id', $component->service->id)->where('user_id', Auth::id())->lockForUpdate()->firstOrFail();
-                $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                Account::clearPendingAutoPay($service);
                 $service->update(['billing_agreement_id' => null]);
                 $component->service = $service;
                 $component->selectedMethod = null;
@@ -77,7 +77,7 @@ final class Bindings
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
                         if ($service->subscription_id) throw new SavedMethodRetryException('This service pays through a Stripe subscription, so its payment method cannot change here. Open a ticket to change it.');
                         $service->update(['billing_agreement_id' => $current->id]);
-                        $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                        Account::clearPendingAutoPay($service);
                         $component->service = $service;
                         $component->showBillingAgreement = false;
                         return;
@@ -89,7 +89,7 @@ final class Bindings
                         $service = Service::where('id', $item->reference_id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
                         if ($service->subscription_id) continue;
                         $service->update(['billing_agreement_id' => $current->id]);
-                        $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                        Account::clearPendingAutoPay($service);
                         ++$count;
                     }
                     if ($count) $component->notify('Your services now renew with this payment method.', 'success');

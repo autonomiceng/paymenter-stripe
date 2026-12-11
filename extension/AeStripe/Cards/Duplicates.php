@@ -46,7 +46,7 @@ final class Duplicates
         $current = $this->cleanupSnapshot($user, $gateway);
         // Auto Pay choices made meanwhile (on, off) only move bindings.
         if ($bindings) foreach ([...array_keys($current['properties']), ...array_keys($snapshot['properties'])] as $key) {
-            if (in_array($key, [Account::AUTO_PAY_PROPERTY, Account::AUTO_PAY_CARD, Account::AUTO_PAY_GENERATION], true)) unset($current['properties'][$key], $snapshot['properties'][$key]);
+            if (Account::autoPayChoiceKey($key)) unset($current['properties'][$key], $snapshot['properties'][$key]);
         }
         foreach (['customer', 'state', 'properties'] as $key) {
             if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
@@ -187,13 +187,7 @@ final class Duplicates
 
     private function reconcileDuplicateBindings($user, $incoming, $kept): void
     {
-        foreach ([Account::AUTO_PAY_PROPERTY, Account::AUTO_PAY_CARD] as $key) {
-            $record = json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true);
-            if (($record['agreement_id'] ?? null) != $incoming->id) continue;
-            if (($record['user_id'] ?? null) != $user->id) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
-            $record['agreement_id'] = (int) $kept->id;
-            $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($record, JSON_THROW_ON_ERROR)]);
-        }
+        if (!Account::moveAutoPayCard($user, (int) $incoming->id, (int) $kept->id)) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
         foreach ($incoming->services()->get() as $service) {
             if ($service->user_id != $user->id) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
             $service->update(['billing_agreement_id' => $kept->id]);

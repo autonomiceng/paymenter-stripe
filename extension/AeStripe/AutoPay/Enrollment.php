@@ -16,21 +16,6 @@ use Illuminate\Support\Facades\Auth;
 /** Turning Auto Pay on, off or to another card, and the email that confirms each change. */
 final class Enrollment
 {
-    /** The caller holds the user lock. */
-    private static function nextAutoPayGeneration(User $user): int
-    {
-        $next = Account::autoPayGeneration($user) + 1;
-        $user->properties()->updateOrCreate(['key' => Account::AUTO_PAY_GENERATION], ['value' => (string) $next]);
-        return $next;
-    }
-
-    private static function rememberAutoPayCard(User $user, int $agreementId): void
-    {
-        $user->properties()->updateOrCreate(['key' => Account::AUTO_PAY_CARD], ['value' => json_encode([
-            'user_id' => (int) $user->id, 'agreement_id' => $agreementId,
-        ], JSON_THROW_ON_ERROR)]);
-    }
-
     /**
      * On with the chosen card: links every recurring service to it, stores the consent record and queues the
      * "Auto Pay is on" email. The same card already on is the same enrollment: services are linked again, the record
@@ -45,12 +30,12 @@ final class Enrollment
         abort_unless($agreement, 403);
         Index::assertSavedMethodBindable($user, $agreement);
         Attempt::stopWaiting($user);
-        self::rememberAutoPayCard($user, (int) $agreement->id);
-        $generation = self::nextAutoPayGeneration($user);
+        Account::rememberAutoPayCard($user, (int) $agreement->id);
+        $generation = Account::nextAutoPayGeneration($user);
         if ((Account::autoPayDefault($user)['agreement_id'] ?? null) !== (int) $agreement->id) {
             $record = ['version' => $version, 'user_id' => (int) $user->id,
                 'accepted_at' => $acceptedAt ?? time(), 'agreement_id' => (int) $agreement->id] + $extra;
-            $user->properties()->updateOrCreate(['key' => Account::AUTO_PAY_PROPERTY], ['value' => json_encode($record, JSON_THROW_ON_ERROR)]);
+            Account::storeAutoPayDefault($user, $record);
             if ($cardChange) self::queueAutoPayCardMail($user, $agreement, $generation);
             else self::queueAutoPayOnMail($user, $agreement, $generation);
         }
@@ -58,7 +43,7 @@ final class Enrollment
         foreach (Account::autoPayServices($user) as $service) {
             if (($service->plan?->type ?? null) !== 'recurring' || $service->status === Service::STATUS_CANCELLED) continue;
             if ($service->billing_agreement_id != $agreement->id) $service->update(['billing_agreement_id' => (int) $agreement->id]);
-            $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+            Account::clearPendingAutoPay($service);
             $services++;
         }
         return $services;
@@ -94,13 +79,13 @@ final class Enrollment
     public static function disableAutoPay(User $user): void
     {
         $card = Account::autoPayDefault($user)['agreement_id'] ?? null;
-        if ($card) self::rememberAutoPayCard($user, $card);
+        if ($card) Account::rememberAutoPayCard($user, $card);
         Attempt::stopWaiting($user);
         // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
-        self::nextAutoPayGeneration($user);
-        $user->properties()->where('key', Account::AUTO_PAY_PROPERTY)->delete();
+        Account::nextAutoPayGeneration($user);
+        Account::forgetAutoPayDefault($user);
         foreach (Account::autoPayServices($user) as $service) {
-            $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+            Account::clearPendingAutoPay($service);
             if ($service->billing_agreement_id) $service->update(['billing_agreement_id' => null]);
         }
     }
@@ -131,7 +116,7 @@ final class Enrollment
                     ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);
                 Index::assertSavedMethodBindable($user, $agreement);
-                self::rememberAutoPayCard($user, (int) $agreement->id);
+                Account::rememberAutoPayCard($user, (int) $agreement->id);
                 return response()->json(['ok' => true]);
             }
             if (!$request->boolean('enabled')) {
@@ -174,7 +159,7 @@ final class Enrollment
                 if (!$current && !$customerAgreed) {
                     // On through services linked one by one: a saved preference would not move their charges, so ask for consent.
                     abort_unless(!Account::autoPayOn($user), 409, 'Auto Pay is on through linked services. The customer must agree again.');
-                    self::rememberAutoPayCard($user, (int) $agreement->id);
+                    Account::rememberAutoPayCard($user, (int) $agreement->id);
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }
                 if (!$current) {
@@ -193,16 +178,7 @@ final class Enrollment
     /** A removed card turns account Auto Pay off when it was the account card, and unlinks the services it paid. */
     public static function autoPayCardRemoved(User $user, int $agreementId): void
     {
-        $value = $user->properties()->where('key', Account::AUTO_PAY_PROPERTY)->first()?->value;
-        $record = $value ? json_decode($value, true) : null;
-        if (is_array($record) && ($record['agreement_id'] ?? null) === $agreementId) {
-            self::nextAutoPayGeneration($user);
-            $user->properties()->where('key', Account::AUTO_PAY_PROPERTY)->delete();
-        }
-        $choice = $user->properties()->where('key', Account::AUTO_PAY_CARD)->first()?->value;
-        if ($choice && (json_decode($choice, true)['agreement_id'] ?? null) === $agreementId) {
-            $user->properties()->where('key', Account::AUTO_PAY_CARD)->delete();
-        }
+        Account::forgetAutoPayCard($user, $agreementId);
         foreach (Account::autoPayServices($user) as $service) {
             if ($service->billing_agreement_id == $agreementId) $service->update(['billing_agreement_id' => null]);
         }
