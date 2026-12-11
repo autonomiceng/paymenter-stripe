@@ -165,14 +165,18 @@ jobs:
     timeout-minutes: 10
     steps:
       # Started first, so the database initializes while PHP and Paymenter are set up. The registry sometimes refuses
-      # one pull, so the pull is tried three times before the job fails.
+      # one pull, so the start is tried three times before the job fails.
       - name: Start MariaDB
         env:
           IMAGE: mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
         run: |
-          for attempt in 1 2 3; do docker pull --quiet "$IMAGE" && break; sleep 10; done
-          docker run --detach --name mariadb --publish 127.0.0.1:3306:3306 \
-            --env MARIADB_ROOT_PASSWORD=locks --env MARIADB_DATABASE=paymenter_locks "$IMAGE"
+          for attempt in 1 2 3; do
+            docker run --detach --name mariadb --publish 127.0.0.1:3306:3306 \
+              --env MARIADB_ROOT_PASSWORD=locks --env MARIADB_DATABASE=paymenter_locks "$IMAGE" && exit 0
+            docker rm --force mariadb > /dev/null 2>&1 || true
+            sleep 10
+          done
+          exit 1
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
