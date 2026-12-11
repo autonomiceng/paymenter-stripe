@@ -26,7 +26,7 @@ final class Returns
     public function withReceiptScope(int $ownerId, callable $callback): mixed
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        return ExtensionLocks::transaction('user:' . $ownerId, $callback);
+        return ExtensionLocks::user($ownerId, $callback);
     }
 
     /** Current ledger rows inside the caller's invoice transaction, without gateway scope locks or DDL. */
@@ -94,7 +94,7 @@ final class Returns
             PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
                 $user, $current, $paymentIntentId, $allocationKey, $amountMinor));
         } else {
-            abort_unless(ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+            abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409);
             // The caller already holds the native prefix. Refresh the invoice by its exact key.
             $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
             abort_unless($current->user_id === $invoice->user_id, 403);

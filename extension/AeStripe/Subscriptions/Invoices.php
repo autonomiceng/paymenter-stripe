@@ -41,7 +41,7 @@ final class Invoices
 
     private function subscriptionCanCollect(Service $service): bool
     {
-        return ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service) {
+        return ExtensionLocks::user($service->user_id, function () use ($service) {
             $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             return $fresh->user_id === $service->user_id && $fresh->subscription_id === $service->subscription_id
                 && $fresh->subscription_id !== null && $fresh->status !== Service::STATUS_CANCELLED
@@ -53,7 +53,7 @@ final class Invoices
     {
         $current = $this->client->request('get', '/invoices/' . $stripeInvoice->id);
         $property = 'ae_stripe_invoice_binding_' . $stripeInvoice->id;
-        $claim = ExtensionLocks::transaction('user:' . $service->user_id, function () use ($stripeInvoice, $service, $current, $property) {
+        $claim = ExtensionLocks::user($service->user_id, function () use ($stripeInvoice, $service, $current, $property) {
             $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             abort_unless($fresh->user_id === $service->user_id && $fresh->subscription_id === $service->subscription_id, 409);
             if (!$fresh->subscription_id || $fresh->status === Service::STATUS_CANCELLED || $fresh->cancellation()->exists()) return null;

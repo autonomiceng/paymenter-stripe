@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
@@ -37,7 +36,7 @@ final class Duplicates
             $row->name, $row->type, (string) $row->expiry, (string) $row->created_at, (string) $row->updated_at];
         ksort($state);
         $properties = [];
-        foreach (PaymentLock::lockedUserProperties($user, 'ae_stripe_') as $property) {
+        foreach ($user->properties()->where('key', 'like', 'ae_stripe_%')->get() as $property) {
             if (!str_starts_with($property->key, 'ae_stripe_notice_')) $properties[$property->key] = $property->value;
         }
         ksort($properties);
@@ -59,7 +58,7 @@ final class Duplicates
     private function duplicateIsBound($user, $incoming, ?callable $report): bool
     {
         $service = $incoming->services()->first();
-        $bound = $service || Account::autoPayCard($user, lock: true) == $incoming->id;
+        $bound = $service || Account::autoPayCard($user) == $incoming->id;
         if (!$bound) return false;
         $reservation = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incoming->external_reference)->first()?->value ?? 'null', true);
         if (Customers::owns($user, $reservation['customer'] ?? null)
@@ -94,7 +93,7 @@ final class Duplicates
             if (!$candidates) {
                 if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
                 if (!$apply) throw new SavedMethodRetryException('Unused saved card reservation needs cancellation. Run cleanup with --apply.');
-                ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $snapshot, $method) {
+                ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $method) {
                     $this->cleanupUnchanged($user, $gateway, $snapshot);
                     $user->properties()->where('key', 'ae_stripe_duplicate_' . $method->id)->delete();
                 });
@@ -129,7 +128,7 @@ final class Duplicates
     private function cleanupCard($row, $gateway, bool $apply, callable $report): void
     {
         $user = User::where('id', $row->user_id)->firstOrFail();
-        $snapshot = ExtensionLocks::transaction('user:' . $user->id, fn () => $this->cleanupSnapshot($user, $gateway));
+        $snapshot = ExtensionLocks::user($user->id, fn () => $this->cleanupSnapshot($user, $gateway));
         $incoming = null;
         foreach ($snapshot['rows'] as $current) if ($current->id == $row->id && $current->external_reference === $row->external_reference) $incoming = $current;
         if (!$incoming) return;
@@ -141,7 +140,7 @@ final class Duplicates
         if (!$candidate) return;
         [$method, $kept, $remote] = $candidate;
         $detached = ($method->customer ?? null) === null;
-        $bound = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $snapshot, $incoming, $report, $detached) {
+        $bound = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
             return !$detached && $this->duplicateIsBound($user, $incoming, $report);
         });
@@ -158,7 +157,7 @@ final class Duplicates
             || $this->cardIdentity($fresh) !== $this->cardIdentity($method)
             || ($remote->id ?? null) !== $kept->external_reference || ($remote->customer ?? null) !== $snapshot['customer']
             || $this->cardIdentity($remote) !== $this->cardIdentity($method)) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
-        $reserved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $snapshot, $incoming, $method, $kept, $report, $detached) {
+        $reserved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $method, $kept, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
             if (!$detached && $this->duplicateIsBound($user, $incoming, $report)) return null;
             $user->properties()->updateOrCreate(['key' => 'ae_stripe_duplicate_' . $method->id], ['value' => json_encode([
@@ -175,7 +174,7 @@ final class Duplicates
         $verified = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
         if (($verified->id ?? null) !== $kept->external_reference || ($verified->customer ?? null) !== $snapshot['customer']
             || $this->cardIdentity($verified) !== $this->cardIdentity($method)) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {
+        ExtensionLocks::user($user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {
             $this->cleanupUnchanged($user, $gateway, $reserved, bindings: true);
             $this->reconcileDuplicateBindings($user, $incoming, $kept);
             foreach ($user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get() as $property) {

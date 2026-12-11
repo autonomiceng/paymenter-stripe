@@ -87,6 +87,8 @@ $owners = [
     'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
     // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
     'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
+    // ExtensionLocks::user and holdsUser name the user's scope.
+    'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {

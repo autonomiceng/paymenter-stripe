@@ -38,7 +38,7 @@ final class Customers
      */
     public function createOrGetStripeCustomer($user, $includeDetails = true)
     {
-        $previous = ExtensionLocks::transaction('user:' . $user->id, function () use ($user) {
+        $previous = ExtensionLocks::user($user->id, function () use ($user) {
             $created = Claim::stored($user, self::CLAIM)['created'] ?? null;
             // The quiet interval also excludes provider reads of the previous binding.
             abort_unless($created === null || Claim::live($created) || time() - $created >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
@@ -52,7 +52,7 @@ final class Customers
                 if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
             }
         }
-        $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $includeDetails, $previous) {
+        $claim = ExtensionLocks::user($user->id, function () use ($user, $includeDetails, $previous) {
             abort_unless(self::id($user) === $previous, 409);
             return Claim::stored($user, self::CLAIM) ?? Claim::store($user, self::CLAIM, $this->customerCreationClaim($user, $includeDetails, $previous));
         });
@@ -63,7 +63,7 @@ final class Customers
             // only Stripe processing delayed beyond two hours could still duplicate a customer.
             abort_unless(time() - $claim['created'] >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             $customer = $this->recoverCustomerCreation($user, $claim);
-            $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
+            $claim = ExtensionLocks::user($user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
                 abort_unless(self::id($user) === $previous && (Claim::stored($user, self::CLAIM)['key'] ?? null) === $claim['key'], 409);
                 if ($customer) return $claim;
                 // A complete listing found no customer from this claim. Never replay its expired key.
@@ -78,7 +78,7 @@ final class Customers
             } catch (RequestException $e) {
                 if ($e->response->status() !== 400 || $e->response->json('error.type') !== 'invalid_request_error') throw $e;
                 // Stripe keeps no result for a request that failed validation, so the next try sends the corrected profile.
-                ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $claim) {
+                ExtensionLocks::user($user->id, function () use ($user, $claim) {
                     if ((Claim::stored($user, self::CLAIM)['key'] ?? null) === $claim['key']) $user->properties()->where('key', self::CLAIM)->delete();
                 });
                 \Illuminate\Support\Facades\Log::warning('AeStripe customer create refused', [
@@ -87,7 +87,7 @@ final class Customers
                 throw new DisplayException('We could not use your billing details. Check the ' . ($includeDetails ? 'address and phone' : 'name and email') . ' in your account details, then try again.', previous: $e);
             }
         }
-        return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
+        return ExtensionLocks::user($user->id, function () use ($user, $previous, $claim, $customer) {
             $current = self::id($user);
             abort_unless(in_array($current, [$previous, $customer->id], true), 409);
             $stored = Claim::stored($user, self::CLAIM);

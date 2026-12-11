@@ -20,6 +20,17 @@ final class ExtensionLocks
         return DB::transactionLevel() > 0 && self::$scope === $scope;
     }
 
+    /** Runs $callback under the user's scope: the one lock on a user, held while reading or changing what AE stores for them. */
+    public static function user($userId, callable $callback, int $attempts = 1): mixed
+    {
+        return self::transaction('user:' . $userId, $callback, $attempts);
+    }
+
+    public static function holdsUser($userId): bool
+    {
+        return self::holds('user:' . $userId);
+    }
+
     /** Serialize remote writes through finalization without holding database row locks over HTTP. */
     public static function provider(string $scope, callable $callback, bool $cancellation = false): mixed
     {

@@ -49,6 +49,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
 - Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`,
   except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
+- User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
   only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
@@ -63,9 +64,9 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
   `report($e)`: an unexpected exception.
 - `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
-  `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest` or `stripe_id` outside the
-  owners, a log message without the `AeStripe ` prefix, and a log or report call given a caught request exception or a
-  context key named for an intent, payment method, customer or card.
+  `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id` or the user
+  scope by name outside the owners, a log message without the `AeStripe ` prefix, and a log or report call given a
+  caught request exception or a context key named for an intent, payment method, customer or card.
 
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.

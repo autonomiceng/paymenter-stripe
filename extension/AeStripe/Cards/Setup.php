@@ -121,7 +121,7 @@ final class Setup
         $property = 'ae_stripe_setup';
         $digest = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
         $reserve = function (?string $completedKey = null) use ($user, $property, $digest) {
-            return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $digest, $completedKey) {
+            return ExtensionLocks::user($user->id, function () use ($user, $property, $digest, $completedKey) {
                 $owner = User::where('id', $user->id)->firstOrFail();
                 $attempt = Claim::stored($owner, $property);
                 if ($attempt && $attempt['key'] !== $completedKey) {
@@ -165,7 +165,7 @@ final class Setup
         // Commit the retry key before HTTP. An ambiguous response must never create a second intent.
         abort_unless(Claim::live($attempt['created']), 409);
         $intent = $this->client->request('post', '/setup_intents', $data, $attempt['key']);
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt, $intent) {
+        ExtensionLocks::user($user->id, function () use ($user, $property, $attempt, $intent) {
             $owner = User::where('id', $user->id)->firstOrFail();
             abort_unless((Claim::stored($owner, $property)['key'] ?? null) === $attempt['key'], 409);
             Claim::store($owner, $property, $attempt + ['intent' => $intent->id]);

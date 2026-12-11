@@ -139,7 +139,7 @@ final class Commands
                 || strtolower($data['accepted_currency']) !== strtolower($current->currency_code))) {
                 throw new DisplayException('The amount due changed. Refresh the invoice before paying.');
             }
-            if (isset($data['auto_pay_agreement']) && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== $data['auto_pay_agreement']) {
+            if (isset($data['auto_pay_agreement']) && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== $data['auto_pay_agreement']) {
                 throw new DisplayException('The Auto Pay card changed. Refresh Payment methods before paying.');
             }
             $customerPay = $elements || array_key_exists('renewal_start', $data) && !$data['renewal_start'];
@@ -183,7 +183,7 @@ final class Commands
             if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
-                    : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
+                    : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
                         ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
             }
             $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
@@ -262,7 +262,7 @@ final class Commands
                     if (!$authority && !$replay) Attempt::move($current, ['renewal' => 'stopped']);
                 }
                 if ($stored->needs_auto_pay
-                    && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
+                    && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
                 if (!$elements && $revoked === null) {
                     $card = $stored->card;
                     $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();

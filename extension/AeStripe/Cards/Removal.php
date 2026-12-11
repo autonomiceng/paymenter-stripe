@@ -3,7 +3,6 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
@@ -40,7 +39,7 @@ final class Removal
         $previous = json_decode($owner->properties()->where('key', $journalKey)->first()?->value ?? 'null', true);
         if (($previous['gateway_id'] ?? null) == $gateway->id && ($previous['user_id'] ?? null) == $owner->id) {
             // Confirmed detach progress remains authorized even when a different planned row was reassigned.
-            ExtensionLocks::transaction('user:' . $owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, $agreement->external_reference));
+            ExtensionLocks::user($owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, $agreement->external_reference));
         }
         if (($previous['gateway_id'] ?? null) == $gateway->id && ($previous['user_id'] ?? null) == $owner->id
             && !Customers::owns($owner, $previous['customer'] ?? null)) {
@@ -54,10 +53,10 @@ final class Removal
             } catch (ConnectionException | RequestException $e) {
                 Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             }
-            ExtensionLocks::transaction('user:' . $owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, ''));
+            ExtensionLocks::user($owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, ''));
             return false;
         }
-        $snapshot = ExtensionLocks::transaction('user:' . $agreement->user_id, function () use ($agreement, $gateway) {
+        $snapshot = ExtensionLocks::user($agreement->user_id, function () use ($agreement, $gateway) {
             $user = User::where('id', $agreement->user_id)->firstOrFail();
             $current = BillingAgreement::withTrashed()->where('external_reference', $agreement->external_reference)->first();
             if (!$current || $current->id != $agreement->id || $current->user_id != $user->id || $current->gateway_id != $gateway->id) return null;
@@ -115,7 +114,7 @@ final class Removal
                     }
                 }
             }
-            $journal = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $copies, $matched, $journalKey, $identity) {
+            $journal = ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $copies, $matched, $journalKey, $identity) {
                 User::where('id', $user->id)->firstOrFail();
                 if (!Customers::owns($user, $customer)) return false;
                 foreach ($copies as $reference => $remote) {
@@ -129,7 +128,7 @@ final class Removal
                 $references = array_fill_keys(array_keys($copies), null);
                 foreach ($matched as $match) $references[$match->external_reference] = $match->id;
                 if (Index::savedMethodCopiesInUse($user, $references)) return false;
-                $old = json_decode(PaymentLock::lockedUserProperty($user, $journalKey)?->value ?? 'null', true);
+                $old = json_decode($user->properties()->where('key', $journalKey)->first()?->value ?? 'null', true);
                 $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
                     'identity' => $identity, 'copies' => [], 'detached' => []];
                 if (($old['customer'] ?? null) === $customer && ($old['gateway_id'] ?? null) == $gateway->id) {
@@ -153,10 +152,10 @@ final class Removal
             unset($copies[$current->external_reference]);
             $copies[$current->external_reference] = $visible;
             foreach ($copies as $reference => $remote) {
-                if (ExtensionLocks::transaction('user:' . $user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
+                if (ExtensionLocks::user($user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
                 if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
                 $journal['detached'][$reference] = true;
-                ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
+                ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
                     User::where('id', $user->id)->firstOrFail();
                     $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
                     unset($index['removing']);
@@ -167,10 +166,10 @@ final class Removal
             }
         } catch (ConnectionException | RequestException $e) {
             Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
-            if (isset($journal) && is_array($journal)) ExtensionLocks::transaction('user:' . $user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, ''));
+            if (isset($journal) && is_array($journal)) ExtensionLocks::user($user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, ''));
             return false;
         }
-        $removed = ExtensionLocks::transaction('user:' . $user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, $current->external_reference));
+        $removed = ExtensionLocks::user($user->id, fn () => $this->reconcileRemoval($user, $gateway, $journalKey, $journal, $current->external_reference));
         if ($removed && !$method && $identity === null) {
             $notice = ['type' => 'warning', 'message' => 'This payment method was already removed in Stripe. We removed it here, but other copies of this card may remain. Open a ticket to have them removed.'];
             \Illuminate\Support\Facades\Session::flash('notification', $notice);

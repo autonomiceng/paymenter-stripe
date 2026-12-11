@@ -27,7 +27,7 @@ final class Bindings
                 ->action(function ($livewire) {
                     $record = $livewire->getRecord();
                     \Illuminate\Support\Facades\Gate::authorize('update', $record);
-                    ExtensionLocks::transaction('user:' . $record->user_id, function () use ($record) {
+                    ExtensionLocks::user($record->user_id, function () use ($record) {
                         User::where('id', $record->user_id)->firstOrFail();
                         $service = Service::where('id', $record->id)->where('user_id', $record->user_id)->lockForUpdate()->firstOrFail();
                         abort_if((bool) $service->subscription_id, 409, 'This service pays through a Stripe subscription, so Auto Pay cannot change here. Change its card on the subscription in Stripe.');
@@ -47,7 +47,7 @@ final class Bindings
     {
         if ($component instanceof \App\Livewire\Services\Show && $method === 'clearBillingAgreement'
             && $component->service->properties()->where('key', Account::AUTO_PAY_PENDING)->exists()) {
-            ExtensionLocks::transaction('user:' . Auth::id(), function () use ($component) {
+            ExtensionLocks::user(Auth::id(), function () use ($component) {
                 User::where('id', Auth::id())->firstOrFail();
                 $service = Service::where('id', $component->service->id)->where('user_id', Auth::id())->lockForUpdate()->firstOrFail();
                 $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
@@ -67,7 +67,7 @@ final class Bindings
         if (!$agreement) return;
         try {
             Index::withSavedMethodBindingLock((int) Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
-                ExtensionLocks::transaction('user:' . Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
+                ExtensionLocks::user(Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
                     $user = User::where('id', Auth::id())->firstOrFail();
                     $current = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->lockForUpdate()->first();
                     if (!$current || !Bundled::gatewayEnabled()) throw new SavedMethodRetryException(Index::BINDING_RETRY);

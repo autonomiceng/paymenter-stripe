@@ -88,7 +88,7 @@ final class Disputes
     /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
     private static function notify($user, Invoice $current, object $dispute, string $key, string $kind, string $title, string $what, array $stopped): string
     {
-        $autoPay = Account::autoPayOn($user, lock: true);
+        $autoPay = Account::autoPayOn($user);
         Enrollment::disableAutoPay($user);
         if ($autoPay) $stopped[] = 'turned off Auto Pay';
         $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);

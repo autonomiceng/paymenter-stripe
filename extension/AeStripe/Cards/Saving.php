@@ -95,7 +95,7 @@ final class Saving
         $source = $consent['source'] ?? $incomingId;
         $key = self::receiptKey($source, $incomingId);
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
-        [$customer, $rows, $receipt, $receipts] = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $key) {
+        [$customer, $rows, $receipt, $receipts] = ExtensionLocks::user($user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
             return [Customers::id($user),
                 BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
@@ -103,7 +103,7 @@ final class Saving
                 $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
         });
         if (!$customer) return false;
-        $consent = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
+        $consent = ExtensionLocks::user($user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
             User::where('id', $user->id)->firstOrFail();
             if (!$receipt) {
                 // The receipt row's id orders saves accepted in the same second.
@@ -125,7 +125,7 @@ final class Saving
         if (isset($receipt['reference'])) {
             // A finished save answers retries from its receipt, even after its incoming copy was detached. Retries never
             // roll a later expiry or acceptance back to this source's older values.
-            $active = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $receipt) {
+            $active = ExtensionLocks::user($user->id, function () use ($user, $gateway, $receipt) {
                 User::where('id', $user->id)->firstOrFail();
                 return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
             });
@@ -214,7 +214,7 @@ final class Saving
             };
             if ($references($current) !== $references($rows)) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
         };
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate) {
+        ExtensionLocks::user($user->id, function () use ($user, $customer, $validate) {
             User::where('id', $user->id)->firstOrFail();
             abort_unless(Customers::owns($user, $customer), 409);
             $validate();
@@ -242,7 +242,7 @@ final class Saving
                 && Details::savedMethodIdentity($remote) === $identity) $targets[$incoming] = null;
         }
         $references = array_keys($targets);
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate, $references) {
+        ExtensionLocks::user($user->id, function () use ($user, $customer, $validate, $references) {
             User::where('id', $user->id)->firstOrFail();
             abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);
@@ -266,7 +266,7 @@ final class Saving
         $message = $duplicate ? (($method->type ?? null) === 'card'
             ? 'This card is already saved. We updated its expiry to ' . substr($data['expiry'], 5, 2) . '/' . substr($data['expiry'], 0, 4) . '.'
             : 'This Link account is already saved. We updated it.') : null;
-        try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
+        try { $saved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
             User::where('id', $user->id)->firstOrFail();
             abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);

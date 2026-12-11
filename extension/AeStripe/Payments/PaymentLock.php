@@ -37,7 +37,7 @@ final class PaymentLock
         };
         for ($attempt = 1; ; ++$attempt) {
             try {
-                return ExtensionLocks::transaction('user:' . $invoice->user_id, $locked, $rerun ? 1 : self::SETTLEMENT_ATTEMPTS);
+                return ExtensionLocks::user($invoice->user_id, $locked, $rerun ? 1 : self::SETTLEMENT_ATTEMPTS);
             } catch (\Throwable $e) {
                 if ($attempt >= self::SETTLEMENT_ATTEMPTS || DB::transactionLevel() > 0 || ($rerun && !$rerun())) throw $e;
                 $queryError = $e instanceof QueryException ? $e : $e->getPrevious();
@@ -85,22 +85,6 @@ final class PaymentLock
     {
         return $e instanceof \Illuminate\Database\DeadlockException || $e instanceof \Illuminate\Database\QueryException
             && preg_match('/SQLSTATE\[40001\]|Deadlock found when trying to get lock|Lock wait timeout exceeded/', $e->getMessage());
-    }
-
-    /** Read extension properties under the customer's extension scope, without locking shared index gaps. */
-    public static function lockedUserProperty($user, string $key)
-    {
-        return $user->properties()->where('key', $key)->first();
-    }
-
-    /** Read and sort the customer's extension properties without a locking range scan. */
-    public static function lockedUserProperties($user, string $prefix): array
-    {
-        $rows = [];
-        foreach ($user->properties()->where('key', 'like', $prefix . '%')->get() as $row) {
-            if ($locked = $user->properties()->where('key', $row->key)->first()) $rows[] = $locked;
-        }
-        return $rows;
     }
 
     /**

@@ -54,7 +54,7 @@ final class Intents
     public function recordIntentPayment($intent, $status, bool $prepareMethod = true, ?string $subscriptionInvoiceId = null)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        $owned = ExtensionLocks::holds('user:' . $invoice->user_id);
+        $owned = ExtensionLocks::holdsUser($invoice->user_id);
         if (DB::transactionLevel() > 0 && !$owned) {
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
             return;

@@ -305,19 +305,20 @@ class AeStripe extends Gateway implements ReceiptOwner
         return Account::autoPayConsent($card);
     }
 
+    // $lock stays for callers of the contract; these are plain reads, and the caller's user scope makes them current.
     public function autoPayGeneration(User $user, bool $lock = false): int
     {
-        return Account::autoPayGeneration($user, $lock);
+        return Account::autoPayGeneration($user);
     }
 
     public function autoPayDefault(User $user, bool $lock = false): ?array
     {
-        return Account::autoPayDefault($user, $lock);
+        return Account::autoPayDefault($user);
     }
 
     public function autoPayCard(User $user, bool $lock = false): ?int
     {
-        return Account::autoPayCard($user, $lock);
+        return Account::autoPayCard($user);
     }
 
     public function saveAutoPayDefault(Request $request)

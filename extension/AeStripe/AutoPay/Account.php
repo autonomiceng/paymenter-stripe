@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
 use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
@@ -55,9 +54,9 @@ final class Account
      * Auto Pay is on for the account with a default, or while any renewing service is linked to a saved method here.
      * Turning it on links every service to one card, so it is never offered over services already set one by one.
      */
-    public static function autoPayOn(User $user, bool $lock = false): bool
+    public static function autoPayOn(User $user): bool
     {
-        if (self::autoPayDefault($user, lock: $lock)) return true;
+        if (self::autoPayDefault($user)) return true;
         $gateway = Gateway::where('extension', 'AeStripe')->first();
         if (!$gateway) return false;
         foreach (self::autoPayServices($user) as $service) {
@@ -71,10 +70,9 @@ final class Account
     }
 
     /** The Auto Pay choice count, read when consent is given and checked again before that consent turns Auto Pay on. */
-    public static function autoPayGeneration(User $user, bool $lock = false): int
+    public static function autoPayGeneration(User $user): int
     {
-        $key = self::AUTO_PAY_GENERATION;
-        return (int) (($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value ?? 0);
+        return (int) ($user->properties()->where('key', self::AUTO_PAY_GENERATION)->first()?->value ?? 0);
     }
 
     /**
@@ -90,10 +88,9 @@ final class Account
     }
 
     /** A saved card or off-session saving consent alone never grants this scope. */
-    public static function autoPayDefault(User $user, bool $lock = false): ?array
+    public static function autoPayDefault(User $user): ?array
     {
-        $key = self::AUTO_PAY_PROPERTY;
-        $value = ($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
+        $value = $user->properties()->where('key', self::AUTO_PAY_PROPERTY)->first()?->value;
         $record = $value ? json_decode($value, true) : null;
         if (!is_array($record) || !in_array($record['version'] ?? null, self::AUTO_PAY_CONSENTS, true)
             || ($record['user_id'] ?? null) != $user->id || empty($record['accepted_at'])
@@ -106,11 +103,10 @@ final class Account
     }
 
     /** The customer's saved choice, independent of charging consent. Older enabled accounts keep their card. */
-    public static function autoPayCard(User $user, bool $lock = false): ?int
+    public static function autoPayCard(User $user): ?int
     {
-        if ($default = self::autoPayDefault($user, $lock)) return $default['agreement_id'];
-        $key = self::AUTO_PAY_CARD;
-        $value = ($lock ? PaymentLock::lockedUserProperty($user, $key) : $user->properties()->where('key', $key)->first())?->value;
+        if ($default = self::autoPayDefault($user)) return $default['agreement_id'];
+        $value = $user->properties()->where('key', self::AUTO_PAY_CARD)->first()?->value;
         $record = $value ? json_decode($value, true) : null;
         if (!is_array($record)) return null;
         if (($record['user_id'] ?? null) != $user->id || !is_int($record['agreement_id'] ?? null)) return null;
