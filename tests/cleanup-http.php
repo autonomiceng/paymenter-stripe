@@ -47,6 +47,7 @@ if ($case === 'http') {
     check(ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null && $methods['pm_new']->customer === null, 'Apply removes the verified duplicate');
 } elseif ($case === 'contention') {
     require_once __DIR__ . '/../extension/AeStripe/DeduplicateCardsCommand.php';
+    DB::$tables['extensions'] = [['id' => 2, 'deleted_at' => null]];
     Gateway::$rows = ['AeStripe' => [new App\Models\Extension(['id' => 2, 'settings' => ['stripe_secret_key' => 'fake-secret']])]];
     Cache::$locks['ae-stripe-save-method-7'] = true;
     foreach ([false, true] as $apply) {
@@ -57,7 +58,7 @@ if ($case === 'http') {
         check(str_contains($text, '2 saved card(s) skipped.') && !str_contains($text, 'Review them manually.'), 'Contention summary refers to per-card reasons');
     }
     check(!$reads && !$writes, 'Contended cleanup sends no provider calls');
-    unset(Cache::$locks['ae-stripe-save-method-7']);
+    unset(Cache::$locks['ae-stripe-save-method-7'], DB::$tables['extensions']);
     Gateway::$rows = null;
 } elseif (str_starts_with($case, 'state-')) {
     $change = substr($case, 6);
