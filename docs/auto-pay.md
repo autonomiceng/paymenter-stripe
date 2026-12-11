@@ -93,10 +93,9 @@ the card of the newest link, and say so when links use different cards. Off unli
 ## Dates for every service opt-in
 
 Call `autoPayDates($service)` before showing either a customer or staff Auto Pay
-choice, including the service modal and domain page. Call
-`invoiceAutoPayDates($invoice)` for the invoice's “Also turn on Auto Pay for the
-recurring services” choice. It returns a map keyed by owned recurring service ID.
-The extension checkout also passes this map as `$autoPayDates` to its pay view.
+choice, including the service modal and domain page. For the invoice's “Also turn on
+Auto Pay for the recurring services” choice, the extension checkout passes its pay view
+`$autoPayDates`, a map of those dates keyed by owned recurring service ID.
 These are service preferences, even when selected from an invoice page.
 
 All dates are Y-m-d in the billing calendar. The array contains `service_id`,

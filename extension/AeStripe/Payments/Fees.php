@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 
-use App\Models\{Audit, InvoiceTransaction};
+use App\Models\{Audit, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
 
 /** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row, or handed to staff. */
@@ -52,7 +52,12 @@ final class Fees
     {
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
-        if (Audit::where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $paymentId)->first()) return false;
+        $reviews = Audit::where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $paymentId);
+        // Settlement records a review on the invoice the payment names; a subscription payment names none until its invoice is read.
+        if (isset($intent->metadata->invoice_id)) {
+            $reviews->where('auditable_type', (new Invoice)->getMorphClass())->where('auditable_id', $intent->metadata->invoice_id);
+        }
+        if ($reviews->first()) return false;
         $invoiceId = $charge->invoice ?? $intent->invoice ?? null;
         if (is_object($invoiceId)) $invoiceId = $invoiceId->id ?? null;
         if (!$invoiceId && !isset($intent->metadata->invoice_id)) {
