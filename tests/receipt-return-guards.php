@@ -420,7 +420,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
         $refund->status = 'succeeded';
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
-        [$command, $earlier] = $reserve($i, $quote);
+        $reservation = $reserve($i, $quote); [$command, $earlier] = [$reservation->command, $reservation->earlier];
         check(!$earlier && $command->amount_minor === 6000 && checkoutCommand($i)['key'] === $command->key,
             'The same current quote can reserve a payment once the outside refund is confirmed');
     }

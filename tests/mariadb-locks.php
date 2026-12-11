@@ -590,8 +590,8 @@ $cases = [
             && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 1],
     // Two customers submit Pay on invoices with no stored attempt; each reserves its own attempt row.
     'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `ae_stripe_attempts`/',
-        'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))[1]->id; },
-        'b' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(302), new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))[1]->id; },
+        'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))->intent->id; },
+        'b' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(302), new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))->intent->id; },
         'check' => fn () => $attempt(7, 301)['intent_id'] === 'pi_301' && $attempt(8, 302)['intent_id'] === 'pi_302'],
     // Pay now on a card the bank declines, recording the failed payment, while a neighbouring invoice settles.
     'pay-settlement' => ['seed' => function () {

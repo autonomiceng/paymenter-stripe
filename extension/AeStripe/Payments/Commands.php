@@ -32,15 +32,16 @@ final class Commands
      * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
      * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal) and needs no $request. $reserved: whether this
-     * round's reservation committed, still set when a later step throws. Returns [command, intent].
+     * round's reservation committed, still set when a later step throws, which a returned result cannot be.
      */
-    public function checkoutIntent($invoice, ?PaymentRequest $request, ?string $expectedRenewalKey = null, ?object $resume = null, ?bool &$reserved = null): array
+    public function checkoutIntent($invoice, ?PaymentRequest $request, ?string $expectedRenewalKey = null, ?object $resume = null, ?bool &$reserved = null): CommandIntent
     {
         $automated = $resume !== null || $request->payer === Payer::Renewal && $request->acceptedAmount === null;
         for ($round = 0; $round < 4; ++$round) {
             $reserved = false;
-            [$attempt, $earlier, $renewing] = $this->reserveCommand($invoice, $request, $expectedRenewalKey, $resume);
+            $reservation = $this->reserveCommand($invoice, $request, $expectedRenewalKey, $resume);
             $reserved = true; // Recovery scans every stored debit.
+            $attempt = $reservation->command;
             $creating = $attempt->intent_id === null;
             try {
                 if ($creating && !Claim::live($attempt->created_at)) {
@@ -80,20 +81,20 @@ final class Commands
             // The request that reserved this command owns it; a replaced reservation leaves only an unconfirmed orphan.
             if ($creating && !PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::bind($user, $current, $attempt, $intent->id))) Rules::paymentPending();
             if ($creating) $attempt->intent_id = $intent->id;
-            if (!$earlier) return [$attempt, $intent, null];
+            if (!$reservation->earlier) return new CommandIntent($attempt, $intent, null);
             if ($creating) continue; // A replayed Create repeats its first answer: read the earlier intent fresh.
             $outcome = $this->intents->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-            if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) return [$attempt, $intent, $outcome];
+            if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) {
                 // A refused form keeps its slot until Stripe confirms the cancel: an open tab may still hold its secret.
                 if ($outcome === Outcome::Released || $attempt->agreement_id === null) $this->cancelPaymentCommand($invoice, $attempt, $intent, recovered: $resume !== null);
                 if ($outcome === Outcome::Released && Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
-                if ($outcome === Outcome::Declined && $resume !== null && !$renewing) {
+                if ($outcome === Outcome::Declined && $resume !== null && !$reservation->renewing) {
                     $this->refusals->notifyUnpaidInvoice($invoice, Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice), $attempt->key);
                 }
             }
-            if ($resume !== null) return [$attempt, $intent, $outcome];
+            if ($resume !== null) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
             if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending(Rules::CHECKING_EARLIER);
@@ -104,11 +105,10 @@ final class Commands
     }
 
     /**
-     * Under the payment lock, return the invoice's live command for inspection ([command, true]), or reserve a new
-     * command for this caller ([command, false]); the third value tells whether it is the automatic renewal's own. A
-     * hold and an unrecorded processing debit keep Pay and renewal pending until settlement or staff release.
+     * Under the payment lock, return the invoice's live command for inspection, or reserve a new command for this caller.
+     * A hold and an unrecorded processing debit keep Pay and renewal pending until settlement or staff release.
      */
-    public function reserveCommand($invoice, ?PaymentRequest $request, ?string $expectedRenewalKey = null, ?object $resume = null, bool $paused = false): array
+    public function reserveCommand($invoice, ?PaymentRequest $request, ?string $expectedRenewalKey = null, ?object $resume = null, bool $paused = false): Reservation
     {
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($request, $expectedRenewalKey, $resume, $paused) {
             // Lock the native renewal's orders and services before reading any payment rows.
@@ -124,13 +124,13 @@ final class Commands
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
-                return [$attempt, true, Attempt::automatic($attempt, $renewal)];
+                return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
             }
             if ($request->payer === Payer::Renewal && $request->acceptedAmount === null && $renewal) Rules::paymentPending();
             if ($attempt?->state === 'hold') Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
-            if ($attempt && !$idle) return [$attempt, true, Attempt::automatic($attempt, $renewal)];
+            if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
             // A legacy row without an intent never confirmed: confirmation needed its recorded intent.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
@@ -159,7 +159,7 @@ final class Commands
                 $renewal = Attempt::schedule($user, $current);
             }
             $command = Attempt::admit($user, $current, $command);
-            return [$command, false, Attempt::automatic($command, $renewal)];
+            return new Reservation($command, false, Attempt::automatic($command, $renewal));
         });
     }
 
@@ -232,7 +232,7 @@ final class Commands
      * Sends a command's one Confirm on its own intent, as `<key>_c`, or `<key>_c2` after authentication. Attempt::step
      * says which Confirm this caller may claim, and the claim under the lock is what sends it.
      */
-    public function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null, ?Outcome &$outcome = null)
+    public function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null): CommandIntent
     {
         $refusal = $result = $command = $renewing = null;
         try {
@@ -296,7 +296,7 @@ final class Commands
             if ($recovering && !$renewing) $this->refusals->notifyUnpaidInvoice($invoice, $reason, $command->key);
             throw new PaymentDeclinedException($reason);
         }
-        if ($refusal === null || $outcome !== Outcome::Pending) return $result;
+        if ($refusal === null || $outcome !== Outcome::Pending) return new CommandIntent($command, $result, $outcome);
         // Stripe refused the send itself and took nothing: retire the command with that reason.
         if ($command->agreement_id === null) {
             // Report the refusal even if Stripe needs to finish cancellation on the next check.

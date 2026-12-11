@@ -135,11 +135,12 @@ final class Checkout
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay));
-                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $form, reserved: $reserved);
-                if ($outcome === null) {
+                $payment = $this->commands->checkoutIntent($invoice, $form, reserved: $reserved);
+                $intent = $payment->intent;
+                if ($payment->outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
-                    $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
-                        'payment_method_options' => ['card' => $options, 'link' => $options]], $command->key, outcome: $outcome);
+                    $payment = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
+                        'payment_method_options' => ['card' => $options, 'link' => $options]], $payment->command->key);
                 }
             } else {
                 abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id
@@ -155,8 +156,9 @@ final class Checkout
                 if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException(Rules::NOT_COMPLETED);
                 abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1')
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
-                if ($owed) $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
+                if ($owed) $payment = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency);
             }
+            if (isset($payment)) [$intent, $outcome] = [$payment->intent, $payment->outcome];
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
@@ -207,8 +209,9 @@ final class Checkout
             $outcome = $this->intents->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual') {
                 // The observed native return claims the second Confirm with the command's frozen card and amount.
-                $intent = $this->commands->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
-                    ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'], outcome: $outcome);
+                $payment = $this->commands->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
+                    ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true']);
+                [$intent, $outcome] = [$payment->intent, $payment->outcome];
             }
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);

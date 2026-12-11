@@ -70,18 +70,18 @@ class Charges
      */
     private function recoverChargeAttempt($invoice, object $attempt, ?array $scan = null, ?array $domains = null): void
     {
-        [$attempt, $intent, $outcome] = $this->commands->checkoutIntent($invoice, null, expectedRenewalKey: $domains ? $attempt->key : null, resume: $attempt);
-        if ($outcome !== Outcome::Action && $outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
+        $resumed = $this->commands->checkoutIntent($invoice, null, expectedRenewalKey: $domains ? $attempt->key : null, resume: $attempt);
+        if ($resumed->outcome !== Outcome::Action && $resumed->outcome !== Outcome::Pending) return; // Decided, or waiting on funds.
         $stored = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
-        if (!Attempt::same($stored, $attempt) || $stored->intent_id !== $intent->id) return;
+        if (!Attempt::same($stored, $resumed->command) || $stored->intent_id !== $resumed->intent->id) return;
         // Only the customer can authenticate or return from it; each scan's read recovers a missed webhook.
-        if ($stored->state === 'action' || $outcome === Outcome::Action) return;
+        if ($stored->state === 'action' || $resumed->outcome === Outcome::Action) return;
         if ($stored->agreement_id === null) {
             // An interrupted Elements send releases by verified cancel after the same cutoff as native retirement.
             $this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $stored->key, scan: $scan, automated: true);
             return;
         }
-        $this->commands->confirmAttempt($invoice, $intent->id, ['off_session' => 'true'], $stored->key,
+        $this->commands->confirmAttempt($invoice, $resumed->intent->id, ['off_session' => 'true'], $stored->key,
             expectedRenewalKey: $domains ? $stored->key : null, recovering: true, scan: $scan);
     }
 
@@ -149,7 +149,7 @@ class Charges
             if ($attempt || $this->cancellation->lockedPaymentOpen($user, $current)) return null;
             $retry = new PaymentRequest(Payer::Retry, Customers::id($user)
                 ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'), $renewal->agreement_id);
-            [$next] = $this->commands->reserveCommand($current, $retry);
+            $next = $this->commands->reserveCommand($current, $retry)->command;
             Attempt::moveSchedule($current, 'active', retries: $renewal->retries + 1);
             return $next;
         });
@@ -192,14 +192,15 @@ class Charges
                 $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
-            [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $request, reserved: $reserved);
+            $payment = $this->commands->checkoutIntent($invoice, $request, reserved: $reserved);
+            $command = $payment->command;
             // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
             // present turns the bank step into an action the pay page finishes, where off session it would be a decline.
             $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
                 ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
                 : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($outcome === null) $this->commands->confirmAttempt($invoice, $intent->id, $params, $command->key, outcome: $outcome);
+            $outcome = $payment->outcome ?? $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key)->outcome;
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
