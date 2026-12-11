@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException, StripeUnavailableException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -66,7 +66,7 @@ final class Commands
                     $intent = null;
                 } else {
                     if (!$error->unknown) $this->refusals->notifyPaymentAccessRefusal();
-                    throw new StripeUnavailableException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice));
+                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: true);
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
@@ -170,7 +170,7 @@ final class Commands
     {
         try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
         catch (RequestException | ConnectionException $e) {
-            throw new StripeUnavailableException('We are checking the earlier payment before replacing it.');
+            throw new PaymentPendingException('We are checking the earlier payment before replacing it.', stripeUnavailable: true);
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
@@ -273,7 +273,7 @@ final class Commands
                 throw $send;
             } else $result = $send;
         } catch (RequestException | ConnectionException $e) {
-            throw new StripeUnavailableException(Rules::CHECKING);
+            throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: true);
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }

@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\{PaymentPendingException, StripeUnavailableException};
+use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -52,9 +52,8 @@ class Charges
                     $renewing = true;
                 }
                 $this->recoverChargeAttempt($invoice, $attempt, $scan, $renewing ? $scan['schedule']->authority[DomainsRenewal::CONTEXT] ?? null : null);
-            } catch (StripeUnavailableException) {
-                break; // One outage does not make the worker wait on every customer.
             } catch (PaymentPendingException $e) {
+                if ($e->stripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and sends its own notice.
