@@ -179,33 +179,19 @@ check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->wh
     'Lost bills the lost amount once, on a plain invoice due after the configured notice, and the held service expires on that date');
 check($gateway->accountDisputes($owner) === [['invoice_id' => $i->id, 'dispute' => 'stripe:dispute:' . $s->dispute->id,
     'amount_minor' => 1200, 'state' => 'lost', 'bill_invoice_id' => $bill->id]], 'The account read reports the loss with its unpaid bill');
-// The owner's admin page shows the lost dispute to staff who can open invoices, linked to the invoice, until its bill is paid.
-$staffRole->update(['permissions' => [...$staffRole->permissions, 'admin.users.viewAny', 'admin.users.view', 'admin.users.update']]); $staff->unsetRelation('role');
-$usersOnly = User::forceCreate(['first_name' => 'Users', 'last_name' => 'Only', 'email' => 'users-only@example.test', 'password' => 'synthetic',
-    'role_id' => Role::create(['name' => 'Users only', 'permissions' => ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']])->id]);
-$invoiceViewOnly = User::forceCreate(['first_name' => 'Invoice', 'last_name' => 'Viewer', 'email' => 'invoice-viewer@example.test', 'password' => 'synthetic',
-    'role_id' => Role::create(['name' => 'Users and invoice view', 'permissions' => ['admin.users.viewAny', 'admin.users.view', 'admin.users.update', 'admin.invoices.view']])->id]);
 $other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 'email' => 'other@example.test', 'password' => 'synthetic']);
-$flagged = function ($actor, User $customer) use ($i): bool {
-    $dom = new DOMDocument; @$dom->loadHTML('<?xml encoding="utf-8"?>' . Livewire\Livewire::actingAs($actor)->test(App\Admin\Resources\UserResource\Pages\EditUser::class, ['record' => $customer->id])->html());
-    $notice = (new DOMXPath($dom))->query('//*[@id="domains-panel-notice-lost-dispute"]')->item(0);
-    return $notice && (new DOMXPath($dom))->query('.//a[@href="' . url('/admin/invoice/invoices/' . $i->id . '/edit') . '"]', $notice)->length === 1;
-};
-check($flagged($staff, $owner) && !$flagged($staff, $other) && !$flagged($usersOnly, $owner) && !$flagged($invoiceViewOnly, $owner),
-    'Only the owner\'s admin page shows the lost dispute, linked to its invoice, and only to staff who can open invoices');
-// A loss recorded before bills has no bill property: once staff resolve it, the notice goes.
+// A loss recorded before bills has no bill property: staff resolve it.
 $billProperty = $i->properties()->where('key', 'like', Disputes::BILL . ':%')->sole(); $billProperty->delete(); auth()->login($staff);
 $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
-check(!$flagged($staff, $owner), 'A resolved loss with no bill leaves the owner\'s admin page');
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'resolved', 'A loss with no bill can be resolved');
 $i->properties()->create(['key' => $billProperty->key, 'value' => $billProperty->value]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
     && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
-    && $gateway->accountDisputes($owner)[0]['state'] === 'closed' && !$flagged($staff, $owner),
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed',
     'Paying the bill unsuspends the held service for the paid days it had left, adds no term and closes the dispute');
 check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
-$staffRole->update(['permissions' => array_values(array_diff($staffRole->permissions, ['admin.users.viewAny', 'admin.users.view', 'admin.users.update']))]);
-$staff->unsetRelation('role'); auth()->login($owner);
+auth()->login($owner);
 
 // Confirmed refunds get priority over lost disputes; loss keys retain their rows when overlap changes.
 [$i, $s] = $setup(10000, 100); $deliver($s);

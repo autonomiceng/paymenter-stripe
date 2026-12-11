@@ -127,7 +127,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function boot()
     {
         NativeMoneyGuard::boot();
-        Notices\CustomerDisputeNotice::boot();
         Bindings::configureStaffAutoPay();
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) {
