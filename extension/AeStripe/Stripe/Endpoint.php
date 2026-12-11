@@ -25,6 +25,7 @@ final class Endpoint
     private const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
     private const WEBHOOK_OVERLAP = 72 * 3600;
     private const API_VERSION = StripeRequest::API_VERSION;
+    private const SETTINGS_CHANGED = 'Stripe settings changed during verification. Save again.';
 
     public function __construct(private Settings $settings) {}
 
@@ -201,13 +202,13 @@ final class Endpoint
             }
         ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, $submitted, &$failure) {
             if (!$this->ownsContinuity($gateway, $claim)) {
-                $failure = 'Stripe settings changed during verification. Save again.';
+                $failure = self::SETTINGS_CHANGED;
                 return;
             }
             // A later native form save can persist fields before its hook obtains our scope.
             foreach ($submitted as $name => $value) {
                 if ((string) ($gateway->settings()->where('key', $name)->first()?->value ?? '') !== $value) {
-                    $failure = 'Stripe settings changed during verification. Save again.';
+                    $failure = self::SETTINGS_CHANGED;
                     return;
                 }
             }

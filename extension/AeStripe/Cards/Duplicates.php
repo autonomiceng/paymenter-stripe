@@ -15,6 +15,10 @@ use Illuminate\Support\Facades\Log;
 /** Removing saved cards that repeat an older saved copy of the same card, after moving their bindings. */
 final class Duplicates
 {
+    private const RESERVED_UNRECONCILED = 'Reserved saved card could not be reconciled. Review it manually.';
+    private const DETACHED_UNRECONCILED = 'Detached saved card could not be reconciled. Review it manually.';
+    private const BINDINGS_UNRECONCILED = 'Saved card bindings could not be reconciled. Review them manually.';
+
     public function __construct(private Client $client) {}
 
     private function cardIdentity($method): ?array
@@ -77,19 +81,19 @@ final class Duplicates
         $method = $this->client->request('get', '/payment_methods/' . $incoming->external_reference);
         if (($method->id ?? null) !== $incoming->external_reference || !($identity = $this->cardIdentity($method))) {
             if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)]) || ($method->customer ?? null) === null) {
-                throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+                throw new DisplayException(self::RESERVED_UNRECONCILED);
             }
             return null;
         }
         if (($method->customer ?? null) !== null && $method->customer !== $snapshot['customer']) {
-            if (isset($snapshot['properties'][Records::reservationKey($method->id)])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+            if (isset($snapshot['properties'][Records::reservationKey($method->id)])) throw new DisplayException(self::RESERVED_UNRECONCILED);
             return null;
         }
         $receipt = Records::decode($snapshot['properties'][Records::reservationKey($method->id)] ?? null);
         if (Records::reservedFor($receipt, $snapshot['customer'], $gateway)) {
             $candidates = array_filter($snapshot['rows'], fn ($row) => $row->external_reference === ($receipt['kept'] ?? null));
             if (!$candidates) {
-                if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
+                if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException(self::DETACHED_UNRECONCILED);
                 if (!$apply) throw new SavedMethodRetryException('Unused saved card reservation needs cancellation. Run cleanup with --apply.');
                 ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $method) {
                     $this->cleanupUnchanged($user, $gateway, $snapshot);
@@ -99,7 +103,7 @@ final class Duplicates
                 return null;
             }
         } else {
-            if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
+            if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException(self::DETACHED_UNRECONCILED);
             $candidates = $snapshot['rows'];
         }
         usort($candidates, fn ($a, $b) => $a->id <=> $b->id);
@@ -119,7 +123,7 @@ final class Duplicates
             if (($remote->id ?? null) === $kept->external_reference && ($remote->customer ?? null) === $snapshot['customer']
                 && $this->cardIdentity($remote) === $identity) return [$method, $kept, $remote];
         }
-        if (($method->customer ?? null) === null || $receipt) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+        if (($method->customer ?? null) === null || $receipt) throw new DisplayException(self::RESERVED_UNRECONCILED);
         return null;
     }
 
@@ -131,7 +135,7 @@ final class Duplicates
         foreach ($snapshot['rows'] as $current) if ($current->id == $row->id && $current->external_reference === $row->external_reference) $incoming = $current;
         if (!$incoming) return;
         if (!$snapshot['customer']) {
-            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)])) throw new DisplayException(self::RESERVED_UNRECONCILED);
             return;
         }
         $candidate = $this->cleanupCandidate($user, $gateway, $incoming, $snapshot, $apply, $report);
@@ -171,7 +175,7 @@ final class Duplicates
         if (($fresh->customer ?? null) !== null) $this->client->request('post', '/payment_methods/' . $method->id . '/detach');
         $verified = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
         if (($verified->id ?? null) !== $kept->external_reference || ($verified->customer ?? null) !== $snapshot['customer']
-            || $this->cardIdentity($verified) !== $this->cardIdentity($method)) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
+            || $this->cardIdentity($verified) !== $this->cardIdentity($method)) throw new DisplayException(self::DETACHED_UNRECONCILED);
         ExtensionLocks::user($user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {
             $this->cleanupUnchanged($user, $gateway, $reserved, bindings: true);
             $this->reconcileDuplicateBindings($user, $incoming, $kept);
@@ -187,9 +191,9 @@ final class Duplicates
 
     private function reconcileDuplicateBindings($user, $incoming, $kept): void
     {
-        if (!Account::moveAutoPayCard($user, (int) $incoming->id, (int) $kept->id)) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
+        if (!Account::moveAutoPayCard($user, (int) $incoming->id, (int) $kept->id)) throw new DisplayException(self::BINDINGS_UNRECONCILED);
         foreach ($incoming->services()->get() as $service) {
-            if ($service->user_id != $user->id) throw new DisplayException('Saved card bindings could not be reconciled. Review them manually.');
+            if ($service->user_id != $user->id) throw new DisplayException(self::BINDINGS_UNRECONCILED);
             $service->update(['billing_agreement_id' => $kept->id]);
         }
     }

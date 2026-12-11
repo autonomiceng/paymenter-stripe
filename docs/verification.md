@@ -59,7 +59,7 @@ card, you agree to save it for future charges, including renewals.” The config
 It explains that Auto Pay can charge when the customer is away and saving does
 not enable it. The authenticated CSRF-protected setup-consent endpoint checks the
 SetupIntent's user, customer, purpose and unfinished status, then records
-`off_session_v2`, authenticated user ID and server acceptance time in Stripe metadata.
+`off_session_v3`, authenticated user ID and server acceptance time in Stripe metadata.
 Legacy forms without a version retain `off_session_v1`; a v1 authentication resume
 keeps its original metadata. Both versions save only a payment method. Neither can
 enroll services through a webhook or redirect. Existing agreements stay unchanged.
@@ -417,12 +417,12 @@ Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-
   duplicate subscription listeners even when bundled Stripe is disabled.
 - Check CustomerSession feature names on the pinned Stripe API version, restricted-key access,
   `customerSessionClientSecret`, saved-card selection and Link email display.
-- Verify setup cannot save without recorded consent, the consent POST completes before `confirmSetup`, and its `off_session_v2` terms, authenticated user ID and acceptance time survive
+- Verify setup cannot save without recorded consent, the consent POST completes before `confirmSetup`, and its `off_session_v3` terms, authenticated user ID and acceptance time survive
   redirect and webhook retries. Refused consent must prevent both Link and card confirmation at phone and desktop widths and permit retry.
 - Verify own-customer isolation, legacy unspecified-redisplay exclusions and
   account setup redisplay. Test card, wallet and Link with saving checked/clear.
 - First verify ConfirmationTokens with deferred Elements (`mode`, amount, currency), Customer Sessions and automatic confirmation
-  on the pinned Stripe API version, including card, Link, SEPA/ACH mandates, declines, 3DS and bank redirects.
+  on the pinned Stripe API version, including card, Link, declines, 3DS and bank redirects.
   Check that the pay form and account setup offer only card and Link before release.
   Check the bank/3DS error page and its invoice link. Check method-specific `setup_future_usage=none` when unchecked and preservation of consent after authentication.
 - Run concurrent success deliveries/setup redirects against the real database;

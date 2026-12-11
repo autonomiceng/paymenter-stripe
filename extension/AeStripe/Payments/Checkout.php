@@ -21,6 +21,9 @@ use Illuminate\Support\Facades\Auth;
 /** The customer pay page: the payment form, its confirmation and the bank return. */
 final class Checkout
 {
+    private const NOT_PREPARED = 'Could not prepare your payment. Try again.';
+    private const CHOOSE_ANOTHER = 'This payment was not completed. Choose another payment method on the invoice.';
+
     public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
 
     public function pay($invoice, $total)
@@ -42,7 +45,7 @@ final class Checkout
         } catch (\Throwable $e) {
             if (!PaymentLock::lockConflict($e)) throw $e;
             \Illuminate\Support\Facades\Log::warning('AeStripe Pay lock conflict', ['invoice_id' => $invoice->id]);
-            throw new DisplayException('Could not prepare your payment. Try again.');
+            throw new DisplayException(self::NOT_PREPARED);
         }
         if ($intent && !Rules::paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) Rules::paymentPending();
         $outcome = $intent ? $this->intents->observeIntent($invoice, IntentFact::of($intent, $attempt->intent_id)) : null;
@@ -64,7 +67,7 @@ final class Checkout
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
             ]);
-            throw $e instanceof DisplayException ? $e : new DisplayException('Could not prepare your payment. Try again.');
+            throw $e instanceof DisplayException ? $e : new DisplayException(self::NOT_PREPARED);
         }
         if ($intent && $intent->customer !== $customer->id) Rules::paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.
@@ -164,9 +167,7 @@ final class Checkout
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             if (!$token || !$reserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
-            return response()->json(['message' => $reserved
-                ? Rules::CHECKING
-                : 'Could not prepare your payment. Try again.'], 409);
+            return response()->json(['message' => $reserved ? Rules::CHECKING : self::NOT_PREPARED], 409);
         } catch (RequestException | ConnectionException $e) {
             return response()->json(['message' => Rules::UNAVAILABLE], 503);
         }
@@ -199,7 +200,7 @@ final class Checkout
                 throw new DisplayException(match (Attempt::rule($fact)) {
                     Outcome::Paid => 'Payment received. Open the invoice to check its status.',
                     Outcome::Action, Outcome::Pending => 'This payment is not finished. Open the invoice to continue.',
-                    Outcome::Declined, Outcome::Released => 'This payment was not completed. Choose another payment method on the invoice.',
+                    Outcome::Declined, Outcome::Released => self::CHOOSE_ANOTHER,
                     default => 'Payment pending. Open the invoice to check its status.',
                 });
             }
@@ -211,7 +212,7 @@ final class Checkout
             }
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
-            if (in_array($outcome, [Outcome::Declined, Outcome::Released, Outcome::Pending], true)) throw new DisplayException('This payment was not completed. Choose another payment method on the invoice.');
+            if (in_array($outcome, [Outcome::Declined, Outcome::Released, Outcome::Pending], true)) throw new DisplayException(self::CHOOSE_ANOTHER);
             if ($outcome === Outcome::Action) throw new DisplayException('This payment still needs authentication. Open the invoice to finish it.');
             return redirect()->to($this->afterPayment->savedMethodDestination($invoice, $noticeToken));
         } catch (DisplayException $e) {

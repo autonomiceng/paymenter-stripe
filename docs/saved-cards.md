@@ -1,18 +1,14 @@
 # Duplicate saved cards
 
-Account setup compares Stripe card fingerprints within one Paymenter user, Stripe
-customer and AE Stripe gateway. It reuses the newest matching active agreement and
-refreshes expiry and consent on every verified copy, then detaches the save's own new
-Stripe copy. Missing fingerprints do not match. Service bindings and Auto Pay are unchanged. Existing duplicates stay saved
-for provider references and Auto Pay. Link saves match the full Stripe Link account
-email, ignoring case. Other method types and their mandates are unchanged.
+Saving a card or Link account that is already saved reuses the saved agreement; [Copies, removal and
+cleanup](#copies-removal-and-cleanup) says how copies are matched.
 
 Explicit setup consent permits `allow_redisplay=always` on the retained card. A
 private user property records the duplicate and retained references before detach,
 so setup retries can recognize an already detached duplicate. The latest confirmed
 save is recorded for the retained card, so an older unfinished save cannot undo it.
 Removing the retained agreement still prevents reuse. The setup redirect returns one native notification:
-“This card is already saved. We updated it.”
+“This card is already saved. We updated its expiry to MM/YYYY.” (for Link: “This Link account is already saved. We updated it.”)
 
 From the Paymenter root, review existing duplicates with
 `php artisan ae-stripe:deduplicate-cards`. It only reads Stripe and lists local
@@ -34,7 +30,6 @@ Invoice payment labels such as `Visa **** 4242` are stored in the extension-owne
 `ae_stripe_transaction_methods` table (see [verification](verification.md#saved-methods)). Native Paymenter 1.5.9
 has no transaction attribute for them, so a theme that wants to show the label or a failed payment's reason calls
 `Paymenter\Extensions\Gateways\AeStripe\TransactionMethods::recorded($transaction)` rather than reading the table.
-This change does not modify core or theme files.
 
 ## Contract for other extensions
 
@@ -55,8 +50,10 @@ properties: their keys and shape will change. Neither method calls Stripe.
 
 ## Copies, removal and cleanup
 
-Saving a card reuses the newest local agreement with the same Stripe fingerprint. Link saves match the full
-Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Existing
+Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
+Stripe customer and AE Stripe gateway; a card without a fingerprint matches nothing. Link saves match the full
+Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Other
+method types never match. A match leaves service bindings and Auto Pay as they are. Existing
 duplicates and attached Stripe methods remain intact for provider references and Auto Pay. Every verified copy
 receives the expiry and consent refresh, including verified receipt-only incoming copies that provider
 subscriptions may still charge. Once a save binds to an older agreement, its own incoming copy, which no local
@@ -89,7 +86,7 @@ Removal records its verified plan and per-copy detach progress in native user pr
 local cleanup. If the customer or an agreement changes during detach, reconciliation removes only the
 original agreements still owned by that user and gateway, unlinks their services, and preserves reassigned
 rows. Interrupted removal prevents delayed saves from restoring its references; provider failures keep
-local removal pending for retry. No schema or extension version change is required.
+local removal pending for retry.
 
 Checkout first saves and duplicate saves retain the same success notice shape as Add card. Each checkout tab
 sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is a row of
