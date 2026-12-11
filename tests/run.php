@@ -350,7 +350,7 @@ require __DIR__ . '/native-upgrade.php';
 require __DIR__ . '/agreement-persistence.php';
 require __DIR__ . '/saved-method-dedupe.php';
 require __DIR__ . '/card-expiry.php';
-foreach (['pending', 'removed-replay', 'version', 'cleanup-replay', 'cleanup-removal', 'missing', 'warning', 'index', 'cleanup-lock', 'cleanup-setup', 'cleanup-checkout', 'cache', 'link', 'terms', 'notices'] as $followupCase) {
+foreach (['pending', 'removed-replay', 'version', 'cleanup-replay', 'cleanup-removal', 'missing', 'warning', 'index', 'cleanup-lock', 'cleanup-setup', 'cleanup-checkout', 'cache', 'link', 'terms', 'notices', 'contract'] as $followupCase) {
     (function () use ($followupCase) { require __DIR__ . '/saved-method-followups.php'; })();
 }
 foreach (['http', 'contention', 'notice-first', 'post-state', 'retry', 'recovery', 'state-customer', 'state-owner', 'state-gateway', 'state-id', 'state-expiry', 'state-receipt', 'state-service', 'state-account', 'removal-customer', 'removal-owner', 'removal-gateway', 'removal-id'] as $cleanupCase) {

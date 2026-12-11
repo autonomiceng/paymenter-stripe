@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
+use Paymenter\Extensions\Gateways\AeStripe\Contracts\{ReceiptOwner, SavedCardOwner};
 
 use App\Attributes\ExtensionMeta;
 use App\Classes\Extension\Gateway;
@@ -36,6 +36,7 @@ spl_autoload_register(function (string $class): void {
     if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
+require_once __DIR__ . '/Contracts/SavedCardOwner.php';
 
 #[ExtensionMeta(
     name: 'AE Stripe',
@@ -44,7 +45,7 @@ require_once __DIR__ . '/Contracts/ReceiptOwner.php';
     author: 'Autonomic Engineering',
     icon: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj48cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0iIzUzM0FGRCIvPjxwYXRoIGQ9Ik0xMjAgMzkyTDM5MiAzMzRWMTEyTDEyMCAxNz hWMzk yWiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg=='
 )]
-class AeStripe extends Gateway implements ReceiptOwner
+class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 {
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
@@ -299,6 +300,16 @@ class AeStripe extends Gateway implements ReceiptOwner
     public function savedMethodIdentities($user, iterable $agreements): array
     {
         return $this->saving->savedMethodIdentities($user, $agreements);
+    }
+
+    public function savedCards(User $user, iterable $agreements): array
+    {
+        return Cards\Index::savedCards($user, $agreements);
+    }
+
+    public function markSavedCardMissing(User $user, string $reference, string $version): bool
+    {
+        return Cards\Index::markSavedCardMissing($user, $reference, $version);
     }
 
     public function autoPayConsent(?string $card = null): array
