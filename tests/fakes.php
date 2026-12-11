@@ -105,22 +105,14 @@ namespace App\Models {
         public function lockForUpdate() { $this->currentRead = true; if ($this->model === Invoice::class && ($hook = \Illuminate\Support\Facades\DB::$beforeInvoiceLock)) { \Illuminate\Support\Facades\DB::$beforeInvoiceLock = null; $hook(); } if ($this->model === Service::class && ($hook = \Illuminate\Support\Facades\DB::$beforeServiceLock)) $hook(); if ($this->model === User::class && ($hook = \Illuminate\Support\Facades\DB::$beforeUserLock)) { \Illuminate\Support\Facades\DB::$beforeUserLock = null; $before = \App\Helpers\ExtensionHelper::$payments; $hook(); foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) if (($before[$key] ?? null) !== $row) \Illuminate\Support\Facades\DB::$concurrentPayments[$key] = $row; } if ($this->model === User::class) \Illuminate\Support\Facades\DB::$userLocked = true; \Illuminate\Support\Facades\DB::$locked = true; if ($this->model) \Illuminate\Support\Facades\DB::$modelLocks[] = $this->model; return $this; }
     }
     class Property {
-        public static function where(...$args) { return new class($args[2] ?? '') {
-            public function __construct(private string $pattern) {}
-            private int $rowLimit = PHP_INT_MAX;
+        public static function where(...$args) { return new class {
             public function where(...$args) { return $this; }
             public function orderBy($key) { return $this; }
-            public function exists() { return false; } // The fake holds no dispute bills.
-            public function limit($n) { $this->rowLimit = $n; return $this; }
-            public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
-            public function get() {
-                $result = [];
-                foreach (User::$row?->props->values ?? [] as $key => $value) {
-                    $record = json_decode($value, true);
-                    if (str_starts_with($key, 'ae_stripe_payment_alert_') && !($record['sent'] ?? true)) $result[] = (object) ['key' => $key, 'value' => $value, 'model_type' => User::class, 'model_id' => User::$row->id];
-                }
-                return array_slice($result, 0, $this->rowLimit);
-            }
+            public function limit($n) { return $this; }
+            // The fake holds no dispute bills or notice rows.
+            public function exists() { return false; }
+            public function chunkById($size, $callback) {}
+            public function get() { return []; }
         }; }
     }
     class Properties {

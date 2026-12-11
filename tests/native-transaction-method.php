@@ -29,10 +29,11 @@ $capsule->bootEloquent();
 $container->instance('db', $capsule->getDatabaseManager());
 $container->bind('db.schema', fn () => $capsule->getConnection()->getSchemaBuilder());
 Facade::setFacadeApplication($container);
+$container->instance('url', new Illuminate\Routing\UrlGenerator(new Illuminate\Routing\RouteCollection, Illuminate\Http\Request::create('https://store.test')));
 $schema = $capsule->getConnection()->getSchemaBuilder();
 $schema->create('extensions', function ($table) { $table->id(); $table->string('extension'); });
-$schema->create('users', fn ($table) => $table->id());
-$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); $table->string('currency_code', 3); });
+$schema->create('users', function ($table) { $table->id(); $table->unsignedBigInteger('role_id')->nullable(); });
+$schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); $table->string('currency_code', 3); $table->string('number')->nullable(); $table->string('status')->default('pending'); });
 $schema->create('currencies', fn ($table) => $table->string('code', 3)->primary());
 DB::table('currencies')->insert(['code' => 'USD']);
 DB::table('users')->insert(['id' => 7]);
@@ -82,7 +83,23 @@ $old = [21 => ['key' => 'checkout_hold', 'created' => 1794000000, 'intent' => 'p
 $seed = fn (array $ids) => DB::table('properties')->insert(array_map(fn ($id) => ['key' => 'ae_stripe_checkout_' . $id, 'model_type' => App\Models\User::class,
     'model_id' => 7, 'value' => json_encode($old[$id])], $ids));
 $seed(array_keys($old));
+// Payment review alerts stored before the outbox: unsent, sent, and unsent on a paid invoice. Only the first is queued.
+$schema->create('roles', function ($table) { $table->id(); $table->text('permissions'); });
+$schema->create('audits', function ($table) { $table->id(); $table->string('event'); $table->morphs('auditable'); $table->text('old_values'); $table->text('new_values'); $table->timestamps(); });
+DB::table('roles')->insert(['id' => 1, 'permissions' => '["*"]']);
+DB::table('users')->insert(['id' => 8, 'role_id' => 1]);
+DB::table('invoices')->where('id', 12)->update(['number' => 'A-12']);
+DB::table('invoices')->where('id', 13)->update(['status' => 'paid']);
+foreach (['12_pi_unsent' => false, '12_pi_sent' => true, '13_pi_paid' => false] as $key => $sent) {
+    [$invoiceId, $intentId] = explode('_', $key, 2);
+    DB::table('audits')->insert(['event' => 'ae_stripe_payment_review', 'auditable_type' => App\Models\Invoice::class, 'auditable_id' => $invoiceId,
+        'old_values' => '[]', 'new_values' => json_encode(['payment_intent_id' => $intentId, 'reason' => 'customer mismatch'])]);
+    DB::table('properties')->insert(['key' => 'ae_stripe_payment_alert_' . $key, 'model_type' => App\Models\User::class, 'model_id' => 7, 'value' => json_encode(['sent' => $sent])]);
+}
 $gateway->installed();
+$queued = DB::table('ae_stripe_outbox')->get();
+verifyNative(count($queued) === 1 && [$queued[0]->kind, $queued[0]->source, (int) $queued[0]->recipient_id, $queued[0]->state]
+    === ['ae_stripe_payment_review:staff', 'pi_unsent', 8, 'pending'] && !DB::table('properties')->where('key', 'like', 'ae_stripe_payment_alert_%')->exists());
 $user = (object) ['id' => 7];
 [$hold, $funds, $action] = array_map(fn ($id) => Payments\Attempt::find($user, (object) ['id' => $id]), [21, 22, 23]);
 $schedules = array_map(fn ($id) => Payments\Attempt::schedule($user, (object) ['id' => $id]), [21, 23, 24]);
@@ -104,6 +121,8 @@ $rows = DB::table('ae_stripe_attempts')->orderBy('invoice_id')->get();
 $seed([21, 23]);
 (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000001_copy_ae_stripe_checkout_attempts.php')->up();
 verifyNative(DB::table('ae_stripe_attempts')->orderBy('invoice_id')->get() == $rows && !DB::table('properties')->exists());
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000002_queue_ae_stripe_payment_alerts.php')->up();
+verifyNative(DB::table('ae_stripe_outbox')->get() == $queued);
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
