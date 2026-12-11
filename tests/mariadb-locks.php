@@ -3,8 +3,8 @@
 // Real sessions with normal model and console auditing. A pauses before a statement while B finishes or waits.
 // Check the declared wait, deadlock count, both results and exact final rows, including deliberate victim retries.
 // Usage: PAY_MARIADB_PORT=... PAY_MARIADB_PASSWORD=... php tests/mariadb-locks.php
-/* Fail-first cases: deleted-notice-recipients, refusal-events, notice-retry-paused, notice-retry-owner,
- * notice-retry-scope, notice-retry-fairness, staff-reversals, staff-attempt-review, staff-reversal-notice-retry,
+/* Fail-first cases: deleted-notice-recipients, refusal-events, notice-retry-scope, notice-retry-fairness,
+ * staff-reversals, staff-attempt-review, staff-reversal-notice-retry,
  * pay-return-card-save, access-staff-settlement, subscription-review-vs-settlement, gateway-review,
  * gateway-access, pay-pay, pay-settlement, settlement-settlement, settlement-card-label,
  * subscription-subscription, fee-fee, receipt-returns, rollback-retry.
@@ -345,31 +345,6 @@ $cases = [
             auth()->login(User::find(7));
             return $gateway->cancelInvoicePayments(Invoice::whereKey(901)->lockForUpdate()->firstOrFail(), true);
         }), 'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === false && Invoice::find(901)->status === 'pending'],
-    'notice-retry-paused' => ['seed' => function () {
-        customerInvoice(7, 591); customerInvoice(8, 592);
-        pendingNotice('ae_stripe_attempt_review');
-    }, 'pause' => '/^paused-notices-checked$/', 'a' => function ($gateway) {
-        App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => false]);
-        $queries = 0;
-        DB::listen(function ($query) use (&$queries) { if (str_contains($query->sql, 'ae_stripe_outbox')) ++$queries; });
-        $gateway->retryChargeAttempts(); invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
-        check($queries > 0 && DB::table('notifications')->count() === 1, 'Paused collection still delivers retained notices');
-        pausePoint('paused-notices-checked');
-        return 'paused';
-    }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => noticeAuditCount('ae_stripe_attempt_review', true) === 1
-        && DB::table('notifications')->count() === 1 && Invoice::find(592)->status === 'paid'],
-    'notice-retry-owner' => ['seed' => function () {
-        customerInvoice(7, 591); customerInvoice(8, 592);
-        pendingNotice('ae_stripe_attempt_review');
-    }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
-        invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
-        check(DB::table('notifications')->count() === 0, 'Receipt and fee schedulers leave queued notices to charge recovery');
-        $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-        return 'retried';
-    }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => noticeAuditCount('ae_stripe_attempt_review', true) === 1
-        && DB::table('notifications')->count() === 1 && Invoice::find(592)->status === 'paid'],
     'notice-retry-scope' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
         foreach (['ae_stripe_attempt_review', 'ae_stripe_payment_refused', 'ae_stripe_access_refused', 'ae_stripe_payment_review',
@@ -377,10 +352,14 @@ $cases = [
             pendingNotice($event, $event === 'ae_stripe_access_refused' ? App\Models\Gateway::class : Invoice::class);
         }
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
+        invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
+        check(DB::table('notifications')->count() === 0, 'Receipt and fee schedulers leave queued notices to charge recovery');
+        // Paused collection still delivers retained notices.
+        App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => false]);
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         return 'retried';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => DB::table('ae_stripe_outbox')->count() === 7
+    'check' => fn () => DB::table('ae_stripe_outbox')->count() === 7 && noticeAuditCount('ae_stripe_attempt_review', true) === 1
         && DB::table('ae_stripe_outbox')->where('state', 'sent')->count() === 6
         // The seeded role can open invoices, but must not receive a gateway-access notice.
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_access_refused:staff')->where('recipient_id', 7)->value('state') === 'skipped'

@@ -33,17 +33,6 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $assert($state['state'] === 'pending' && $state['attempts'] === 19, 'A saving-stage missing method preserves the succeeded intent confirmation budget.');
     $methodError = null; Illuminate\Support\Carbon::setTestNow(now()->addDays(2)); $invoke('retrySavedMethodNotices');
     $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Method access restoration completes the original confirmation.');
-} elseif ($case === 'final-orphans') {
-    $orphan = User::create(['email' => 'orphan@example.com', 'password' => 'synthetic']);
-    $rows = [];
-    for ($i = 0; $i < 440; ++$i) $rows[] = ['model_type' => User::class, 'model_id' => $orphan->id, 'key' => 'ae_stripe_notice_orphan_' . $i,
-        'value' => json_encode(['state' => $i % 2 ? 'pending' : 'ready', 'created_at' => now()->subDays(31)->timestamp]), 'created_at' => now(), 'updated_at' => now()];
-    DB::table('properties')->insert($rows); $orphan->delete();
-    $assert(Property::where('model_id', $orphan->id)->where('model_type', User::class)->count() === 440, 'Native user deletion leaves orphan property rows.');
-    $expired = $notice(str_repeat('a', 32), ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
-    $key = $notice($token); $invoke('retrySavedMethodNotices'); $invoke('pruneSavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Orphans cannot consume the live recovery batch.');
-    $assert(!$user->properties()->where('key', $expired)->exists(), 'Orphans cannot consume the live retention batch.');
 } elseif ($case === 'final-retention') {
     $receipt = $user->properties()->create(['key' => 'ae_stripe_saved_retention', 'value' => '{"notice_consumed":false}']);
     foreach (['pending', 'ready', 'consumed'] as $i => $state) {
@@ -73,9 +62,9 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A row-specific refusal does not stop another customer confirmation.');
     $state = json_decode($user->properties()->where('key', $first)->first()->value, true);
     $assert($state['attempts'] === 19 && $state['state'] === 'pending', 'An uncertain row refusal never exhausts consented saving.');
-} elseif (str_starts_with($case, 'final-backoff') || $case === 'final-diagnostics') {
+} elseif ($case === 'final-backoff' || $case === 'final-diagnostics') {
     $logs = []; Log::listen(function ($event) use (&$logs) { $logs[] = [$event->message, $event->context]; });
-    $backingOff = str_starts_with($case, 'final-backoff'); $attempts = $case === 'final-backoff' ? 19 : 0;
+    $backingOff = $case === 'final-backoff'; $attempts = $backingOff ? 19 : 0;
     $error = $backingOff ? 'malformed' : 404;
     $key = $notice($token, ['intent_id' => 'pi_missing', 'attempts' => $attempts]); $delays = [];
     for ($i = 0; $i < 8; ++$i) {
@@ -217,6 +206,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $receipt = $orphan->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => '{"notice_consumed":false}']);
     $foreign = Property::create(array_replace($expired, ['model_type' => Service::class]));
     $orphan->delete();
+    $assert(Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->count() === 212, 'Native user deletion leaves orphan property rows.');
     $liveExpired = $notice($token, ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
     $liveRecent = $notice(str_repeat('c', 32));
     for ($turn = 0; $turn < 2; ++$turn) {
@@ -228,5 +218,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $assert(Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->where('key', 'like', 'ae_stripe_notice_%')->count() === 210
         && $receipt->fresh() && $foreign->fresh() && $user->properties()->where('key', $liveRecent)->exists(), 'Retention preserves recent orphans, saving receipts, other model types and live reservations.');
     Http::assertNothingSent();
+    $invoke('retrySavedMethodNotices');
+    $assert(json_decode($user->properties()->where('key', $liveRecent)->first()->value, true)['state'] === 'ready', 'Orphans cannot consume the live recovery batch.');
 } else throw new RuntimeException('Unknown final follow-up case');
 echo "PASS: $checks final follow-up checks ($case, $theme)\n";

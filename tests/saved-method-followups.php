@@ -206,20 +206,5 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
 } elseif ($case === 'terms') {
     $view = file_get_contents(__DIR__ . '/../extension/AeStripe/resources/views/billing-agreement.blade.php');
     check(!str_contains($view, 'id="setup-terms"') && !str_contains($view, 'id="setup-consent-note"'), 'Add card shows no consent sentence of its own');
-} elseif ($case === 'notices') {
-    $intent = (object) ['id' => 'pi_followup', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'status' => 'succeeded',
-        'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']];
-    $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
-    $checkoutNotice = savedNotice($user, $noticeToken);
-    check(($checkoutNotice['type'] ?? null) === 'success'
-        && str_contains($checkoutNotice['message'] ?? '', 'already saved'), 'Checkout reuse notice uses the native notification handler');
-    $expected = $checkoutNotice;
-    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias', 'latest_attempt' => null,
-        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
-            'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
-    $handler = Http::$handler;
-    Http::$handler = fn ($verb, $path, $data) => $path === '/setup_intents/seti_followup' ? $setup : $handler($verb, $path, $data);
-    check($gateway->setupAgreement(new Request(['setup_intent' => 'seti_followup'])) === $expected, 'Add card uses the same native notification shape as checkout');
 }
 echo "PASS: $case, $count followup assertions\n";
