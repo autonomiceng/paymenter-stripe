@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException, StripeUnavailableException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -21,9 +21,6 @@ final class Commands
     public const RETURN_HOLD = 'A payment return on this invoice is still open. Open a ticket before you pay again.';
     private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
 
-    public bool $paymentStripeUnavailable = false;
-    public bool $paymentRetryReserved = false;
-
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
     /**
@@ -31,13 +28,16 @@ final class Commands
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
      * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
      * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
-     * $resume continues that command only (recovery or a Domains renewal). Returns [command, intent].
+     * $resume continues that command only (recovery or a Domains renewal). $reserved: whether this round's reservation
+     * committed, still set when a later step throws. Returns [command, intent].
      */
-    public function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null): array
+    public function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null, ?bool &$reserved = null): array
     {
         $automated = $resume !== null || !empty($data['renewal_start']) && !isset($data['accepted_amount']);
         for ($round = 0; $round < 4; ++$round) {
+            $reserved = false;
             [$attempt, $earlier, $renewing] = $this->reserveCommand($invoice, $data, $elements, $expectedRenewalKey, $resume);
+            $reserved = true; // Recovery scans every stored debit.
             $creating = $attempt->intent_id === null;
             try {
                 if ($creating && !Claim::live($attempt->created_at)) {
@@ -65,9 +65,8 @@ final class Commands
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
-                    $this->paymentStripeUnavailable = true;
                     if (!$error->unknown) $this->refusals->notifyPaymentAccessRefusal();
-                    Rules::paymentPending($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice));
+                    throw new StripeUnavailableException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice));
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
@@ -108,8 +107,7 @@ final class Commands
      */
     public function reserveCommand($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null, bool $paused = false): array
     {
-        $this->paymentRetryReserved = false;
-        [$command, $earlier, $renewing] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($data, $elements, $expectedRenewalKey, $resume, $paused) {
             // Lock the native renewal's orders and services before reading any payment rows.
             $renewalServices = null;
             if (!empty($data['renewal_start']) && $current->status === 'pending' && ($ids = Renewals::nativeRenewalServices($current))) {
@@ -160,8 +158,6 @@ final class Commands
             $command = Attempt::admit($user, $current, $command);
             return [$command, false, Attempt::automatic($command, $renewal)];
         });
-        $this->paymentRetryReserved = true; // Recovery scans every stored debit.
-        return [$command, $earlier, $renewing];
     }
 
     /**
@@ -174,8 +170,7 @@ final class Commands
     {
         try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
         catch (RequestException | ConnectionException $e) {
-            $this->paymentStripeUnavailable = true;
-            Rules::paymentPending('We are checking the earlier payment before replacing it.');
+            throw new StripeUnavailableException('We are checking the earlier payment before replacing it.');
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
@@ -278,8 +273,7 @@ final class Commands
                 throw $send;
             } else $result = $send;
         } catch (RequestException | ConnectionException $e) {
-            $this->paymentStripeUnavailable = true;
-            Rules::paymentPending(Rules::CHECKING);
+            throw new StripeUnavailableException(Rules::CHECKING);
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }

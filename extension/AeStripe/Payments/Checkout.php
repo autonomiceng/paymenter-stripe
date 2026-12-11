@@ -116,6 +116,7 @@ final class Checkout
         $save = $request->boolean('save');
         $token = $request->input('confirmation_token');
         $noticeToken = $request->input('saved_notice');
+        $reserved = false;
         try {
             if (!$token) $intent = $this->client->request('get', '/payment_intents/' . $request->input('intent'));
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
@@ -131,7 +132,7 @@ final class Checkout
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay)];
-                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, elements: true);
+                [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, elements: true, reserved: $reserved);
                 if ($outcome === null) {
                     $options = ['setup_future_usage' => $save ? 'off_session' : 'none'];
                     $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
@@ -161,9 +162,9 @@ final class Checkout
             return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null,
                 'declined' => $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException], 409);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
-            if (!$token || !$this->commands->paymentRetryReserved && !PaymentLock::lockConflict($e)) throw $e;
+            if (!$token || !$reserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
-            return response()->json(['message' => $this->commands->paymentRetryReserved
+            return response()->json(['message' => $reserved
                 ? Rules::CHECKING
                 : 'Could not prepare your payment. Try again.'], 409);
         } catch (RequestException | ConnectionException $e) {
