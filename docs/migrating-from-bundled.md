@@ -1,9 +1,10 @@
 # Migrate from bundled Stripe
 
-If conversion apply fails, keep writers and webhook delivery paused,
-fix the cause and rerun the same `ae_convert --apply`. Completed schema renames stay
-in place; a dry run reports the partial apply and only the remaining work. Row updates
-roll back together, and the retry preserves IDs, settings and agreement/service references.
+`php artisan ae-stripe:adopt-bundled` moves the bundled gateway's saved cards to this
+gateway: a dry run to review, an apply bound to that dry run's plan digest, an optional
+redisplay step and a rollback from the apply's manifest (step 3). Apply's row changes
+commit together or not at all. If apply fails, keep writers and webhook delivery paused,
+fix the cause, then run a new dry run and apply its digest.
 
 Rehearse in an isolated Paymenter/Stripe test-mode copy before live use. Back up
 and verify a restore first. Stripe keeps cards on the shared customer (`stripe_id`);

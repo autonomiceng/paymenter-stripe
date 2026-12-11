@@ -41,7 +41,7 @@ foreach ([1, 2, 3, 54, 55, 60] as $id) DB::table('invoices')->insert(['id' => $i
 Schema::create('extensions', function ($t) { $t->id(); $t->string('extension'); $t->string('type'); $t->softDeletes(); });
 Schema::create('properties', function ($t) { $t->id(); $t->string('key'); $t->string('model_type'); $t->unsignedBigInteger('model_id'); $t->text('value')->nullable(); $t->timestamps(); });
 Schema::create('invoice_transactions', function ($t) { $t->id(); $t->unsignedBigInteger('invoice_id'); $t->unsignedBigInteger('gateway_id')->nullable(); $t->string('transaction_id'); $t->decimal('amount', 12, 2); $t->decimal('refunded_amount', 12, 2)->default(0); $t->decimal('fee', 12, 2)->nullable(); $t->string('status'); $t->boolean('is_credit_transaction'); $t->timestamps(); });
-foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*receipt*.php') as $migration) (require $migration)->up();
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000001_create_ae_stripe_tables.php')->up();
 $count = 0;
 function verifyReturn(bool $ok, string $message): void { global $count; if (!$ok) throw new RuntimeException($message); ++$count; }
 $gateway = new AeStripe([]);

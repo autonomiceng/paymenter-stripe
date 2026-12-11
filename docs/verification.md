@@ -30,7 +30,7 @@ Upgrade through the native admin upload over an installed copy; root PHP files m
 The CI native matrix (`PAY_PENDING_MATRIX=1`, see [contributing](../CONTRIBUTING.md)) runs the native
 suites against a pristine Paymenter release's dependencies. A final CI job fails if any test file was
 not loaded by the offline, native or browser job. `tests/native-transaction-method.php`
-verifies migration, upgrade, unique key, foreign key and rollback on SQLite.
+verifies migration, unique key, foreign key and rollback on SQLite.
 `tests/native-receipt-returns.php` covers independent allocation rows beyond the old aggregate
 TEXT limit, due-work indexing, native closed-invoice event suppression and cash/credit
 classification. The matrix also runs every suite in `tests/native-suites.php`; the receipt return and reversal suites use real Paymenter models, listeners and invoice transactions.
@@ -112,8 +112,6 @@ Saved-card Pay, Elements and scheduled collection share one live command per inv
 columns of the invoice's row in `ae_stripe_attempts`. Each command owns one PaymentIntent.
 An automatic renewal's schedule (state, retry count, next retry, cutoff and frozen authority) is
 on the same row. It outlives each command while the invoice is owed.
-An upgrade copies the record earlier versions kept in the user property
-`ae_stripe_checkout_<invoice id>` into this row in the same state, then deletes the property.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic
@@ -198,7 +196,7 @@ entry per Stripe invoice in System > Audits. This covers
 missing services or bindings and incomplete or split payments. Review the Stripe
 invoice before applying money. Owned returns and observed outside refunds and disputes update the native receipt record; see [receipt returns](receipt-returns.md).
 Offline concurrency tests interleave deliveries before lock acquisition; validate
-real database exclusion, migration upgrades, scheduler discovery and staff inbox
+real database exclusion, migrations, scheduler discovery and staff inbox
 delivery in the Paymenter sandbox before release.
 
 Overpayments and payments on closed invoices are returned automatically; see
@@ -231,7 +229,7 @@ Currency and card refusals explain the reason and permit another method or a rep
 Cancellation requests have no persistent failure-cache key; replacement still needs a
 Stripe-confirmed cancellation with no received funds.
 
-Charge attempts and receipt returns each have their own extension migration. Existing known IDs are retrieved.
+Existing known IDs are retrieved.
 A current attempt with no ID can replay its unconfirmed creation for 23 hours using its stored payload and key.
 A matching attempt metadata key or webhook request idempotency key can supply the identity after a lost creation response.
 A failed result clears the saved instruction. Only an eligible bounded
@@ -402,8 +400,7 @@ A payment staff delete drops its pending fee without blocking the next fee.
 Existing webhook endpoints may keep `charge.updated`; new endpoints also include
 `charge.succeeded`. A charge belonging to this gateway and awaiting native settlement returns 409 for retry.
 Foreign charges, refused payments and subscriptions held for review are acknowledged.
-Only paid, successful charges create fee records. Fees skipped before this upgrade
-have no recovery record and require manual reconciliation.
+Only paid, successful charges create fee records.
 
 ## Manual sandbox checks
 

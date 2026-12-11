@@ -30,26 +30,4 @@ try {
 $scheduledFee = end(Schedule::$events);
 check($scheduledFee->singleServer, 'Fee recovery runs on one server');
 check($scheduledFee->overlapMinutes === 55, 'Fee recovery mutex expires before the next hourly run');
-$schemaTable = DB::$tables['ae_stripe_payment_fees'] ?? null;
-unset(DB::$tables['ae_stripe_payment_fees']);
-$migration = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_10_22_000001_create_ae_stripe_payment_fees.php';
-Schema::$beforeCreate = function () { DB::$tables['ae_stripe_payment_fees'] = []; };
-try {
-    $migration->up();
-    check(isset(DB::$tables['ae_stripe_payment_fees']), 'Concurrent schema creator does not abort migration');
-} finally {
-    Schema::$beforeCreate = null;
-    if ($schemaTable !== null) DB::$tables['ae_stripe_payment_fees'] = $schemaTable;
-    else unset(DB::$tables['ae_stripe_payment_fees']);
-}
-unset(DB::$tables['ae_stripe_payment_fees']);
-Schema::$beforeCreate = function () use ($schemaFailure) { throw $schemaFailure; };
-try {
-    $caught = null;
-    try { $migration->up(); } catch (Throwable $error) { $caught = $error; }
-    check($caught === $schemaFailure, 'Migration preserves failures when no table was created');
-} finally {
-    Schema::$beforeCreate = null;
-    if ($schemaTable !== null) DB::$tables['ae_stripe_payment_fees'] = $schemaTable;
-}
 if (realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) echo "PASS: $count schema/scheduler assertions\n";

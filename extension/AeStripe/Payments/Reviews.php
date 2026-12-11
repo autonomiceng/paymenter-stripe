@@ -109,8 +109,8 @@ final class Reviews
         return (bool) $reviews->first();
     }
 
-    /** The staff notices for a payment review, also queued by the upgrade for alerts stored before the outbox. */
-    public static function paymentReviewNotices($invoice, $audit): array
+    /** The staff notices for a payment review. */
+    private static function paymentReviewNotices($invoice, $audit): array
     {
         return Staff::staffPaymentNotices('invoice', [
             'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),

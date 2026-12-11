@@ -16,19 +16,19 @@ $owners = [
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
     // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
     'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'Adoption/AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
-    // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it; migrations copy old rows.
-    'the stripe_id property' => [['Cards/Customers.php', 'database/'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
+    // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
+    'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
     // ExtensionLocks::user and holdsUser name the user's scope.
     'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
     // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
     // Payments/Attempt.php reads and writes the attempts table; migrations own it.
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
-    // AutoPay/Account reads and writes the Auto Pay records; migrations own them.
-    'an Auto Pay record' => [['AutoPay/Account.php', 'database/', 'Subscriptions/'],
+    // AutoPay/Account reads and writes the Auto Pay records.
+    'an Auto Pay record' => [['AutoPay/Account.php', 'Subscriptions/'],
         '/\bAUTO_PAY_(?:PROPERTY|CARD|GENERATION|PENDING)\b|[\x27"]ae_stripe_auto_pay_(?:default|card|gen|pending)[\x27"]/'],
-    // Payments/Reviews reads back the audit rows the code decides on; migrations copy old rows.
-    'an audit new_values query' => [['Payments/Reviews.php', 'database/', 'Subscriptions/'], '/new_values->/'],
+    // Payments/Reviews reads back the audit rows the code decides on.
+    'an audit new_values query' => [['Payments/Reviews.php', 'Subscriptions/'], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
 ];

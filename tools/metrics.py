@@ -12,12 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Literal keys/prefixes, including keys composed through constants or variables.
 # Keep this inventory current when introducing a new property or state setting.
 PROPERTIES = """
-saved_ notice_ method_ duplicate_ removal_ save_sequence setup customer_create
+saved_ method_ duplicate_ removal_ save_sequence setup customer_create
 invoice_binding_ subscription_ auto_pay_default auto_pay_card auto_pay_gen
-auto_pay_consent_ auto_pay_pending dispute_suspended dispute_paid_through
-dispute_bill dispute_evidence_due payment_alert_ renewal_ checkout_
+auto_pay_consent_ auto_pay_pending dispute_suspended dispute_paid_through renewal_
 """.split()
-STATE = "notice_cursor_ webhook_continuity webhook_claim webhook_events".split()
+STATE = "webhook_continuity webhook_claim".split()
 COLUMN_TYPES = set("""
 id increments bigIncrements integer bigInteger smallInteger tinyInteger
 unsignedBigInteger unsignedInteger unsignedTinyInteger unsignedSmallInteger
@@ -111,17 +110,15 @@ def metrics(files):
     for name, columns in sorted(tables.items()):
         rows[f"Columns {name}"] = len(columns)
     source = "\n".join(s for p, s in prod.items() if p not in migrations)
-    # A key prefix may end at a separator or a LIKE wildcard: 'ae_stripe_notice_%', 'ae_stripe_dispute_bill:'.
+    # A key prefix may end at a separator or a LIKE wildcard (':' or '%').
     find = lambda text: set(re.findall(r"['\"]((?:ae_stripe_|stripe_|has_stripe_)[a-z_]+)[:%]?['\"]", text))
     literals = find(source)
     props = sorted(literals & {"ae_stripe_" + key for key in PROPERTIES})
-    # Families that only migrations still name: old keys they copy or delete, not current owners.
-    old = sorted(find("\n".join(migrations.values())) & {"ae_stripe_" + key for key in PROPERTIES} - literals)
     state = sorted(literals & {"ae_stripe_" + key for key in STATE})
     settings = sorted(set(re.findall(r"['\"]name['\"]\s*=>\s*['\"](stripe_\w+)['\"]", source)))
     bundled = sorted(literals & {"stripe_id", "has_stripe_subscription"})
     # Settings are the visible config fields only, not internal or legacy reads.
-    for name, keys in [("Own properties", props), ("Migration-only properties", old), ("Bundled properties", bundled),
+    for name, keys in [("Own properties", props), ("Bundled properties", bundled),
                        ("Gateway settings", settings), ("Gateway state", state)]:
         rows[name] = len(keys)
         rows[f"{name} families"] = ", ".join(keys)

@@ -6,11 +6,11 @@ before accepting live payments; see [verification](verification.md).
 
 1. Build: `python3 tools/build_release.py --output dist/AeStripe.zip`.
 2. Verify: `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
-3. Before replacing an existing installation, pause collection and back up its
-   database and extension files. Any earlier version upgrades in place; see
-   [README](../README.md) for the one case that stays held. Paymenter's uploader can report success even if
-   a migration failed. If that happens, keep collection paused and restore the
-   previous files and database before retrying. Do not resume on a partial upgrade.
+3. Back up the database and extension files first. There is one schema and no
+   upgrade from earlier builds: a database that ran an earlier build is restored
+   from a backup taken before that install. Paymenter's uploader can report success
+   even if a migration failed. If that happens, keep collection paused and restore
+   the backup before retrying.
 4. Upload through Paymenter's native extension uploader. The archive has one
    `AeStripe/` directory, installed at `extensions/Gateways/AeStripe/`.
 5. Create the **AE Stripe** gateway, configure keys, then enable it.

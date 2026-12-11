@@ -32,7 +32,7 @@ $gateway = new AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret
 $agreementMethod = (object) ['id' => 'pm_duplicate', 'type' => 'card', 'customer' => 'cus_owner',
     'card' => (object) ['brand' => 'visa', 'last4' => '4242', 'exp_year' => 2030, 'exp_month' => 5]];
 $agreementSetup = (object) ['id' => 'seti_duplicate', 'status' => 'succeeded', 'payment_method' => $agreementMethod->id,
-    'latest_attempt' => null, 'customer' => 'cus_owner', 'metadata' => (object) ['user_id' => '7',
+    'customer' => 'cus_owner', 'metadata' => (object) ['user_id' => '7',
         'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
         'ae_stripe_setup_consent_at' => '1700000000', 'ae_stripe_setup_consent_user' => '7']];
 $agreementPaid = (object) ['id' => 'pi_duplicate', 'payment_method_types' => ['card', 'link'], 'status' => 'succeeded', 'customer' => 'cus_owner',

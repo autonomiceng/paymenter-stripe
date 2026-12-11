@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -48,7 +47,7 @@ final class Webhook
         'charge.dispute.closed' => ['dispute', false],
     ];
 
-    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
+    public function __construct(private Settings $settings, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
 
     public function webhook(Request $request)
     {
@@ -71,8 +70,6 @@ final class Webhook
             ]);
             return response()->json(['error' => 'Unsupported API version'], 503);
         }
-
-        $event = $this->client->readStripeObject($event);
 
         $object = $event->data->object;
         // An endpoint set to all events also sends payment intent events the table leaves out; they get the same check.

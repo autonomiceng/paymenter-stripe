@@ -116,7 +116,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
         $path === '/payment_intents/pi_test' && $verb === 'get' => $intent,
         $path === '/payment_methods/' . $method->id => $method,
         $path === '/setup_intents/seti_test' => ['id' => 'seti_test', 'status' => 'succeeded',
-            'payment_method' => $method->id, 'latest_attempt' => null,
+            'payment_method' => $method->id,
             'customer' => 'cus_owner',
             'metadata' => ['user_id' => 7, 'is_billing_agreement' => '1',
                 'ae_stripe_setup_consent' => 'off_session_v3', 'ae_stripe_setup_consent_at' => '1700000000',
@@ -309,7 +309,7 @@ check(count(Http::$calls) === $before, 'Disabled checkout rejects before any HTT
 $oldHandler = Http::$handler;
 $disabledSetupId = 'seti_abcdefghijklmnopqrstuvwxyz';
 $disabledSetupIntent = (object) ['id' => $disabledSetupId, 'status' => 'succeeded', 'customer' => 'cus_owner',
-    'payment_method' => 'pm_disabled', 'latest_attempt' => null,
+    'payment_method' => 'pm_disabled',
     'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1',
         'ae_stripe_setup_consent' => 'off_session_v3', 'ae_stripe_setup_consent_at' => '1700000000',
         'ae_stripe_setup_consent_user' => '7']];

@@ -1,0 +1,152 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+// Every table of this gateway except the payment fees, whose migration marks the install. Each comment names the owner.
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // Payments/Attempt.php: one row per invoice, holding its debit, its automatic renewal's schedule or both.
+        Schema::create('ae_stripe_attempts', function (Blueprint $table) {
+            $table->unsignedBigInteger('invoice_id')->primary();
+            $table->unsignedBigInteger('user_id')->index();
+            // The debit. A null state marks a row that is a renewal schedule only.
+            $table->string('key', 64)->nullable();
+            $table->string('state', 16)->nullable();
+            $table->string('intent_id')->nullable()->unique();
+            $table->unsignedTinyInteger('step')->nullable();
+            $table->unsignedBigInteger('sent_at')->nullable();
+            $table->string('card')->nullable();
+            $table->string('customer')->nullable();
+            $table->unsignedBigInteger('amount_minor')->nullable();
+            $table->boolean('by_customer')->default(false);
+            $table->boolean('needs_auto_pay')->default(false);
+            $table->string('reason')->nullable();
+            // The frozen Create and Confirm bodies, replayed as stored and never read for a decision.
+            $table->text('request')->nullable();
+            $table->unsignedBigInteger('created_at')->nullable();
+            // The automatic renewal's schedule.
+            $table->string('renewal', 16)->nullable();
+            $table->unsignedTinyInteger('retries')->default(0);
+            $table->date('cutoff')->nullable();
+            $table->unsignedBigInteger('due_at')->nullable()->index();
+            $table->unsignedBigInteger('agreement_id')->nullable();
+            // Text keeps the frozen authority byte for byte: it is compared with the current answer as stored.
+            $table->text('authority')->nullable();
+        });
+
+        // Receipts/Ledger.php: a receipt stays bound to its invoice, owner and native currency code, not Stripe's
+        // lowercase denomination. The two native keys serve that binding and the lookup of a payment's receipt.
+        Schema::table('invoices', fn (Blueprint $table) => $table->unique(['id', 'user_id', 'currency_code'], 'ae_stripe_invoice_binding'));
+        Schema::table('invoice_transactions', fn (Blueprint $table) => $table->index('transaction_id', 'ae_stripe_receipt_identity'));
+        Schema::create('ae_stripe_receipts', function (Blueprint $table) {
+            $table->string('intent_id')->primary();
+            $table->unsignedBigInteger('invoice_id');
+            $table->unsignedBigInteger('user_id');
+            $table->string('customer')->nullable();
+            $table->string('currency_code', 3);
+            $table->unsignedBigInteger('received_minor');
+            $table->boolean('closed_invoice')->default(false);
+            $table->string('subscription_invoice_id')->nullable();
+            // Declared before the foreign keys' indexes: MariaDB then reads an invoice's receipts in intent order through it,
+            // instead of scanning and locking every receipt (two settlements of different invoices would queue).
+            $table->index('invoice_id');
+            $table->foreign(['invoice_id', 'user_id', 'currency_code'])->references(['id', 'user_id', 'currency_code'])->on('invoices')
+                ->restrictOnUpdate()->restrictOnDelete();
+            $table->foreign(['user_id'])->references(['id'])->on('users')->restrictOnUpdate()->restrictOnDelete();
+            $table->foreign(['currency_code'])->references(['code'])->on('currencies')->restrictOnUpdate()->restrictOnDelete();
+        });
+
+        // Receipts/Ledger.php: each receipt's allocations, returns and disputes. Receipts/Disputes.php owns the dispute columns.
+        Schema::create('ae_stripe_receipt_entries', function (Blueprint $table) {
+            $table->string('payment_intent_id');
+            $table->string('kind', 10);
+            $table->string('allocation_key', 180);
+            $table->primary(['payment_intent_id', 'kind', 'allocation_key'], 'ae_stripe_receipt_entry');
+            $table->unsignedBigInteger('amount_minor');
+            $table->string('state', 16);
+            $table->string('refund_id')->nullable();
+            $table->string('cash_status', 10)->nullable();
+            $table->unsignedBigInteger('provider_created_at')->nullable();
+            $table->unsignedBigInteger('credit_id')->nullable();
+            $table->unsignedBigInteger('sent_at')->nullable();
+            $table->unsignedBigInteger('due_at')->nullable()->index();
+            $table->text('reason')->nullable();
+            $table->string('dispute_id')->nullable();
+            $table->unsignedBigInteger('evidence_due_at')->nullable();
+            $table->unsignedBigInteger('bill_invoice_id')->nullable();
+            $table->unsignedBigInteger('updated_at');
+            $table->index(['kind', 'state', 'updated_at'], 'ae_stripe_receipt_observation');
+            // A closed bill finds its dispute through this; an account's disputes use the index above.
+            $table->index('bill_invoice_id', 'ae_stripe_dispute_bill');
+        });
+
+        // Cards/SavedNotices.php: the notice that a card saved while paying is ready, one per user and paying tab.
+        Schema::create('ae_stripe_card_notices', function (Blueprint $table) {
+            $table->id();
+            // The token is the paying tab's address for its notice.
+            $table->unsignedBigInteger('user_id');
+            $table->char('token', 32);
+            $table->unsignedBigInteger('invoice_id');
+            $table->string('intent_id');
+            // The card's save receipt, marked when the notice is shown or dropped so a replayed save cannot queue it again.
+            $table->string('receipt_key', 80)->nullable();
+            // pending: saving not yet confirmed; failed: retries used up; ready: the message waits for the page; shown.
+            $table->string('state', 16);
+            $table->text('message')->nullable();
+            $table->unsignedTinyInteger('attempts')->default(0);
+            $table->unsignedTinyInteger('backoff')->default(0);
+            $table->unsignedBigInteger('retry_at')->default(0);
+            $table->unsignedBigInteger('created_at');
+            $table->unique(['user_id', 'token']);
+            $table->index(['state', 'retry_at']);
+        });
+
+        // Notices/Outbox.php: one payment notice per event and recipient, delivered after commit.
+        Schema::create('ae_stripe_outbox', function (Blueprint $table) {
+            $table->id();
+            $table->string('kind', 120);
+            $table->string('source', 255);
+            $table->unsignedBigInteger('recipient_id');
+            $table->json('payload');
+            $table->string('state', 16)->default('pending');
+            $table->unsignedInteger('attempts')->default(0);
+            $table->unsignedBigInteger('next_at');
+            $table->unsignedBigInteger('sent_at')->nullable();
+            $table->unique(['kind', 'source', 'recipient_id']);
+            $table->index(['state', 'next_at']);
+        });
+
+        // ExtensionLocks.php: one row per lock scope, locked for update while the scope is held.
+        Schema::create('ae_stripe_locks', function (Blueprint $table) {
+            $table->string('scope', 80)->primary();
+        });
+
+        $this->createTransactionMethods();
+    }
+
+    /**
+     * Payments/Settlement.php records the method each payment used; TransactionMethods.php reads it. The consumer test
+     * fixture runs this alone for consumers that fake the gateway.
+     */
+    public function createTransactionMethods(): void
+    {
+        Schema::create('ae_stripe_transaction_methods', function (Blueprint $table) {
+            $table->unsignedBigInteger('invoice_transaction_id')->primary();
+            $table->foreign('invoice_transaction_id')->references('id')->on('invoice_transactions')->cascadeOnDelete();
+            $table->string('label');
+            $table->string('failure_reason')->nullable();
+        });
+    }
+
+    public function down(): void
+    {
+        foreach (['ae_stripe_transaction_methods', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
+            'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
+        Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
+        Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));
+    }
+};
