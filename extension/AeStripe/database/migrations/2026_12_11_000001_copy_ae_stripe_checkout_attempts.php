@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\{DB, Schema};
 return new class extends Migration
 {
     private const TABLE = 'ae_stripe_attempts';
+    /** The refusal the current code gives an automatic renewal without authority (Commands::AUTO_PAY_STOPPED). */
+    private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
 
     public function up(): void
     {
@@ -38,7 +40,10 @@ return new class extends Migration
                 $old = json_decode((string) $property->value, true);
                 $row = ['invoice_id' => (int) $match[1], 'user_id' => (int) $property->model_id];
                 $stored = DB::table(self::TABLE)->where('invoice_id', $row['invoice_id'])->first();
-                if (is_array($old) && !$stored?->state && ($debit = $this->debit($old))) {
+                // A renewal reserved without authority: automatic_renewal with no renewal, or later a schedule row with none.
+                $unauthorized = is_array($old) && empty($old['customer_payment'])
+                    && (!empty($old['automatic_renewal']) && !is_array($old['renewal'] ?? null) || $stored && $stored->renewal === null);
+                if (is_array($old) && !$stored?->state && ($debit = $this->debit($old, $unauthorized))) {
                     $debit['customer'] ??= DB::table('properties')->where('model_type', $users)
                         ->where('model_id', $property->model_id)->where('key', 'stripe_id')->value('value');
                     $row += $debit;
@@ -52,8 +57,11 @@ return new class extends Migration
         }
     }
 
-    /** The debit columns for an old record, or null when it holds no debit. */
-    private function debit(array $old): ?array
+    /**
+     * The debit columns for an old record, or null when it holds no debit. An $unauthorized one is retired with the
+     * refusal the old code gave its Confirm: the cancel is owed and the customer is told once it ends.
+     */
+    private function debit(array $old, bool $unauthorized): ?array
     {
         $params = is_array($old['params'] ?? null) ? $old['params'] : null;
         $intent = $old['intent'] ?? null;
@@ -64,19 +72,22 @@ return new class extends Migration
             !empty($old['funds_pending']) => ['funds', null],
             // A stored cancel claim (action) is a cancel still owed, as retire is now.
             !empty($old['retire']) || !empty($old['action']) => ['retiring', $old['reason'] ?? $old['action']['reason'] ?? null],
+            $unauthorized => ['retiring', self::AUTO_PAY_STOPPED],
             ($sent['phase'] ?? null) === 'observed' => ['action', null],
             $sent !== null => ['sent', null],
             default => ['prepared', null],
         };
-        $form = !empty($old['elements']) || !isset($old['agreement_id']);
+        // Before Dec 4 an observed saved-card authentication kept its agreement and card in the confirmation only.
+        $agreement = $old['agreement_id'] ?? $sent['agreement'] ?? null;
+        $form = !empty($old['elements']) || $agreement === null;
         return ['key' => $old['key'] ?? null, 'state' => $state, 'intent_id' => $intent,
             'step' => $sent ? (str_ends_with((string) ($sent['key'] ?? ''), '_c2') ? 2 : 1) : null,
             'sent_at' => $sent ? (int) ($sent['sent_at'] ?? $old['created'] ?? 1) : null,
-            'card' => $form ? null : $params['payment_method'] ?? null, 'customer' => $params['customer'] ?? null,
+            'card' => $form ? null : $params['payment_method'] ?? $sent['params']['payment_method'] ?? null, 'customer' => $params['customer'] ?? null,
             'amount_minor' => $params['amount'] ?? null, 'by_customer' => !empty($old['customer_payment']),
             'needs_auto_pay' => isset($old['auto_pay_agreement']), 'reason' => $reason,
             'request' => $params ? json_encode(['create' => $params] + ($sent ? ['confirm' => $sent['params'] ?? []] : []), JSON_THROW_ON_ERROR) : null,
-            'created_at' => isset($old['created']) ? (int) $old['created'] : null, 'agreement_id' => $form ? null : (int) $old['agreement_id']];
+            'created_at' => isset($old['created']) ? (int) $old['created'] : null, 'agreement_id' => $form ? null : (int) $agreement];
     }
 
     /** The schedule columns for an old record's renewal. Its other keys are the frozen authority. */
