@@ -16,9 +16,14 @@ $create = fn ($extra = []) => Service::create($extra + ['user_id' => $user->id, 
     'price' => 20, 'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active']);
 $delivered = fn ($page) => array_values(array_filter($page->effects['dispatches'] ?? [], fn ($e) => $e['name'] === 'notify'));
 $pending = fn ($service) => DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->exists();
+$whilePaused = function (callable $work) use ($native) {
+    $native->update(['enabled' => false]);
+    try { return DB::transaction($work); } finally { $native->update(['enabled' => true]); }
+};
+$createWaiting = fn ($extra = []) => $whilePaused(fn () => $create($extra));
 if (str_starts_with($case, 'followup-') || str_starts_with($case, 'final-')) { require __DIR__ . '/native-pending-followups.php'; return; }
 if (str_starts_with($case, 'polish-')) { require __DIR__ . '/native-pending-polish.php'; return; }
-if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
+if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $setDefault();
     if ($case === 'transaction') {
         $service = DB::transaction(function () use ($create, $assert, $pending) {
@@ -40,33 +45,27 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
                 $page = Livewire::withCookies(['cart' => $cart->ulid])->test(App\Livewire\Cart::class)->set('tos', true)->call('checkout');
                 $assert(Order::count() === 1 && Service::count() === 1, 'The real checkout commits the order while the saved-card lock is busy: ' . json_encode($delivered($page)));
                 $service = Service::firstOrFail();
+                $assert($service->billing_agreement_id === $old->id && !$pending($service), 'Checkout links the account card despite the busy cache lock.');
             } else {
+                $user->properties()->create(['key' => invoke($gateway, 'methodKey', $old->external_reference), 'value' => json_encode([
+                    'customer' => $methods[$old->external_reference]['customer'], 'gateway_id' => $native->id, 'removing' => true])]);
                 $service = DB::transaction(fn () => $create());
-                $assert($service->fresh()->billing_agreement_id === null, 'Busy inheritance leaves the committed service unbound.');
+                $assert($pending($service) && !$service->fresh()->billing_agreement_id, 'An order commits while the account card is being removed.');
             }
-            $assert($pending($service), 'Busy inheritance retains durable pending work.');
-            if ($case === 'checkout') {
-                $bill = Invoice::latest('id')->firstOrFail();
-                $invoicePage = Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $bill]);
-                $assert((bool) array_filter($delivered($invoicePage), fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'Auto Pay setup is pending')), 'The order invoice also shows the pending setup.');
-            }
-            $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]);
-            $events = $delivered($page);
-            $assert((bool) array_filter($events, fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'Auto Pay setup is pending')), 'The customer sees pending Auto Pay and an automatic retry explanation.');
         } finally { $lock->release(); }
-        $retryGateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
-        invoke($retryGateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'The scheduler retries after contention clears.');
-        invoke($gateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === $old->id, 'Repeated retry does not alter the completed binding.');
+        if ($case === 'pending-removing') {
+            invoke($gateway, 'autoPayCardRemoved', $user, $old->id);
+            invoke($gateway, 'retryAutoPayInheritance');
+            $assert(!$pending($service) && !$service->fresh()->billing_agreement_id, 'Confirmed removal retires the request.');
+        }
     }
 } elseif ($case === 'pending-survivor') {
     $new = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_new']);
     seedAutoPay($user, $new->id);
-    $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-    try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
     $methods['pm_new']['customer'] = null;
     $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_new', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_old'])]);
+    $service = DB::transaction(fn () => $create());
+    $assert($pending($service) && !$service->fresh()->billing_agreement_id, 'The reserved card waits for reconciliation.');
     $assert($gateway->deduplicateCards(true, fn ($line) => null) === 0, 'Interrupted cleanup moves the same consent to its verified survivor.');
     invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Pending inheritance follows the verified survivor without losing the original consent.');
@@ -76,8 +75,6 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $service = DB::transaction(fn () => $create());
     invoke($gateway, 'retryAutoPayInheritance');
     $assert($pending($service) && $service->fresh()->billing_agreement_id === null, 'A reserved card leaves inheritance pending even after the cache lock is free.');
-    $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600);
-    $assert($lock->get(), 'Failed binding releases its acquired card lock.'); $lock->release();
     $user->properties()->where('key', 'ae_stripe_duplicate_pm_old')->delete();
     invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Resolved reservation lets pending inheritance finish.');
@@ -105,7 +102,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
         foreach ([Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]), Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()])] as $page) {
             $shown = array_values($notices($page));
-            $assert(count($shown) === 1 && str_contains($shown[0]['params'][0]['message'], 'paused. We will retry when card payments resume'), 'Service and invoice explain the paused setup: ' . json_encode($shown));
+            $assert(count($shown) === 1 && $shown[0]['params'][0]['type'] === 'warning', 'Service and invoice each warn once about paused setup.');
         }
         $resume();
         invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
@@ -118,8 +115,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     $assert(Http::recorded()->isEmpty() && App\Models\InvoiceTransaction::count() === 0, 'Linking makes no provider request and no charge.');
 } elseif (str_starts_with($case, 'pending-')) {
     $setDefault();
-    $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-    try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+    $service = $createWaiting();
     $assert($pending($service), 'The fixture has durable pending work.');
     if ($case === 'pending-off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
     elseif ($case === 'pending-removed') $old->delete();

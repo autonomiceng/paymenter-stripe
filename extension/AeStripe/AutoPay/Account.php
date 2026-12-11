@@ -187,26 +187,22 @@ final class Account
     public static function pendingAutoPay(Service $service): ?PendingRow
     {
         $row = DB::table(self::PENDING)->where('service_id', $service->id)->first();
-        return $row ? new PendingRow((int) $row->service_id, (int) $row->user_id, (int) $row->consent_generation, (int) $row->attempts) : null;
+        return $row ? new PendingRow((int) $row->service_id, (int) $row->user_id, (int) $row->consent_generation) : null;
     }
 
     public static function setPendingAutoPay(PendingRow $pending): void
     {
         DB::table(self::PENDING)->updateOrInsert(['service_id' => $pending->serviceId],
-            ['user_id' => $pending->userId, 'consent_generation' => $pending->consentGeneration, 'attempts' => $pending->attempts]);
+            ['user_id' => $pending->userId, 'consent_generation' => $pending->consentGeneration]);
     }
 
     public static function servicesPendingAutoPay() { return Service::whereIn('id', DB::table(self::PENDING)->select('service_id')); }
     public static function clearPendingAutoPay(Service $service) { return DB::table(self::PENDING)->where('service_id', $service->id)->delete(); }
 
-    // The If forms change the row only while it still equals $pending.
-    public static function clearPendingAutoPayIf(PendingRow $pending): int { return self::pendingIs($pending)->delete(); }
-    public static function countPendingAutoPayTry(PendingRow $pending): int { return self::pendingIs($pending)->update(['attempts' => $pending->attempts + 1]); }
-
-    private static function pendingIs(PendingRow $pending)
+    public static function clearPendingAutoPayIf(PendingRow $pending): int
     {
         return DB::table(self::PENDING)->where('service_id', $pending->serviceId)->where('user_id', $pending->userId)
-            ->where('consent_generation', $pending->consentGeneration)->where('attempts', $pending->attempts);
+            ->where('consent_generation', $pending->consentGeneration)->delete();
     }
 
     /** How the consent line and the turn-on email name a saved method: "•••• 4242" or "your Link wallet". */

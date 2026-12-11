@@ -2,20 +2,17 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, SavedMethodRetryException};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 
 use App\Models\{BillingAgreement, Service, User};
-use Illuminate\Support\Facades\{Auth, DB, Log};
+use Illuminate\Support\Facades\{Auth, DB};
 
 /** A new recurring service takes the account Auto Pay card, retried until bound, noted while pending. */
 final class Inheritance
 {
-    /** Failed binding tries after which a new service's inheritance stops and the customer is told to choose. */
-    public const MAX_TRIES = 10;
-
     public function __construct(private SavedNotices $savedNotices) {}
 
     public function invalidatePendingAutoPay(Service $service): void
@@ -26,12 +23,12 @@ final class Inheritance
             $ownerId = $service->getOriginal('user_id');
             User::where('id', $ownerId)->firstOrFail();
             $current = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
-            if ($current->user_id != $ownerId) throw new \Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException('Service ownership changed. Refresh and try again.');
+            if ($current->user_id != $ownerId) throw new SavedMethodRetryException('Service ownership changed. Refresh and try again.');
             $pending = Account::pendingAutoPay($service);
             if (!$pending) return;
             if ($service->isDirty('billing_agreement_id') || $pending->userId == $ownerId) {
                 if (!Account::clearPendingAutoPayIf($pending)) {
-                    throw new \Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException('Auto Pay setup changed. Refresh and try again.');
+                    throw new SavedMethodRetryException('Auto Pay setup changed. Refresh and try again.');
                 }
             }
         });
@@ -47,7 +44,7 @@ final class Inheritance
         if (!$consent = Account::consented($owner)) return;
         $pending = new PendingRow((int) $service->id, (int) $owner->id, $consent->consentGeneration);
         Account::setPendingAutoPay($pending);
-        DB::afterCommit(fn () => $this->finishAutoPayInheritance((int) $owner->id, (int) $service->id, $pending));
+        DB::afterCommit(fn () => $this->finishAutoPayInheritance($pending->userId, $pending->serviceId, $pending));
     }
 
     // The scheduled pass also covers a process lost between commit and its callback.
@@ -57,20 +54,20 @@ final class Inheritance
         Account::servicesPendingAutoPay()
             ->chunkById(100, function ($services) {
                 foreach ($services as $service) {
-                    $this->finishAutoPayInheritance((int) $service->user_id, (int) $service->id, Account::pendingAutoPay($service));
+                    $this->finishAutoPayInheritance((int) $service->user_id, (int) $service->id);
                 }
             });
     }
 
-    private function finishAutoPayInheritance(int $ownerId, int $serviceId, ?PendingRow $pending = null): void
+    private function finishAutoPayInheritance(int $ownerId, int $serviceId, ?PendingRow $expected = null): void
     {
-        if ($pending === null) return;
         try {
-            Index::withSavedMethodBindingLock($ownerId, fn () => ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $pending) {
+            ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $expected) {
                 $user = User::where('id', $ownerId)->first();
                 $service = Service::where('id', $serviceId)->lockForUpdate()->first();
                 if (!$service || $service->user_id != $ownerId) return;
-                if (Account::pendingAutoPay($service) != $pending) return;
+                $pending = Account::pendingAutoPay($service);
+                if (!$pending || ($expected && $pending != $expected)) return;
                 // Cleanup can move this consent to a verified same-card survivor without renewing it.
                 $consent = $user ? Account::consented($user) : null;
                 if ($consent?->consentGeneration !== $pending->consentGeneration || $pending->userId != $ownerId
@@ -79,27 +76,19 @@ final class Inheritance
                     Account::clearPendingAutoPay($service);
                     return;
                 }
-                if ($pending->stopped() || !BundledGateway::takesPayments()) return;
+                if (!BundledGateway::takesPayments()) return;
                 $agreement = BillingAgreement::where('id', $consent->cardId)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
-                Index::assertSavedMethodBindable($user, $agreement);
+                // Removal and cleanup mark the card under this same user lock before changing it at Stripe.
+                try {
+                    Index::assertSavedMethodBindable($user, $agreement);
+                } catch (SavedMethodRetryException) {
+                    return;
+                }
                 $service->update(['billing_agreement_id' => $agreement->id]);
                 Account::clearPendingAutoPay($service);
-            }));
+            });
         } catch (\Throwable $e) {
-            if ($e instanceof \Paymenter\Extensions\Gateways\AeStripe\SavedMethodBusyException) return;
-            try {
-                if (!BundledGateway::takesPayments()) return;
-                // Persist bounded retry state without the busy cache lock; user then service rows still serialize opt-out.
-                ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $pending) {
-                    User::where('id', $ownerId)->first();
-                    $service = Service::where('id', $serviceId)->where('user_id', $ownerId)->lockForUpdate()->first();
-                    if (!$service || !Account::countPendingAutoPayTry($pending)) return;
-                    if ($pending->attempts + 1 === self::MAX_TRIES) Log::error('AeStripe Auto Pay binding stopped after 10 tries', ['service_id' => $serviceId]);
-                });
-            } catch (\Throwable $storageError) {
-                // The original pending record is still eligible for the next scheduled pass.
-                try { Log::warning('AeStripe Auto Pay binding will retry', ['service_id' => $serviceId, 'error' => get_class($storageError)]); } catch (\Throwable $ignored) {}
-            }
+            $this->savedNotices->noticeWarning('AeStripe Auto Pay binding will retry', ['service_id' => $serviceId, 'error' => get_class($e)]);
         }
     }
 
@@ -115,7 +104,7 @@ final class Inheritance
             $pending = Account::pendingAutoPay($service);
             if ($service->user_id != Auth::id() || $service->billing_agreement_id || $pending?->userId != Auth::id()
                 || $service->subscription_id || $service->status === Service::STATUS_CANCELLED || ($service->plan?->type ?? null) !== 'recurring') continue;
-            $state = $pending->stopped() ? 'stopped' : (!BundledGateway::takesPayments() ? 'paused' : 'pending');
+            $state = BundledGateway::takesPayments() ? 'pending' : 'paused';
             $states[$service->id] = [$state, $pending->consentGeneration];
         }
         ksort($states);
@@ -124,11 +113,9 @@ final class Inheritance
         $context?->addMemo('aeStripePendingState', $hash);
         if (!$states || $previous === $hash) return;
         $kinds = array_column(array_values($states), 0);
-        $message = in_array('stopped', $kinds, true)
-            ? 'Auto Pay could not be set up. Choose a payment method on the service, or pay invoices manually.'
-            : (in_array('paused', $kinds, true)
-                ? 'Auto Pay setup is paused. We will retry when card payments resume. You can still pay invoices manually.'
-                : 'Auto Pay setup is pending. We will retry automatically. You can still pay invoices manually.');
+        $message = in_array('paused', $kinds, true)
+            ? 'Auto Pay setup is paused. We will retry when card payments resume. You can still pay invoices manually.'
+            : 'Auto Pay setup is pending. We will retry automatically. You can still pay invoices manually.';
         $component->notify($message, 'warning');
     }
 }

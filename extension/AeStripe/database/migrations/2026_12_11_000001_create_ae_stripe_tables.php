@@ -166,8 +166,6 @@ return new class extends Migration
             $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
             // The consent it inherits, by that consent's choice count.
             $table->unsignedInteger('consent_generation');
-            // Failed binding tries; it stops at Inheritance::MAX_TRIES.
-            $table->unsignedTinyInteger('attempts')->default(0);
         });
 
         // Receipts/Disputes.php: a service suspended while its customer's disputes hold it.

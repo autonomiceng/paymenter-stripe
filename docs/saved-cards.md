@@ -96,7 +96,7 @@ deliver it twice. A consumed marker on the save receipt prevents repeated confir
 and non-invoice components leave it untouched. A failed delivery transaction can retry. Notice state is independent
 of cleanup snapshots and the payment-attempt recovery namespace.
 
-Account card selection, the Auto Pay switch, new-service inheritance after checkout commits, and the native service/invoice
+Account card selection, the Auto Pay switch and the native service/invoice
 recurring-default actions use the same shared per-user lock as cleanup. Binding a reserved or removing
 reference returns a retry message before any preference or consent changes. Turning Auto Pay off remains
 available. Cleanup verifies the survivor again after detachment, then moves remaining owned service and
