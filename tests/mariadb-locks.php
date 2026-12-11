@@ -341,6 +341,7 @@ $cases = [
         return 'resolved';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
     'check' => fn () => App\Models\Audit::where('event', 'ae_stripe_attempt_resolved')->count() === 2
+        && DB::table('audits')->where('event', 'ae_stripe_payment_refused')->count() === 2
         && noticeCount('ae_stripe_payment_refused', true) === 2
         && DB::table('notifications')->where('user_id', 7)->where('title', 'Payment not completed')->count() === 2
         && Invoice::find(591)->status === 'pending' && Invoice::find(592)->status === 'paid'],
@@ -455,6 +456,7 @@ $cases = [
             invoke($gateway, 'notifyPaymentAccessRefusal');
             return 'reviewed';
         }), 'check' => fn () => DB::table('notifications')->where('user_id', 7)->where('title', 'Stripe access needs attention')->count() === 1
+            && DB::table('audits')->where('event', 'ae_stripe_access_refused')->count() === 1
             && noticeCount('ae_stripe_access_refused', true) === 1],
     'gateway-access' => ['seed' => fn () => customerInvoice(7, 812),
         'pause' => '/^insert into `audits`/', 'a' => fn ($gateway) => invoke($gateway, 'notifyPaymentAccessRefusal') ?? 'recorded',

@@ -724,9 +724,11 @@ check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count()
 $normal = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Provider temporarily unreachable');
 rejects(fn () => $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated')), 'Provider temporarily unreachable');
-check($status($i)['state'] === 'review', 'A replay during an outage is refused for Stripe to send again and retains the temporary review state');
+$duringOutage = $status($i)['state'];
 $GLOBALS['stripeHandler'] = $normal;
 invoke($gateway, 'retryReceiptReturns'); $drainReturnMail();
+$completions = array_filter(audits(), fn ($audit) => $audit['event'] === 'ae_stripe_receipt_return' && $audit['new_values']['state'] === 'refunded');
+same('An outage replay keeps the refund complete and recovery leaves one completion record', ['refunded', 1], [$duringOutage, count($completions)]);
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 1
     && $mailRows()->count() === 1,
