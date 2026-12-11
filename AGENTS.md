@@ -74,7 +74,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
 - `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
-  scope by name, the outbox or attempts table, an Auto Pay record, an audit `new_values->` query or a gateway row
+  scope by name, the outbox, attempts, Auto Pay or service holds tables, an audit `new_values->` query or a gateway row
   lookup outside the owners, a log message without the `AeStripe ` prefix, and a log or report call given a caught
   request exception or a context key named for an intent, payment method, customer or card.
 

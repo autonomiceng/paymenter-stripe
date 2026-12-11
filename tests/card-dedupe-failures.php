@@ -39,13 +39,13 @@ resetSavedMethods();
 nativeAgreement(19, 'pm_cancel');
 nativeAgreement(20, 'pm_live');
 $otherBefore = agreements()['pm_live'];
-$owner->properties()->create(['key' => 'ae_stripe_auto_pay_default', 'value' => json_encode(['agreement_id' => 19])]);
+seedAutoPay($owner, 19);
 $GLOBALS['stripeHandler'] = function ($verb, $path) {
     check(!holdsLock('ae_stripe_locks'), 'A missing clicked method is read outside the owner lock');
     if ($verb === 'get' && $path === '/payment_methods/pm_cancel') throw new StripeFixtureError(404, ['error' => ['code' => 'resource_missing']]);
     throw new RuntimeException('A missing clicked method cannot authorize reading or detaching other methods');
 };
-check($gateway->cancelBillingAgreement($clicked()) && !isset(ownerProperties()['ae_stripe_auto_pay_default']),
+check($gateway->cancelBillingAgreement($clicked()) && autoPayRow($owner)['card_id'] === null,
     'A missing clicked method proceeds locally and clears its Auto Pay choice');
 check(agreements()['pm_live'] === $otherBefore, 'A missing clicked method leaves other agreements alone');
 

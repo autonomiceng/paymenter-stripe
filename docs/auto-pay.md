@@ -70,10 +70,10 @@ A 200 returns `ok`; switch requests also return `enabled` and, when on,
 `services` (how many were linked). Preserve the
 control on errors. No default is inferred from setup completion.
 
-The property `ae_stripe_auto_pay_default` records version, user ID, server acceptance
-time and agreement ID. On links every recurring, uncancelled service of the user to the
-card, under the user lock; off unlinks every service and keeps the card choice in
-`ae_stripe_auto_pay_card`, separately from charging consent. Stripe subscriptions keep their own
+The user's `ae_stripe_auto_pay` row records the card, and while Auto Pay is on, the consent version, server
+acceptance time and the choice count it was given at. On links every recurring, uncancelled service of the user to
+the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.
+A card preference saved while Auto Pay is on does not change the card it charges. Stripe subscriptions keep their own
 billing either way. Native Service Created records pending inheritance with each new recurring service
 without a selected agreement or subscription. Binding runs after the order commits. A busy card lock leaves
 the order intact; the once-per-minute scheduler retries durable pending work with current ownership and consent checks.
@@ -199,8 +199,8 @@ The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services
 
-Service Created persists the exact account consent in the new service's `ae_stripe_auto_pay_pending` property
-with the order. The after-commit attempt uses the shared card lock before opening its own user/service transaction.
+Service Created records the new service in `ae_stripe_auto_pay_pending` with the order, naming the account consent
+by its choice count. The after-commit attempt uses the shared card lock before opening its own user/service transaction.
 A busy lock never fails the order. Pending work survives a lost callback and the once-per-minute scheduler retries it.
 The service and its invoice show a warning explaining pending setup, automatic retry and manual invoice payment.
 Every attempt rechecks current account consent, service ownership, subscription state, plan and card eligibility.

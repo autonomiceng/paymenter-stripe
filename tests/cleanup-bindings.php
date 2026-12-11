@@ -13,7 +13,7 @@ Invoice::$row = new Invoice($user);
 Gateway::$rows = null; Gateway::$enabled = Gateway::$present = true;
 Gateway::$deleted = Gateway::$bundled = Gateway::$bundledEnabled = false;
 BillingAgreement::$snapshot = null; Service::$row = null;
-DB::$tables['services'] = [];
+DB::$tables['services'] = DB::$tables['ae_stripe_auto_pay'] = DB::$tables['ae_stripe_auto_pay_pending'] = [];
 $gateway = new AeStripe(['stripe_secret_key' => 'fake-secret']);
 $row = fn ($id, $pm) => ['id' => $id, 'external_reference' => $pm, 'user_id' => 7, 'gateway_id' => 2,
     'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-05-31', 'deleted_at' => null];
@@ -38,11 +38,11 @@ Http::$handler = function ($verb, $path, $data) use (&$methods, &$entered, &$bin
 };
 if (in_array($case, ['account-during', 'reserved-account'], true)) {
     $attempt = function () use ($gateway, $choice, $user) {
-        $before = $user->props->values;
+        $before = [$user->props->values, autoPayRow($user)];
         foreach ([$choice, ['agreement_id' => 20]] as $selection) {
         $response = $gateway->saveAutoPayDefault(new Request($selection));
         check(($response['status'] ?? null) === 409 && str_contains($response['data']['message'] ?? '', 'Try again'), 'A competing account binding receives a clear retry response');
-        check($user->props->values === $before, 'A refused account binding changes no choice or consent');
+        check([$user->props->values, autoPayRow($user)] === $before, 'A refused account binding changes no choice or consent');
         }
     };
     if ($case === 'reserved-account') {
@@ -54,7 +54,7 @@ if (in_array($case, ['account-during', 'reserved-account'], true)) {
     }
 } elseif (in_array($case, ['repair-account', 'repair-service', 'lost-detach', 'unreconciled', 'survivor-change', 'missing-identity', 'missing-customer'], true)) {
     $bind = function () use ($case, $user, $record, &$methods) {
-        if ($case !== 'repair-service') foreach (['ae_stripe_auto_pay_default', 'ae_stripe_auto_pay_card'] as $key) $user->props->values[$key] = json_encode($record);
+        if ($case !== 'repair-service') seedAutoPay($user, 20, columns: ['consented_at' => 1700000000]);
         DB::$tables['services'] = [['id' => 41, 'user_id' => $case === 'unreconciled' ? 99 : 7, 'billing_agreement_id' => 20, 'auto_pay' => true]];
         if ($case === 'survivor-change') $methods['pm_old']->card->fingerprint = 'fp_other';
         if ($case === 'missing-identity') unset($methods['pm_new']->card->fingerprint);
@@ -75,25 +75,24 @@ if (in_array($case, ['account-during', 'reserved-account'], true)) {
         }
         check($entered && $result === 0 && ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null, 'Cleanup finishes an already detached duplicate even if it became bound');
         check(DB::$tables['services'][0]['billing_agreement_id'] === 19 && DB::$tables['services'][0]['auto_pay'] === true, 'Service selection moves to the same-card survivor without changing its settings');
-        if ($case !== 'repair-service') foreach (['ae_stripe_auto_pay_default', 'ae_stripe_auto_pay_card'] as $key) {
-            check(json_decode($user->props->values[$key], true) === array_replace($record, ['agreement_id' => 19]), 'Account choice and its exact consent survive on the verified survivor');
-        }
+        if ($case !== 'repair-service') check($gateway->autoPayDefault($user) === array_replace($record, ['agreement_id' => 19])
+            && $gateway->autoPayCard($user) === 19, 'Account choice and its exact consent survive on the verified survivor');
         check($gateway->deduplicateCards(true, fn ($line) => null) === 0, 'Completed reconciliation remains idempotent');
     }
 } elseif ($case === 'inherit-during') {
-    $user->props->values['ae_stripe_auto_pay_default'] = json_encode(array_replace($record, ['agreement_id' => 19]));
+    seedAutoPay($user, 19, columns: ['consented_at' => 1700000000]);
     $service = Service::$row = new Service;
     $service->subscription_id = null; $service->plan->type = 'recurring';
     $bind = function () use ($gateway, $service) {
         invoke($gateway, 'applyNewServiceAutoPay', $service);
-        check(isset($service->properties->values['ae_stripe_auto_pay_pending']), 'Service inheritance retains pending work during lock contention');
+        check(invoke($gateway, 'pendingAutoPay', $service) !== null, 'Service inheritance retains pending work during lock contention');
         check($service->billing_agreement_id === null, 'Contended inheritance does not choose a card');
     };
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $entered, 'Cleanup can finish while new-service inheritance is refused');
-    invoke($gateway, 'finishAutoPayInheritance', 7, $service->id, $service->properties->values['ae_stripe_auto_pay_pending']);
+    invoke($gateway, 'finishAutoPayInheritance', 7, $service->id, invoke($gateway, 'pendingAutoPay', $service));
     check($service->billing_agreement_id === 19, 'Retry inherits the exact existing account choice after cleanup');
 } elseif ($case === 'turn-off') {
-    $user->props->values['ae_stripe_auto_pay_default'] = json_encode(array_replace($record, ['agreement_id' => 19]));
+    seedAutoPay($user, 19, columns: ['consented_at' => 1700000000]);
     $bind = fn () => $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $entered, 'Turning Auto Pay off stays available during cleanup');
     check($gateway->autoPayDefault($user) === null && $gateway->autoPayCard($user) === 19, 'Cleanup preserves Off and its exact chosen survivor');

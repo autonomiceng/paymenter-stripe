@@ -4,6 +4,7 @@
 use App\Models\{Role, Service, User};
 use Illuminate\Support\Facades\{Cache, DB};
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\PendingRow;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $setDefault();
@@ -72,26 +73,24 @@ if (str_starts_with($case, 'polish-staff')) {
     $assert($service->fresh()->billing_agreement_id === $old->id, 'Fresh authorized work after transfer can complete.');
 } elseif ($case === 'polish-owner-callback') {
     $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
-    $newRecord = array_replace($record, ['user_id' => $otherUser->id]);
-    $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->delete();
-    DB::transaction(function () use ($service, $otherUser, $gateway, $newRecord) {
-        DB::afterCommit(function () use ($service, $otherUser, $newRecord) {
+    $newRow = new PendingRow($service->id, $otherUser->id, 0);
+    invoke($gateway, 'clearPendingAutoPay', $service);
+    DB::transaction(function () use ($service, $otherUser, $gateway, $newRow) {
+        DB::afterCommit(function () use ($service, $otherUser, $newRow, $gateway) {
             $service->update(['user_id' => $otherUser->id]);
-            $service->properties()->updateOrCreate(['key' => 'ae_stripe_auto_pay_pending'], ['value' => json_encode($newRecord)]);
+            invoke($gateway, 'setPendingAutoPay', $newRow);
         });
         invoke($gateway, 'applyNewServiceAutoPay', $service->fresh());
     });
-    $value = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->firstOrFail()->value, true);
-    $assert($value === $newRecord && $service->fresh()->billing_agreement_id === null, 'Old after-commit callback cannot bind or delete the new owner pending request.');
+    $assert(invoke($gateway, 'pendingAutoPay', $service) == $newRow && $service->fresh()->billing_agreement_id === null, 'Old after-commit callback cannot bind or delete the new owner pending request.');
 } elseif (str_starts_with($case, 'polish-paused-')) {
-    $nearCap = $record + ['retry' => ['attempts' => 9, 'state' => 'pending']];
-    $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($nearCap)]);
-    $beforePause = $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value;
+    DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 9]);
+    $beforePause = invoke($gateway, 'pendingAutoPay', $service);
     $bundled = null;
     if (str_contains($case, 'disabled')) $native->update(['enabled' => false]);
     else $bundled = App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
-    $assert($pending($service) && $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value === $beforePause, 'Operational pause preserves the exact near-cap retry budget.');
+    $assert($beforePause->attempts === 9 && invoke($gateway, 'pendingAutoPay', $service) == $beforePause, 'Operational pause preserves the exact near-cap retry budget.');
     $invalidate = preg_match('/-(off|removed|subscription|owner)$/', $case, $match) ? $match[1] : null;
     if ($invalidate === 'off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
     elseif ($invalidate === 'removed') $old->delete();
@@ -105,8 +104,8 @@ if (str_starts_with($case, 'polish-staff')) {
     if (str_ends_with($case, '-failure')) {
         $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
         invoke($gateway, 'retryAutoPayInheritance');
-        $retry = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value, true)['retry'];
-        $assert($retry === ['attempts' => 10, 'state' => 'stopped'], 'First genuine failure after resume consumes exactly the remaining attempt.');
+        $retry = invoke($gateway, 'pendingAutoPay', $service);
+        $assert($retry->attempts === 10 && $retry->stopped(), 'First genuine failure after resume consumes exactly the remaining attempt.');
         $reservation->delete(); invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === null, 'A stopped request is not automatically revived.');
         $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => true, 'agreement_id' => $old->id, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
@@ -120,8 +119,8 @@ if (str_starts_with($case, 'polish-staff')) {
     $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
     for ($i = 1; $i <= 10; ++$i) {
         invoke($gateway, 'retryAutoPayInheritance');
-        $retry = json_decode($service->properties()->where('key', 'ae_stripe_auto_pay_pending')->first()->value, true)['retry'];
-        $assert($retry === ['attempts' => $i, 'state' => $i < 10 ? 'pending' : 'stopped'], 'Genuine failure has the exact ninth/tenth boundary.');
+        $retry = invoke($gateway, 'pendingAutoPay', $service);
+        $assert($retry->attempts === $i && $retry->stopped() === ($i === 10), 'Genuine failure has the exact ninth/tenth boundary.');
     }
     $reservation->delete();
     for ($i = 0; $i < 15; ++$i) invoke($gateway, 'retryAutoPayInheritance');
@@ -180,11 +179,11 @@ if (str_starts_with($case, 'polish-staff')) {
         $page = Livewire::test($class, $parameters);
         $assert(count($delivered($page)) === 1, 'First page load explains pending setup.');
         if ($case === 'polish-poll-many' && $class === App\Livewire\Invoices\Show::class) {
-            $second->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($record + ['retry' => ['attempts' => 10, 'state' => 'stopped']])]);
+            DB::table('ae_stripe_auto_pay_pending')->where('service_id', $second->id)->update(['attempts' => 10]);
             $page->call('$refresh');
             $assert(count($delivered($page)) === 1 && str_contains($delivered($page)[0]['params'][0]['message'], 'could not'), 'Only the second service changing to stopped takes precedence.');
             $page->call('$refresh'); $assert(!$delivered($page), 'Stopped aggregate state is explained once.');
-            $second->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($record)]);
+            DB::table('ae_stripe_auto_pay_pending')->where('service_id', $second->id)->update(['attempts' => 0]);
             $page->call('$refresh'); $assert(count($delivered($page)) === 1, 'Changing only the second service back to pending updates the invoice.');
             $page->call('$refresh');
         }
@@ -208,7 +207,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $assert(count($delivered($page)) === 1 && ($delivered($page)[0]['params'][0]['type'] ?? null) === 'error', 'Actual payment feedback is preserved without another pending warning.');
     }
 } elseif (str_starts_with($case, 'polish-deferred') || in_array($case, ['polish-token', 'polish-prune', 'polish-refused', 'polish-token-collision'], true)) {
-    $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->delete();
+    invoke($gateway, 'clearPendingAutoPay', $service);
     $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
     if (str_contains($case, 'first')) $old->forceDelete();
     $intent = json_decode(json_encode(['id' => 'pi_noticepolish', 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',

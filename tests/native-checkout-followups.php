@@ -11,12 +11,11 @@ $product = Product::create(['category_id' => $category->id, 'name' => 'Fixture',
 $plan = $product->plans()->create(['name' => 'Monthly', 'type' => 'recurring', 'billing_unit' => 'month', 'billing_period' => 1]);
 $plan->prices()->create(['currency_code' => 'USD', 'price' => 20]);
 $old = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_old']);
-$record = ['version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => $user->id, 'accepted_at' => 1794071700, 'agreement_id' => $old->id];
-$setDefault = fn () => $user->properties()->updateOrCreate(['key' => 'ae_stripe_auto_pay_default'], ['value' => json_encode($record)]);
+$setDefault = fn () => seedAutoPay($user, $old->id);
 $create = fn ($extra = []) => Service::create($extra + ['user_id' => $user->id, 'product_id' => $product->id, 'plan_id' => $plan->id,
     'price' => 20, 'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active']);
 $delivered = fn ($page) => array_values(array_filter($page->effects['dispatches'] ?? [], fn ($e) => $e['name'] === 'notify'));
-$pending = fn ($service) => $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->exists();
+$pending = fn ($service) => DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->exists();
 if (str_starts_with($case, 'followup-') || str_starts_with($case, 'final-')) { require __DIR__ . '/native-pending-followups.php'; return; }
 if (str_starts_with($case, 'polish-')) { require __DIR__ . '/native-pending-polish.php'; return; }
 if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
@@ -63,7 +62,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     }
 } elseif ($case === 'pending-survivor') {
     $new = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_new']);
-    $user->properties()->updateOrCreate(['key' => 'ae_stripe_auto_pay_default'], ['value' => json_encode(array_replace($record, ['agreement_id' => $new->id]))]);
+    seedAutoPay($user, $new->id);
     $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
     try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
     $methods['pm_new']['customer'] = null;

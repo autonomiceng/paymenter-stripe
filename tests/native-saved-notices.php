@@ -73,6 +73,7 @@ $native = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeS
 $user->properties()->create(['key' => 'stripe_id', 'value' => 'cus_fixture']);
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
 require_once __DIR__ . '/Support/invoke.php';
+require_once __DIR__ . '/fixtures/checkout-command.php';
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
 $gateway->boot();
 $checks = 0;

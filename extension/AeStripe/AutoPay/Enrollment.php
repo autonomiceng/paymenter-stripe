@@ -17,12 +17,14 @@ use Illuminate\Support\Facades\Auth;
 final class Enrollment
 {
     /**
-     * On with the chosen card: links every recurring service to it, stores the consent record and queues the
-     * "Auto Pay is on" email. The same card already on is the same enrollment: services are linked again, the record
-     * stays and no second email goes out. Every On stops old renewal work. The caller holds the user row lock.
+     * On with the chosen card: links every recurring service to it, stores the consent and queues the "Auto Pay is on"
+     * email, or with $cardSetBy, staff move the existing consent to the card and queue the card-changed email. The same
+     * card already on is the same enrollment: services are linked again, the consent stays and no second email goes out.
+     * Every On stops old renewal work. $consentStaffId: the staff member who took the consent by phone. The caller
+     * holds the user row lock.
      */
-    public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, array $extra = [],
-        bool $cardChange = false): int
+    public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, ?int $consentStaffId = null,
+        ?int $cardSetBy = null): int
     {
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('id', $agreementId)
@@ -30,14 +32,15 @@ final class Enrollment
         abort_unless($agreement, 403);
         Index::assertSavedMethodBindable($user, $agreement);
         Attempt::stopWaiting($user);
-        Account::rememberAutoPayCard($user, (int) $agreement->id);
         $generation = Account::nextAutoPayGeneration($user);
         if ((Account::autoPayDefault($user)['agreement_id'] ?? null) !== (int) $agreement->id) {
-            $record = ['version' => Account::AUTO_PAY_CONSENT, 'user_id' => (int) $user->id,
-                'accepted_at' => $acceptedAt ?? time(), 'agreement_id' => (int) $agreement->id] + $extra;
-            Account::storeAutoPayDefault($user, $record);
-            if ($cardChange) self::queueAutoPayCardMail($user, $agreement, $generation);
-            else self::queueAutoPayOnMail($user, $agreement, $generation);
+            if ($cardSetBy !== null) {
+                Account::storeStaffAutoPayCard($user, (int) $agreement->id, $generation, $cardSetBy);
+                self::queueAutoPayCardMail($user, $agreement, $generation);
+            } else {
+                Account::storeAutoPayConsent($user, (int) $agreement->id, $acceptedAt ?? time(), $generation, $consentStaffId);
+                self::queueAutoPayOnMail($user, $agreement, $generation);
+            }
         }
         $services = 0;
         foreach (Account::autoPayServices($user) as $service) {
@@ -77,12 +80,10 @@ final class Enrollment
      */
     public static function disableAutoPay(User $user): void
     {
-        $card = Account::autoPayDefault($user)['agreement_id'] ?? null;
-        if ($card) Account::rememberAutoPayCard($user, $card);
         Attempt::stopWaiting($user);
         // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
         Account::nextAutoPayGeneration($user);
-        Account::forgetAutoPayDefault($user);
+        Account::forgetAutoPayConsent($user);
         foreach (Account::autoPayServices($user) as $service) {
             Account::clearPendingAutoPay($service);
             if ($service->billing_agreement_id) $service->update(['billing_agreement_id' => null]);
@@ -162,14 +163,10 @@ final class Enrollment
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }
                 if (!$current) {
-                    $services = self::enableAutoPay($user, (int) $agreement->id, time(),
-                        ['consent_via' => 'phone', 'consent_staff' => $staffId]);
+                    $services = self::enableAutoPay($user, (int) $agreement->id, time(), consentStaffId: $staffId);
                     return ['enabled' => true, 'turned_on' => true, 'services' => $services];
                 }
-                // Keep everything the consent record already says; only the card and who changed it are new.
-                $kept = array_diff_key($current, array_flip(['version', 'user_id', 'accepted_at', 'agreement_id']));
-                $services = self::enableAutoPay($user, (int) $agreement->id, (int) $current['accepted_at'],
-                    ['card_set_by' => $staffId, 'card_set_at' => time()] + $kept, cardChange: true);
+                $services = self::enableAutoPay($user, (int) $agreement->id, cardSetBy: $staffId);
                 return ['enabled' => true, 'turned_on' => false, 'services' => $services];
             }));
     }

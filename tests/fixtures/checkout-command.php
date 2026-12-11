@@ -51,6 +51,23 @@ function seedRenewalSchedule($invoice, array $values): void
         : $rows()->insert($values + ['invoice_id' => $invoice->id, 'user_id' => $invoice->user->id]);
 }
 
+/**
+ * Sets the user's Auto Pay row as the switch leaves it: on with consent to charge $card, or with $on false only the card
+ * choice. $columns replace any of its columns.
+ */
+function seedAutoPay($user, ?int $card, bool $on = true, array $columns = []): void
+{
+    $consent = ['consent_version' => \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_CONSENT, 'consented_at' => 1794071700, 'consent_generation' => 0];
+    \Illuminate\Support\Facades\DB::table('ae_stripe_auto_pay')->updateOrInsert(['user_id' => $user->id], $columns + ['card_id' => $card]
+        + ($on ? $consent : array_fill_keys(array_keys($consent), null)) + ['consent_staff_id' => null, 'card_set_by' => null, 'card_set_at' => null]);
+}
+
+/** The user's Auto Pay row as stored, or null. */
+function autoPayRow($user): ?array
+{
+    return (array) \Illuminate\Support\Facades\DB::table('ae_stripe_auto_pay')->where('user_id', $user->id)->first() ?: null;
+}
+
 /** A form created before checkout began reserving commands on submit. */
 function legacyElementsIntent($gateway, $invoice)
 {

@@ -1001,10 +1001,10 @@ $cases['auto-pay-settlement-core-upgrade'] = [
         return 'settled';
     }, 'check' => function ($r) use ($rows) {
         $card = App\Models\BillingAgreement::where('external_reference', 'pm_946')->value('id');
-        $record = json_decode(User::findOrFail(7)->properties()->where('key', 'ae_stripe_auto_pay_default')->value('value') ?? 'null', true);
+        $autoPay = autoPayRow(User::findOrFail(7));
         return $r['a']['ok'] === 'upgraded' && $r['b']['ok'] === 'settled'
             && App\Models\Service::firstOrFail()->product->slug === 'upgrade' && App\Models\Service::firstOrFail()->billing_agreement_id === $card
-            && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($record['agreement_id'] ?? null) === $card
+            && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($autoPay['card_id'] ?? null) === $card && ($autoPay['consented_at'] ?? null) !== null
             && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_auto_pay_mail:on:customer')->where('recipient_id', 7)->count() === 1;
     },
 ];

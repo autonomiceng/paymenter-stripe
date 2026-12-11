@@ -196,6 +196,7 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
     if ($table === 'properties') $trace('insert', gapOf([$row['key'], $row['model_id'], $row['model_type']]), $row['key']);
     if ($table === 'ae_stripe_attempts') $trace('insert', 'attempts', 'attempt:' . $row['invoice_id']); // No request reads this table with a lock.
     if ($table === 'ae_stripe_card_notices') $trace('insert', 'notices', 'notice:' . $row['user_id']); // Nor this one.
+    if ($table === 'ae_stripe_auto_pay') $trace('insert', 'auto pay', 'ae_stripe_auto_pay_' . $row['user_id']); // Nor this one.
     if ($table === 'audits') $trace('insert', 'audits:' . gapCount($GLOBALS['gapAudits'], [$row['auditable_type'], (int) $row['auditable_id']], true), 'audit');
     if ($table === 'ae_stripe_receipt_entries') {
         $trace('insert', 'receipts:' . gapCount($GLOBALS['gapReceipts'], [$row['payment_intent_id'], $row['allocation_key']]), 'receipt');
@@ -406,7 +407,7 @@ $cleanupTrace = traced(fn () => invoke($gateway, 'cleanupCard', App\Models\Billi
 check($insertedKey($cleanupTrace, 'ae_stripe_duplicate_pm_dup_11') && App\Models\BillingAgreement::find(612) === null, 'Cleanup reserves and removes the duplicate card');
 check(!gapWaits($cleanupTrace), 'The duplicate card reservation takes no missing-row gap lock before inserting');
 // Two customers turn Auto Pay on at once, each with a renewal retry waiting on an open invoice. Stopping the retries
-// must not lock the range of every customer's payment attempts, which the Auto Pay records are inserted beside.
+// must not lock the range of every customer's payment attempts.
 foreach ([11 => 341, 12 => 342] as $userId => $invoiceId) {
     nativeAgreement(700 + $userId, 'pm_auto_' . $userId, ['user_id' => $userId]);
     $invoiceFor($invoiceId, $userId);

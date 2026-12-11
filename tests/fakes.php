@@ -631,7 +631,9 @@ namespace Illuminate\Support\Facades {
         public static $tables = [], $locks = [], $updates = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, default => new \AdoptionQuery($name) }; }
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
+            + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
+            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]), default => new \AdoptionQuery($name) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -997,6 +999,26 @@ namespace {
         }
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id]); }
+    }
+    /** A table keyed by one column, with the equality filters and writes the Auto Pay owner uses; $defaults fill an insert. */
+    class KeyedQuery {
+        private array $filters = [];
+        public function __construct(private string $table, private string $key, private array $defaults) {}
+        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        public function lockForUpdate() { return $this; }
+        public function get() {
+            return array_values(array_map(fn ($row) => (object) $row, array_filter(\Illuminate\Support\Facades\DB::$tables[$this->table] ?? [],
+                fn ($row) => array_intersect_key($row, $this->filters) == $this->filters)));
+        }
+        public function first() { return $this->get()[0] ?? null; }
+        public function select($key) { return array_column(array_map(fn ($row) => (array) $row, $this->get()), $key); }
+        public function updateOrInsert(array $match, array $values) {
+            $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
+            $rows[$match[$this->key]] = array_replace($rows[$match[$this->key]] ?? $match + $this->defaults, $values);
+            return true;
+        }
+        public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}] = array_replace((array) $row, $values); return count($rows); }
+        public function delete() { $rows = $this->get(); foreach ($rows as $row) unset(\Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}]); return count($rows); }
     }
     class AttemptQuery {
         public static $beforeWrite = null;

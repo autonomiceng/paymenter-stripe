@@ -12,7 +12,7 @@ $user = User::$row = new User(new Properties('cus_owner'));
 Gateway::$rows = null; Gateway::$bundled = Gateway::$bundledEnabled = Gateway::$deleted = false;
 Gateway::$enabled = Gateway::$present = true;
 BillingAgreement::$snapshot = null;
-DB::$tables['services'] = []; Service::$row = null;
+DB::$tables['services'] = DB::$tables['ae_stripe_auto_pay'] = []; Service::$row = null;
 $gateway = new AeStripe(['stripe_secret_key' => 'fake-secret']);
 $row = fn ($id, $pm) => ['id' => $id, 'external_reference' => $pm, 'user_id' => 7, 'gateway_id' => 2,
     'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-05-31', 'deleted_at' => null];
@@ -65,9 +65,9 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $reserve();
     foreach ([false, true] as $apply) {
         $bound = false;
-        $bind = function () use ($user, &$bound) { $bound = true; $user->props->values['ae_stripe_auto_pay_card'] = json_encode(['user_id' => 7, 'agreement_id' => 20]); };
+        $bind = function () use ($user, &$bound) { $bound = true; seedAutoPay($user, 20, false); };
         if ($case === 'bound-reservation-late') {
-            unset($user->props->values['ae_stripe_auto_pay_card']);
+            seedAutoPay($user, null, false);
             $result = $gateway->deduplicateCards($apply, function ($line) use ($bind) { if (str_contains($line, 'duplicates')) DB::$beforeUserLock = $bind; });
             if (!$apply) continue;
         } else { $bind(); $result = $gateway->deduplicateCards($apply, fn ($line) => null); }
@@ -84,7 +84,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
 } elseif (str_starts_with($case, 'removal-')) {
     $service = Service::$row = new Service;
     $service->subscription_id = null; $service->billing_agreement_id = 19;
-    $user->props->values['ae_stripe_auto_pay_card'] = json_encode(['user_id' => 7, 'agreement_id' => 19]);
+    seedAutoPay($user, 19, false);
     $user->props->values['ae_stripe_saved_fixture'] = json_encode(['incoming' => 'pm_old', 'consent' => ['user_id' => 7]]);
     $fail = true;
     $remove = fn () => $gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_new']));
@@ -94,7 +94,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     } else {
         // Recreate the unresolved local state left by the preceding release, using its durable journal.
         ExtensionHelper::$agreements['pm_old']['deleted_at'] = null; $service->billing_agreement_id = 19;
-        $user->props->values['ae_stripe_auto_pay_card'] = json_encode(['user_id' => 7, 'agreement_id' => 19]);
+        seedAutoPay($user, 19, false);
         $changed = substr($case, 8);
         if ($changed === 'missing') unset(ExtensionHelper::$agreements['pm_new']);
         else ExtensionHelper::$agreements['pm_new'][$changed === 'owner' ? 'user_id' : ($changed === 'gateway' ? 'gateway_id' : 'id')] = 99;
@@ -104,7 +104,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
         check(!$result && !$writes && $service->billing_agreement_id === null && ExtensionHelper::$agreements['pm_old']['deleted_at'] !== null,
             'Refused retry reconciles proven detached owned copies without modifying a changed row: ' . $changed);
     }
-    check(!isset($user->props->values['ae_stripe_auto_pay_card']), 'Removal recovery clears the detached account card');
+    check(autoPayRow($user)['card_id'] === null, 'Removal recovery clears the detached account card');
     check(json_decode($user->props->values['ae_stripe_saved_fixture'], true)['removed'] ?? false, 'Removal recovery retires the detached receipt');
 } elseif (in_array($case, ['save-reserved', 'save-reserved-new', 'save-reserved-expiry', 'save-replay'], true)) {
     if ($case === 'save-replay') {
