@@ -127,7 +127,7 @@
     },
     {
       "area": "docs and repository notes",
-      "paths": ["docs/**", "*.md", "LICENSE", ".coderabbit.yaml", ".gitignore", ".gitleaks.toml"],
+      "paths": ["docs/**", "*.md", "LICENSE", ".coderabbit.yaml", ".gitignore", ".gitleaks.toml", "tools/metrics.py"],
       "offline": [],
       "jobs": []
     }
