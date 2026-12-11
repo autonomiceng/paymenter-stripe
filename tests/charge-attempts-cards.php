@@ -190,8 +190,8 @@ $run('checkout-notice-return', function ($invoice, $stripe) use ($gateway) {
     $destination = $gateway->finishPayment(new Request(['payment_intent' => $intent->id,
         'payment_intent_client_secret' => $intent->client_secret, 'saved_notice' => $token]));
     check(is_string($destination) && str_contains($destination, 'saved_notice=' . $token), 'The authenticated bank return preserves the checkout-tab notice destination');
-    $notice = json_decode(User::$row->props->values['ae_stripe_notice_' . hash('sha256', $token)] ?? 'null', true);
-    check(($notice['invoice_id'] ?? null) === 920 && !($notice['consumed'] ?? true), 'Bank return stores a claimable notice for the paid invoice');
+    $notice = DB::table('ae_stripe_card_notices')->where('user_id', User::$row->id)->where('token', $token)->first();
+    check(($notice->invoice_id ?? null) === 920 && $notice->state !== 'shown', 'Bank return stores a claimable notice for the paid invoice');
 });
 
 $run('checkout-no-save', function ($invoice, $stripe) use ($gateway) {

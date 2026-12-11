@@ -100,6 +100,14 @@ foreach (['12_pi_unsent' => false, '12_pi_sent' => true, '13_pi_paid' => false] 
         'old_values' => '[]', 'new_values' => json_encode(['payment_intent_id' => $intentId, 'reason' => 'customer mismatch'])]);
     DB::table('properties')->insert(['key' => 'ae_stripe_payment_alert_' . $key, 'model_type' => App\Models\User::class, 'model_id' => 7, 'value' => json_encode(['sent' => $sent])]);
 }
+// A saved-card notice queued in a user property, and a notice pass position kept as a gateway setting.
+$schema->create('settings', function ($table) { $table->id(); $table->string('key'); $table->text('value')->nullable(); $table->nullableMorphs('settingable'); });
+DB::table('settings')->insert(['key' => 'ae_stripe_notice_cursor_retry', 'value' => '5', 'settingable_type' => 'App\\Models\\Gateway', 'settingable_id' => 1]);
+$noticeToken = str_repeat('a', 32);
+$seedNotice = fn () => DB::table('properties')->insert(['key' => 'ae_stripe_notice_' . hash('sha256', $noticeToken), 'model_type' => App\Models\User::class, 'model_id' => 7,
+    'value' => json_encode(['user_id' => 7, 'invoice_id' => 12, 'intent_id' => 'pi_notice', 'token' => $noticeToken, 'receipt_key' => 'ae_stripe_saved_notice',
+        'created_at' => 1794000000, 'consumed' => false, 'state' => 'pending', 'attempts' => 2, 'backoff' => 3, 'retry_at' => 1794000500])]);
+$seedNotice();
 $gateway->installed();
 $queued = DB::table('ae_stripe_outbox')->get();
 verifyNative(count($queued) === 1 && [$queued[0]->kind, $queued[0]->source, (int) $queued[0]->recipient_id, $queued[0]->state]
@@ -108,6 +116,11 @@ $user = (object) ['id' => 7];
 [$hold, $funds, $action] = array_map(fn ($id) => Payments\Attempt::find($user, (object) ['id' => $id]), [21, 22, 23]);
 $schedules = array_map(fn ($id) => Payments\Attempt::schedule($user, (object) ['id' => $id]), [21, 23, 24]);
 verifyNative(!DB::table('properties')->where('key', 'like', 'ae_stripe_checkout_%')->exists());
+$notices = DB::table('ae_stripe_card_notices')->get();
+verifyNative(count($notices) === 1 && [(int) $notices[0]->user_id, $notices[0]->token, (int) $notices[0]->invoice_id, $notices[0]->intent_id, $notices[0]->receipt_key, $notices[0]->state,
+    (int) $notices[0]->attempts, (int) $notices[0]->backoff, (int) $notices[0]->retry_at, (int) $notices[0]->created_at]
+    === [7, $noticeToken, 12, 'pi_notice', 'ae_stripe_saved_notice', 'pending', 2, 3, 1794000500, 1794000000]
+    && !DB::table('properties')->where('key', 'like', 'ae_stripe_notice_%')->exists() && !DB::table('settings')->exists());
 verifyNative([$hold->state, $hold->reason, $hold->intent_id, $hold->step, $hold->sent_at, $hold->card, $hold->amount_minor] === ['hold', $old[21]['reason'], 'pi_hold', 1, 1794000100, 'pm_old', 1000]
     && $hold->request === ['create' => $card, 'confirm' => ['payment_method' => 'pm_old']] && $schedules[0]->renewal === 'active' && $schedules[0]->authority === ['services' => [3]]);
 verifyNative([$funds->state, $funds->agreement_id, $funds->step, $funds->customer, $funds->request['confirm']] === ['funds', null, 1, 'cus_old', []]);
@@ -127,6 +140,9 @@ $seed([21, 23]);
 verifyNative(DB::table('ae_stripe_attempts')->orderBy('invoice_id')->get() == $rows && !DB::table('properties')->exists());
 (require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000002_queue_ae_stripe_payment_alerts.php')->up();
 verifyNative(DB::table('ae_stripe_outbox')->get() == $queued);
+$seedNotice();
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000005_create_ae_stripe_card_notices.php')->up();
+verifyNative(DB::table('ae_stripe_card_notices')->get() == $notices && !DB::table('properties')->exists());
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));

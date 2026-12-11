@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
@@ -156,7 +157,7 @@ final class Removal
         }
         $references = array_fill_keys(array_keys($copies), null);
         foreach ($matched as $match) $references[$match->external_reference] = $match->id;
-        if (Index::savedMethodCopiesInUse($user, $references)) return false;
+        if (Attempt::sending($user, $references)) return false;
         $old = Records::read($user, $journalKey);
         $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
             'identity' => $identity, 'copies' => [], 'detached' => []];
@@ -184,7 +185,7 @@ final class Removal
         unset($copies[$clicked]);
         $copies[$clicked] = $visible;
         foreach ($copies as $reference => $remote) {
-            if (ExtensionLocks::user($user->id, fn () => Index::savedMethodCopiesInUse($user, $journal['copies']))) return false;
+            if (ExtensionLocks::user($user->id, fn () => Attempt::sending($user, $journal['copies']))) return false;
             if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
             $journal['detached'][$reference] = true;
             ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {

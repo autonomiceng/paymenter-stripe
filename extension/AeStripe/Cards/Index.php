@@ -2,7 +2,6 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
@@ -63,11 +62,6 @@ final class Index
     private static function saved(array $index): bool
     {
         return !($index['removed'] ?? false) && !isset($index['removing']) && !($index['missing'] ?? false);
-    }
-
-    public static function savedMethodCopiesInUse($user, array $copies): bool
-    {
-        return Attempt::sending($user, $copies);
     }
 
     public static function withSavedMethodBindingLock(int $userId, callable $change)

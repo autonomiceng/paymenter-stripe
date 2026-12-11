@@ -23,32 +23,11 @@ final class AfterPayment
         try {
             if (($intent->metadata->ae_stripe_gateway ?? null) !== '1' || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
                 || empty($intent->id) || empty($intent->payment_method)
-                || isset($intent->created) && $intent->created < time() - 30 * 86400) return null;
+                || isset($intent->created) && $intent->created < time() - SavedNotices::RETENTION) return null;
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
             if ($invoice->user_id != Auth::id() || !Customers::owns($invoice->user, $intent)) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
-            $token = PaymentLock::withPaymentLock($invoice, function ($user, $invoice) use ($intent, $token) {
-                foreach ($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->get() as $property) {
-                    $existing = json_decode($property->value, true);
-                    if (($existing['intent_id'] ?? null) === $intent->id && ($existing['invoice_id'] ?? null) == $invoice->id
-                        && ($existing['user_id'] ?? null) == $user->id && isset($existing['token'])
-                        && preg_match('/\A[a-f0-9]{32}\z/', $existing['token']) && $property->key === $this->savedNotices->savedNoticeKey($existing['token'])) return $existing['token'];
-                }
-                while ($property = $user->properties()->where('key', $this->savedNotices->savedNoticeKey($token))->first()) {
-                    $existing = json_decode($property->value, true);
-                    if (($existing['invoice_id'] ?? null) == $invoice->id && ($existing['intent_id'] ?? null) === $intent->id) return $token;
-                    // Stable replacement for a reused token; another intent never overwrites its destination.
-                    $token = substr(hash('sha256', $token . ':' . $intent->id . ':' . $invoice->id), 0, 32);
-                }
-                $receiptKey = $this->savedNotices->savedNoticeReceipt($intent);
-                $receipt = json_decode($user->properties()->where('key', $receiptKey)->first()?->value ?? 'null', true);
-                if ($receipt['notice_consumed'] ?? false) return null;
-                $user->properties()->updateOrCreate(['key' => $this->savedNotices->savedNoticeKey($token)], ['value' => json_encode([
-                    'user_id' => (int) $user->id, 'invoice_id' => (int) $invoice->id, 'intent_id' => $intent->id,
-                    'token' => $token, 'receipt_key' => $receiptKey, 'created_at' => time(), 'consumed' => false, 'state' => 'pending',
-                ], JSON_THROW_ON_ERROR)]);
-                return $token;
-            });
+            $token = PaymentLock::withPaymentLock($invoice, fn ($user, $invoice) => $this->savedNotices->reserve($user, $invoice, $intent, $token));
             if ($token === null) return null;
             $reserved = true;
             $saved = $this->savePaidMethod($intent);
@@ -118,43 +97,35 @@ final class AfterPayment
     public function retrySavedMethodNotices(): void
     {
         if (!Bundled::takesPayments()) return;
-        foreach ($this->savedNotices->savedNoticeBatch('retry') as $property) {
+        foreach ($this->savedNotices->dueSavedNotices() as $notice) {
             $saving = false;
             try {
-                $notice = json_decode($property->value, true);
-                if (is_array($notice) && ($notice['state'] ?? null) !== 'pending') {
+                $invoice = Invoice::find($notice->invoice_id);
+                if (!$invoice || $invoice->user_id != $notice->user_id || !preg_match('/\Api_[a-zA-Z0-9_]+\z/', $notice->intent_id)) {
+                    $this->savedNotices->changeSavedNotice($notice, fn () => null);
                     continue;
                 }
-                $invoice = is_array($notice) ? Invoice::find($notice['invoice_id'] ?? null) : null;
-                if (!$invoice || $invoice->user_id != $property->model_id || ($notice['user_id'] ?? null) != $invoice->user_id
-                    || !is_string($notice['intent_id'] ?? null) || !preg_match('/\Api_[a-zA-Z0-9_]+\z/', $notice['intent_id'])) {
-                    $this->savedNotices->changeSavedNotice($property, fn () => null);
-                    continue;
-                }
-                if (($notice['retry_at'] ?? 0) > time()) {
-                    continue;
-                }
-                $intent = $this->client->request('get', '/payment_intents/' . $notice['intent_id']);
-                $confirmed = ($intent->id ?? null) === $notice['intent_id'] && ($intent->metadata->invoice_id ?? null) == $invoice->id && IntentRead::classify($intent) === IntentRead::Succeeded;
+                $intent = $this->client->request('get', '/payment_intents/' . $notice->intent_id);
+                $confirmed = ($intent->id ?? null) === $notice->intent_id && ($intent->metadata->invoice_id ?? null) == $invoice->id && IntentRead::classify($intent) === IntentRead::Succeeded;
                 if ($confirmed) {
                     $saving = true;
-                    $this->savePaidMethod($intent, $property);
+                    $this->savePaidMethod($intent, $notice);
                 }
                 $readable = is_object($intent) && is_string($intent->id ?? null) && is_string($intent->status ?? null);
-                $this->savedNotices->deferSavedNotice($property, consumeAttempt: $readable && !$confirmed);
-                if (!$readable) $this->savedNotices->savedNoticeAccessWarning('intent response unavailable', $property, 'intent');
+                $this->savedNotices->deferSavedNotice($notice, consumeAttempt: $readable && !$confirmed);
+                if (!$readable) $this->savedNotices->savedNoticeAccessWarning('intent response unavailable', $notice, 'intent');
             } catch (\Illuminate\Http\Client\RequestException $e) {
                 $status = $e->response->status();
                 $missing = !$saving && $status === 404 && $e->response->json('error.code') === 'resource_missing';
-                $this->savedNotices->deferSavedNotice($property, $missing ? 86400 : null, consumeAttempt: $missing, missingIntent: $missing);
-                $this->savedNotices->savedNoticeAccessWarning(in_array($status, [401, 403, 404], true) ? 'check Stripe account and mode; resource access unavailable' : 'provider HTTP ' . $status, $property, $saving ? 'saving' : 'intent');
+                $this->savedNotices->deferSavedNotice($notice, $missing ? 86400 : null, consumeAttempt: $missing, missingIntent: $missing);
+                $this->savedNotices->savedNoticeAccessWarning(in_array($status, [401, 403, 404], true) ? 'check Stripe account and mode; resource access unavailable' : 'provider HTTP ' . $status, $notice, $saving ? 'saving' : 'intent');
                 if (in_array($status, [401, 403, 429], true) || $status >= 500) break;
             } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                $this->savedNotices->deferSavedNotice($property);
-                $this->savedNotices->savedNoticeAccessWarning('provider connection unavailable', $property, $saving ? 'saving' : 'intent'); break;
+                $this->savedNotices->deferSavedNotice($notice);
+                $this->savedNotices->savedNoticeAccessWarning('provider connection unavailable', $notice, $saving ? 'saving' : 'intent'); break;
             } catch (\Throwable $e) {
-                $this->savedNotices->deferSavedNotice($property);
-                $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $property, $saving ? 'saving' : 'intent');
+                $this->savedNotices->deferSavedNotice($notice);
+                $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $notice, $saving ? 'saving' : 'intent');
             }
         }
     }

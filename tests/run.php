@@ -72,10 +72,9 @@ function same($label, $expected, $actual) {
 }
 function savedNotice($user, $token) {
     check(is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token), 'Successful save returns a valid tab token');
-    $state = json_decode($user->props->values['ae_stripe_notice_' . hash('sha256', $token)] ?? 'null', true);
-    check(($state['user_id'] ?? null) === (int) $user->id && ($state['invoice_id'] ?? null) === 12
-        && ($state['consumed'] ?? true) === false && ($state['notice']['type'] ?? null) === 'success', 'Only the matching owned unconsumed property supplies success');
-    return $state['notice'];
+    $state = \Illuminate\Support\Facades\DB::table('ae_stripe_card_notices')->where('user_id', $user->id)->where('token', $token)->first();
+    check(($state->invoice_id ?? null) === 12 && ($state->state ?? null) === 'ready', 'Only the matching owned unshown notice supplies success');
+    return ['type' => 'success', 'message' => $state->message];
 }
 function rejects($callback, $message) {
     try { $callback(); } catch (Exception $e) { check($e->getMessage() === $message, $message); return; }

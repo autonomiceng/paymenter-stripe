@@ -19,12 +19,21 @@ final class Attempt
     private const NONE = ['key' => null, 'state' => null, 'intent_id' => null, 'step' => null, 'sent_at' => null, 'card' => null,
         'customer' => null, 'amount_minor' => null, 'by_customer' => false, 'needs_auto_pay' => false, 'reason' => null,
         'request' => null, 'created_at' => null];
+    private const SCHEDULE = ['renewal', 'retries', 'cutoff', 'due_at', 'authority'];
 
     private static function row($user, $invoice): ?object
     {
-        $row = DB::table(self::TABLE)->where('invoice_id', $invoice->id)->where('user_id', $user->id)->first();
-        if ($row) foreach (['authority', 'request'] as $json) $row->$json = json_decode($row->$json ?? '[]', true, flags: JSON_THROW_ON_ERROR);
-        return $row;
+        return DB::table(self::TABLE)->where('invoice_id', $invoice->id)->where('user_id', $user->id)->first();
+    }
+
+    /** The row's $columns, the shared agreement_id and its identity, $json decoded; null when $marker is null. */
+    private static function view($user, $invoice, string $marker, array $columns, string $json): ?object
+    {
+        $row = self::row($user, $invoice);
+        if ($row?->$marker === null) return null;
+        $view = (object) array_intersect_key((array) $row, array_flip([...$columns, 'agreement_id', 'invoice_id', 'user_id']));
+        $view->$json = json_decode($view->$json ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+        return $view;
     }
 
     private static function save($user, $invoice, array $values): void
@@ -41,8 +50,7 @@ final class Attempt
      */
     public static function find($user, $invoice): ?object
     {
-        $row = self::row($user, $invoice);
-        return $row?->state === null ? null : $row;
+        return self::view($user, $invoice, 'state', array_keys(self::NONE), 'request');
     }
 
     /** Whether the stored row is still the command a caller read: the same key at the same Confirm step. */
@@ -77,8 +85,7 @@ final class Attempt
      */
     public static function schedule($user, $invoice): ?object
     {
-        $row = self::row($user, $invoice);
-        return $row?->renewal === null ? null : $row;
+        return self::view($user, $invoice, 'renewal', self::SCHEDULE, 'authority');
     }
 
     /** Whether the stored debit is the renewal's own. A customer's payment on the same invoice is not. */
@@ -94,8 +101,13 @@ final class Attempt
             'agreement_id' => $schedule->agreement_id, 'authority' => json_encode($schedule->authority, JSON_THROW_ON_ERROR)]);
     }
 
-    /** Changes the schedule's state, retry count or next retry time. The debit moves only through the methods below. */
-    public static function move($invoice, array $values): void
+    /** Moves the schedule to $renewal (active, waiting or stopped), with its retry count or next retry time when given. */
+    public static function moveSchedule($invoice, string $renewal, ?int $retries = null, ?int $due = null): void
+    {
+        self::move($invoice, ['renewal' => $renewal] + array_filter(['retries' => $retries, 'due_at' => $due], fn ($value) => $value !== null));
+    }
+
+    private static function move($invoice, array $values): void
     {
         DB::table(self::TABLE)->where('invoice_id', $invoice->id)->update($values);
     }

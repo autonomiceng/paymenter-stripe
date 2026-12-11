@@ -277,20 +277,19 @@ if (str_starts_with($case, 'polish-staff')) {
     } elseif ($case === 'polish-legacy') {
         foreach ([false, true] as $consumed) {
             $legacyToken = str_repeat($consumed ? 'd' : 'c', 32);
-            $key = 'ae_stripe_notice_' . hash('sha256', $legacyToken);
-            $legacy = ['user_id' => $user->id, 'invoice_id' => $invoice->id, 'consumed' => $consumed,
-                'notice' => ['type' => 'success', 'message' => 'Payment method added.']];
-            $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($legacy)]);
+            $key = DB::table('ae_stripe_card_notices')->insertGetId(['user_id' => $user->id, 'token' => $legacyToken, 'invoice_id' => $invoice->id, 'intent_id' => 'pi_legacy',
+                'state' => $consumed ? 'shown' : 'ready', 'message' => 'Payment method added.', 'created_at' => now()->timestamp]);
+            $legacy = DB::table('ae_stripe_card_notices')->find($key);
             $intent->id .= $consumed ? 'consumed' : 'ready';
             $result = $save($intent, $legacyToken);
-            $assert(is_string($result) && $result !== $legacyToken, 'A notice without intent identity cannot suppress a new payment confirmation.');
-            $assert(json_decode($user->properties()->where('key', $key)->firstOrFail()->value, true) === $legacy, 'Legacy notices keep their original delivery state.');
+            $assert(is_string($result) && $result !== $legacyToken, 'Another intent\'s notice on the same token cannot suppress a new payment confirmation.');
+            $assert(DB::table('ae_stripe_card_notices')->find($key) == $legacy, 'Earlier notices keep their original delivery state.');
         }
         $expired = clone $intent; $expired->id = 'pi_expirednotice'; $expired->created = now()->subDays(31)->timestamp;
         $assert($save($expired, str_repeat('f', 32)) === null, 'Expired payment confirmation is not recreated after notice retention.');
     } elseif ($case === 'polish-refused') {
         $prior = $save($intent, $token);
-        $snapshot = $user->properties()->where('key', 'like', 'ae_stripe_notice_%')->pluck('value', 'key')->all();
+        $snapshot = DB::table('ae_stripe_card_notices')->get()->all();
         foreach (['no-consent', 'customer', 'owner', 'method', 'usage'] as $refusal) {
             $bad = unserialize(serialize($intent)); $bad->id .= $refusal;
             if ($refusal === 'no-consent') $bad->metadata->ae_stripe_consent = '0';
@@ -299,7 +298,7 @@ if (str_starts_with($case, 'polish-staff')) {
             elseif ($refusal === 'method') $methods['pm_new']['customer'] = 'cus_other';
             else $bad->payment_method_options->card->setup_future_usage = 'none';
             $assert($save($bad, str_repeat('c', 32)) === null, 'Refused saving has no success token: ' . $refusal);
-            $assert($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->pluck('value', 'key')->all() === $snapshot, 'Refusal preserves other notices and creates no success property: ' . $refusal);
+            $assert(DB::table('ae_stripe_card_notices')->get()->all() == $snapshot, 'Refusal preserves other notices and creates no success notice: ' . $refusal);
             auth()->login($user); $methods['pm_new']['customer'] = 'cus_fixture';
         }
     } else {
@@ -308,7 +307,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $assert(count($delivered($page)) === 1, 'Fixture has consumed a real notice.');
         Illuminate\Support\Carbon::setTestNow(now()->addDays(31));
         invoke($gateway, 'retryAutoPayInheritance');
-        $assert(!$user->properties()->where('key', 'ae_stripe_notice_' . hash('sha256', $token))->exists(), 'Used notice property is pruned after retention.');
+        $assert(!DB::table('ae_stripe_card_notices')->where('token', $token)->exists(), 'Used notice is pruned after retention.');
         $save($intent, $token);
         $page = Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
         $assert(!$delivered($page), 'Receipt preserves once-only delivery after notice pruning.');
