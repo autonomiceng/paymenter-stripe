@@ -140,7 +140,7 @@ class Charges
             $frozen = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
             if ($renewal->retries >= Renewals::RENEWAL_RETRIES
                 || ($frozen ? $frozen['cutoff'] <= time() : !Renewals::renewalAuthority($user, $current, $renewal))) {
-                Attempt::move($current, ['renewal' => 'stopped']);
+                Attempt::moveSchedule($current, 'stopped');
                 return null;
             }
             if (!Renewals::retryDue($renewal)) return null;
@@ -153,7 +153,7 @@ class Charges
                 Customers::id($user) ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'))
                 + ['agreement_id' => $renewal->agreement_id];
             [$next] = $this->commands->reserveCommand($current, $data);
-            Attempt::move($current, ['renewal' => 'active', 'retries' => $renewal->retries + 1]);
+            Attempt::moveSchedule($current, 'active', retries: $renewal->retries + 1);
             return $next;
         });
     }

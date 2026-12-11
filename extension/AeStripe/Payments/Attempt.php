@@ -101,8 +101,13 @@ final class Attempt
             'agreement_id' => $schedule->agreement_id, 'authority' => json_encode($schedule->authority, JSON_THROW_ON_ERROR)]);
     }
 
-    /** Changes the schedule's state, retry count or next retry time. The debit moves only through the methods below. */
-    public static function move($invoice, array $values): void
+    /** Moves the schedule to $renewal (active, waiting or stopped), with its retry count or next retry time when given. */
+    public static function moveSchedule($invoice, string $renewal, ?int $retries = null, ?int $due = null): void
+    {
+        self::move($invoice, ['renewal' => $renewal] + array_filter(['retries' => $retries, 'due_at' => $due], fn ($value) => $value !== null));
+    }
+
+    private static function move($invoice, array $values): void
     {
         DB::table(self::TABLE)->where('invoice_id', $invoice->id)->update($values);
     }
