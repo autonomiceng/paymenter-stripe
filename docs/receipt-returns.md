@@ -278,8 +278,10 @@ with API reads.
 Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disputes
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`) are
 recorded in the same receipt ledger under `stripe:refund:<id>` or
-`stripe:dispute:<id>`. These rows do not consume allocation budget and never enter
-the money-return worker. Owned return refunds keep their existing reconciliation.
+`stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
+evidence due date Stripe gave when it opened (`evidence_due_at`, epoch seconds) and,
+once lost, its bill (`bill_invoice_id`, 0 when none was needed). These rows do not
+consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
 A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
 invoice that names no service, such as a staff invoice or a dispute loss bill, carries it
