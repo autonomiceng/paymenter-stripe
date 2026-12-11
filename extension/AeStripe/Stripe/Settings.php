@@ -134,7 +134,7 @@ final class Settings
             ],
             [
                 'name' => 'stripe_domain_3ds',
-                'label' => 'Require 3D Secure for domain purchases',
+                'label' => 'Request 3D Secure for domain purchases',
                 'type' => 'checkbox',
                 'default' => true,
                 'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
@@ -142,7 +142,7 @@ final class Settings
             ],
             [
                 'name' => 'stripe_3ds_over',
-                'label' => 'Require 3D Secure for payments over',
+                'label' => 'Request 3D Secure for payments over',
                 'type' => 'number',
                 'min_value' => 0,
                 'default' => self::THREE_D_SECURE_OVER,

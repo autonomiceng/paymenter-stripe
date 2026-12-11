@@ -43,7 +43,8 @@ final class Disputes
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
             'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($current));
-        if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null)) {
+        // Stripe sends 0 when the issuer takes no response, which is no deadline.
+        if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
             $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
         }
         if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
