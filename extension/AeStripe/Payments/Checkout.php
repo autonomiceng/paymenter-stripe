@@ -33,12 +33,12 @@ final class Checkout
                 (object) ['amount' => Ledger::paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
             if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(Commands::RETURN_HOLD);
-            if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
+            if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException | ConnectionException $e) {
             $error = ErrorRead::ofRequest($e);
             Rules::paymentPending($error->accessRefused() ? Rules::paymentFailureReason($error, $invoice)
-                : 'We are checking the earlier payment. Refresh the invoice for its status.');
+                : Rules::CHECKING_EARLIER);
         } catch (\Throwable $e) {
             if (!PaymentLock::lockConflict($e)) throw $e;
             \Illuminate\Support\Facades\Log::warning('AeStripe Pay lock conflict', ['invoice_id' => $invoice->id]);
@@ -52,7 +52,7 @@ final class Checkout
                 ? 'Payment received. Refresh the invoice to check its status.' : Rules::PENDING]);
         }
         if ($outcome === Outcome::Pending && $attempt->step !== null) {
-            Rules::paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
+            Rules::paymentPending(Rules::CHECKING_EARLIER);
         }
         // Only an authentication the customer still owes continues the earlier payment.
         if ($outcome !== Outcome::Action) $intent = null;

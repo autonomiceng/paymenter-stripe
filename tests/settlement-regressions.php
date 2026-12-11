@@ -20,24 +20,6 @@ $reset = function () use ($owner) {
 };
 $lastAudit = fn () => App\Models\Audit::orderByDesc('id')->first();
 
-// A store upgraded from before the outbox can hold an unsent review alert marker; a replay queues it once and removes it.
-(function () use ($gateway, $reset, $owner) {
-    $reset(); $invoice = nativeInvoice(9901);
-    $intent = (object) ['id' => 'pi_legacyalert', 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000, 'currency' => 'usd',
-        'customer' => 'cus_foreign', 'metadata' => (object) ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1']];
-    DB::transaction(fn () => App\Models\Audit::create(['event' => 'ae_stripe_payment_review', 'auditable_type' => $invoice->getMorphClass(),
-        'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['payment_intent_id' => $intent->id, 'reason' => 'customer mismatch']]));
-    $owner->properties()->create(['key' => 'ae_stripe_payment_alert_9901_pi_legacyalert', 'value' => json_encode(['sent' => false, 'reason' => 'customer mismatch'])]);
-    $GLOBALS['stripeHandler'] = fn ($verb, $path) => $path === '/payment_intents/' . $intent->id ? $intent : throw new RuntimeException('Unexpected request: ' . $path);
-    $gateway->webhook(eventRequest($intent));
-    $sent = notices();
-    $gateway->webhook(eventRequest($intent));
-    check($sent && notices() === $sent && !array_diff(array_column($sent, 'title'), ['Stripe payment needs review']) && count(audits()) === 1
-        && !$owner->properties()->where('key', 'like', 'ae_stripe_payment_alert_%')->exists(),
-        'An unsent review alert from before the outbox is delivered once after upgrade, then removed');
-    $reset();
-})();
-
 // Subscription PaymentIntents have no checkout binding; the subscription invoice owns it.
 (function () use ($gateway, $reset, &$applications, &$activations) {
     $reset();

@@ -191,9 +191,9 @@ outside the payment transaction. It calls `renewalAutoPayStillAllowed(int $invoi
 under the payment locks before reserving the first debit and before each confirmation.
 Domains supplies the cutoff from its renewal calendar and revalidates authority using current
 reads without taking a conflicting lock. Domains freezes issue-time permission using
-`autoPayGeneration(User $user, bool $lock = false): int`, the account Auto Pay
-choice count (zero before the first choice). Pass `true` under the issuing owner locks,
-and use a plain read in the final authority check. Turning Auto Pay off and back on
+`autoPayGeneration(User $user): int`, the account Auto Pay
+choice count (zero before the first choice). It is a plain read: read it under the issuing
+owner locks, and again in the final authority check. Turning Auto Pay off and back on
 changes the count even on the same card; it does not authorize old retained debt.
 The shared Stripe scheduler advances eligible retries.
 

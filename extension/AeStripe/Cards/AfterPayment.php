@@ -117,7 +117,7 @@ final class AfterPayment
 
     public function retrySavedMethodNotices(): void
     {
-        if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
+        if (!Bundled::takesPayments()) return;
         foreach ($this->savedNotices->savedNoticeBatch('retry') as $property) {
             $saving = false;
             try {

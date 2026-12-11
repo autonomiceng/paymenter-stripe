@@ -73,15 +73,18 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   method, customer or card.
 
 ## Small changes
-Offline tests run in `php -n tests/run.php`; a native suite runs by name with `PAY_NATIVE_SUITE` (CONTRIBUTING.md).
+Each test command runs alone; native commands also need `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline
+suite, `php -n tests/run.php`, takes seconds. One native matrix case runs with
+`PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=<case> php tests/run.php`. Compare values with `same($label, $expected, $actual)`,
+which prints both on failure.
 
 | Change | Where it goes | Test |
 | --- | --- | --- |
-| A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `tests/settings.php`, native `gateway-settings` |
-| A refusal's words | The constant or sentence in its owner; Stripe declines in `Payments/Rules.php` | Update the test that pins the sentence; a wording change gets no new test |
-| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | native `receipt-reversals` |
-| A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `tests/handlers.php` |
-| When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS` and `nextRetry()`; `docs/auto-pay.md` | `tests/renewal-retries.php` |
+| A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `php -n tests/run.php` (cases in `tests/settings.php`); `PAY_NATIVE_SUITE=gateway-settings php tests/run.php` |
+| A refusal's words | The constant in its owner: `Payments/Rules.php` for payment refusals and Stripe declines, `Cards/Saving.php` for card notices | Update the test that pins the sentence; a wording change gets no new test |
+| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; totals also in `PAY_NATIVE_SUITE=receipt-storage php tests/run.php` |
+| A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `php -n tests/run.php` (cases in `tests/handlers.php`) |
+| When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS`, `retryDue()`, `retryDelayWords()` and `nextRetry()`; `docs/auto-pay.md` | `PAY_OFFLINE_SUITE=charge-attempts php -n tests/run.php` (cases in `tests/renewal-retries.php`) |
 
 ## Tests
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.

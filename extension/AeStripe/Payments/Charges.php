@@ -127,7 +127,7 @@ class Charges
     {
         $domains = Renewals::retainedRenewalInvoice($invoice) ? DomainsRenewal::context($invoice) : null;
         $before = $scan['attempt'];
-        if ($scan['schedule']->renewal === 'waiting' && ($scan['schedule']->due_at ?? PHP_INT_MAX) <= time()
+        if (Renewals::retryDue($scan['schedule'])
             && $before?->state !== 'funds' && $before?->step === null && $before?->agreement_id === null
             && !$this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $before?->key, scan: $scan)) return null;
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
@@ -143,7 +143,7 @@ class Charges
                 Attempt::move($current, ['renewal' => 'stopped']);
                 return null;
             }
-            if ($renewal->due_at > time()) return null;
+            if (!Renewals::retryDue($renewal)) return null;
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
             if ($frozen && ($domains !== $frozen || !Renewals::renewalAuthority($user, $current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.
@@ -212,7 +212,7 @@ class Charges
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
             if ($outcome === Outcome::Action) throw new DisplayException('Your bank needs you to confirm this payment. Pay with the card form to finish it.');
-            throw new DisplayException('Your bank declined this card. Try a different card, or contact your bank.');
+            throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.
             // Afterwards even a lost DB connection may follow a landed Stripe confirm.

@@ -16,6 +16,9 @@ final class Rules
     public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
     public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
     public const UNAVAILABLE = 'Stripe is unavailable. We will check this payment automatically.';
+    public const NO_PAYMENT_DUE = 'This invoice has no payment due. Refresh the invoice.';
+    public const CHECKING_EARLIER = 'We are checking the earlier payment. Refresh the invoice for its status.';
+    public const BANK_DECLINED = 'Your bank declined this card. Try a different card, or contact your bank.';
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
 
     /** The customer's words for a refusal, with their next step. */
@@ -45,7 +48,7 @@ final class Rules
                 'incorrect_zip' => ['The billing postal code is incorrect.', 'The billing postal code is incorrect. Check it, or use a different card.'],
                 'processing_error', 'issuer_not_available', 'try_again_later' => ['The card issuer could not process this payment.',
                     'The card issuer could not process this payment. Try again later, or use a different card.'],
-                'card_declined' => [self::DECLINED, 'Your bank declined this card. Try a different card, or contact your bank.'],
+                'card_declined' => [self::DECLINED, self::BANK_DECLINED],
                 'amount_too_small' => [self::DECLINED, "This balance is below Stripe's minimum. Use account credit or open a ticket to pay it."],
                 'resource_missing' => [self::DECLINED, 'The saved payment details are no longer available. Choose another payment method.'],
                 default => null,

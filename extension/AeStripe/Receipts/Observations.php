@@ -133,7 +133,7 @@ final class Observations
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $facts]);
         Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
-            'title' => $failedReview ? 'Refund failed' : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
+            'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }

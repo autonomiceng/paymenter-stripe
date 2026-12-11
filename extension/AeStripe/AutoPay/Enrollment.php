@@ -78,7 +78,7 @@ final class Enrollment
         $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
         $gateway = Settings::gatewayQuery()->first();
         if (!$gateway || !in_array($version, Account::AUTO_PAY_CONSENTS, true) || !preg_match('/\A\d+\z/', $generation)
-            || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()
+            || !Bundled::takesPayments()
             || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         $customer = Customers::id($user);
@@ -119,7 +119,7 @@ final class Enrollment
             'consent' => 'accepted_if:enabled,true',
             'version' => 'required_if:enabled,true|string',
         ]);
-        if ($request->boolean('enabled') && !(Bundled::gatewayEnabled() && Bundled::bundledInactive())) {
+        if ($request->boolean('enabled') && !Bundled::takesPayments()) {
             return response()->json(['message' => Rules::PAUSED], 409);
         }
         $change = fn () => ExtensionLocks::user(Auth::id(), function () use ($request) {
@@ -161,7 +161,7 @@ final class Enrollment
      */
     public static function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array
     {
-        abort_unless(!$customerAgreed || Bundled::gatewayEnabled() && Bundled::bundledInactive(), 409);
+        abort_unless(!$customerAgreed || Bundled::takesPayments(), 409);
         return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::user($user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();

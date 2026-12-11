@@ -30,7 +30,7 @@ final class Commands
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
      * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
-     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds (PR 1b's check).
+     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal). Returns [command, intent].
      */
     public function checkoutIntent($invoice, array $data, bool $elements = false, ?string $expectedRenewalKey = null, ?object $resume = null): array
@@ -94,7 +94,7 @@ final class Commands
             if ($resume !== null) return [$attempt, $intent, $outcome];
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
-            if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
+            if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }
@@ -119,7 +119,7 @@ final class Commands
             $attempt = Attempt::find($user, $current);
             $renewal = Attempt::schedule($user, $current);
             if ($held && !$attempt?->intent_id) Rules::paymentPending(self::RETURN_HOLD);
-            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
+            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
@@ -165,7 +165,7 @@ final class Commands
     }
 
     /**
-     * Ends an unsent or canceled command once Stripe confirms its intent canceled with no funds (PR 1b's check).
+     * Ends an unsent or canceled command once Stripe confirms its intent canceled with no funds.
      * $notice: an automatic caller's refusal, sent once with a link while the invoice still has a balance. A refusal
      * stops a renewal; a plain retirement keeps its due retry. When recovery ends a customer's unsent quoted saved-card
      * Pay, it tells them why; every other external cancel retires silently.
@@ -278,7 +278,7 @@ final class Commands
                 // Currency before any replay: equal minor units in another currency are another debit.
                 $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
                 if ($replay) return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;
-                if ($current->status !== 'pending' || $amount <= 0) return new DisplayException('This invoice has no payment due. Refresh the invoice.');
+                if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
                 if ($changed || $intent->amount !== $amount
                     || $expectedAmount !== null && $amount !== $expectedAmount
                     || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {

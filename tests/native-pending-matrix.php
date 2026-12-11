@@ -53,6 +53,10 @@ if ($mode === 'browser') {
     $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
     foreach ($cases as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
 }
+// PAY_PENDING_CASE=<label> runs one case of this mode alone.
+if (($only = getenv('PAY_PENDING_CASE')) !== false && $only !== '') {
+    $runs = array_values(array_filter($runs, fn ($run) => $run[0] === $only)) ?: throw new RuntimeException('Unknown PAY_PENDING_CASE "' . $only . '"');
+}
 putenv('PAY_PENDING_MATRIX');
 $jobs = (int) (getenv('PAY_TEST_JOBS') ?: 1);
 if ($jobs < 1 || $jobs > 6) throw new RuntimeException('Native workers must be between one and six.');

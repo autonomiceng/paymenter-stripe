@@ -37,11 +37,6 @@ Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload i
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 
-Earlier AE Stripe installations with any return allocation (including pending
-returns), refund or dispute observation, signed posting or native refund must
-rebuild or complete an accounting conversion before upgrading to the native
-refund record. The migration refuses these states; it does not convert or delete them.
-
 While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
 action can record verified refunds of other gateways locally but cannot send
 refunds through any gateway. Send those refunds in the provider's dashboard,

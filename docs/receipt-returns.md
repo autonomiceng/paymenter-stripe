@@ -35,15 +35,17 @@ discovery and the independent receipt presence read remain separate checks.
 | Method | Contract |
 | --- | --- |
 | `autoPayDefault($user)` | Read account consent; not authority to charge a particular invoice. |
+| `autoPayGeneration($user)` | The account's Auto Pay choice count, zero before the first choice. A plain read; the caller's user scope makes it current. |
 | `prepareReceiptReturn($invoice, $paymentIntentId)` | Check before opening a transaction: null when the receipt is recorded; a payment without a receipt record is refused with the fix. |
 | `withReceiptScope($ownerId, $work)` | Start the caller's money transaction with the gateway scope held. |
-| `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor, $proof)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, reserve and send itself. `$proof` is unused. |
+| `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, reserve and send itself. |
 | `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
 | `receiptPostingFacts($invoice, locked: true)` | Verified native posting facts per recorded receipt under the caller's invoice lock. Omit the flag for a local advisory read. |
-| `invoiceFunding($invoice)` | Under the invoice, item and note locks, current available native net and remaining debt in invoice currency, with `hold` and `invalid` flags. Available money excludes only obligations still included in native net. Invalid evidence is not usable; a hold pauses new checkout even if debt is positive. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
+| `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
+| `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals` and an `overlap` flag (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
 | `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, requiring published Domains authority. Returns whether payment work remains open. The legacy console dispatch is refused. |

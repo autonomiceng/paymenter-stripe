@@ -29,7 +29,7 @@ check($posts === 2 && Http::$calls[count(Http::$calls) - 2][3]['Idempotency-Key'
     'Recovery retries a lost unconfirmed Create with its persisted key');
 seedCheckoutCommand($checkoutInvoice, ['intent_id' => null, 'created_at' => time() - 86400]);
 invoke($gateway, 'checkoutIntent', $checkoutInvoice, $data, true);
-check($posts === 3, 'An expired unconfirmed creation can safely start again without a hold');
+same('An expired unconfirmed creation can safely start again without a hold', 3, $posts);
 
 unset(Invoice::$rows[919]);
 
@@ -54,7 +54,7 @@ Http::$handler = function ($verb, $path, $data) {
 };
 invoke($gateway, 'setupSubscription', $setup);
 $schedule = end(Http::$calls);
-check($schedule[3]['Idempotency-Key'] === 'sched_seti_subscription_41', 'Schedule key binds setup intent and service');
+same('Schedule key binds setup intent and service', 'sched_seti_subscription_41', $schedule[3]['Idempotency-Key']);
 check($schedule[2]['phases'][0]['items'][0]['price_data']['unit_amount'] === 2099
     && $schedule[2]['phases'][0]['duration'] === ['interval' => 'month', 'interval_count' => 3]
     && !isset($schedule[2]['phases'][0]['iterations']), 'Setup fee uses minor units and lasts one billing period');
@@ -74,7 +74,7 @@ $gateway->webhook(eventRequest((object) ['metadata' => (object) ['ae_stripe_gate
 check(count(Http::$calls) === $before, 'Unrelated SetupIntent is acknowledged without effects');
 $service->subscription_id = 'sub_created';
 $gateway->webhook(eventRequest((object) ['id' => 'sched_test', 'subscription' => 'sub_created', 'metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'subscription_schedule.canceled'));
-check($service->subscription_id === null, 'Schedule cancellation uses subscription id');
+same('Schedule cancellation uses subscription id', null, $service->subscription_id);
 
 $service->subscription_id = 'sub_test';
 $service->invoiceRows = [(object) ['invoice' => $invoice, 'created_at' => 1]];
@@ -94,11 +94,11 @@ Http::$handler = function ($verb, $path, $data) use (&$paymentRows, $stripeInvoi
     throw new RuntimeException('Unexpected payment request: ' . $path);
 };
 $deliver = fn ($object) => $gateway->webhook(eventRequest($object, type: 'invoice.payment_succeeded'));
-check($deliver((object) ['parent' => null])['status'] === 200, 'Null parent is a 2xx no-op');
-check($deliver($stripeInvoice)['status'] === 200, 'Empty invoice payments is a 2xx no-op');
+same('Null parent is a 2xx no-op', 200, $deliver((object) ['parent' => null])['status']);
+same('Empty invoice payments is a 2xx no-op', 200, $deliver($stripeInvoice)['status']);
 $paymentRows = [(object) ['payment' => (object) ['type' => 'payment_intent', 'payment_intent' => 'pi_subscription']]];
 $service->invoiceRows = [];
-check($deliver($stripeInvoice)['status'] === 200, 'No matching invoice is a 2xx no-op');
+same('No matching invoice is a 2xx no-op', 200, $deliver($stripeInvoice)['status']);
 $service->invoiceRows = [(object) ['invoice' => $invoice, 'created_at' => 1]];
 $invoice->status = 'paid';
 $paymentRows[0]->payment->payment_intent = 'pi_subscription_late';
@@ -224,4 +224,4 @@ preg_match_all('/`([a-z_.]+)`/', $table[0], $documented);
 $registered = array_keys(Paymenter\Extensions\Gateways\AeStripe\Webhook::EVENTS);
 sort($documented[1]);
 sort($registered);
-check($documented[1] === $registered, 'docs/stripe-setup.md lists every event the webhook registers and no other');
+same('docs/stripe-setup.md lists every event the webhook registers and no other', $registered, $documented[1]);

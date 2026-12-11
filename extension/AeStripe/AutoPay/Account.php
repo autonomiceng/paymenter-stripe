@@ -49,7 +49,7 @@ final class Account
     /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off and this gateway takes card payments. */
     public static function autoPayOffered(User $user): bool
     {
-        return Bundled::gatewayEnabled() && Bundled::bundledInactive() && !self::autoPayOn($user);
+        return Bundled::takesPayments() && !self::autoPayOn($user);
     }
 
     /**

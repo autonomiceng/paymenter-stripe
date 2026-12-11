@@ -78,7 +78,6 @@ final class Settlement
             && Attempt::find($user, $invoice)?->intent_id !== $intent->id) return true;
         if (PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
             if ($status === 'succeeded' && self::posted($invoice, $intent->id)) self::endSettledAttempt($user, $invoice, $intent->id);
-            Reviews::schedulePaymentReviewAlert($invoice, $intent->id);
             $returns();
             return true;
         }
