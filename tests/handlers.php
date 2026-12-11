@@ -40,7 +40,7 @@ $service->plan->billing_period = 3;
 $service->properties->values['has_stripe_subscription'] = '1';
 $before = count(Http::$calls);
 $gateway->cancelSubscription($service);
-check(count(Http::$calls) === $before, 'Empty subscription id stops cancellation even with marker');
+same('Empty subscription id stops cancellation even with marker', $before, count(Http::$calls));
 $setup = (object) ['id' => 'seti_subscription', 'customer' => 'cus_owner', 'payment_method' => 'pm_test', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
 $service->product->server = null;
 $invoice->items = [(object) ['reference_type' => Service::class, 'reference_id' => $service->id, 'reference' => $service, 'price' => '20.99']];
@@ -64,15 +64,15 @@ check($schedule[2]['phases'][1]['items'][0]['price_data']['unit_amount'] === 599
 $before = count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search'));
 unset($service->properties->values['has_stripe_subscription']); // Interrupted between the two local writes.
 invoke($gateway, 'setupSubscription', $setup);
-check($service->properties->values['has_stripe_subscription'] === true, 'Replay repairs a missing subscription listener marker');
-check(count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search')) === $before, 'Existing subscription skips products and schedule on replay');
+same('Replay repairs a missing subscription listener marker', true, $service->properties->values['has_stripe_subscription']);
+same('Existing subscription skips products and schedule on replay', $before, count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search')));
 $user->props->customer = '';
 try { invoke($gateway, 'setupSubscription', $setup); throw new RuntimeException('Missing expected exception'); }
 catch (Exception $error) { check($error->getMessage() === 'Stripe customer not found', 'Missing customer throws message-only exception'); }
 $user->props->customer = 'cus_owner';
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest((object) ['metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'setup_intent.succeeded'));
-check(count(Http::$calls) === $before, 'Unrelated SetupIntent is acknowledged without effects');
+same('Unrelated SetupIntent is acknowledged without effects', $before, count(Http::$calls));
 $service->subscription_id = 'sub_created';
 $gateway->webhook(eventRequest((object) ['id' => 'sched_test', 'subscription' => 'sub_created', 'metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'subscription_schedule.canceled'));
 same('Schedule cancellation uses subscription id', null, $service->subscription_id);
@@ -118,22 +118,22 @@ $stripeInvoice->currency = 'usd';
 $deliver($stripeInvoice);
 check(array_slice(\Illuminate\Support\Facades\DB::$modelLocks, 0, 4) === ['ae_stripe_locks:user:7', User::class, Invoice::class, Service::class],
     'Subscription settlement locks the gateway scope, owner and invoice before the service');
-check(ExtensionHelper::$payments['12:pi_subscription']['amount'] === 19.99, 'Subscription invoice records major units');
+same('Subscription invoice records major units', 19.99, ExtensionHelper::$payments['12:pi_subscription']['amount']);
 $before = ExtensionHelper::$applications;
 $deliver($stripeInvoice);
 $paymentIntent = (object) ['id' => 'pi_subscription', 'amount' => 1999, 'amount_received' => 1999, 'currency' => 'usd', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
 $gateway->webhook(eventRequest($paymentIntent));
-check(ExtensionHelper::$applications === $before, 'Subscription then PaymentIntent delivery cannot reapply payment');
+same('Subscription then PaymentIntent delivery cannot reapply payment', $before, ExtensionHelper::$applications);
 $paymentIntent->id = 'pi_first';
 $gateway->webhook(eventRequest($paymentIntent));
 $before = ExtensionHelper::$applications;
 $paymentRows[0]->payment->payment_intent = 'pi_first';
 $deliver($stripeInvoice);
-check(ExtensionHelper::$applications === $before, 'PaymentIntent then subscription delivery cannot reapply payment');
+same('PaymentIntent then subscription delivery cannot reapply payment', $before, ExtensionHelper::$applications);
 $paymentIntent->currency = 'JPY';
 $paymentIntent->id = 'pi_wrong_currency';
 $gateway->webhook(eventRequest($paymentIntent));
-check(ExtensionHelper::$applications === $before, 'PaymentIntent currency mismatch cannot apply payment');
+same('PaymentIntent currency mismatch cannot apply payment', $before, ExtensionHelper::$applications);
 
 $invoice->status = 'paid';
 $paymentIntent->id = 'pi_second_settled';
@@ -148,21 +148,21 @@ $paymentIntent->id = 'pi_yen';
 $paymentIntent->currency = 'jpy';
 $paymentIntent->amount = $paymentIntent->amount_received = 123;
 $gateway->webhook(eventRequest($paymentIntent));
-check(ExtensionHelper::$payments['12:pi_yen']['amount'] === 123.0, 'JPY webhook records yen without dividing by 100');
+same('JPY webhook records yen without dividing by 100', 123.0, ExtensionHelper::$payments['12:pi_yen']['amount']);
 Http::$handler = feeIntentReply(['fee' => 5, 'currency' => 'jpy']);
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_yen', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
-check(ExtensionHelper::$fees['pi_yen'] === 5.0, 'Same-currency JPY fee remains in invoice currency');
+same('Same-currency JPY fee remains in invoice currency', 5.0, ExtensionHelper::$fees['pi_yen']);
 // Use separate payments for each currency fixture. A recorded native fee is final.
 ExtensionHelper::$payments['12:pi_yen_cross'] = ExtensionHelper::$payments['12:pi_yen'];
 // Settlement USD -> invoice JPY: convert major units then round to whole yen.
 Http::$handler = feeIntentReply(['fee' => 333, 'currency' => 'usd', 'exchange_rate' => 0.007]);
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_yen_cross', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
-check(ExtensionHelper::$fees['pi_yen_cross'] === 476.0, 'Cross-currency fee rounds to invoice JPY minor units');
+same('Cross-currency fee rounds to invoice JPY minor units', 476.0, ExtensionHelper::$fees['pi_yen_cross']);
 $invoice->currency_code = 'usd';
 ExtensionHelper::$payments['12:pi_usd_cross'] = ExtensionHelper::$payments['12:pi_yen'];
 Http::$handler = feeIntentReply(['fee' => 100, 'currency' => 'jpy', 'exchange_rate' => 150]);
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_usd_cross', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
-check(ExtensionHelper::$fees['pi_usd_cross'] === 0.67, 'Settlement JPY fee converts back to invoice USD cents');
+same('Settlement JPY fee converts back to invoice USD cents', 0.67, ExtensionHelper::$fees['pi_usd_cross']);
 foreach ([null, 0, -1, 'invalid', 'INF', 'NaN', '1e309'] as $rateIndex => $invalidRate) {
     foreach ([false, true] as $hasFee) {
         $feeIntent = (object) ['id' => 'pi_fee_' . $rateIndex . '_' . (int) $hasFee,
@@ -208,7 +208,7 @@ Http::$handler = function ($verb, $path) {
     };
 };
 $gateway->updateSubscription($service);
-check(end(Http::$calls)[2]['phases'][0]['items'][0]->price_data['unit_amount'] === 5997, 'Schedule price updates preserve quantity');
+same('Schedule price updates preserve quantity', 5997, end(Http::$calls)[2]['phases'][0]['items'][0]->price_data['unit_amount']);
 
 // Listener failures must expose only service identity, even if the exception contains sensitive text.
 $service->dirty = ['price'];
