@@ -30,7 +30,7 @@ check($unconfigured->failedRules() === ['data.settings.stripe_secret_key' => ['R
     && $unconfigured->instance()->getErrorBag()->has('data.settings.stripe_secret_key'),
     'A blank restricted key with no saved key has the required validation error');
 check(!$nativeGateway->settings()->where('key', 'stripe_secret_key')->exists(), 'The rejected save does not store an empty restricted key');
-check(count($GLOBALS['stripeCalls']) === $calls, 'The missing-key validation makes no Stripe verification request');
+same('The missing-key validation makes no Stripe verification request', $calls, count($GLOBALS['stripeCalls']));
 
 $credentials = ['stripe_secret_key' => 'rk_test_savedkey', 'stripe_publishable_key' => 'pk_test_publishable',
     'stripe_webhook_secret' => 'whsec_savedsecret'];
@@ -61,7 +61,7 @@ $page->call('save');
 check(!$page->instance()->getErrorBag()->any(), 'A save with blank secret fields passes validation: ' . json_encode($page->instance()->getErrorBag()->toArray()));
 foreach ($credentials as $key => $value) check($saved($key) === $value, "A blank save keeps the saved $key");
 check($saved('ae_stripe_webhook_continuity') === $continuity, 'A blank save keeps webhook continuity byte-for-byte');
-check(count($GLOBALS['stripeCalls']) === $calls, 'Keeping the saved credentials needs no Stripe verification');
+same('Keeping the saved credentials needs no Stripe verification', $calls, count($GLOBALS['stripeCalls']));
 // The 3D Secure settings, never saved before this page, showed their defaults; a host who clears them keeps them cleared on later saves.
 check($neverSaved && (bool) $saved('stripe_domain_3ds'), 'An unrelated save keeps 3D Secure for domain purchases on when it was never saved');
 $shown = $page->get('data.settings.stripe_3ds_over');

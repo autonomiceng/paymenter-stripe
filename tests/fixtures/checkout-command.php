@@ -54,9 +54,9 @@ function seedRenewalSchedule($invoice, array $values): void
 /** A form created before checkout began reserving commands on submit. */
 function legacyElementsIntent($gateway, $invoice)
 {
-    $command = invoke($gateway, 'newCommand', $invoice,
-        ['customer' => $invoice->user->properties()->where('key', 'stripe_id')->first()->value],
-        invoke($gateway, 'withPaymentLock', $invoice, fn ($user, $current) => invoke($gateway, 'paymentBalance', $current)), true);
+    $command = invoke($gateway, 'newCommand', $invoice, new \Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentRequest(
+        \Paymenter\Extensions\Gateways\AeStripe\Payments\Payer::Form), $invoice->user->properties()->where('key', 'stripe_id')->first()->value,
+        invoke($gateway, 'withPaymentLock', $invoice, fn ($user, $current) => invoke($gateway, 'paymentBalance', $current)));
     $intent = invoke($gateway, 'request', 'post', '/payment_intents', $command['request'], $command['key']);
     seedCheckoutCommand($invoice, ['intent_id' => $intent->id, 'request' => ['create' => $command['request']]] + $command);
     return $intent;

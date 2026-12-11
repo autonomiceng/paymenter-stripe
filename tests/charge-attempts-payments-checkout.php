@@ -16,7 +16,7 @@ $run('lost-confirm-authentication', function ($invoice, $stripe) use ($gateway) 
     $intent->status = 'requires_confirmation';
     $stripe->status = 'succeeded';
     $gateway->retryChargeAttempts();
-    check(count($stripe->confirms) === 1, 'Recovery leaves the second confirmation to the customer return');
+    same('Recovery leaves the second confirmation to the customer return', 1, count($stripe->confirms));
     $gateway->finishPayment(new Request(['payment_intent' => $intent->id, 'payment_intent_client_secret' => $intent->client_secret]));
     check(count($stripe->charges) === 1 && count($stripe->confirms) === 2 && $stripe->confirms[1][0] === $stripe->confirms[0][0] . '2'
         && isset(ExtensionHelper::$payments['920:' . $intent->id]),
@@ -150,7 +150,7 @@ $run('elements-authentication', function ($invoice, $stripe) use ($gateway) {
     $id = $result['data']['intent'];
     check($result['data']['client_secret'] === $id . '_secret', 'Only an authentication response exposes the PaymentIntent secret');
     $gateway->pay($invoice, 20);
-    check($stripe->intents[$id]->status === 'requires_action', 'Reopening checkout preserves a current automatic authentication attempt');
+    same('Reopening checkout preserves a current automatic authentication attempt', 'requires_action', $stripe->intents[$id]->status);
     // Model an already-started authentication completing after an invoice change.
     // This boundary fixture does not execute or validate Stripe.js authentication.
     $invoice->total = 10; $stripe->intents[$id]->status = 'succeeded'; $stripe->intents[$id]->amount_received = 2000;
@@ -177,7 +177,7 @@ $run('elements-failed-authentication', function ($invoice, $stripe) use ($gatewa
         $intent->last_payment_error = (object) ['code' => 'payment_intent_authentication_failure'];
         if ($contact === 'return') {
             $gateway->finishPayment(new Request(['payment_intent' => $id]));
-            check($intent->status === 'requires_payment_method', 'An unbound bank return cannot change payment status');
+            same('An unbound bank return cannot change payment status', 'requires_payment_method', $intent->status);
             $gateway->finishPayment(new Request(['payment_intent' => $id, 'payment_intent_client_secret' => $intent->client_secret]));
         }
         if ($contact === 'webhook') {
