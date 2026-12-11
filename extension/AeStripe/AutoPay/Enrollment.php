@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
@@ -120,7 +120,7 @@ final class Enrollment
             'version' => 'required_if:enabled,true|string',
         ]);
         if ($request->boolean('enabled') && !(Bundled::gatewayEnabled() && Bundled::bundledInactive())) {
-            return response()->json(['message' => 'Payments are paused. Try again later or open a ticket.'], 409);
+            return response()->json(['message' => Rules::PAUSED], 409);
         }
         $change = fn () => ExtensionLocks::user(Auth::id(), function () use ($request) {
             $user = User::where('id', Auth::id())->firstOrFail();

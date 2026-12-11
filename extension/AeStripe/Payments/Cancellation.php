@@ -125,7 +125,7 @@ final class Cancellation
                 || !Rules::paymentMatchesAttempt($intent, $user, $current, $attempt))) Rules::paymentPending();
             if (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)) Rules::paymentPending();
             if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
-            if ($attempt?->intent_id !== $intent->id) Rules::paymentPending('Payment changed. Refresh the invoice to check its status.');
+            if ($attempt?->intent_id !== $intent->id) Rules::paymentPending(Rules::CHANGED);
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
             if ($attempt->state !== 'hold') Attempt::retire($current, $reason);
         });

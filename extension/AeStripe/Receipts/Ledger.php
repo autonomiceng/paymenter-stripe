@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\DB;
 /** The receipt ledger: receipts and their entries, the posting plan they prove, and the funding and balance of an invoice. */
 final class Ledger
 {
+    public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
+
     public static function receiptHeaders()
     {
         return DB::table('ae_stripe_receipts');

@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Charges;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Charges, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
 
 use App\Models\BillingAgreement;
@@ -33,10 +33,10 @@ final class TurnOn
             return ['message' => 'Auto Pay did not turn on. Refresh the page and try again.'] + $result;
         }
         if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) {
-            return ['message' => 'Payments are paused. Try again later or open a ticket.'] + $result;
+            return ['message' => Rules::PAUSED] + $result;
         }
         // The dialog was offered while Auto Pay was off; a choice made since then is newer than this consent.
-        if (Account::autoPayOn($user)) return ['message' => 'Auto Pay changed. Refresh the invoice before paying.'] + $result;
+        if (Account::autoPayOn($user)) return ['message' => Account::AUTO_PAY_CHANGED] + $result;
         [$first, $amount] = $invoices[0];
         $pay = function (Invoice $invoice, string $amount, bool $autoPay, ?array $consent = null) use ($agreement): array {
             try {

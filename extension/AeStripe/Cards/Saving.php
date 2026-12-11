@@ -188,7 +188,7 @@ final class Saving
                 // locking a missing reference's gap, then lock only an existing row and recheck its current identity.
                 $id = BillingAgreement::withTrashed()->where('external_reference', $reference)->first()?->id;
                 $row = $id ? BillingAgreement::withTrashed()->where('id', $id)->where('external_reference', $reference)->first() : null;
-                if ($id && !$row) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
+                if ($id && !$row) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
                 if ($row && ($row->user_id != $user->id || $row->gateway_id != $gateway->id)) {
                     throw new DisplayException('This payment method can\'t be used on this account. Add a new payment method.');
                 }
@@ -202,7 +202,7 @@ final class Saving
             foreach (BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get() as $candidate) {
                 $row = BillingAgreement::where('id', $candidate->id)->where('external_reference', $candidate->external_reference)->first();
                 if (!$row || $row->user_id != $user->id || $row->gateway_id != $gateway->id) {
-                    throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
+                    throw new SavedMethodRetryException(Index::CHANGED_RETRY);
                 }
                 $current[] = $row;
             }
@@ -212,7 +212,7 @@ final class Saving
                 ksort($result);
                 return $result;
             };
-            if ($references($current) !== $references($rows)) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
+            if ($references($current) !== $references($rows)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         };
         ExtensionLocks::user($user->id, function () use ($user, $customer, $validate) {
             User::where('id', $user->id)->firstOrFail();

@@ -51,7 +51,7 @@ final class Duplicates
             if (in_array($key, [Account::AUTO_PAY_PROPERTY, Account::AUTO_PAY_CARD, Account::AUTO_PAY_GENERATION], true)) unset($current['properties'][$key], $snapshot['properties'][$key]);
         }
         foreach (['customer', 'state', 'properties'] as $key) {
-            if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
+            if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         }
     }
 
@@ -156,7 +156,7 @@ final class Duplicates
         if (($fresh->id ?? null) !== $method->id || ($fresh->customer ?? null) !== ($method->customer ?? null)
             || $this->cardIdentity($fresh) !== $this->cardIdentity($method)
             || ($remote->id ?? null) !== $kept->external_reference || ($remote->customer ?? null) !== $snapshot['customer']
-            || $this->cardIdentity($remote) !== $this->cardIdentity($method)) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
+            || $this->cardIdentity($remote) !== $this->cardIdentity($method)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         $reserved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $method, $kept, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
             if (!$detached && $this->duplicateIsBound($user, $incoming, $report)) return null;
