@@ -22,62 +22,6 @@ final class Returns
 
     public function __construct(private Client $client) {}
 
-    /** Take the gateway scope before the caller takes any native money locks. */
-    public function withReceiptScope(int $ownerId, callable $callback): mixed
-    {
-        abort_unless(DB::transactionLevel() === 0, 409);
-        return ExtensionLocks::user($ownerId, $callback);
-    }
-
-    /** Current ledger rows inside the caller's invoice transaction, without gateway scope locks or DDL. */
-    public function receiptLedger(Invoice $invoice): array
-    {
-        $ledger = [];
-        foreach (Ledger::receiptGroups($invoice, true) as [$header, $entries]) {
-            foreach ($entries as $entry) $ledger[] = (array) Ledger::receiptRow((object) ((array) $entry + (array) $header));
-        }
-        return $ledger;
-    }
-
-    /** Advisory joined ledger read, including inside an enclosing transaction. */
-    public function receiptLedgerProjection(Invoice $invoice): array
-    {
-        return Ledger::receiptRows()->where('invoice_id', $invoice->id)->orderBy('intent_id')->orderBy('allocation_key')
-            ->get()->map(fn ($row) => (array) Ledger::receiptRow($row))->all();
-    }
-
-    /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
-    public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
-    {
-        abort_unless(DB::transactionLevel() === 0, 409);
-        abort_unless($limit > 0, 409);
-        $key = DB::connection()->getDriverName() === 'sqlite'
-            ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
-        return Ledger::receiptRows()->where('kind', 'dispute')->where('state', 'lost')
-            ->where('updated_at', '<=', time() - 300)
-            ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
-                ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
-            ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
-            ->get()->map(fn ($row) => (array) Ledger::receiptRow($row))->all();
-    }
-
-    public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
-    {
-        if (DB::transactionLevel() > 0) {
-            // Close already owns native locks. Read its current ledger without entering the gateway scope.
-            $current = Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
-            abort_unless($current->user_id === $invoice->user_id, 403);
-            $header = Ledger::receiptHeaders()->where('intent_id', $paymentIntentId)->where('invoice_id', $current->id)->lockForUpdate()->first();
-            $receipt = Ledger::receiptWithAllocations((int) $current->user_id, $header, locked: true);
-            return $receipt['allocations'][$allocationKey] ?? null;
-        }
-        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey) {
-            $receipt = Ledger::readReceipt($user, $paymentIntentId);
-            abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
-            return $receipt['allocations'][$allocationKey] ?? null;
-        });
-    }
-
     /** Under caller locks, reserve from the current ledger. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
@@ -92,7 +36,7 @@ final class Returns
             abort_unless($current->user_id === $invoice->user_id, 403);
             $this->reserveLocalReceiptReturn($current->user, $current, $paymentIntentId, $allocationKey, $amountMinor);
         }
-        return $this->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
+        return Ledger::receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
     }
 
     private function reserveLocalReceiptReturn(User $user, Invoice $invoice, string $id, string $key, int $amount): void

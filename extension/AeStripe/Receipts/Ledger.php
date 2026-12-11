@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 
-/** The receipt ledger: receipts and their entries, the posting plan they prove, and the funding and balance of an invoice. */
+/** The receipt ledger: receipts and their entries as other extensions read them, the posting plan they prove, and the funding and balance of an invoice. */
 final class Ledger
 {
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
@@ -47,6 +47,62 @@ final class Ledger
     public static function returnKey(string $id, string $key, int $minor): string
     {
         return 'ae-return-' . hash('sha256', $id . ':' . $key . ':' . $minor);
+    }
+
+    /** Take the gateway scope before the caller takes any native money locks. */
+    public static function withReceiptScope(int $ownerId, callable $callback): mixed
+    {
+        abort_unless(DB::transactionLevel() === 0, 409);
+        return ExtensionLocks::user($ownerId, $callback);
+    }
+
+    /** Current ledger rows inside the caller's invoice transaction, without gateway scope locks or DDL. */
+    public static function receiptLedger(Invoice $invoice): array
+    {
+        $ledger = [];
+        foreach (self::receiptGroups($invoice, true) as [$header, $entries]) {
+            foreach ($entries as $entry) $ledger[] = (array) self::receiptRow((object) ((array) $entry + (array) $header));
+        }
+        return $ledger;
+    }
+
+    /** Advisory joined ledger read, including inside an enclosing transaction. */
+    public static function receiptLedgerProjection(Invoice $invoice): array
+    {
+        return self::receiptRows()->where('invoice_id', $invoice->id)->orderBy('intent_id')->orderBy('allocation_key')
+            ->get()->map(fn ($row) => (array) self::receiptRow($row))->all();
+    }
+
+    /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
+    public static function lostDisputes(int $afterAt, string $afterKey, int $limit): array
+    {
+        abort_unless(DB::transactionLevel() === 0, 409);
+        abort_unless($limit > 0, 409);
+        $key = DB::connection()->getDriverName() === 'sqlite'
+            ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
+        return self::receiptRows()->where('kind', 'dispute')->where('state', 'lost')
+            ->where('updated_at', '<=', time() - 300)
+            ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
+                ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
+            ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
+            ->get()->map(fn ($row) => (array) self::receiptRow($row))->all();
+    }
+
+    public static function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
+    {
+        if (DB::transactionLevel() > 0) {
+            // Close already owns native locks. Read its current ledger without entering the gateway scope.
+            $current = Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
+            abort_unless($current->user_id === $invoice->user_id, 403);
+            $header = self::receiptHeaders()->where('intent_id', $paymentIntentId)->where('invoice_id', $current->id)->lockForUpdate()->first();
+            $receipt = self::receiptWithAllocations((int) $current->user_id, $header, locked: true);
+            return $receipt['allocations'][$allocationKey] ?? null;
+        }
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey) {
+            $receipt = self::readReceipt($user, $paymentIntentId);
+            abort_unless(!$receipt || $receipt['invoice_id'] === $current->id, 409);
+            return $receipt['allocations'][$allocationKey] ?? null;
+        });
     }
 
     public static function receiptGroups(Invoice $invoice, bool $locked): iterable

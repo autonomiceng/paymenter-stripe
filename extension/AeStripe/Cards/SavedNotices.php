@@ -61,11 +61,22 @@ final class SavedNotices
         return [$token, DB::table(self::TABLE)->where('user_id', Auth::id())->where('token', $token)->where('invoice_id', $component->invoice->id)->first()];
     }
 
-    public function savedNoticePollInterval($component): int
+    private function savedNoticePollInterval($component): int
     {
         $notice = $this->savedNoticeForPage($component)[1] ?? null;
         if ($notice?->state !== 'pending') return 0;
         return $notice->backoff > 0 ? 60 : 5;
+    }
+
+    /** While the page's notice is pending, adds a hidden poll to the rendered component's root tag. */
+    public function addNoticePoll($component, $html, callable $replaceHtml): void
+    {
+        if ($interval = $this->savedNoticePollInterval($component)) {
+            // Skip non-element prefixes and respect quoted '>' inside the actual root tag.
+            $root = '/\A(?:\s|<!--.*?-->|<\?.*?\?>|<!DOCTYPE[^>]*>)*<[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/s';
+            $patched = preg_replace_callback($root, fn ($match) => $match[0] . '<span hidden data-ae-stripe-notice-poll wire:key="ae-stripe-notice-poll-' . $interval . '" wire:poll.' . $interval . 's="$refresh"></span>', $html, 1);
+            if (is_string($patched)) $replaceHtml($patched);
+        }
     }
 
     public function deliverSavedMethodNotice($component, $context = null): void
