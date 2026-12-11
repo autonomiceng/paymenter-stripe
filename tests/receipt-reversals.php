@@ -26,11 +26,10 @@ check($notice['body'] === '$1.00 refunded on invoice INV-12.'
     && $audit['new_values']['customer'] === 'cus_owner',
     'Refund bell uses the invoice number while the invoice audit retains reconciliation details');
 $storedKey = 'pi_return:stripe:refund:'.$foreign->id;
-check($returns()[$storedKey]['provider_created_at'] === 1793400000,
-    'External refund stores the canonical Stripe creation date');
+same('External refund stores the canonical Stripe creation date', 1793400000, $returns()[$storedKey]['provider_created_at']);
 // A fixed old recorded time: a rewrite with time() in the same second would otherwise match.
 $setReturn($storedKey, ['provider_created_at' => null, 'updated_at' => 1700000000]);
-check($returns()[$storedKey]['updated_at'] === 1700000000, 'Replay fixture starts from a fixed recorded time');
+same('Replay fixture starts from a fixed recorded time', 1700000000, $returns()[$storedKey]['updated_at']);
 $gateway->webhook($updated);
 check($returns()[$storedKey]['provider_created_at'] === 1793400000
     && $returns()[$storedKey]['updated_at'] === 1700000000
@@ -50,8 +49,7 @@ check($failedWork['review_status'] === 'needs_review' && $audit['needs_review'] 
     && str_contains($notice['body'], 'may not have their money') && str_starts_with($audit['next_step'], 'Refund of $1.00 failed')
     && !credits() && !$s->posts && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
     'A failed outside refund on a payment with a voided return needs review of its own amount, moves no money, and a stale success event cannot reopen it');
-check($returns()[$storedKey]['provider_created_at'] === 1793400000,
-    'A later canonical status change never moves the original provider date');
+same('A later canonical status change never moves the original provider date', 1793400000, $returns()[$storedKey]['provider_created_at']);
 $reviewer = Role::create(['name' => 'Refund reviewer', 'permissions' => ['admin.invoices.view', 'admin.invoices.update']]);
 $resolve = function ($i, $work, $note) use ($gateway, $owner, $reviewer) {
     $owner->forceFill(['role_id' => $reviewer->id])->save(); $owner->unsetRelation('role');
@@ -97,7 +95,7 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $newer, $expected, $returns, &$committed, &$interleaved) {
         $answer = $normal($verb, $path, $data, $request);
         if (!$interleaved && $path === '/refunds/re_delayed') {
-            check(DB::transactionLevel() === 0, 'Canonical refund HTTP runs before the owner transaction');
+            same('Canonical refund HTTP runs before the owner transaction', 0, DB::transactionLevel());
             $interleaved = true; $answer = clone $answer;
             $s->refunds['foreign']->status = $newer;
             $response = $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
@@ -168,8 +166,7 @@ check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'los
     && count(audits()) === $before[0] + 2 && count(notices()) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
-check($returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at'] === 1793400001,
-    'Dispute provider creation date survives a later loss');
+same('Dispute provider creation date survives a later loss', 1793400001, $returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at']);
 $s->dispute->balance_transactions[0]->fee = 2000; $gateway->webhook($closed);
 check((float) DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $s->dispute->id))->value('fee') === 15.0
     && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0, 'A lost dispute records the dispute fee once, on its loss row and in the summary');
@@ -188,7 +185,7 @@ same('A loss that needed no bill is closed on the account', 'closed', $gateway->
 // A loss recorded before bills has no bill: staff resolve it.
 $disputeRow()->update(['bill_invoice_id' => null]); auth()->login($staff);
 $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
-check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'resolved', 'A loss with no bill can be resolved');
+same('A loss with no bill can be resolved', 'resolved', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
 $disputeRow()->update(['bill_invoice_id' => $bill->id]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
@@ -319,7 +316,7 @@ $gateway->webhook(eventRequest($stale, type: 'charge.dispute.updated'));
 check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'A terminal dispute never regresses to open');
 $s->dispute->status = 'warning_under_review';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
-check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'won', 'A terminal dispute never regresses to inquiry');
+same('A terminal dispute never regresses to inquiry', 'won', $gateway->receiptReversalProjection($i, 'pi_return')[0]['status']);
 
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
@@ -334,7 +331,7 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $gateway, $s, $returns, &$interleaved, &$committed, &$counts) {
         $answer = $normal($verb, $path, $data, $request);
         if (!$interleaved && $path === '/disputes/du_inquiry') {
-            check(DB::transactionLevel() === 0, 'Dispute HTTP finishes before the owner transaction');
+            same('Dispute HTTP finishes before the owner transaction', 0, DB::transactionLevel());
             $interleaved = true; $answer = clone $answer;
             $s->dispute->status = 'needs_response';
             $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
@@ -473,18 +470,18 @@ check(count(audits()) === 1 && count(notices()) === 1 && DB::table('ae_stripe_ou
 
 $s->refunds['foreign']->currency = 'eur';
 rejects(fn () => $gateway->webhook($request), 'HTTP 409');
-check($gateway->receiptReversalProjection($i, 'pi_return')[0]['currency'] === 'usd', 'Changed refund currency cannot rebind a receipt');
+same('Changed refund currency cannot rebind a receipt', 'usd', $gateway->receiptReversalProjection($i, 'pi_return')[0]['currency']);
 $s->refunds['foreign']->currency = 'usd';
 $other = Gateway::create(['name' => 'Other', 'extension' => 'Other', 'type' => 'gateway', 'enabled' => true]);
 InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $other->id]);
 $auditCount = count(audits()); $gateway->webhook($request);
-check(count(audits()) === $auditCount, 'A receipt now owned by another gateway receives no finance writes');
+same('A receipt now owned by another gateway receives no finance writes', $auditCount, count(audits()));
 
 [$i, $s] = $setup(2000, 20);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 rejects(fn () => $gateway->webhook($request), 'HTTP 409');
 $deliver($s); $gateway->webhook($request);
-check(count($gateway->receiptReversalProjection($i, 'pi_return')) === 1, 'An event delivered before local settlement retries against the eventual native receipt');
+same('An event delivered before local settlement retries against the eventual native receipt', 1, count($gateway->receiptReversalProjection($i, 'pi_return')));
 
 [$i, $s] = $setup(); $deliver($s); // Existing receipt retains cus_owner.
 $i->user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_replacement']);
