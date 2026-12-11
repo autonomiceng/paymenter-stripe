@@ -74,6 +74,6 @@ $agreementIntent->metadata->ae_stripe_setup_consent_user = '99';
 check(invoke($gateway, 'setupBillingAgreement', $agreementIntent) === false, 'Consent recorded for another user cannot persist');
 rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
 Gateway::$enabled = false;
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
+check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']))['status'] === 409, 'Setup consent is refused while the gateway is off');
 Http::$handler = $previousHandler;
 ExtensionHelper::$agreements = $consentAgreements;

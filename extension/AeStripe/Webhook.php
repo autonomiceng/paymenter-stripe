@@ -55,7 +55,7 @@ final class Webhook
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
-        if (!Bundled::gatewayEnabled()) {
+        if (!Bundled::recordsPayments()) {
             Log::info('AeStripe webhook deferred: gateway disabled or missing');
             return response()->json(['error' => 'Gateway disabled'], 503);
         }

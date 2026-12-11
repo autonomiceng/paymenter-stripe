@@ -20,13 +20,20 @@ final class Bundled
         return !\App\Models\Gateway::where('extension', 'Stripe')->exists();
     }
 
-    /** Whether this gateway takes payments and saves cards: it is enabled and no bundled Stripe gateway is installed. */
+    /**
+     * Whether this gateway may start or change something: a Stripe send that can move money, a saved card, a renewal link
+     * or a second confirmation. It is enabled and no bundled Stripe gateway is installed.
+     */
     public static function takesPayments(): bool
     {
-        return self::gatewayEnabled() && self::bundledInactive();
+        return self::recordsPayments() && self::bundledInactive();
     }
 
-    public static function gatewayEnabled(): bool
+    /**
+     * Whether this gateway records and returns money Stripe already took (settlement, fees, refunds, disputes): it is
+     * enabled, even beside a bundled Stripe gateway. Anything that starts or changes a payment asks takesPayments().
+     */
+    public static function recordsPayments(): bool
     {
         return (bool) Settings::gatewayQuery()->first()?->enabled;
     }
@@ -48,7 +55,7 @@ final class Bundled
     {
         $panel = Filament::getCurrentPanel();
         $user = Auth::user();
-        if (!$panel || $panel->getId() !== 'admin' || !$user || !$user->canAccessPanel($panel) || !self::gatewayEnabled()) return '';
+        if (!$panel || $panel->getId() !== 'admin' || !$user || !$user->canAccessPanel($panel) || !self::recordsPayments()) return '';
         $gateways = [];
         foreach (\App\Models\Gateway::where('extension', 'Stripe')->get() as $bundled) {
             $gateways[] = ['id' => $bundled->id, 'hasReferences' => GatewayLifecycle::hasReferences($bundled)];

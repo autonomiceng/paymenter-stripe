@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
@@ -85,7 +86,7 @@ final class Setup
 
     public function setupConsent(Request $request)
     {
-        abort_unless(Bundled::takesPayments(), 409);
+        if (!Bundled::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',

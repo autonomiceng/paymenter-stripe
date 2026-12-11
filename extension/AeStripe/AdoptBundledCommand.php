@@ -53,7 +53,8 @@ final class AdoptBundledCommand extends Command
                     if ($old != $service['billing_agreement_id']) $this->line(json_encode(['service' => $id, 'from' => $old, 'to' => $service['billing_agreement_id']]));
                 }
                 $this->line('Plan: ' . $plan['digest']);
-                if ($apply) $this->info('Committed. Bundled Stripe was turned off; delete it under Gateways to turn on AE Stripe. Manifest: ' . $plan['manifest'] . '; redisplay is a separate step.');
+                if ($apply) $this->info('Committed. Saved cards now belong to AE Stripe and bundled Stripe was turned off; AE Stripe stays off until bundled is deleted. Manifest: ' . $plan['manifest']
+                    . '. Next, per docs/migrating-from-bundled.md: optionally redisplay cards, then delete bundled Stripe under Gateways.');
             }
             return self::SUCCESS;
         } catch (\Throwable $e) {

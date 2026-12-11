@@ -30,7 +30,7 @@ final class Schedules
                 // If the service is not a stripe subscription, skip
                 return;
             }
-            if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
+            if (Bundled::takesPayments() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
                 try {
                     $this->updateSubscription($event->service);
                 } catch (Exception $e) {

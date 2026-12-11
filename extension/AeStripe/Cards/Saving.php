@@ -3,6 +3,8 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
@@ -69,6 +71,8 @@ final class Saving
     public function persistAgreement($user, $method, array $consent = [], ?object $autoPay = null)
     {
         if (empty($method->id)) return false;
+        // A bundled Stripe gateway saves the same card from its own webhook, so none is saved here while one is installed.
+        if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
         // Serialize provider updates without holding a database owner lock across HTTP. Contention is retryable.
         $lock = Index::savedMethodLock((int) $user->id);
         try {

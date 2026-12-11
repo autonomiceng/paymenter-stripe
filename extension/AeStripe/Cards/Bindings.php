@@ -71,7 +71,7 @@ final class Bindings
                 ExtensionLocks::user(Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
                     $user = User::where('id', Auth::id())->firstOrFail();
                     $current = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->lockForUpdate()->first();
-                    if (!$current || !Bundled::gatewayEnabled()) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+                    if (!$current || !Bundled::takesPayments()) throw new SavedMethodRetryException(Index::BINDING_RETRY);
                     Index::assertSavedMethodBindable($user, $current);
                     if ($servicePage) {
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();

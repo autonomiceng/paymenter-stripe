@@ -31,6 +31,8 @@ $owners = [
     'an audit new_values query' => [['Payments/Reviews.php', 'Subscriptions/'], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
+    // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks Bundled::takesPayments.
+    'Bundled::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundled::recordsPayments\s*\(/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {

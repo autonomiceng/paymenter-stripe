@@ -324,8 +324,9 @@ rejects(fn () => $gateway->setupAgreement(new Request(['setup_intent' => $disabl
 check(count(Http::$calls) === $before, 'Disabled setup redirect makes no HTTP requests');
 $disabledSetupIntent->status = 'requires_payment_method';
 $before = count(Http::$calls);
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true])), 'HTTP 409');
-check(count(Http::$calls) === $before, 'Disabled setup consent makes no HTTP requests');
+$response = $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true]));
+check($response['status'] === 409 && $response['data']['message'] === Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED && count(Http::$calls) === $before,
+    'Disabled setup consent says payments are paused and makes no HTTP requests');
 Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/gateway-lifecycle.php';

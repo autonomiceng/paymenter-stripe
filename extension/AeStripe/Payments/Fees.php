@@ -23,7 +23,7 @@ final class Fees
 
     public function retryPaymentFees(): void
     {
-        if (!Bundled::gatewayEnabled()) return;
+        if (!Bundled::recordsPayments()) return;
         foreach ($this->feeRows()->orderBy('created_at')->limit(100)->get() as $row) {
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();
