@@ -120,6 +120,15 @@ $run('retire-lost-create', function ($invoice, $stripe) use ($gateway) {
         'Closing an invoice ends a command with no recorded intent without a Stripe call: creation never confirms');
 });
 
+$run('retire-unsent-refusal', function ($invoice, $stripe) use ($gateway) {
+    // An unauthorized renewal copied from an old record that never created an intent.
+    $reason = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
+    seedCheckoutCommand($invoice, ['key' => 'checkout_unauthorized', 'state' => 'retiring', 'reason' => $reason]);
+    $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+    check(!checkoutCommand($invoice) && !$stripe->intents && array_column(Notification::$rows, 'body') === [$reason],
+        'A retiring row with no intent ends and tells the customer its reason once');
+});
+
 $run('resolve-command-error', function () {
     require_once __DIR__ . '/../extension/AeStripe/ResolveChargeCommand.php';
     $rows = Gateway::$rows; Gateway::$rows = [];

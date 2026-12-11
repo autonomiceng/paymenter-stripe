@@ -60,7 +60,7 @@ return new class extends Migration
     /**
      * The debit columns for an old record, or null when it holds no debit. An $unauthorized one is retired with the
      * refusal the old code gave its Confirm. With an intent the cancel is owed and the customer is told once it ends.
-     * Without one it ends with no notice, as it did before: nothing was charged and the invoice stays open to pay.
+     * Without one nothing was charged: it ends without a Stripe call and the customer is told when it ends.
      */
     private function debit(array $old, bool $unauthorized): ?array
     {
