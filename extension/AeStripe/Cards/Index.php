@@ -4,8 +4,8 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\Gateway;
 use Illuminate\Support\Facades\Cache;
 
 /** The saved-method lock and index: whether a saved method can be bound while it changes. */
@@ -47,7 +47,7 @@ final class Index
     public static function assertSavedMethodBindable($user, $agreement): void
     {
         $customer = Customers::id($user);
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         if (self::savedMethodUnavailable($user, $agreement->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
     }
 

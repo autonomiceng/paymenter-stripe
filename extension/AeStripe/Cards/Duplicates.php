@@ -5,10 +5,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Gateway, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Log;
 
@@ -205,7 +205,7 @@ final class Duplicates
 
     public function deduplicateCards(bool $apply, callable $report): int
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $skipped = 0;
         foreach (BillingAgreement::where('gateway_id', $gateway->id)->get() as $row) {
             $lock = null;

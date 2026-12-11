@@ -131,7 +131,7 @@ final class SavedNotices
     public function savedNoticeBatch(string $kind)
     {
         return ExtensionLocks::transaction('notice-batch:' . $kind, function () use ($kind) {
-            $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+            $gateway = Settings::gatewayQuery()->firstOrFail();
             $key = 'ae_stripe_notice_cursor_' . $kind;
             $cursor = (int) ($gateway->settings()->where('key', $key)->first()?->value ?? 0);
             $query = Property::where('key', 'like', 'ae_stripe_notice_%')->where('model_type', (new User)->getMorphClass());

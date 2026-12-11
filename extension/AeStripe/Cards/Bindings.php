@@ -6,8 +6,9 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
+use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\Auth;
 
 /** Setting or clearing the saved method a service pays with, from the customer pages and the staff service form. */
@@ -62,7 +63,7 @@ final class Bindings
         $invoicePage = $component instanceof \App\Livewire\Invoices\Show && $method === 'processPayment'
             && $component->setAsDefault && $component->invoice->status === 'pending';
         if (!$servicePage && !$invoicePage) return;
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('ulid', $component->selectedMethod)->where('user_id', Auth::id())->where('gateway_id', $gateway->id)->first();
         if (!$agreement) return;
         try {

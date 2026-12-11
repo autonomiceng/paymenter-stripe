@@ -7,8 +7,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\{BillingAgreement, Gateway, Service, User};
+use App\Models\{BillingAgreement, Service, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -38,7 +39,7 @@ final class Enrollment
     public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, string $version = Account::AUTO_PAY_CONSENT,
         array $extra = [], bool $cardChange = false): int
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('id', $agreementId)
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         abort_unless($agreement, 403);
@@ -75,7 +76,7 @@ final class Enrollment
     {
         $version = $metadata->ae_stripe_auto_pay ?? null;
         $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
-        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        $gateway = Settings::gatewayQuery()->first();
         if (!$gateway || !in_array($version, Account::AUTO_PAY_CONSENTS, true) || !preg_match('/\A\d+\z/', $generation)
             || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()
             || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user)) return;
@@ -125,7 +126,7 @@ final class Enrollment
             $user = User::where('id', Auth::id())->firstOrFail();
             // A picker change alone saves a preference, never enables or disables any service.
             if ($request->input('enabled') === null) {
-                $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+                $gateway = Settings::gatewayQuery()->firstOrFail();
                 $agreement = BillingAgreement::where('id', $request->input('agreement_id'))
                     ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);
@@ -164,7 +165,7 @@ final class Enrollment
         return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::user($user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();
-                $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+                $gateway = Settings::gatewayQuery()->firstOrFail();
                 $agreement = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)
                     ->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);

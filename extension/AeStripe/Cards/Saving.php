@@ -5,11 +5,11 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Gateway, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
@@ -31,7 +31,7 @@ final class Saving
     /** Read-only identities for retained agreements, scoped to this customer and gateway. */
     public function savedMethodIdentities($user, iterable $agreements): array
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $customer = Customers::id($user);
         $identities = [];
         if (!$customer) return $identities;
@@ -90,7 +90,7 @@ final class Saving
 
     private function persistSavedMethod($user, $method, array $consent, ?object $autoPay = null, bool $conflictRetried = false)
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
         $key = self::receiptKey($source, $incomingId);

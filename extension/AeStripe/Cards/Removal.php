@@ -4,10 +4,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
-use App\Models\{BillingAgreement, Gateway, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\Log;
 
@@ -33,7 +33,7 @@ final class Removal
 
     private function removeSavedMethodCopies(BillingAgreement $agreement): bool
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $journalKey = 'ae_stripe_removal_' . $agreement->external_reference;
         $owner = User::where('id', $agreement->user_id)->firstOrFail();
         $previous = json_decode($owner->properties()->where('key', $journalKey)->first()?->value ?? 'null', true);

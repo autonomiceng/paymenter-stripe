@@ -70,7 +70,7 @@ final class Endpoint
         if (!array_filter($state['previous'] ?? [], fn ($entry) => $entry['until'] === null)) return true;
 
         // Serialize proof with settings saves so an in-flight old request cannot retire a newer secret.
-        $id = \App\Models\Gateway::where('extension', 'AeStripe')->first()?->id;
+        $id = Settings::gatewayQuery()->first()?->id;
         return ExtensionLocks::transaction('gateway', function () use ($payload, $header, $id) {
             $gateway = $this->settings->gatewayRowForUpdate($id)->first();
             $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
@@ -116,7 +116,7 @@ final class Endpoint
             $page->data['settings']['stripe_revoke_previous_secrets'] = false;
         }
         $verification = ExtensionLocks::transaction('gateway', function () use ($gateway) {
-            \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $gateway->id)->firstOrFail();
+            Settings::gatewayQuery()->where('id', $gateway->id)->firstOrFail();
             $stored = $gateway->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
             $state = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : [];
             $names = ['stripe_secret_key', 'stripe_publishable_key', 'stripe_webhook_secret'];

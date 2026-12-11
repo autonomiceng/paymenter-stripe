@@ -27,10 +27,16 @@ final class Settings
         ($this->replace)(...$values);
     }
 
+    /** The query for this gateway's row: the one place that finds it. */
+    public static function gatewayQuery()
+    {
+        return \App\Models\Gateway::where('extension', 'AeStripe');
+    }
+
     public function gatewayRowForUpdate(?int $id)
     {
         // The caller holds the gateway extension scope. Core gateway rows stay free for payment foreign keys.
-        return \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $id);
+        return self::gatewayQuery()->where('id', $id);
     }
 
     public function continuityState(): array
@@ -41,7 +47,7 @@ final class Settings
 
     public function savedContinuityState(): array
     {
-        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $gateway = self::gatewayQuery()->first();
         $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
         return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
     }
@@ -181,7 +187,7 @@ final class Settings
 
     private function savedSecretSetting(string $name): string
     {
-        return (string) (\App\Models\Gateway::where('extension', 'AeStripe')->first()?->settings()->where('key', $name)->first()?->value ?? '');
+        return (string) (self::gatewayQuery()->first()?->settings()->where('key', $name)->first()?->value ?? '');
     }
 
     private function savedSecretPlaceholder(string $value): string

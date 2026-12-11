@@ -54,6 +54,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
   only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
+- Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
 - Help: tell customers to open a ticket (`Payments/Rules.php`).
@@ -66,8 +67,9 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   `report($e)`: an unexpected exception.
 - `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
-  scope by name or the outbox table outside the owners, a log message without the `AeStripe ` prefix, and a log or
-  report call given a caught request exception or a context key named for an intent, payment method, customer or card.
+  scope by name, the outbox table or a gateway row lookup outside the owners, a log message without the `AeStripe `
+  prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
+  method, customer or card.
 
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.

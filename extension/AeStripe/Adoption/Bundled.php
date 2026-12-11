@@ -6,6 +6,7 @@ use Filament\Notifications\Notification;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\{Auth, Log};
 use Paymenter\Extensions\Gateways\AeStripe\GatewayLifecycle;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 /** Whether this gateway or core's bundled Stripe gateway owns payments, and turning the bundled one off. */
 final class Bundled
@@ -20,7 +21,7 @@ final class Bundled
 
     public static function gatewayEnabled(): bool
     {
-        return (bool) \App\Models\Gateway::where('extension', 'AeStripe')->first()?->enabled;
+        return (bool) Settings::gatewayQuery()->first()?->enabled;
     }
 
     public static function ownsWebhookObject($object, string $type): bool

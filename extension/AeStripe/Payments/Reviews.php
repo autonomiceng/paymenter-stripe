@@ -8,6 +8,7 @@ use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 /** Payments that wait for staff: the attempt hold, the review records and their staff notices. */
 final class Reviews
@@ -113,11 +114,11 @@ final class Reviews
     {
         // No invoice can be inferred safely. Keep a gateway audit entry for the Stripe invoice.
         DB::afterCommit(function () use ($stripeInvoice, $reason) {
-            $id = \App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+            $id = Settings::gatewayQuery()->firstOrFail()->id;
             ExtensionLocks::transaction('gateway', function () use ($stripeInvoice, $reason, $id) {
                 // Lock the existing gateway before the first plain read. A fresh transaction after settlement avoids an
                 // older invoice snapshot; the gateway serializes dedupe without locking another customer's property audits.
-                $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $id)->firstOrFail();
+                $gateway = Settings::gatewayQuery()->where('id', $id)->firstOrFail();
                 if (\App\Models\Audit::where('auditable_type', \App\Models\Gateway::class)->where('auditable_id', $gateway->id)
                     ->where('event', 'ae_stripe_subscription_review')
                     ->where('new_values->stripe_invoice_id', $stripeInvoice->id)->first()) return;

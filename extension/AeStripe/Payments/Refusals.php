@@ -70,7 +70,7 @@ final class Refusals
     {
         DB::afterCommit(function () {
             try {
-                $id = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+                $id = Settings::gatewayQuery()->firstOrFail()->id;
                 ExtensionLocks::transaction('gateway', function () use ($id) {
                     $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
                     $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));

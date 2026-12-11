@@ -5,8 +5,9 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\{BillingAgreement, Gateway, Invoice, Service, User};
+use App\Models\{BillingAgreement, Invoice, Service, User};
 
 /** The account's Auto Pay state and its keys, and the consent a payment carries to turn it on. */
 final class Account
@@ -57,7 +58,7 @@ final class Account
     public static function autoPayOn(User $user): bool
     {
         if (self::autoPayDefault($user)) return true;
-        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        $gateway = Settings::gatewayQuery()->first();
         if (!$gateway) return false;
         foreach (self::autoPayServices($user) as $service) {
             if (!$service->billing_agreement_id || ($service->plan?->type ?? null) !== 'recurring'
@@ -95,7 +96,7 @@ final class Account
         if (!is_array($record) || !in_array($record['version'] ?? null, self::AUTO_PAY_CONSENTS, true)
             || ($record['user_id'] ?? null) != $user->id || empty($record['accepted_at'])
             || !is_int($record['agreement_id'] ?? null)) return null;
-        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        $gateway = Settings::gatewayQuery()->first();
         $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id) : null;
         $agreement = $query?->first();
@@ -110,7 +111,7 @@ final class Account
         $record = $value ? json_decode($value, true) : null;
         if (!is_array($record)) return null;
         if (($record['user_id'] ?? null) != $user->id || !is_int($record['agreement_id'] ?? null)) return null;
-        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        $gateway = Settings::gatewayQuery()->first();
         $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])->where('user_id', $user->id)
             ->where('gateway_id', $gateway->id) : null;
         return $query?->first() ? $record['agreement_id'] : null;
