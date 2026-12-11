@@ -389,10 +389,11 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         [$i, $s] = $setup(6000, 100); $deliver($s);
         auth()->login($staff->fresh());
         $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
-        $before = $activations;
+        $before = $activations; $due = (string) $i->fresh()->due_at;
         ExtensionHelper::addPayment($i, null, 40);
         $saveInvoice($page, ['data.due_at' => now()->addDays(9)->toDateString()]);
         check($i->fresh()->status === 'paid' && $activations === $before + 1, 'An unrelated stale Edit cannot undo Paid');
+        check((string) $i->fresh()->due_at === $due, 'The refused stale Edit leaves the due date as it was');
         auth()->login($owner);
     }
     foreach (['duplicate', 'return-key', 'normal'] as $case) {

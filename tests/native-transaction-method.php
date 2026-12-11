@@ -309,7 +309,8 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
         && (array) DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->first(['dispute_id', 'evidence_due_at', 'bill_invoice_id'])
         === ['dispute_id' => 'du_old', 'evidence_due_at' => 1794500000, 'bill_invoice_id' => 13]);
     // The pending fee keeps its first-seen time and the completed one is gone.
-    verifyNative($shape(array_keys($newStore)) === $newStore && DB::table('ae_stripe_payment_fees')->orderBy('created_at')->get()->map(fn ($row) => (array) $row)->all()
+    verifyNative($shape(array_keys($newStore)) === $newStore);
+    verifyNative(DB::table('ae_stripe_payment_fees')->orderBy('created_at')->get()->map(fn ($row) => (array) $row)->all()
         === [array_diff_key($fee, ['invoice_id' => 0]), ['payment_intent_id' => 'pi_fee_new', 'created_at' => 1794000100]]);
 }
 echo "PASS: $count native migration and storage assertions\n";
