@@ -92,10 +92,10 @@ rows. Interrupted removal prevents delayed saves from restoring its references; 
 local removal pending for retry. No schema or extension version change is required.
 
 Checkout first saves and duplicate saves retain the same success notice shape as Add card. Each checkout tab
-sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is stored
-in native user properties under `ae_stripe_notice_<token hash>`, scoped to that user and invoice. The matching
-native invoice component claims it under the user row lock; requests with stale sessions cannot deliver it twice.
-A consumed marker prevents repeated confirmation from restoring it. Requests without the token, other invoices/users
+sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is a row of
+`ae_stripe_card_notices`, one per user and token, scoped to that user and invoice. The matching native invoice
+component claims it by moving the row from `ready` to `shown` under the user lock; requests with stale sessions cannot
+deliver it twice. A consumed marker on the save receipt prevents repeated confirmation from restoring it. Requests without the token, other invoices/users
 and non-invoice components leave it untouched. A failed delivery transaction can retry. Notice state is independent
 of cleanup snapshots and the payment-attempt recovery namespace.
 
@@ -117,8 +117,8 @@ verifies all matching copies, including the newly saved one. Confirmed removed r
 Checkout confirmation records include the payment intent and original tab token before saving starts.
 A successful webhook or the scheduled recovery completes a deferred confirmation, and the original
 invoice can receive it on a later poll. Refused saving produces no success. Reusing a token for another
-intent allocates a distinct stable token. Abandoned pending, ready and consumed notices expire after 30 days; existing saved
-method receipts preserve delivery history. Missing intents back off independently, and irrecoverable
+intent allocates a distinct stable token. Abandoned pending, ready and shown notices expire after 30 days
+(`SavedNotices::RETENTION`); existing saved method receipts preserve delivery history. Missing intents back off independently, and irrecoverable
 confirmations stop scheduled recovery after 20 attempts. A later successful webhook can still finish
 a retained confirmation. Access errors, rate limits, connection, unreadable responses and local failures only back off;
 they never consume the confirmation attempt budget. A succeeded intent whose notice completion is
@@ -132,13 +132,12 @@ aggregated per configured key and reason to at most once an hour, without keys o
 and saving-stage 404 back off while allowing unrelated rows to proceed. Non-consuming failures
 grow an independent bounded backoff and never create a terminal state.
 Notice-only maintenance failures do not fail settlement or unrelated inheritance.
-The invoice keeps a notice-specific poll until completion/refusal/expiry, including after payment polling stops. Confirmations for intents older than 30 days are not recreated.
+The invoice keeps a notice-specific poll until completion/refusal/expiry, including after payment polling stops. Confirmations
+for intents older than the retention period are not recreated.
 The original tab explains delayed saving once and reduces its notice poll to once a minute.
 Failed notices stop polling but can deliver a later webhook success on an explicit refresh.
-Recovery and live-user retention skip missing users before limiting a batch and rotate by property ID using
-durable gateway settings. A separate bounded retention pass removes expired orphan notices while preserving receipts.
-Young and future-due records need no owner lock or metadata rewrite. Retention
-uses property timestamps for malformed dates; an entirely unknown age starts one safe retention
-period. Exact row identity and value are rechecked under the owner lock before any mutation.
-Legacy notices keep their original delivery state; new confirmations use a separate intent-bound token.
-These changes use existing properties and require no schema or extension version change.
+Recovery reads up to 200 pending rows whose `retry_at` is due and whose user exists, the longest due first; retention
+reads up to 200 rows older than the retention period, including those of deleted users, while preserving receipts.
+Young and future-due rows are never read, so they need no owner lock or write. Exact row identity and values are
+rechecked under the owner lock before any change. Migration `2026_12_11_000005` copied notices kept in
+`ae_stripe_notice_*` user properties by earlier versions into the table and removed the old pass positions.
