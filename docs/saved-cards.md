@@ -51,7 +51,7 @@ properties: their keys and shape will change. Neither method calls Stripe.
 ## Copies, removal and cleanup
 
 Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
-Stripe customer and AE Stripe gateway; a card without a fingerprint matches nothing. Link saves match the full
+Stripe customer and AE Stripe gateway, skipping one that is being removed; a card without a fingerprint matches nothing. Link saves match the full
 Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Other
 method types never match. A match leaves service bindings and Auto Pay as they are. Existing
 duplicates and attached Stripe methods remain intact for provider references and Auto Pay. Every verified copy
