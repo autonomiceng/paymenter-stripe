@@ -6,24 +6,14 @@ use Paymenter\Extensions\Gateways\AeStripe\Contracts\{ReceiptOwner, SavedCardOwn
 
 use App\Attributes\ExtensionMeta;
 use App\Classes\Extension\Gateway;
-use App\Events\Service\Updated;
-use App\Events\ServiceCancellation\Created;
-use App\Models\BillingAgreement;
-use App\Models\Extension;
-use App\Models\Invoice;
-use App\Models\Service;
-use App\Models\User;
-use Exception;
+use App\Models\{BillingAgreement, Extension, Invoice, Service, User};
 use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\View;
+use Illuminate\Support\Facades\{Auth, View};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
 
@@ -130,102 +120,16 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         NativeMoneyGuard::boot();
         Bindings::configureStaffAutoPay();
         $this->settings->configureSecretSettings();
-        if (app()->runningInConsole()) {
-            // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->schedules->retrySubscriptionCancellations())
-                ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
-                ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
-                $this->charges->retryChargeAttempts();
-                $this->afterPayment->retrySavedMethodNotices();
-            })
-                ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->returns->retryReceiptReturns())
-                ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
-            app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->fees->retryPaymentFees())
-                ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
-            \Illuminate\Console\Application::starting(function ($artisan) {
-                $artisan->resolve(ResolveChargeCommand::class);
-                $artisan->resolve(DeduplicateCardsCommand::class);
-                $artisan->resolve(AdoptBundledCommand::class);
-            });
-        }
-        if (function_exists('Livewire\\on')) {
-            app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
-                \Livewire\store($component)->set('aeStripePendingState', $memo['aeStripePendingState'] ?? null);
-                \Livewire\store($component)->set('aeStripeSavedNotice', $memo['aeStripeSavedNotice'] ?? null);
-                \Livewire\store($component)->set('aeStripeNoticeDone', $memo['aeStripeNoticeDone'] ?? false);
-                \Livewire\store($component)->set('aeStripeNoticeDelay', $memo['aeStripeNoticeDelay'] ?? false);
-            });
-            app(\Livewire\EventBus::class)->on('render', function ($component) {
-                return function ($html, $replaceHtml) use ($component) {
-                    if ($interval = $this->savedNotices->savedNoticePollInterval($component)) {
-                        // Skip non-element prefixes and respect quoted '>' inside the actual root tag.
-                        $root = '/\A(?:\s|<!--.*?-->|<\?.*?\?>|<!DOCTYPE[^>]*>)*<[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/s';
-                        $patched = preg_replace_callback($root, fn ($match) => $match[0] . '<span hidden data-ae-stripe-notice-poll wire:key="ae-stripe-notice-poll-' . $interval . '" wire:poll.' . $interval . 's="$refresh"></span>', $html, 1);
-                        if (is_string($patched)) $replaceHtml($patched);
-                    }
-                };
-            });
-            app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) {
-                $this->settings->hideInternalSettings($component);
-                $this->savedNotices->deliverSavedMethodNotice($component, $context);
-                $this->inheritance->deliverAutoPayPendingNotice($component, $context);
-            });
-            app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
-                Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
-            });
-        }
+        if (app()->runningInConsole()) Console::register($this->schedules, $this->inheritance, $this->charges, $this->afterPayment, $this->returns, $this->fees);
+        if (function_exists('Livewire\\on')) $this->savedNotices->register($this->inheritance);
         require __DIR__ . '/routes.php';
         // Register webhook route
         View::addNamespace('gateways.ae-stripe', __DIR__ . '/resources/views');
         FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
-        Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
-            if ($event->invoice->status === 'pending') return;
-            Disputes::billClosed($event->invoice);
-            \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
-                try { $this->cancellation->cancelInvoicePayments($event->invoice); }
-                catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
-            });
-        });
-        Event::listen(\App\Events\Invoice\Deleted::class, fn ($event) => Disputes::billClosed($event->invoice, gone: true));
-        Service::updating(fn ($service) => $this->inheritance->invalidatePendingAutoPay($service));
-        Service::updating(fn ($service) => Disputes::resumed($service));
-        Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->inheritance->applyNewServiceAutoPay($event->service));
+        $this->cancellation->register();
+        $this->inheritance->register();
         // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
-        if (!Bundled::bundledInactive(requireAbsent: true)) {
-            return;
-        }
-
-        Event::listen(Updated::class, function (Updated $event) {
-            if ($event->service->properties->where('key', 'has_stripe_subscription')->first()?->value !== '1' || !$event->service->subscription_id) {
-                // If the service is not a stripe subscription, skip
-                return;
-            }
-            if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
-                try {
-                    $this->schedules->updateSubscription($event->service);
-                } catch (Exception $e) {
-                    \Illuminate\Support\Facades\Log::warning('AeStripe subscription sync failed', ['service_id' => $event->service->id]);
-                }
-            }
-            // Check if the service is canceled
-            if ($event->service->isDirty('status') && $event->service->status === Service::STATUS_CANCELLED) {
-                $id = $event->service->id;
-                \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->schedules->attemptSubscriptionCancellation($id));
-            }
-        });
-
-        Event::listen(Created::class, function (Created $event) {
-            $service = $event->cancellation->service;
-            if ($service->properties->where('key', 'has_stripe_subscription')->first()?->value !== '1' || !$service->subscription_id) {
-                // If the service is not a stripe subscription, skip
-                return;
-            }
-            $id = $service->id;
-            \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->schedules->attemptSubscriptionCancellation($id));
-        });
+        if (Bundled::bundledInactive(requireAbsent: true)) $this->schedules->register();
     }
 
     public function canUseGateway($total, $currency, $type, $items): bool
@@ -491,5 +395,4 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     {
         return $this->webhook->webhook($request);
     }
-
 }

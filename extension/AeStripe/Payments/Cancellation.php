@@ -4,13 +4,13 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\Invoice;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Event};
 use App\Exceptions\DisplayException;
 use App\Models\{Audit, BillingAgreement};
 
@@ -18,6 +18,20 @@ use App\Models\{Audit, BillingAgreement};
 final class Cancellation
 {
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals) {}
+
+    /** A closed invoice settles its dispute bill and, after commit, cancels its open payments; a deleted one settles the bill. */
+    public function register(): void
+    {
+        Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
+            if ($event->invoice->status === 'pending') return;
+            Disputes::billClosed($event->invoice);
+            \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
+                try { $this->cancelInvoicePayments($event->invoice); }
+                catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
+            });
+        });
+        Event::listen(\App\Events\Invoice\Deleted::class, fn ($event) => Disputes::billClosed($event->invoice, gone: true));
+    }
 
     public function invoicePaymentOpen(Invoice $invoice): bool
     {
