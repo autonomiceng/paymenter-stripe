@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, IntentRead, RefundRead, Money, DisputeRead, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -281,7 +281,7 @@ final class Returns
                         $this->writeReceipt($user, $id, $receipt, $key);
                         return true;
                     }
-                    if (!$found && time() - $a['sent_at'] >= 23 * 3600) {
+                    if (!$found && !Claim::live($a['sent_at'])) {
                         $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
                     } else {
                         if (!$found) {

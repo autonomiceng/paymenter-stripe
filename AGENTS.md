@@ -44,6 +44,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
 - Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`); audit is history.
+- Request claims: `Stripe/Claim.php` makes the key, stores the claim and says while Stripe keeps the key (`live`).
 - Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
 - Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`,

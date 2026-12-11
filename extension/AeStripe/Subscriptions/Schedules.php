@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
@@ -306,16 +306,13 @@ final class Schedules
         // payload survives later service-write failures and partial multi-service setup.
         $attempt = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $key, $data) {
             $user = User::where('id', $user->id)->firstOrFail();
-            $stored = $user->properties()->where('key', $property)->first()?->value;
-            if ($stored) {
-                $attempt = json_decode($stored, true, flags: JSON_THROW_ON_ERROR);
+            $attempt = Claim::stored($user, $property);
+            if ($attempt) {
                 if ($attempt['key'] === $key) return $attempt;
                 abort_unless(isset($attempt['subscription']), 409);
                 return $attempt;
             }
-            $attempt = ['key' => $key, 'data' => $data, 'created' => time()];
-            $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
-            return $attempt;
+            return Claim::store($user, $property, Claim::make($key, ['data' => $data]));
         });
         if ($attempt['key'] !== $key) {
             // A failed service write can leave a live subscription on another setup key.
@@ -329,24 +326,21 @@ final class Schedules
             $ended = in_array($subscription->status, ['canceled', 'incomplete_expired'], true);
             $attempt = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $key, $data, $attempt, $ended, $setupIntent, $subscription) {
                 $user = User::where('id', $user->id)->firstOrFail();
-                $stored = $user->properties()->where('key', $property)->first()?->value;
                 // The Stripe read ran without a lock. Refuse if another request changed the attempt.
-                abort_unless($stored && json_decode($stored, true, flags: JSON_THROW_ON_ERROR) === $attempt, 409);
+                abort_unless(Claim::stored($user, $property) === $attempt, 409);
                 if (!$ended) return $attempt;
                 abort_unless(is_int($setupIntent->created ?? null) && is_int($subscription->created ?? null)
                     && $setupIntent->created > $subscription->created, 409);
-                $replacement = ['key' => $key, 'data' => $data, 'created' => time()];
-                $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($replacement, JSON_THROW_ON_ERROR)]);
-                return $replacement;
+                return Claim::store($user, $property, Claim::make($key, ['data' => $data]));
             });
         }
         if (isset($attempt['subscription'])) return $attempt['subscription'];
-        abort_unless(time() - $attempt['created'] < 23 * 3600, 409);
+        abort_unless(Claim::live($attempt['created']), 409);
         $schedule = $this->client->request('post', '/subscription_schedules', $attempt['data'], $attempt['key']);
         $attempt['subscription'] = $schedule->subscription;
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt) {
             User::where('id', $user->id)->firstOrFail();
-            $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
+            Claim::store($user, $property, $attempt);
         });
         return $attempt['subscription'];
     }

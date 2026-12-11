@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
@@ -40,13 +40,13 @@ final class Commands
             [$attempt, $earlier, $renewing] = $this->reserveCommand($invoice, $data, $elements, $expectedRenewalKey, $resume);
             $creating = $attempt->intent_id === null;
             try {
-                if ($creating && time() - $attempt->created_at >= 23 * 3600) {
+                if ($creating && !Claim::live($attempt->created_at)) {
                     // Its key may have expired. Creation never confirms, so an orphan cannot have charged. Recovery moves
                     // its command to a fresh key, keeping the renewal budget; anyone else ends it.
                     if ($resume === null) $this->refusals->endCommand($invoice, $attempt, unfunded: true);
                     else {
                         $resume = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::same($stored = Attempt::find($user, $current), $attempt)
-                            && $stored->intent_id === null ? Attempt::rekey($user, $current, 'checkout_' . bin2hex(random_bytes(16))) : null) ?? Rules::paymentPending();
+                            && $stored->intent_id === null ? Attempt::rekey($user, $current, Claim::key('checkout')) : null) ?? Rules::paymentPending();
                         if ($expectedRenewalKey !== null) $expectedRenewalKey = $resume->key;
                     }
                     continue;
@@ -209,7 +209,7 @@ final class Commands
      */
     public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
-        $key = 'checkout_' . bin2hex(random_bytes(16));
+        $key = Claim::key('checkout');
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';

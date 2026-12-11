@@ -8,11 +8,16 @@ namespace Paymenter\Extensions\Gateways\AeStripe {
 }
 // Every extension namespace that reads time() needs a block here; tests/native-upgrade.php fails on a missing one.
 namespace { function fakeStripeClock(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); } }
+namespace { function fakeCustomerClock(): int {
+    $clock = $GLOBALS['fakeCustomerTime'] ?? null;
+    return is_callable($clock) ? $clock() : ($clock ?? \fakeStripeClock());
+} }
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
     function time(): int { return \fakeStripeClock(); }
 }
+// Stripe\Claim reads the clock for the customer and setup claims in Cards, so both follow the customer clock.
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe {
-    function time(): int { return \fakeStripeClock(); }
+    function time(): int { return \fakeCustomerClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts {
     function time(): int { return \fakeStripeClock(); }
@@ -21,10 +26,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay {
     function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
-    function time(): int {
-        $clock = $GLOBALS['fakeCustomerTime'] ?? null;
-        return is_callable($clock) ? $clock() : ($clock ?? \fakeStripeClock());
-    }
+    function time(): int { return \fakeCustomerClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
     function time(): int { return \fakeStripeClock(); }

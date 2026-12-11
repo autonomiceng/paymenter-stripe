@@ -37,7 +37,7 @@ final class Endpoint
 
     private function reserveContinuity($gateway): array
     {
-        $claim = ['key' => 'webhook_' . bin2hex(random_bytes(16))];
+        $claim = ['key' => Claim::key('webhook')];
         $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_CLAIM], ['value' => json_encode($claim, JSON_THROW_ON_ERROR), 'encrypted' => true]);
         return $claim;
     }

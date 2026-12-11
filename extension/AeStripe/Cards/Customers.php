@@ -3,8 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\RequestException;
@@ -12,7 +11,7 @@ use Illuminate\Http\Client\RequestException;
 /** The Stripe customer a user pays as: the stored one, or one created once even when Stripe's reply is lost. */
 final class Customers
 {
-    private const CUSTOMER_POST_CUTOFF_SECONDS = 23 * 3600;
+    private const CLAIM = 'ae_stripe_customer_create';
     private const CUSTOMER_RECOVERY_AFTER_SECONDS = 25 * 3600;
 
     public function __construct(private Client $client) {}
@@ -40,12 +39,9 @@ final class Customers
     public function createOrGetStripeCustomer($user, $includeDetails = true)
     {
         $previous = ExtensionLocks::transaction('user:' . $user->id, function () use ($user) {
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            if ($stored) {
-                $age = time() - json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR)['created'];
-                // The quiet interval also excludes provider reads of the previous binding.
-                abort_unless($age < self::CUSTOMER_POST_CUTOFF_SECONDS || $age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
-            }
+            $created = Claim::stored($user, self::CLAIM)['created'] ?? null;
+            // The quiet interval also excludes provider reads of the previous binding.
+            abort_unless($created === null || Claim::live($created) || time() - $created >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             return self::id($user);
         });
         if ($previous) {
@@ -58,42 +54,32 @@ final class Customers
         }
         $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $includeDetails, $previous) {
             abort_unless(self::id($user) === $previous, 409);
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            if ($stored) return json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR);
-            $claim = $this->customerCreationClaim($user, $includeDetails, $previous);
-            $user->properties()->updateOrCreate(['key' => 'ae_stripe_customer_create'], ['value' => json_encode($claim, JSON_THROW_ON_ERROR)]);
-            return $claim;
+            return Claim::stored($user, self::CLAIM) ?? Claim::store($user, self::CLAIM, $this->customerCreationClaim($user, $includeDetails, $previous));
         });
         abort_unless($claim['previous'] === $previous, 409);
         $customer = null;
-        $age = time() - $claim['created'];
-        if ($age >= self::CUSTOMER_POST_CUTOFF_SECONDS) {
+        if (!Claim::live($claim['created'])) {
             // Stripe can finish a POST after our client timeout. Allow a two-hour gap before recovery;
             // only Stripe processing delayed beyond two hours could still duplicate a customer.
-            abort_unless($age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
+            abort_unless(time() - $claim['created'] >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             $customer = $this->recoverCustomerCreation($user, $claim);
             $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
-                abort_unless(self::id($user) === $previous, 409);
-                $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-                abort_unless($stored && json_decode($stored->value, true)['key'] === $claim['key'], 409);
+                abort_unless(self::id($user) === $previous && (Claim::stored($user, self::CLAIM)['key'] ?? null) === $claim['key'], 409);
                 if ($customer) return $claim;
                 // A complete listing found no customer from this claim. Never replay its expired key.
-                $next = $this->customerCreationClaim($user, $includeDetails, $previous);
-                $stored->update(['value' => json_encode($next, JSON_THROW_ON_ERROR)]);
-                return $next;
+                return Claim::store($user, self::CLAIM, $this->customerCreationClaim($user, $includeDetails, $previous));
             });
         }
         if (!$customer) {
             // Recheck immediately before sending, including when the earlier age check was still before expiry.
-            abort_unless(time() - $claim['created'] < self::CUSTOMER_POST_CUTOFF_SECONDS, 409);
+            abort_unless(Claim::live($claim['created']), 409);
             try {
                 $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
             } catch (RequestException $e) {
                 if ($e->response->status() !== 400 || $e->response->json('error.type') !== 'invalid_request_error') throw $e;
                 // Stripe keeps no result for a request that failed validation, so the next try sends the corrected profile.
                 ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $claim) {
-                    $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-                    if ($stored && json_decode($stored->value, true)['key'] === $claim['key']) $stored->delete();
+                    if ((Claim::stored($user, self::CLAIM)['key'] ?? null) === $claim['key']) $user->properties()->where('key', self::CLAIM)->delete();
                 });
                 \Illuminate\Support\Facades\Log::warning('AeStripe customer create refused', [
                     'user_id' => $user->id, 'code' => $e->response->json('error.code'), 'param' => $e->response->json('error.param'),
@@ -104,20 +90,20 @@ final class Customers
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
             $current = self::id($user);
             abort_unless(in_array($current, [$previous, $customer->id], true), 409);
-            $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
-            abort_unless($stored ? json_decode($stored->value, true)['key'] === $claim['key'] : $current === $customer->id, 409);
+            $stored = Claim::stored($user, self::CLAIM);
+            abort_unless($stored ? $stored['key'] === $claim['key'] : $current === $customer->id, 409);
             $user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => $customer->id]);
-            $user->properties()->where('key', 'ae_stripe_customer_create')->delete();
+            $user->properties()->where('key', self::CLAIM)->delete();
             return $customer;
         });
     }
 
     private function customerCreationClaim($user, bool $includeDetails, ?string $previous): array
     {
-        $key = 'customer_' . bin2hex(random_bytes(16));
+        $key = Claim::key('customer');
         $payload = $this->customerPayload($user, $includeDetails);
         $payload['metadata']['ae_stripe_customer_claim'] = $key;
-        return ['key' => $key, 'previous' => $previous, 'created' => time(), 'payload' => $payload];
+        return Claim::make($key, ['previous' => $previous, 'payload' => $payload]);
     }
 
     private function recoverCustomerCreation($user, array $claim): ?object
