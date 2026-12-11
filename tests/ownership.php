@@ -24,7 +24,7 @@ foreach (['payment_intent.succeeded', 'payment_intent.processing', 'payment_inte
 $before = count(Http::$calls);
 $bundledSetup = (object) ['id' => 'seti_bundled', 'metadata' => (object) ['user_id' => 7, 'is_billing_agreement' => '1']];
 check($gateway->webhook(eventRequest($bundledSetup, type: 'setup_intent.succeeded'))['status'] === 200
-    && count(Http::$calls) === $before, 'Bundled-style setup is not adopted while bundled enabled');
+    && count(Http::$calls) === $before, 'Unmarked setup is ignored while bundled Stripe is enabled');
 check(invoke($gateway, 'ownsWebhookObject', (object) ['parent' => (object) ['subscription_details' => (object) [
     'metadata' => (object) ['ae_stripe_gateway' => '1']]]], 'invoice.created'), 'Subscription phase metadata identifies fork invoice');
 Gateway::$bundledEnabled = false;

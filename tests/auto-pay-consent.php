@@ -47,7 +47,7 @@ foreach (['user_id' => 8, 'gateway_id' => $gatewayId + 1, 'deleted_at' => '2026-
     ExtensionHelper::$agreements['pm_default'][$field] = $saved;
 }
 Service::$row = $existing;
-// Bundled Stripe retains ownership until adoption, including existing service links.
+// Bundled Stripe retains ownership until the move, including existing service links.
 $existing->billing_agreement_id = 55;
 Gateway::$bundled = true; Gateway::$bundledEnabled = true;
 $beforeProperties = [$user->props->values, autoPayRow($user)];

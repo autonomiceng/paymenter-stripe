@@ -320,9 +320,8 @@ enabled/disabled status and existing event subscriptions remain. The [endpoint u
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
 To bind an existing endpoint when its local secret is missing, paste its signing secret
 from Stripe. The gateway preserves the endpoint and its existing deliveries.
-Cutover still follows the paused-writer and missed-event reconciliation steps in
-[migration](migrating-from-bundled.md); this does not redirect the bundled core route
-or enable a disabled endpoint.
+Saving credentials does not redirect the bundled core route or enable a disabled endpoint.
+Use [Move from Stripe Gateway](migrating-from-bundled.md) to switch gateways.
 
 ## Saved methods
 

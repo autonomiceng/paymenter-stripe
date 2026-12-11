@@ -29,8 +29,8 @@
       "jobs": ["native", "browser"]
     },
     {
-      "area": "money, card, Auto Pay, notice, adoption and Stripe folders: the browser case reaches them through the invoice and notice hooks and the MariaDB cases through locks, settlement and the webhook, so a change runs every job",
-      "paths": ["extension/AeStripe/Adoption/**", "extension/AeStripe/AutoPay/**", "extension/AeStripe/Cards/**", "extension/AeStripe/Notices/**",
+      "area": "money, card, Auto Pay, notice, Move and Stripe folders: the browser case reaches them through the invoice and notice hooks and the MariaDB cases through locks, settlement and the webhook, so a change runs every job",
+      "paths": ["extension/AeStripe/Move/**", "extension/AeStripe/AutoPay/**", "extension/AeStripe/Cards/**", "extension/AeStripe/Notices/**",
         "extension/AeStripe/Payments/**", "extension/AeStripe/Receipts/**", "extension/AeStripe/Stripe/**"],
       "offline": ["all"],
       "jobs": ["native", "browser", "mariadb"]
@@ -56,7 +56,7 @@
     {
       "area": "offline tests",
       "paths": [
-        "tests/adoption-store.php", "tests/adoption.php", "tests/agreement-persistence.php", "tests/amounts.php", "tests/architecture.php",
+        "tests/agreement-persistence.php", "tests/amounts.php", "tests/architecture.php",
         "tests/auto-pay-consent.php", "tests/card-expiry.php", "tests/charge-attempts.php",
         "tests/charge-attempts-cards.php", "tests/charge-attempts-auto-pay.php", "tests/charge-attempts-notices.php",
         "tests/charge-attempts-receipts.php", "tests/charge-attempts-stripe.php", "tests/charge-attempts-payments-cancellation.php",

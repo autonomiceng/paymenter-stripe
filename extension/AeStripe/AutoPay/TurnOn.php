@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Charges, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
 
@@ -32,7 +32,7 @@ final class TurnOn
         if ($version !== Account::AUTO_PAY_CONSENT || !$invoices) {
             return ['message' => 'Auto Pay did not turn on. Refresh the page and try again.'] + $result;
         }
-        if (!Bundled::takesPayments()) {
+        if (!BundledGateway::takesPayments()) {
             return ['message' => Rules::PAUSED] + $result;
         }
         // The dialog was offered while Auto Pay was off; a choice made since then is newer than this consent.

@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
@@ -25,7 +25,7 @@ class Charges
 
     public function retryChargeAttempts(): void
     {
-        $collect = Bundled::takesPayments();
+        $collect = BundledGateway::takesPayments();
         Outbox::retryPaymentNotices();
         foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
@@ -89,7 +89,7 @@ class Charges
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (Bundled::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
+        if (BundledGateway::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
             && ($domains = DomainsRenewal::context($invoice))) {
             $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
@@ -191,7 +191,7 @@ class Charges
             // The consent is kept with the payment attempt, so every confirmation of it, recovered or not, carries it.
             $request = new PaymentRequest($payer, $customer, $billingAgreement->id, $acceptedAmount,
                 $acceptedAmount === null ? null : strtolower($acceptedCurrency ?? $invoice->currency_code), $requireAutoPay, $autoPayConsent ?? []);
-            if (!Bundled::takesPayments()) {
+            if (!BundledGateway::takesPayments()) {
                 $this->commands->reserveCommand($invoice, $request, paused: true);
                 $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');

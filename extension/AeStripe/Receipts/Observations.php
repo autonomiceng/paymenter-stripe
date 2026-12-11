@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
 use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\Log;
@@ -43,7 +43,7 @@ final class Observations
         $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
         // A payment the bundled gateway took before the move is claimed under the lock below; another gateway's is not ours.
         $bundled = $payment && ($payment->gateway->extension ?? null) !== 'AeStripe';
-        if ($bundled && !(Bundled::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return;
+        if ($bundled && !(BundledGateway::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return;
         $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
         if (!$payment && !$row) {
             // Reuse the gateway's checkout ownership checks. A reversal can

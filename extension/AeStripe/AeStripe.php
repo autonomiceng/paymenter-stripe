@@ -16,7 +16,6 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\View;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
@@ -127,7 +126,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         require __DIR__ . '/routes.php';
         // Register webhook route
         View::addNamespace('gateways.ae-stripe', __DIR__ . '/resources/views');
-        FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
+        FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => BundledGateway::gatewayWarning());
         $this->cancellation->register();
         $this->registerServiceListeners();
     }
@@ -149,7 +148,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         \Illuminate\Console\Application::starting(function ($artisan) {
             $artisan->resolve(ResolveChargeCommand::class);
             $artisan->resolve(DeduplicateCardsCommand::class);
-            $artisan->resolve(AdoptBundledCommand::class);
             $artisan->resolve(MoveCommand::class);
         });
     }
@@ -186,7 +184,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function canUseGateway($total, $currency, $type, $items): bool
     {
-        return Bundled::takesPayments();
+        return BundledGateway::takesPayments();
     }
 
     public function enabled(Extension $gateway)
@@ -201,7 +199,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function supportsBillingAgreements(): bool
     {
-        return Bundled::takesPayments();
+        return BundledGateway::takesPayments();
     }
 
     public function createBillingAgreement($user)

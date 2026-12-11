@@ -14,8 +14,8 @@ $owners = [
     // The outbox stores a staff or customer bell once per event, after commit.
     'a persistent notification' => [['Notices/Outbox.php'],
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
-    // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
-    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'Adoption/AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+    // Client sends with runtime settings; Endpoint checks credentials supplied for a save or move.
+    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
     // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
     'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
     // ExtensionLocks::user and holdsUser name the user's scope.
@@ -32,8 +32,8 @@ $owners = [
     'an audit new_values query' => [['Payments/Reviews.php'], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
-    // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks Bundled::takesPayments.
-    'Bundled::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundled::recordsPayments\s*\(/'],
+    // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.
+    'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {

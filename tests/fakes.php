@@ -31,9 +31,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
     function time(): int { return \fakeStripeClock(); }
 }
-namespace Paymenter\Extensions\Gateways\AeStripe\Adoption {
-    function time(): int { return \fakeStripeClock(); }
-}
 namespace Paymenter\Extensions\Gateways\AeStripe\Move {
     function time(): int { return \fakeStripeClock(); }
 }
@@ -269,12 +266,6 @@ namespace App\Models {
         public function orderBy($key) { usort($this->rows, fn ($a, $b) => ($a->$key ?? null) <=> ($b->$key ?? null)); return $this; }
         public function whereNull($key) { return $this->where($key, null); }
         public function whereNotNull($key) { $this->rows = array_filter($this->rows, fn ($r) => ($r->$key ?? null) !== null); return $this; }
-        public function whereHas($relation, $callback) {
-            $this->rows = array_filter($this->rows, function ($r) use ($callback) {
-                $query = self::table('properties')->where('model_id', $r->id)->where('model_type', Service::class);
-                $callback($query); return $query->exists();
-            }); return $this;
-        }
         public function lockForUpdate() { \Illuminate\Support\Facades\DB::$locked = true; if ($this->model === Gateway::class) \Illuminate\Support\Facades\DB::$gatewayLocked = true; if ($this->model) \Illuminate\Support\Facades\DB::$modelLocks[] = $this->model; return $this; }
         public function get() { return $this; }
         public function first() { return reset($this->rows) ?: null; }
@@ -291,7 +282,6 @@ namespace App\Models {
         public const STATUS_CANCELLED = 'cancelled';
         public const STATUS_PENDING = 'pending';
         public static function whereIn($key, $values) { return NativeModelQuery::table('services')->whereIn($key, $values); }
-        public static function whereNull($key) { return NativeModelQuery::table('services')->whereNull($key); }
         public $user_id = 7, $status = 'active';
         public $billing_agreement_id = null, $auto_pay = false;
         public $id = 41, $subscription_id = 'sub_test', $price = '19.99', $quantity = 3;
@@ -337,14 +327,6 @@ namespace App\Models {
         public function __construct(private bool $trashed = false) {}
         public function where($key, $value) { $this->filters[$key] = $value; return $this; }
         public function lockForUpdate() { $this->current = true; return $this; }
-        private function nativeRows() {
-            $q = NativeModelQuery::table('billing_agreements');
-            if (!$this->trashed) $q->whereNull('deleted_at');
-            foreach ($this->filters as $key => $value) $q->where($key, $value);
-            return $q;
-        }
-        public function exists() { return $this->nativeRows()->exists(); }
-        public function pluck($key) { return $this->nativeRows()->pluck($key); }
         public function get() {
             $rows = $this->current || !\Illuminate\Support\Facades\DB::$locked
                 ? \App\Helpers\ExtensionHelper::$agreements
@@ -631,12 +613,12 @@ namespace Illuminate\Support\Facades {
         }; }
     }
     class DB {
-        public static $tables = [], $locks = [], $updates = [];
+        public static $tables = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
         public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
-            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]), default => new \AdoptionQuery($name) }; }
+            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -832,7 +814,6 @@ namespace {
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
-    function storage_path($path) { return $GLOBALS['adoptionStorage'] . '/' . $path; }
     function app($class = null) { if ($class) { $concrete = $GLOBALS['fakeBindings'][$class] ?? $class; return new $concrete; } return new class { public function bind($class, $callback) {} public function bound($class) { return isset($GLOBALS['fakeBindings'][$class]) || class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }

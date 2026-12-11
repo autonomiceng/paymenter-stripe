@@ -89,7 +89,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 A receipt whose binding cannot be proved has only a null `receipt_id`, set
 `invalid` and `hold`, and a `reason`. Do not use amounts from an invalid result.
 Do not infer zero exposure from a missing entry. Every capture records its receipt
-before the native payment, so a payment without one is refused, never adopted. These are local
+before the native payment, so a payment without one is refused. These are local
 facts, not proof of absence of further Stripe reversals. Caller entitlement,
 non-AE adjustments and pooled credit spend still need caller-owned evidence.
 

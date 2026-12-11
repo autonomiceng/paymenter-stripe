@@ -23,7 +23,7 @@ try {
     check(Schema::$checks === $schemaChecks, 'Boot never checks or migrates the fee schema');
     check(count($GLOBALS['reportedErrors'] ?? []) === $reports, 'Boot never reports fee schema failures');
     check(count(Schedule::$callbacks) === $beforeSchedules + 8, 'Boot registers fee and charge recovery without schema access');
-    check(count(Application::$callbacks) === $beforeCommands + 2, 'Boot registers adoption command without schema access');
+    check(count(Application::$callbacks) === $beforeCommands + 2, 'Boot registers console commands without schema access');
 } finally {
     Schema::$beforeCheck = null;
 }

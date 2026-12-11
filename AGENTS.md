@@ -24,8 +24,6 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
-- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
-  bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
 - `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
 - `Contracts/`: interfaces that other extensions implement.
 
@@ -36,7 +34,7 @@ listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`
 one-line public methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
 tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
 (`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that
-many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`); moving them breaks callers.
+many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `BundledGateway`); moving them breaks callers.
 
 ## Decisions
 One way for each choice that recurs; copy the file named, not the nearest example.
@@ -60,7 +58,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
-  only `Stripe/Endpoint.php` and `Adoption/AdoptionStore.php` call `StripeRequest` with other credentials.
+  only `Stripe/Endpoint.php` calls `StripeRequest` with other credentials.
+- `BundledGateway.php` decides whether AE Stripe can take payments, record them or handle a webhook beside bundled Stripe.
 - Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.

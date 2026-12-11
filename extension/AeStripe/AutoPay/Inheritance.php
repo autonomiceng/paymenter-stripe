@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 
@@ -79,7 +79,7 @@ final class Inheritance
                     Account::clearPendingAutoPay($service);
                     return;
                 }
-                if ($pending->stopped() || !Bundled::takesPayments()) return;
+                if ($pending->stopped() || !BundledGateway::takesPayments()) return;
                 $agreement = BillingAgreement::where('id', $consent->cardId)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
                 Index::assertSavedMethodBindable($user, $agreement);
                 $service->update(['billing_agreement_id' => $agreement->id]);
@@ -88,7 +88,7 @@ final class Inheritance
         } catch (\Throwable $e) {
             if ($e instanceof \Paymenter\Extensions\Gateways\AeStripe\SavedMethodBusyException) return;
             try {
-                if (!Bundled::takesPayments()) return;
+                if (!BundledGateway::takesPayments()) return;
                 // Persist bounded retry state without the busy cache lock; user then service rows still serialize opt-out.
                 ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $pending) {
                     User::where('id', $ownerId)->first();
@@ -115,7 +115,7 @@ final class Inheritance
             $pending = Account::pendingAutoPay($service);
             if ($service->user_id != Auth::id() || $service->billing_agreement_id || $pending?->userId != Auth::id()
                 || $service->subscription_id || $service->status === Service::STATUS_CANCELLED || ($service->plan?->type ?? null) !== 'recurring') continue;
-            $state = $pending->stopped() ? 'stopped' : (!Bundled::takesPayments() ? 'paused' : 'pending');
+            $state = $pending->stopped() ? 'stopped' : (!BundledGateway::takesPayments() ? 'paused' : 'pending');
             $states[$service->id] = [$state, $pending->consentGeneration];
         }
         ksort($states);

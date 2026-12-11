@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
 use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
@@ -23,7 +23,7 @@ final class Fees
 
     public function retryPaymentFees(): void
     {
-        if (!Bundled::recordsPayments()) return;
+        if (!BundledGateway::recordsPayments()) return;
         foreach ($this->feeRows()->orderBy('created_at')->limit(100)->get() as $row) {
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();

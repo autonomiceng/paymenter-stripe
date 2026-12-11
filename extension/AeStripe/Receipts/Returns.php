@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
@@ -58,7 +58,7 @@ final class Returns
 
     public function retryReceiptReturns(): void
     {
-        if (!Bundled::recordsPayments()) return;
+        if (!BundledGateway::recordsPayments()) return;
         $this->receiptStripeUnavailable = false;
         foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)->get() as $row) {
             try {
@@ -106,7 +106,7 @@ final class Returns
     /** The worker and each settlement run the step for one return, or for every return of a payment; a failed step is reported, never thrown. */
     public function processReceiptReturns($invoice, string $id, ?string $onlyKey = null): void
     {
-        if (!Bundled::recordsPayments()) return;
+        if (!BundledGateway::recordsPayments()) return;
         try {
             $keys = $onlyKey !== null ? [$onlyKey] : PaymentLock::withPaymentLock($invoice, fn ($user) => array_keys(Ledger::readReceipt($user, $id)['allocations'] ?? []));
             foreach ($keys as $key) {

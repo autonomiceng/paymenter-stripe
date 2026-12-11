@@ -160,29 +160,6 @@ function noticeAuditCount(string $event, bool $sent): int
     })->count();
 }
 $cases = [
-    'outbox-adoption-http' => ['seed' => function () {
-        customerInvoice(7, 967);
-        $source = App\Models\Gateway::create(['name' => 'Bundled Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
-        foreach ([$source, App\Models\Gateway::where('extension', 'AeStripe')->first()] as $native) {
-            foreach (['stripe_secret_key' => 'rk_test_fixture', 'stripe_publishable_key' => 'pk_test_fixture', 'stripe_webhook_secret' => 'whsec_test'] as $key => $value) {
-                $native->settings()->updateOrCreate(['key' => $key], ['value' => $value]);
-            }
-        }
-        App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => $source->id, 'external_reference' => 'pm_adopt', 'name' => 'Fixture', 'type' => 'card']);
-    }, 'pause' => '#^POST /payment_methods/pm_adopt$#', 'a' => function () {
-        require_once __DIR__ . '/../extension/AeStripe/Adoption/Adoption.php';
-        require_once __DIR__ . '/../extension/AeStripe/Adoption/AdoptionStore.php';
-        $GLOBALS['stripeHandler'] = function ($verb, $path) {
-            if ($path === '/account') return ['id' => 'acct_fixture'];
-            check(DB::transactionLevel() === 0, 'Adoption redisplay HTTP runs outside every transaction');
-            return ['id' => 'pm_adopt'];
-        };
-        $adoption = new Paymenter\Extensions\Gateways\AeStripe\Adoption\Adoption(new Paymenter\Extensions\Gateways\AeStripe\Adoption\AdoptionStore);
-        $plan = $adoption->run(); $applied = $adoption->run($plan['digest']);
-        return $adoption->redisplay($applied, $applied['manifest'])['pm_adopt'];
-    }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
-        'check' => fn ($results) => $results['a']['ok'] === 'ok' && User::find(7)->first_name === 'Updated'
-            && App\Models\BillingAgreement::first()->gateway->extension === 'AeStripe' && DB::table('invoice_transactions')->count() === 0],
     'outbox-recipient-failure' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 961); customerInvoice(8, 962); invoiceStaff();
         $audit = App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class, 'auditable_id' => 961,
@@ -1251,8 +1228,6 @@ foreach ($cases as $name => $case) {
     resetFixtureTables();
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
-    // The adoption case leaves its bundled row turned off, which still pauses this gateway; later cases start after its deletion.
-    App\Models\Gateway::where('extension', 'Stripe')->delete();
     $case['seed']();
     $before = $deadlocks();
     if (!$workers) foreach ($roles as $role) {
