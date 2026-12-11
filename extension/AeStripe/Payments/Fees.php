@@ -48,32 +48,12 @@ final class Fees
         }
     }
 
-    public function feeSettlementExpected($charge, string $paymentId): bool
+    public function feeSettlementExpected(string $paymentId): bool
     {
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
-        // Settlement records a review on the invoice the payment names; a subscription payment names none until its invoice is read.
         if (Reviews::paymentReviewed($paymentId, $intent->metadata->invoice_id ?? null)) return false;
-        $invoiceId = $charge->invoice ?? $intent->invoice ?? null;
-        if (is_object($invoiceId)) $invoiceId = $invoiceId->id ?? null;
-        if (!$invoiceId && !isset($intent->metadata->invoice_id)) {
-            $payments = $this->client->request('get', '/invoice_payments', [
-                'payment' => ['type' => 'payment_intent', 'payment_intent' => $paymentId],
-                'status' => 'paid', 'limit' => 2,
-            ]);
-            if (($payments->has_more ?? false) || !is_array($payments->data ?? null) || count($payments->data) !== 1) return false;
-            $payment = $payments->data[0];
-            if (($payment->status ?? null) !== 'paid' || ($payment->payment->type ?? null) !== 'payment_intent'
-                || ($payment->payment->payment_intent ?? null) !== $paymentId) return false;
-            $invoiceId = $payment->invoice ?? null;
-            if (is_object($invoiceId)) $invoiceId = $invoiceId->id ?? null;
-        }
-        if ($invoiceId && Reviews::subscriptionReviewed($invoiceId)) return false;
-        if (isset($intent->metadata->invoice_id) && Bundled::ownsWebhookObject($intent, 'charge.succeeded')) return true;
-        if (!$invoiceId) return false;
-        $invoice = $this->client->request('get', '/invoices/' . $invoiceId);
-        return ($invoice->parent->type ?? null) === 'subscription_details'
-            && isset($invoice->metadata->ae_stripe_invoice_id) && Bundled::ownsWebhookObject($invoice, 'charge.succeeded');
+        return isset($intent->metadata->invoice_id) && Bundled::ownsWebhookObject($intent, 'charge.succeeded');
     }
 
     public function recordChargeFee($charge): bool
@@ -83,7 +63,7 @@ final class Fees
         $transaction = InvoiceTransaction::where('transaction_id', $paymentId)->first();
         if (!$transaction) {
             // Retry only a payment whose local settlement is still expected.
-            if ($this->feeSettlementExpected($charge, $paymentId)) abort(409);
+            if ($this->feeSettlementExpected($paymentId)) abort(409);
             return false;
         }
         if (($transaction->gateway->extension ?? null) !== 'AeStripe') return false;

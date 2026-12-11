@@ -180,21 +180,13 @@ Native transaction and receipt binding restrictions, including staff recovery,
 are described in the [README](../README.md). While AE Stripe boots, transaction
 restrictions also recognize its soft-deleted gateway row. Unrelated invoices and users retain native permissions.
 
-A successful checkout or exactly bound subscription payment on a closed invoice
+A successful checkout payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt
 without transaction events before sending the refund. Completion projects the
 refund or credit without reopening the invoice. Only pending invoices may enter
 native settlement on an AE transaction write; fee-only changes never settle an
 invoice. Domains must not use funds
 reserved for this return or independently credit or refund the receipt.
-
-Closed subscription receipts retain their Stripe subscription-invoice ID in the
-receipt record. Recovery re-reads that paid invoice, verifies its local binding,
-customer, currency and paid amount, then checks its complete payment list contains
-exactly the retained PaymentIntent and amount. Subscription intents do not need
-checkout `metadata.invoice_id`; checkout receipts prove that binding at capture.
-Unbound, changed, split or unreadable subscription funding remains in review with
-a resolution path. No weaker fallback to a guessed invoice is used.
 
 Checkout-attempt retirement clears only the invoice's debit in `ae_stripe_attempts` after
 settlement/review. The extension allocation, first-send marker and later recovery
@@ -220,7 +212,7 @@ Never clear a reservation to retry.
 
 ## Automatic overpayment returns
 
-A successful checkout or bound subscription charge on an already paid invoice is
+A successful checkout payment on an already paid invoice is
 recorded in full. Each validated excess reserves an entry in the settlement
 transaction. After
 commit, AE Stripe returns the excess to the original method. The five-minute
@@ -246,7 +238,7 @@ customer notices show progress, completion or a problem. The outcome commits
 with its notices in the outbox, which retries failed deliveries. Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
 
-A successful checkout or exactly bound subscription payment on a closed invoice
+A successful checkout payment on a closed invoice
 returns the whole receipt automatically.
 The gross receipt is recorded immediately, suppressing transaction events on
 the closed invoice and preventing activation. Verify with native observers and the
@@ -254,12 +246,9 @@ combined stale-form authentication/cancellation flow. The pending return and clo
 invoice state veto funding decisions independently of the native balance; AE Stripe's
 `excess` allocation owns the receipt. Check both Domains scans before and after the
 return, with duplicate webhook, return-page and scheduler deliveries.
-For subscriptions, omit checkout metadata from the PaymentIntent. Interrupt the
-first recovery, then run only the receipt sweep: it must re-read the stored Stripe
-invoice and its complete paid-payment list, verify binding/customer/currency/amount,
-and return the whole receipt once. Changed binding or unrelated payment membership
-must stop without a refund or credit. Ending the payment attempt must preserve
-the return allocation and its recovery markers.
+Interrupt the first recovery, then run only the receipt sweep: it must return the
+whole receipt once. Ending the payment attempt must preserve the return allocation
+and its recovery markers.
 
 Unmatched external refunds, disputes, incomplete history and expired unknown sends surface
 an invoice-linked problem and resolution path. Access problems keep retrying;

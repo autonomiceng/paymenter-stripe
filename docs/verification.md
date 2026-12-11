@@ -4,15 +4,9 @@ What the gateway guarantees and how each guarantee is checked. Topic details liv
 [Auto Pay](auto-pay.md), [saved cards](saved-cards.md), [receipt returns](receipt-returns.md)
 and [migrating from bundled Stripe](migrating-from-bundled.md).
 
-Subscription cancellation, invoice finalization and webhook settings updates share provider-operation
-locks. All workers must use the same database, Redis, Memcached or DynamoDB cache store and namespace,
-as saved payment methods require. The lock spans provider calls and local finalization; database
-transactions remain short. Cancellation runs after commit and retries every five minutes from the
-service's cancelled status or cancellation request, subscription ID and marker. Unconfirmed deletion
-keeps both fields; only Stripe-confirmed cancellation of that ID clears them. Pending cancellation
-blocks finalization and payment, including end-of-period requests on active services. File and array
-cache allow deletion only; invoice finalization and settings writes still require a shared store.
-Keep Paymenter's scheduler running so interrupted or failed cancellation attempts recover.
+Webhook settings updates hold a provider-operation lock. All workers must use the same database, Redis,
+Memcached or DynamoDB cache store and namespace, as saved payment methods require. The lock spans provider
+calls and local finalization; database transactions remain short. File and array cache refuse settings writes.
 
 ## Offline checks
 
@@ -170,31 +164,17 @@ HTTP requests fail. No Stripe or application server is contacted. They verify
 customer binding, consent, agreement retry keys/locking, labels,
 signatures, disabled handling and monotonic successful payments. Amounts use
 integer minor units with half-up rounding and Stripe zero-decimal currencies
-(including the UGX/ISK whole-unit, two-decimal API compatibility representation);
-subscription price updates preserve service quantity. Setup subscriptions skip services
-already linked to Stripe, repair an interrupted listener marker write, and persist immutable schedule payloads and SetupIntent/service
-retry keys before remote creation. Completed schedule IDs survive local write failures;
-unresolved attempts older than 23 hours require reconciliation, not another schedule.
-Subscription invoice creation binds a single pending related invoice in Stripe metadata
-before finalizing/paying, recovering the current immutable binding on retries; ambiguous creation and unbound success events require manual
-reconciliation. Success requires that exact related invoice, the same owner and matching
-currency. A bound paid invoice retains a late successful payment; a bound closed
-invoice returns the whole receipt automatically. Unbound and mismatched receipts
-retain staff review. Split payments require manual reconciliation.
-Both delivery paths serialize settlement on the customer and use locking current
+(including the UGX/ISK whole-unit, two-decimal API compatibility representation).
+Settlement serializes on the customer and uses locking current
 reads to skip a successful transaction globally, so one PaymentIntent cannot settle two local invoices. A resumed
 3DS attempt shows and preserves its existing consent without changing payment preferences.
 
 Successful transactions and review records use the PaymentIntent's `amount_received`,
-in its original currency. Subscription settlement retrieves the PaymentIntent before
-recording it; lookup failures leave the webhook retryable. Processing and failed
+in its original currency. Processing and failed
 transactions retain the intended `amount`. The extension does not request manual
 capture. Verify differing intended and received amounts in the sandbox as well.
 
-Unresolved subscription successes retain one `ae_stripe_subscription_review`
-entry per Stripe invoice in System > Audits. This covers
-missing services or bindings and incomplete or split payments. Review the Stripe
-invoice before applying money. Owned returns and observed outside refunds and disputes update the native receipt record; see [receipt returns](receipt-returns.md).
+Owned returns and observed outside refunds and disputes update the native receipt record; see [receipt returns](receipt-returns.md).
 Offline concurrency tests interleave deliveries before lock acquisition; validate
 real database exclusion, migrations, scheduler discovery and staff inbox
 delivery in the Paymenter sandbox before release.
@@ -261,8 +241,6 @@ intents cannot be released this way. Stripe cannot choose how to account for the
 so staff must verify that legacy reconciliation step. Known IDs keep retrying after access to the original
 Stripe account is restored. New, validated excess receipts use the
 [automatic return flow](receipt-returns.md#automatic-overpayment-returns).
-Reconcile `ae_stripe_subscription_<service-id>` separately before removing an unresolved
-schedule attempt; subscription behavior is unchanged by charge-attempt recovery.
 
 ## Retire open payment forms before credit
 
@@ -373,15 +351,14 @@ survives replayed success and late failure events. Link labels mask the email lo
 part. No card numbers, fingerprints or complete provider objects are stored.
 Rendering never contacts Stripe. Earlier transactions are not backfilled.
 
-Optional transaction-method charge retrieval runs before settlement locks. Subscription PaymentIntent reads expand `latest_charge` before acquiring those locks. The locked handler rechecks customer, currency, invoice state and settled-payment replay before storing the label.
+Optional transaction-method charge retrieval runs before settlement locks. The locked handler rechecks customer, currency, invoice state and settled-payment replay before storing the label.
 
 Matching copies, removal, cleanup and checkout save notices are in
 [saved cards](saved-cards.md#copies-removal-and-cleanup).
 
 ## Fees
 
-Fee recovery requires read access to Charges, PaymentIntents, Invoices, Invoice
-Payments and Balance Transactions. Check the full [Stripe API permissions](settings.md#stripe-api-permissions)
+Fee recovery requires read access to Charges, PaymentIntents and Balance Transactions. Check the full [Stripe API permissions](settings.md#stripe-api-permissions)
 with the configured restricted key in the sandbox.
 
 Fee recovery uses the `ae_stripe_payment_fees` extension table, created on install
@@ -399,7 +376,7 @@ next step, and the row ends. Record the verified fee on the original transaction
 A payment staff delete drops its pending fee without blocking the next fee.
 Existing webhook endpoints may keep `charge.updated`; new endpoints also include
 `charge.succeeded`. A charge belonging to this gateway and awaiting native settlement returns 409 for retry.
-Foreign charges, refused payments and subscriptions held for review are acknowledged.
+Foreign charges and refused payments are acknowledged.
 Only paid, successful charges create fee records.
 
 ## Manual sandbox checks
@@ -407,8 +384,7 @@ Only paid, successful charges create fee records.
 Fakes do not prove real database isolation, native uploader/route behavior or
 Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-mode sandbox:
 
-- Install beside bundled Stripe; ensure unique routes/views/config and no
-  duplicate subscription listeners even when bundled Stripe is disabled.
+- Install beside bundled Stripe; ensure unique routes/views/config even when bundled Stripe is disabled.
 - Check CustomerSession feature names on the pinned Stripe API version, restricted-key access,
   `customerSessionClientSecret`, saved-card selection and Link email display.
 - Verify setup cannot save without recorded consent, the consent POST completes before `confirmSetup`, and its `off_session_v3` terms, authenticated user ID and acceptance time survive
@@ -426,7 +402,7 @@ Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-
   the chosen card. Turning it off must unlink every service, including ones linked before
   the account switch, and stop any waiting renewal retry.
 - Reject bad/stale signatures; disable the fork and confirm 503/no effects.
-  Rehearse migration and legacy subscription billing/cancellation end to end.
+  Rehearse migration end to end.
 
 ## Checks run
 

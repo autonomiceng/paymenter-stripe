@@ -23,12 +23,6 @@
    ]
     },
     {
-      "area": "Stripe subscriptions: the native subscription suite and the MariaDB subscription cases run them; no browser check creates or bills a subscription",
-      "paths": ["extension/AeStripe/Subscriptions/**"],
-      "offline": ["all"],
-      "jobs": ["native", "mariadb"]
-    },
-    {
       "area": "customer views: native and browser render them; the MariaDB cases read only the view data",
       "paths": ["extension/AeStripe/resources/views/**"],
       "offline": ["all"],
@@ -74,7 +68,7 @@
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
         "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
         "tests/saved-method-followups.php", "tests/schema-scheduler.php", "tests/settings.php", "tests/setup-consent.php", "tests/setup-intents.php",
-        "tests/staff-auto-pay.php", "tests/subscription-attempts.php", "tests/subscription-listeners.php", "tests/transaction-method.php",
+        "tests/staff-auto-pay.php", "tests/transaction-method.php",
         "tests/views.php", "tests/webhook-continuity.php"
       ],
       "offline": ["all"],
@@ -88,7 +82,7 @@
         "tests/native-cleanup-bindings.php", "tests/native-pending-polish.php", "tests/native-receipt-returns.php",
         "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-return-guards.php",
         "tests/receipt-return-recovery.php",
-        "tests/receipt-reversals.php", "tests/reversal-review.php", "tests/settlement-regressions.php", "tests/subscription-cancellations.php"
+        "tests/receipt-reversals.php", "tests/reversal-review.php", "tests/settlement-regressions.php"
       ],
       "offline": [],
       "jobs": ["native"]

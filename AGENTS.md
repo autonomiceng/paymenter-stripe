@@ -23,7 +23,6 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
   disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
-- `Subscriptions/`: Stripe subscriptions of services and their invoices.
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
 - `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
   bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
@@ -31,7 +30,7 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
 `AeStripe.php` constructor. `AeStripe.php` holds that wiring, a `boot()` that registers the console schedules, page
-hooks and service listeners in a fixed order and calls `register()` on the owners of the invoice and subscription
+hooks and service listeners in a fixed order and calls `register()` on the owner of the invoice
 listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), and
 one-line public methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
 tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
@@ -45,8 +44,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
 - Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
-- Audit: history, except nine events the code reads back to decide, only through `Payments/Reviews.php`:
-  `ae_stripe_attempt_review`, `_attempt_resolved`, `_payment_review`, `_subscription_review`, `_payment_refused`,
+- Audit: history, except eight events the code reads back to decide, only through `Payments/Reviews.php`:
+  `ae_stripe_attempt_review`, `_attempt_resolved`, `_payment_review`, `_payment_refused`,
   `_access_refused`, `_receipt_return`, `_receipt_reversal` and `_reversal_resolved`.
 - Attempts: an invoice's `ae_stripe_attempts` row may hold a debit, a renewal schedule or both, and a null debit `state`
   does not mean no schedule; `Attempt::find` reads the debit, `Attempt::schedule` the schedule, and only

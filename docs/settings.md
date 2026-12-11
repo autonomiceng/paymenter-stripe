@@ -35,17 +35,11 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 | Balance transactions | Expanded on `/payment_intents/{id}` | None |
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |
-| Customers | `/customers/{id}` | `/customers`, `/customers/{id}` |
-| Invoice Payments | `/invoice_payments` | None |
-| Invoices | `/invoices/{id}` | `/invoices/{id}`, `/invoices/{id}/finalize`, `/invoices/{id}/pay` |
+| Customers | `/customers/{id}` | `/customers` |
 | PaymentIntents | `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}` |
 | Payment methods | `/payment_methods/{id}` | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
 | Refunds | `/refunds` | `/refunds` |
-| Products | `/products/search` | `/products` |
 | SetupIntents | `/setup_intents/{id}` | `/setup_intents`, `/setup_intents/{id}`, `/setup_intents/{id}/cancel` |
-| Subscription items | None | `/subscription_items/{id}` |
-| Subscription schedules | `/subscription_schedules/{id}` | `/subscription_schedules`, `/subscription_schedules/{id}`, `/subscription_schedules/{id}/release` |
-| Subscriptions | `/subscriptions/{id}` | `/subscriptions/{id}`, `DELETE /subscriptions/{id}` |
 | Webhook endpoints | `/webhook_endpoints` | `/webhook_endpoints`, `DELETE /webhook_endpoints/{id}` |
 
 The Payment Element and account setup offer only a new card and Link, the methods saved payments

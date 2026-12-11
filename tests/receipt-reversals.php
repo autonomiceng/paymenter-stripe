@@ -124,8 +124,8 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
 [$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
 // The invoice bought hosting with ten paid days left; the store sends invoices five days before they are due.
-$lostHosting = nativeService(null, [$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
-$noExpiry = nativeService(null); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
+$lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
+$noExpiry = nativeService(); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
 $marked = fn ($service) => $service->properties()->where('key', Disputes::SUSPENDED)->exists();
 $s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
@@ -356,7 +356,7 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
 // and hosting with ten paid days left.
 $card = BillingAgreement::create(['user_id' => 7, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_dispute']);
 $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
-[$hosting, $held, $domain, $second, $moved] = [nativeService(null, [$i]), nativeService(null), nativeService(null), nativeService(null), nativeService(null)];
+[$hosting, $held, $domain, $second, $moved] = [nativeService([$i]), nativeService(), nativeService(), nativeService(), nativeService()];
 $moved->update(['user_id' => $other->id]); // Staff moved it to another customer after the invoice was paid.
 $hosting->update(['billing_agreement_id' => $card->id, 'expires_at' => now()->subDay()]); $held->update(['status' => 'suspended']);
 $second->update(['expires_at' => now()->addDays(10)]);
@@ -398,7 +398,7 @@ check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->stat
 
 // Lost with no open recorded: staff cancel the bill, which closes the dispute, so nothing holds the service any more.
 [$i, $s] = $setup(2000, 20); $deliver($s);
-$kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+$kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
 $s->dispute = (object) ['id' => 'du_cancelled', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $bill = Invoice::where('id', '!=', $i->id)->sole(); $bill->update(['status' => 'cancelled']);
@@ -407,7 +407,7 @@ check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateS
 
 // Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
 [$i, $s] = $setup(2000, 20); $deliver($s);
-$kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+$kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
 $disputed = fn ($id, $status) => $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1000, 'status' => $status];
 foreach (['du_first', 'du_second'] as $id) $gateway->webhook(eventRequest($disputed($id, 'needs_response'), type: 'charge.dispute.created'));
 $gateway->webhook(eventRequest($disputed('du_first', 'lost'), type: 'charge.dispute.closed'));
@@ -434,7 +434,7 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
 foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$case, $opened]) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
-    $kept = nativeService(null, [$i]); $kept->update(['expires_at' => now()->addDays(10)]); $paidThrough = $kept->fresh()->expires_at->toDateString();
+    $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]); $paidThrough = $kept->fresh()->expires_at->toDateString();
     $s->dispute = (object) ['id' => 'du_' . $case . (int) $opened, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd',
         'amount' => 2000, 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
     if ($opened) $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));

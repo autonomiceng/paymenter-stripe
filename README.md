@@ -6,8 +6,8 @@ views, and `/extensions/ae-stripe/webhook` endpoint.
 
 The `stripe_id` user property stays shared so existing Stripe customers and
 attached payment methods remain accessible. Existing Stripe metadata keys
-(`invoice_id`, `user_id`, `is_billing_agreement`, `service_id`,
-`billing_agreement_id`, `product_id`) retain their upstream meaning.
+(`invoice_id`, `user_id`, `is_billing_agreement`, `billing_agreement_id`)
+retain their upstream meaning.
 Use the same Stripe account and mode during migration. Native agreement rows
 still belong to a gateway ID; sharing a customer does not migrate those rows.
 
@@ -18,6 +18,7 @@ Modifications copyright (c) 2026 Autonomic Engineering.
 Paymenter's invoice page lists saved methods beside Stripe's Payment Element, which offers only a new
 method. An opt-in checkbox, unchecked by default, lets customers save a card during invoice payment.
 Saving alone never turns on Auto Pay; Auto Pay has its own consent.
+AE Stripe does not run Stripe subscriptions: renewals are charged to saved cards.
 **Status: pre-release.** Not yet validated against Stripe; the Paymenter/Stripe
 sandbox checks are pending. Complete them before accepting live payments.
 

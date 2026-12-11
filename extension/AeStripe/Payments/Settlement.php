@@ -24,12 +24,12 @@ final class Settlement
      * return step becomes due, with one return's key or with nothing for every return of the payment; the caller
      * registers that step to run after commit.
      */
-    public static function capture($user, $invoice, $intent, ?string $subscriptionInvoiceId, callable $returns): void
+    public static function capture($user, $invoice, $intent, callable $returns): void
     {
         if (self::refused($user, $invoice, $intent, 'succeeded', $returns)) return;
         $closed = !in_array($invoice->status, ['pending', 'paid'], true);
         $funding = $invoice->status === 'pending' ? Ledger::invoiceFunding($invoice) : null;
-        if (!($receipt = self::claimReceipt($invoice, $intent, $closed, $subscriptionInvoiceId))) {
+        if (!($receipt = self::claimReceipt($invoice, $intent, $closed))) {
             if (self::posted($invoice, $intent->id)) {
                 self::endSettledAttempt($user, $invoice, $intent->id);
                 $returns();
@@ -159,11 +159,11 @@ final class Settlement
         return true;
     }
 
-    private static function claimReceipt($invoice, $intent, bool $closed = false, ?string $subscriptionInvoiceId = null): ?array
+    private static function claimReceipt($invoice, $intent, bool $closed = false): ?array
     {
         $header = ['intent_id' => $intent->id, 'invoice_id' => (int) $invoice->id, 'user_id' => (int) $invoice->user_id,
             'customer' => $intent->customer ?? null, 'currency_code' => $invoice->currency_code,
-            'received_minor' => $intent->amount_received, 'closed_invoice' => $closed, 'subscription_invoice_id' => $subscriptionInvoiceId];
+            'received_minor' => $intent->amount_received, 'closed_invoice' => $closed];
         if (Ledger::receiptHeaders()->insertOrIgnore($header) !== 1) return null;
         return ['payment_intent_id' => $intent->id, 'currency' => strtolower($invoice->currency_code), 'allocations' => []] + $header;
     }

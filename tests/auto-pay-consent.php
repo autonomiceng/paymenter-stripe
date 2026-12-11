@@ -131,10 +131,6 @@ $service = $newService(); Gateway::$enabled = false; $created($service);
 check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a new service'); Gateway::$enabled = true;
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
-// Service Updated does not inherit a default, including a later per-service opt-out.
-$service = $newService();
-Event::$listeners[\App\Events\Service\Updated::class](new \App\Events\Service\Updated($service));
-check($service->billing_agreement_id === null, 'Updating an existing opted-out service cannot re-enable Auto Pay');
 foreach (['1', 'true', json_encode(array_replace($record, ['version' => 'off_session_v1'])), json_encode(array_replace($record, ['version' => 'auto_pay_new_services_v2'])),
     json_encode(array_replace($record, ['user_id' => 99]))] as $legacy) {
     $user->props->values[$property] = $legacy;

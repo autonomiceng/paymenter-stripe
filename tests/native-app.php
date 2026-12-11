@@ -290,8 +290,8 @@ function nativeInvoice(int $id, float $total = 20, string $currency = 'USD', ?st
     $invoice->items()->create(['quantity' => 1, 'price' => $total, 'description' => 'Fixture']);
     return $invoice->fresh();
 }
-/** An active service of the owner, for a Stripe subscription when one is named, billed by the given invoices. */
-function nativeService(?string $subscriptionId, array $invoices = []): App\Models\Service
+/** An active service of the owner, billed by the given invoices. */
+function nativeService(array $invoices = []): App\Models\Service
 {
     static $plan;
     if (!$plan) {
@@ -301,7 +301,7 @@ function nativeService(?string $subscriptionId, array $invoices = []): App\Model
         $plan->prices()->create(['currency_code' => 'USD', 'price' => 20]);
     }
     $service = App\Models\Service::create(['user_id' => 7, 'product_id' => $plan->priceable_id, 'plan_id' => $plan->id, 'price' => 20,
-        'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active', 'subscription_id' => $subscriptionId]);
+        'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active']);
     foreach ($invoices as $invoice) $invoice->items()->update(['reference_type' => App\Models\Service::class, 'reference_id' => $service->id]);
     return $service;
 }

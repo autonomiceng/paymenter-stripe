@@ -132,7 +132,7 @@ final class Commands
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
             if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
-            // A processing payment with no attempt, such as a subscription's, holds Pay until it settles.
+            // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentPending();
             }

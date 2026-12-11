@@ -23,7 +23,6 @@ if (getenv('PAY_MARIADB_CASE')) {
 // Any nonempty mode, even "0", goes to the matrix, which rejects unknown modes before starting a child.
 if (!in_array(getenv('PAY_PENDING_MATRIX'), [false, ''], true)) { require __DIR__ . '/native-pending-matrix.php'; return; }
 if (in_array('--receipt-returns', $argv, true)) putenv('PAY_NATIVE_SUITE=receipt-returns');
-if (getenv('PAY_OFFLINE_SUITE') === 'subscription-payments') putenv('PAY_NATIVE_SUITE=subscription-cancellations');
 if (getenv('PAY_NATIVE_SUITE') === 'transaction-method') {
     require __DIR__ . '/native-transaction-method.php';
     return;
@@ -131,13 +130,11 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
         'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
-        'subscription-listeners' => ['subscription-listeners', 'schema-scheduler'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
         'ci-coverage' => ['native-ci-selection'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
-    if ($suite === 'subscription-listeners') $gateway->boot();
     foreach ($files as $file) require __DIR__ . '/' . $file . '.php';
     echo "PASS: $count $suite assertions\n";
     return;
@@ -210,14 +207,12 @@ Gateway::$bundled = true;
 $gateway->boot();
 check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
     && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
-    'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
+    'Boot listens only for invoice cancellation and new-service defaults');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
     '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
-check(isset(Event::$listeners[App\Events\Service\Updated::class], Event::$listeners[App\Events\ServiceCancellation\Created::class]),
-    'Standalone fork registers legacy subscription callbacks');
 if ($suite === 'boot-routes') { echo "PASS: $count boot-route assertions\n"; return; }
 // The shared invoke helper refuses a method it cannot find, and one found both on the gateway and on a static class.
 rejects(fn () => invoke($gateway, 'noSuchMethod'), 'invoke: noSuchMethod matches none');
@@ -331,7 +326,6 @@ Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/gateway-lifecycle.php';
 require __DIR__ . '/webhook-continuity.php';
-require __DIR__ . '/subscription-listeners.php';
 require __DIR__ . '/adoption.php';
 require __DIR__ . '/adoption-store.php';
 require __DIR__ . '/settings.php';
@@ -340,7 +334,6 @@ require __DIR__ . '/amounts.php';
 require __DIR__ . '/intent-read.php';
 require __DIR__ . '/handlers.php';
 require __DIR__ . '/retries.php';
-require __DIR__ . '/subscription-attempts.php';
 require __DIR__ . '/setup-consent.php';
 require __DIR__ . '/auto-pay-consent.php';
 require __DIR__ . '/staff-auto-pay.php';

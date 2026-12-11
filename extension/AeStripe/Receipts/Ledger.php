@@ -206,8 +206,7 @@ final class Ledger
         abort_unless((int) $row->user_id === $ownerId, 409);
         $receipt = ['user_id' => (int) $row->user_id, 'invoice_id' => (int) $row->invoice_id, 'payment_intent_id' => $row->intent_id,
             'customer' => $row->customer, 'currency' => strtolower($row->currency_code), 'currency_code' => $row->currency_code,
-            'received_minor' => (int) $row->received_minor, 'closed_invoice' => (bool) $row->closed_invoice,
-            'subscription_invoice_id' => $row->subscription_invoice_id, 'allocations' => []];
+            'received_minor' => (int) $row->received_minor, 'closed_invoice' => (bool) $row->closed_invoice, 'allocations' => []];
         $entries = self::receiptEntries()->where('payment_intent_id', $row->intent_id)
             ->where('kind', 'allocation')->orderBy('allocation_key');
         foreach (($locked ? $entries->lockForUpdate() : ExtensionLocks::currentRead($entries))->get() as $entry) {

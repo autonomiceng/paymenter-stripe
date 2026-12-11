@@ -5,12 +5,11 @@
 // Usage: PAY_MARIADB_PORT=... PAY_MARIADB_PASSWORD=... php tests/mariadb-locks.php
 /* Fail-first cases: deleted-notice-recipients, refusal-events, notice-retry-scope, notice-retry-fairness,
  * staff-reversals, staff-attempt-review, staff-reversal-notice-retry,
- * pay-return-card-save, access-staff-settlement, subscription-review-vs-settlement, gateway-review,
+ * pay-return-card-save, access-staff-settlement,
  * gateway-access, pay-pay, pay-settlement, settlement-settlement, settlement-card-label,
- * subscription-subscription, fee-fee, receipt-returns, rollback-retry.
- * Continuity cases, with no separate red claim: access-notice-retry, subscription-audit,
- * subscription-review-duplicate, gateway-signature, saved-cards,
- * saved-cards-duplicate, same-payment-duplicate, same-payment-return, subscription-owner, reversal-duplicate.
+ * fee-fee, receipt-returns, rollback-retry.
+ * Continuity cases, with no separate red claim: access-notice-retry, gateway-signature, saved-cards,
+ * saved-cards-duplicate, same-payment-duplicate, same-payment-return, reversal-duplicate.
  */
 use App\Models\{Invoice, User};
 use Illuminate\Support\Facades\{DB, Schema};
@@ -59,22 +58,16 @@ function settle($gateway, int $invoiceId, int $received = 2000): string
     invoke($gateway, 'recordIntentPayment', intentOf($invoiceId, 'succeeded', $received), 'succeeded');
     return 'settled';
 }
-/** The customer's pending invoice for a subscription service, sub_<invoice>. */
-function subscriptionInvoice(int $userId, int $invoiceId): void
+/** The customer's pending invoice for a recurring service. */
+function serviceInvoice(int $userId, int $invoiceId): void
 {
     $invoice = customerInvoice($userId, $invoiceId);
     $product = App\Models\Product::create(['category_id' => App\Models\Category::create(['slug' => 'locks' . $invoiceId, 'name' => 'Locks'])->id,
         'name' => 'Locks', 'slug' => 'locks' . $invoiceId]);
     $plan = $product->plans()->create(['name' => 'Monthly', 'type' => 'recurring', 'billing_unit' => 'month', 'billing_period' => 1]);
     $service = App\Models\Service::create(['user_id' => $userId, 'product_id' => $product->id, 'plan_id' => $plan->id, 'price' => 20,
-        'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active', 'subscription_id' => 'sub_' . $invoiceId]);
+        'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active']);
     $invoice->items()->update(['reference_type' => App\Models\Service::class, 'reference_id' => $service->id]);
-}
-/** The paid Stripe invoice of that subscription, paid with pi_<invoice>. */
-function paidSubscription(int $invoiceId): object
-{
-    return (object) ['id' => 'in_' . $invoiceId, 'currency' => 'usd', 'amount_paid' => 2000, 'metadata' => (object) ['ae_stripe_invoice_id' => (string) $invoiceId],
-        'parent' => (object) ['type' => 'subscription_details', 'subscription_details' => (object) ['subscription' => 'sub_' . $invoiceId]]];
 }
 // Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit, and a confirmation of pi_401 is declined. Each charge's fee is 0.50 USD (intentOf).
 $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
@@ -100,8 +93,6 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     if ($verb === 'get' && $path === '/refunds') return ['has_more' => false, 'data' => []];
     if ($verb === 'get' && preg_match('#^/refunds/re_(\d+)$#', $path, $id)) return ['id' => 're_' . $id[1], 'payment_intent' => 'pi_' . $id[1],
         'currency' => 'usd', 'amount' => 2000, 'status' => 'succeeded', 'created' => time()];
-    if ($verb === 'get' && $path === '/invoice_payments') return ['data' => [['status' => 'paid', 'amount_paid' => 2000,
-        'payment' => ['type' => 'payment_intent', 'payment_intent' => 'pi_' . substr($data['invoice'], 3)]]]];
     if ($verb === 'post' && $path === '/refunds') return ['id' => 're_' . $data['payment_intent'], 'payment_intent' => $data['payment_intent'],
         'amount' => (int) $data['amount'], 'currency' => 'usd', 'status' => 'failed', 'metadata' => $data['metadata']];
     throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
@@ -241,20 +232,6 @@ $cases = [
         'check' => fn ($results) => $results['a']['ok'] === 'cus_created' && User::find(7)->properties()->where('key', 'stripe_id')->value('value') === 'cus_created'
             && !User::find(7)->properties()->where('key', 'ae_stripe_customer_create')->exists()
             && DB::table('invoice_transactions')->count() === 0 && User::find(7)->first_name === 'Updated'],
-    'outbox-subscription-binding-http' => ['seed' => fn () => subscriptionInvoice(7, 952),
-        'pause' => '#^POST /invoices/in_952$#', 'a' => function ($gateway) {
-            $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) {
-                if ($verb === 'get') return ['id' => 'in_952', 'metadata' => (object) []];
-                check(DB::transactionLevel() === 0, 'Subscription binding HTTP runs outside every transaction');
-                $claim = json_decode(User::find(7)->properties()->where('key', 'ae_stripe_invoice_binding_in_952')->value('value'), true);
-                check($request->header('Idempotency-Key')[0] === $claim['key'] && $data['metadata']['ae_stripe_invoice_id'] === $claim['invoice_id'],
-                    'Subscription binding sends its committed invoice and key');
-                return ['id' => 'in_952'];
-            };
-            return invoke($gateway, 'bindSubscriptionInvoice', paidSubscription(952), App\Models\Service::where('subscription_id', 'sub_952')->first());
-        }, 'b' => fn () => App\Models\Service::where('subscription_id', 'sub_952')->update(['price' => 21]),
-        'check' => fn ($results) => $results['a']['ok'] === true && (float) App\Models\Service::where('subscription_id', 'sub_952')->value('price') === 21.0
-            && DB::table('invoice_transactions')->count() === 0],
     'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601), 'waits' => true,
         'pause' => '#^POST /refunds$#', 'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler'];
@@ -525,41 +502,7 @@ $cases = [
             return 'reviewed';
         }), 'check' => fn () => DB::table('notifications')->where('user_id', 7)->where('title', 'Stripe access needs attention')->count() === 1
             && noticeAuditCount('ae_stripe_access_refused', true) === 1],
-    // Audited settlement against a missing-subscription review, with normal web auditing.
-    'subscription-review-vs-settlement' => [ 'seed' => function () {
-            customerInvoice(7, 801);
-            seedCheckoutCommand((object) ['id' => 801, 'user' => User::find(7)], ['key' => 'checkout_801']);
-        }, 'pause' => '/^insert into `invoice_transactions`/', 'a' => function ($gateway) {
-            $intent = intentOf(801, 'succeeded', 2000);
-            $intent->metadata->ae_stripe_attempt = 'checkout_801';
-            invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
-            return 'settled';
-        }, 'b' => fn ($gateway) => invoke($gateway, 'recordSubscriptionPayment', (object) [ 'id' => 'in_missing_subscription', 'amount_paid' => 2000, 'currency' => 'usd',
-            'parent' => (object) ['type' => 'subscription_details', 'subscription_details' => (object) []]]) ?? 'reviewed',
-        'check' => fn () => $rows(801) === [[20.0, 'succeeded', false]] && Invoice::find(801)->status === 'paid'
-            && DB::table('audits')->where('auditable_type', App\Models\Property::class)->count() > 0
-            && DB::table('audits')->where('event', 'ae_stripe_subscription_review')->count() === 1,
-    ],
-    // Subscription review must not lock an unrelated invoice's existing audit row while it records its own audit.
-    'subscription-audit' => ['seed' => fn () => App\Models\Audit::create(['event' => 'fixture',
-            'auditable_type' => Invoice::class, 'auditable_id' => 801, 'old_values' => [], 'new_values' => []]), 'pause' => '/^insert into `audits`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordSubscriptionReview', paidSubscription(801), 'Service missing') ?? 'recorded',
-        'b' => fn () => DB::transaction(fn () => App\Models\Audit::where('id', 1)->update(['event' => 'invoice_checked'])),
-        'check' => fn () => App\Models\Audit::where('id', 1)->first()->event === 'invoice_checked'
-            && App\Models\Audit::where('event', 'ae_stripe_subscription_review')->count() === 1],
-    // Duplicate review deliveries still serialize on the gateway and record exactly one entry.
-    'subscription-review-duplicate' => ['seed' => fn () => null, 'waits' => true, 'pause' => '/^insert into `audits`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordSubscriptionReview', paidSubscription(802), 'Service missing') ?? 'recorded',
-        'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
-            DB::table('audits')->count(); // An older settlement snapshot must not hide A's later committed review.
-            invoke($gateway, 'recordSubscriptionReview', paidSubscription(802), 'Service missing');
-            return 'recorded';
-        }), 'check' => fn () => App\Models\Audit::where('event', 'ae_stripe_subscription_review')->count() === 1],
-    // The gateway owner lock must not block a different gateway's payment FK check. Other precedes AeStripe in the extensions scan (mariadb-app.php), so the old unindexed locking read also locks that other gateway's row.
-    'gateway-review' => ['seed' => fn () => customerInvoice(7, 811), 'pause' => '/^insert into `audits`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordSubscriptionReview', paidSubscription(811), 'Service missing') ?? 'recorded',
-        'b' => fn () => App\Helpers\ExtensionHelper::addPayment(811, 'Other', 20, null, 'other_811')->id,
-        'check' => fn () => $rows(811) === [[20.0, 'succeeded', false]] && Invoice::find(811)->status === 'paid'], 'gateway-access' => ['seed' => fn () => customerInvoice(7, 812),
+    'gateway-access' => ['seed' => fn () => customerInvoice(7, 812),
         'pause' => '/^insert into `audits`/', 'a' => fn ($gateway) => invoke($gateway, 'notifyPaymentAccessRefusal') ?? 'recorded',
         'b' => fn () => App\Helpers\ExtensionHelper::addPayment(812, 'Other', 20, null, 'other_812')->id,
         'check' => fn () => $rows(812) === [[20.0, 'succeeded', false]] && Invoice::find(812)->status === 'paid'],
@@ -614,11 +557,6 @@ $cases = [
         'a' => fn ($gateway) => settle($gateway, 511), 'b' => fn ($gateway) => settle($gateway, 512),
         'check' => fn () => $rows(511) === [[20.0, 'succeeded', false]] && $rows(512) === [[20.0, 'succeeded', false]]
             && DB::table('ae_stripe_transaction_methods')->pluck('label')->all() === ['Visa **** 4242', 'Visa **** 4242']],
-    // Stripe settles two customers' subscription invoices at once. Each finds its own service, never the other's.
-    'subscription-subscription' => ['seed' => function () { subscriptionInvoice(8, 582); subscriptionInvoice(7, 581); }, 'pause' => '/^insert into `invoice_transactions`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordSubscriptionPayment', paidSubscription(581)) ?? 'settled',
-        'b' => fn ($gateway) => invoke($gateway, 'recordSubscriptionPayment', paidSubscription(582)) ?? 'settled',
-        'check' => fn () => $rows(581) === [[20.0, 'succeeded', false]] && $rows(582) === [[20.0, 'succeeded', false]]],
     // Two customers' charge fees are recorded at once, each on a settled payment with no fee row yet.
     'fee-fee' => ['seed' => function () use ($gateway) { customerInvoice(7, 701); customerInvoice(8, 702); settle($gateway, 701); settle($gateway, 702); },
         'pause' => '/^insert into `ae_stripe_payment_fees`/',
@@ -666,11 +604,6 @@ $cases = [
             return 'released';
         }, 'check' => fn () => $rows(541) === [[20.0, 'succeeded', false]] && Invoice::find(541)->status === 'paid'
             && DB::table('invoice_transactions')->pluck('id')->all() === [2] && DB::table('ae_stripe_transaction_methods')->pluck('invoice_transaction_id')->all() === [2]],
-    // Stripe settles a subscription invoice while the same customer's other invoice settles: it waits for the customer.
-    'subscription-owner' => ['seed' => function () { customerInvoice(7, 551); subscriptionInvoice(7, 552); }, 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/',
-        'a' => fn ($gateway) => settle($gateway, 551), 'b' => fn ($gateway) => invoke($gateway, 'recordSubscriptionPayment', paidSubscription(552)) ?? 'settled',
-        'check' => fn () => $rows(551) === [[20.0, 'succeeded', false]] && $rows(552) === [[20.0, 'succeeded', false]]
-            && DB::table('invoice_transactions')->where('invoice_id', 552)->value('transaction_id') === 'pi_552' && Invoice::find(552)->status === 'paid'],
     // A refund event is delivered twice at once: B waits for the customer, then finds the refund already recorded.
     'reversal-duplicate' => ['seed' => function () use ($gateway) { customerInvoice(7, 561); settle($gateway, 561); }, 'waits' => true, 'pause' => '/^insert into `audits`/',
         'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
@@ -1035,17 +968,20 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
         && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 5.0
         && checkoutCommand((object) ['id' => 945, 'user' => User::findOrFail(7)]) === null];
 
-// Core upgrade holds Service before User. Settlement releases its prefix before waiting on Service,
-// so the zero-cost product change and its payment both commit without a deadlock.
-$cases['subscription-core-upgrade'] = [
+// Core upgrade holds Service before User. Settlement releases its prefix before waiting on Service, so the zero-cost
+// product change commits without a deadlock. Against a turn-on and pay's settlement, which relinks the customer's
+// services to its card, both commit, the payment is recorded and Auto Pay is on with one email.
+$cases['auto-pay-settlement-core-upgrade'] = [
     'seed' => function () {
-        subscriptionInvoice(7, 946);
+        serviceInvoice(7, 946);
         $service = App\Models\Service::firstOrFail();
         $service->update(['expires_at' => now()->addMonth()]);
         $target = App\Models\Product::create(['category_id' => $service->product->category_id, 'name' => 'Upgrade', 'slug' => 'upgrade']);
         $plan = $target->plans()->create(['name' => 'Monthly', 'type' => 'recurring', 'billing_unit' => 'month', 'billing_period' => 1]);
         foreach ([$service->plan, $plan] as $priced) $priced->prices()->create(['currency_code' => 'USD', 'price' => 20, 'setup_fee' => 0]);
         $service->product->upgrades()->attach($target);
+        App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
+            'external_reference' => 'pm_946', 'name' => 'Visa **** 4242', 'type' => 'card']);
     }, 'timeout' => 1, 'waits' => true, 'blocked_sql' => '/^select .* from `services`.*for update$/',
     'pause' => '/^select .* from `users`.*for update$/',
     'a' => function () {
@@ -1056,23 +992,6 @@ $cases['subscription-core-upgrade'] = [
         $upgrade->doUpgrade();
         check(DB::transactionLevel() === 0, 'Core service upgrade ends its own transaction');
         return 'upgraded';
-    }, 'b' => fn ($gateway) => invoke($gateway, 'recordSubscriptionPayment', paidSubscription(946)) ?? 'settled',
-    'check' => fn ($r) => $r['a']['ok'] === 'upgraded' && $r['b']['ok'] === 'settled'
-        && App\Models\Service::firstOrFail()->product->slug === 'upgrade'
-        && App\Models\ServiceUpgrade::where('status', 'completed')->count() === 1
-        && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid'
-        && DB::table('credits')->count() === 1 && (float) DB::table('credits')->sum('amount') === 0.0
-        && DB::table('ae_stripe_receipts')->count() === 1 && DB::table('ae_stripe_receipt_entries')->count() === 0,
-];
-
-// The same core upgrade against a turn-on and pay's settlement, which relinks the customer's services to its card: both
-// commit without a deadlock, the payment is recorded and Auto Pay is on with one email.
-$cases['auto-pay-settlement-core-upgrade'] = array_replace($cases['subscription-core-upgrade'], [
-    'seed' => function () use ($cases) {
-        $cases['subscription-core-upgrade']['seed']();
-        App\Models\Service::query()->update(['subscription_id' => null]);
-        App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
-            'external_reference' => 'pm_946', 'name' => 'Visa **** 4242', 'type' => 'card']);
     }, 'b' => function ($gateway) {
         $intent = intentOf(946, 'succeeded', 2000);
         $intent->payment_method = 'pm_946';
@@ -1088,7 +1007,7 @@ $cases['auto-pay-settlement-core-upgrade'] = array_replace($cases['subscription-
             && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($record['agreement_id'] ?? null) === $card
             && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_auto_pay_mail:on:customer')->where('recipient_id', 7)->count() === 1;
     },
-]);
+];
 
 // Ledger fixtures use only local rows. No settlement, allocation or provider calls are needed.
 $ledgerRow = function (int $invoice, string $payment, string $key, string $state, int $at): void {
