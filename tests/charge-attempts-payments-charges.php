@@ -208,7 +208,7 @@ $run('refusal-read-outage', function ($invoice, $stripe) use ($gateway) {
         if ($refused && $verb === 'get') throw new ConnectionException('Cannot check actual outcome');
     };
     $GLOBALS['fakeConsole'] = true;
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A refusal whose status read fails stays pending in cron');
+    same('A refusal whose status read fails stays pending in cron', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $attempt = checkoutCommand($invoice);
     check(!empty($attempt['agreement_id']) && !ExtensionHelper::$payments, 'An unknown post-refusal read retains recovery and cannot record failure');
 });
@@ -283,9 +283,9 @@ $run('recovery-decline', function ($invoice, $stripe) use ($gateway) {
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
     $customer = array_filter(Notification::$rows, fn ($notice) => $notice['user_id'] == $invoice->user_id);
     check(count($customer) === 1 && str_contains(reset($customer)['body'], 'declined'), 'Recovery decline tells the customer the reason once');
-    check(count(Notification::$rows) === 1, 'A card decline gives staff no task');
+    same('A card decline gives staff no task', 1, count(Notification::$rows));
     check(array_column(DB::$tables['ae_stripe_outbox'], 'source') === $keys, 'A declined command supplies its natural notice identity');
-    check((failedPaymentRow(920, 'pi_test1')['status'] ?? null) === 'failed', 'Recovery records a definite decline for the native failed-payment notice');
+    same('Recovery records a definite decline for the native failed-payment notice', 'failed', (failedPaymentRow(920, 'pi_test1')['status'] ?? null));
     $firstDecline = clone $stripe->intents['pi_test1'];
     $stripe->failure = null;
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Second confirm not sent');
@@ -313,7 +313,7 @@ $run('recovery-decline', function ($invoice, $stripe) use ($gateway) {
         'Two distinct declined charges each retain one failed row and notice across replays of both identities');
 
     $stripe->failure = null;
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'Recovery decline leaves the invoice payable');
+    same('Recovery decline leaves the invoice payable', true, $gateway->charge($invoice, 20, new BillingAgreement));
 });
 
 $run('saved-decline-kept', function ($invoice, $stripe) use ($gateway) {
@@ -324,7 +324,7 @@ $run('saved-decline-kept', function ($invoice, $stripe) use ($gateway) {
         throw new RequestException(402, ['error' => ['type' => 'card_error', 'code' => 'card_declined']]);
     };
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-    check((failedPaymentRow(920, 'pi_test1')['status'] ?? null) === 'failed', 'A saved-card refusal records a Failed payment');
+    same('A saved-card refusal records a Failed payment', 'failed', (failedPaymentRow(920, 'pi_test1')['status'] ?? null));
     $stripe->failure = null;
     check($gateway->charge($invoice, 20, new BillingAgreement) === true && count($stripe->intents) === 2, 'The next saved-card Pay gets its own intent');
     check((ExtensionHelper::$payments['920:pi_test1']['status'] ?? null) === 'failed' && (ExtensionHelper::$payments['920:pi_test2']['status'] ?? null) === 'succeeded',
@@ -337,7 +337,7 @@ $run('confirm-processing-refusal', function ($invoice, $stripe) use ($gateway) {
     };
     check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending'), 'A confirm refusal re-reads Stripe and shows its processing status');
     $attempt = checkoutCommand($invoice);
-    check($attempt['state'] === 'funds', 'Processing after confirm refusal remains polled as funds pending');
+    same('Processing after confirm refusal remains polled as funds pending', 'funds', $attempt['state']);
 });
 
 $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
@@ -362,31 +362,31 @@ $run('lock-timeout', function ($invoice, $stripe) use ($gateway) {
 $run('lock-after-create', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true;
     $stripe->beforeCreate = function () { DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Lock wait timeout', 1205); };
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A reserved saved payment stays pending on lock contention');
+    same('A reserved saved payment stays pending on lock contention', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->beforeCreate = null; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1, 'Recovery resumes a saved instruction after its intent ID write was interrupted');
+    same('Recovery resumes a saved instruction after its intent ID write was interrupted', 1, count($stripe->charges));
 });
 
 $run('lock-before-confirm', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true;
     $stripe->beforeCreate = function () { DB::$afterTransaction = function () { DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Deadlock', 1213); }; };
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'An unsent saved confirmation stays pending on lock contention');
+    same('An unsent saved confirmation stays pending on lock contention', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->beforeCreate = null; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1, 'Recovery resumes the saved instruction before confirmation reservation');
+    same('Recovery resumes the saved instruction before confirmation reservation', 1, count($stripe->charges));
 });
 
 foreach ([false, true] as $knownId) $run($knownId ? 'r3-stranded-known' : 'r3-stranded-create', function ($invoice, $stripe) use ($gateway, $knownId) {
     invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Retry, 'cus_owner', 4));
     if (!$knownId) seedCheckoutCommand($invoice, ['intent_id' => null]);
     $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1, 'An older saved instruction stranded without retry:true resumes automatically');
+    same('An older saved instruction stranded without retry:true resumes automatically', 1, count($stripe->charges));
 });
 
 $run('disabled-cron', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true; Gateway::$enabled = false;
     check($gateway->charge($invoice, 20, new BillingAgreement) === true && !$stripe->intents, 'A paused gateway sends no Stripe requests');
     Gateway::$enabled = true; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1, 'An instruction saved while paused resumes automatically when the gateway is enabled');
+    same('An instruction saved while paused resumes automatically when the gateway is enabled', 1, count($stripe->charges));
 });
 
 $run('database-after-confirm', function ($invoice, $stripe) use ($gateway) {
@@ -404,13 +404,13 @@ $run('decline-then-lock', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use (&$reads) { if ($verb === 'get' && $path === '/payment_intents/pi_test1' && ++$reads === 1) DB::$afterTransaction = function () { DB::$beforeUserLock = fn () => throw new \Illuminate\Database\QueryException('Deadlock', 1213); }; };
     $GLOBALS['fakeConsole'] = true; $gateway->charge($invoice, 20, new BillingAgreement);
     $stripe->failure = null; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1, 'A new saved Pay interrupted before confirm still resumes after an earlier decline');
+    same('A new saved Pay interrupted before confirm still resumes after an earlier decline', 1, count($stripe->charges));
 });
 
 $run('database-commit-after-confirm', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true;
     $stripe->beforeConfirm = function () { DB::$afterTransaction = fn () => throw new \PDOException('Server has gone away', 2006); };
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A lost database commit response after confirm cannot reach cron as payment failed');
+    same('A lost database commit response after confirm cannot reach cron as payment failed', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->beforeConfirm = null; $gateway->retryChargeAttempts();
     check(count($stripe->charges) === 1 && (ExtensionHelper::$payments['920:pi_test1']['status'] ?? null) === 'succeeded', 'Recovery settles the known payment after a lost database commit response');
 });
@@ -448,7 +448,7 @@ $run('lost-response', function ($invoice, $stripe) use ($gateway) {
     $attempt = checkoutCommand($invoice); $attempt['created_at'] -= 90000;
     seedCheckoutCommand($invoice, $attempt);
     $before = count($stripe->confirms);
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'Lost confirmation recovers by intent ID before a webhook');
+    same('Lost confirmation recovers by intent ID before a webhook', true, $gateway->charge($invoice, 20, new BillingAgreement));
     check(count($stripe->intents) === 1 && count($stripe->charges) === 1 && count($stripe->confirms) === 1 && $before === 1,
         'Second Pay before webhook makes one intent and one confirmation key with no replay');
     check(!str_contains(strtolower($message), 'try again'), 'Lost result does not invite another payment');
@@ -460,7 +460,7 @@ $run('between-locks', function ($invoice, $stripe) use ($gateway) {
     check(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)) && !$stripe->charges && $stripe->intents['pi_test1']->status === 'canceled',
         'A balance change between creation and confirmation stops the frozen send');
     $stripe->beforeCreate = null; $gateway->charge($invoice, 20, new BillingAgreement);
-    check($stripe->charges[0][1] === 1200, 'Balance changes between creation and confirmation cannot overcharge');
+    same('Balance changes between creation and confirmation cannot overcharge', 1200, $stripe->charges[0][1]);
 });
 
 $run('refusal', function ($invoice, $stripe) use ($gateway) {
@@ -478,7 +478,7 @@ $run('refusal', function ($invoice, $stripe) use ($gateway) {
         'A definite console Create refusal returns false with one linked notice and no live command');
     $GLOBALS['fakeConsole'] = false;
     $stripe->failure = null;
-    check($gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])) === true, 'Definite refusal cannot wedge another card or a repaired setup');
+    same('Definite refusal cannot wedge another card or a repaired setup', true, $gateway->charge($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])));
 });
 
 $run('confirm-refusal', function ($invoice, $stripe) use ($gateway) {
@@ -495,9 +495,9 @@ $run('confirm-refusal', function ($invoice, $stripe) use ($gateway) {
 
 $run('cron', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true; $stripe->status = 'processing';
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'Cron does not email payment failed for a processing bank debit');
+    same('Cron does not email payment failed for a processing bank debit', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->failure = fn () => throw new ConnectionException('Stripe outage');
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'Cron does not email payment failed for a possibly landed charge');
+    same('Cron does not email payment failed for a possibly landed charge', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $GLOBALS['fakeConsole'] = false;
 });
 
@@ -528,7 +528,7 @@ $run('outage-batch', function ($invoice, $stripe) use ($gateway) {
 
 $run('decimal-charge', function ($invoice, $stripe) use ($gateway) {
     $invoice->total = '19.99'; $gateway->charge($invoice, '19.99', new BillingAgreement);
-    check($stripe->charges[0][1] === 1999, 'Saved-card confirmation preserves decimal invoice cents');
+    same('Saved-card confirmation preserves decimal invoice cents', 1999, $stripe->charges[0][1]);
 });
 
 $run('overlap', function ($invoice, $stripe) use ($gateway) {
@@ -569,7 +569,7 @@ $run('confirm-lookup-outage', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use (&$gets) {
         if ($verb === 'get' && $path === '/payment_intents/pi_test1' && ++$gets === 2) throw new RequestException(403);
     };
-    check($gateway->charge($invoice, 20, new BillingAgreement) === true, 'A refused confirmation lookup cannot trigger cron payment-failed mail');
+    same('A refused confirmation lookup cannot trigger cron payment-failed mail', true, $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->failure = null; $gateway->retryChargeAttempts();
     check(count($stripe->charges) === 1 && count($stripe->intents) === 1, 'Recovery resumes the known intent after lookup access is restored');
 });
