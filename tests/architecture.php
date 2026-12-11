@@ -24,6 +24,11 @@ $owners = [
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
     // Payments/Attempt.php reads and writes the attempts table; migrations own it.
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
+    // AutoPay/Account reads and writes the Auto Pay records; migrations own them.
+    'an Auto Pay record' => [['AutoPay/Account.php', 'database/', 'Subscriptions/'],
+        '/\bAUTO_PAY_(?:PROPERTY|CARD|GENERATION|PENDING)\b|[\x27"]ae_stripe_auto_pay_(?:default|card|gen|pending)[\x27"]/'],
+    // Payments/Reviews reads back the audit rows the code decides on; migrations copy old rows.
+    'an audit new_values query' => [['Payments/Reviews.php', 'database/', 'Subscriptions/'], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
 ];
