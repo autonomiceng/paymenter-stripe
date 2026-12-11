@@ -281,7 +281,33 @@ final class Commands
             $this->paymentStripeUnavailable = true;
             Rules::paymentPending(Rules::CHECKING);
         }
-        return $this->confirmOutcome($invoice, $intentId, $result, $refusal, $command, $renewing, $recovering, $outcome);
+        $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
+        try { $outcome = $this->intents->observeIntent($invoice, $fact); }
+        catch (\Throwable $e) {
+            // The sent Confirm never reruns: a lock conflict leaves its claim, and this outcome, to recovery.
+            if (DB::transactionLevel() > 0 || !PaymentLock::lockConflict($e)) throw $e;
+            Rules::paymentPending(Rules::CHECKING);
+        }
+        if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
+        if ($fact->received === null) Rules::paymentPending(); // Stripe did not say what it received: nothing is decided.
+        if ($outcome === Outcome::Released) {
+            $this->cancelPaymentCommand($invoice, $command, $result, recovered: $recovering);
+            throw new DisplayException(Rules::NOT_COMPLETED);
+        }
+        // A refusal is this intent's own outcome: it ends the command, and the intent is never confirmed again.
+        $reason = Rules::paymentFailureReason($refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error), $invoice);
+        if ($outcome === Outcome::Declined) {
+            if ($recovering && !$renewing) $this->refusals->notifyUnpaidInvoice($invoice, $reason, $command->key);
+            throw new PaymentDeclinedException($reason);
+        }
+        if ($refusal === null || $outcome !== Outcome::Pending) return $result;
+        // Stripe refused the send itself and took nothing: retire the command with that reason.
+        if ($command->agreement_id === null) {
+            // Report the refusal even if Stripe needs to finish cancellation on the next check.
+            try { $this->cancelPaymentCommand($invoice, $command, $result); }
+            catch (PaymentPendingException) {}
+        } else $this->refusals->endCommand($invoice, $command, notice: $recovering ? $reason : null);
+        throw new DisplayException($reason);
     }
 
     /**
@@ -329,37 +355,5 @@ final class Commands
         if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
             && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
         return Attempt::claim($user, $current, $step, $elements ? [] : ['payment_method' => $stored->card] + $params);
-    }
-
-    /** Observes the confirmed or read intent: a hold, release, decline or refused send ends here; otherwise it is returned. */
-    private function confirmOutcome($invoice, string $intentId, $result, ?ErrorRead $refusal, ?object $command, ?bool $renewing, bool $recovering, ?Outcome &$outcome)
-    {
-        $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
-        try { $outcome = $this->intents->observeIntent($invoice, $fact); }
-        catch (\Throwable $e) {
-            // The sent Confirm never reruns: a lock conflict leaves its claim, and this outcome, to recovery.
-            if (DB::transactionLevel() > 0 || !PaymentLock::lockConflict($e)) throw $e;
-            Rules::paymentPending(Rules::CHECKING);
-        }
-        if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-        if ($fact->received === null) Rules::paymentPending(); // Stripe did not say what it received: nothing is decided.
-        if ($outcome === Outcome::Released) {
-            $this->cancelPaymentCommand($invoice, $command, $result, recovered: $recovering);
-            throw new DisplayException(Rules::NOT_COMPLETED);
-        }
-        // A refusal is this intent's own outcome: it ends the command, and the intent is never confirmed again.
-        $reason = Rules::paymentFailureReason($refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error), $invoice);
-        if ($outcome === Outcome::Declined) {
-            if ($recovering && !$renewing) $this->refusals->notifyUnpaidInvoice($invoice, $reason, $command->key);
-            throw new PaymentDeclinedException($reason);
-        }
-        if ($refusal === null || $outcome !== Outcome::Pending) return $result;
-        // Stripe refused the send itself and took nothing: retire the command with that reason.
-        if ($command->agreement_id === null) {
-            // Report the refusal even if Stripe needs to finish cancellation on the next check.
-            try { $this->cancelPaymentCommand($invoice, $command, $result); }
-            catch (PaymentPendingException) {}
-        } else $this->refusals->endCommand($invoice, $command, notice: $recovering ? $reason : null);
-        throw new DisplayException($reason);
     }
 }
