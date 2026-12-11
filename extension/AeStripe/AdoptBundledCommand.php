@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\{Adoption, AdoptionStore};
+
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
-
-// Adoption.php also declares AdoptionRefusal, which this command throws before it uses Adoption.
-require_once __DIR__ . '/Adoption.php';
 
 final class AdoptBundledCommand extends Command
 {

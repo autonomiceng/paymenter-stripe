@@ -1,7 +1,8 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use Illuminate\Support\Facades\{DB, Http};
-use Paymenter\Extensions\Gateways\AeStripe\{Adoption, AdoptionStore, AdoptBundledCommand};
+use Paymenter\Extensions\Gateways\AeStripe\AdoptBundledCommand;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\{Adoption, AdoptionStore};
 
 class AdoptionCollection implements IteratorAggregate
 {

@@ -1,6 +1,8 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-namespace Paymenter\Extensions\Gateways\AeStripe;
+namespace Paymenter\Extensions\Gateways\AeStripe\Adoption;
+
+use Paymenter\Extensions\Gateways\AeStripe\{AdoptionRefusal, ExtensionLocks, GatewayLifecycle, StripeRequest};
 
 use App\Models\{Gateway, User};
 use Illuminate\Support\Facades\DB;

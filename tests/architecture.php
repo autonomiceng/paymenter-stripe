@@ -15,7 +15,7 @@ $owners = [
     'a persistent notification' => [['Notices/Outbox.php'],
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
     // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
-    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'Adoption/AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
     // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it; migrations copy old rows.
     'the stripe_id property' => [['Cards/Customers.php', 'database/'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
     // ExtensionLocks::user and holdsUser name the user's scope.

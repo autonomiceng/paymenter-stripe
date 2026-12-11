@@ -25,7 +25,8 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Subscriptions/`: Stripe subscriptions of services and their invoices.
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
-- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments.
+- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
+  bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
 - `Contracts/`: interfaces that other extensions implement.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
@@ -52,7 +53,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
-  only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
+  only `Stripe/Endpoint.php` and `Adoption/AdoptionStore.php` call `StripeRequest` with other credentials.
 - Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.

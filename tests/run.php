@@ -128,7 +128,6 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         $gateway->boot();
         Gateway::$bundled = $bundled;
     }
-    if ($suite === 'adoption') require_once __DIR__ . '/../extension/AeStripe/Adoption.php';
     foreach ($files as $file) require __DIR__ . '/' . $file . '.php';
     echo "PASS: $count $suite assertions\n";
     return;
