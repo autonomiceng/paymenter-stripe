@@ -36,7 +36,7 @@ final class Reversals
         foreach ($entries as $row) {
             $observation = $row->kind !== 'allocation';
             $kind = $observation ? $row->kind : 'refund';
-            $id = $kind === 'dispute' ? substr($row->allocation_key, strlen('stripe:dispute:')) : $row->refund_id;
+            $id = Ledger::stripeId($row);
             if (!$id && $row->state !== 'credited') continue;
             $key = $id ? $kind . ':' . $id : 'credit:' . Ledger::returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
             $existing = $result[$key] ?? null;
@@ -81,7 +81,7 @@ final class Reversals
             } else {
                 if ($row['status'] === 'open') {
                     $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
-                    $opened[] = 'stripe:dispute:' . $row['id'];
+                    $opened[] = $row['id'];
                 }
                 if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
             }
@@ -124,8 +124,7 @@ final class Reversals
 
     public static function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, bool $locked = true): array
     {
-        [, $kind, $id] = explode(':', $row->allocation_key, 3);
-        return ['kind' => $kind, 'id' => $id, 'status' => $row->state,
+        return ['kind' => $row->kind, 'id' => Ledger::stripeId($row), 'status' => $row->state,
             'invoice_id' => $invoice->id, 'user_id' => $user->id, 'customer' => $receipt['customer'],
             'payment_intent_id' => $receipt['payment_intent_id'], 'currency' => $receipt['currency'],
             'amount_minor' => (int) $row->amount_minor,
@@ -174,7 +173,7 @@ final class Reversals
         foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency_code', $invoice->currency_code)->whereIn('kind', ['refund', 'dispute'])->get() as $row) {
             $row = Ledger::receiptRow($row);
-            $reviews[substr($row->allocation_key, strlen('stripe:'))] = self::reversalReview($invoice, $row, (array) $row, false);
+            $reviews[$row->kind . ':' . Ledger::stripeId($row)] = self::reversalReview($invoice, $row, (array) $row, false);
         }
         return $reviews;
     }
@@ -209,7 +208,7 @@ final class Reversals
         foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
             $rows[$sibling->allocation_key] = $sibling;
         }
-        $stored = $rows[$row->allocation_key]->state ?? null;
+        $stored = $rows[$row->allocation_key] ?? null;
         $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
         ksort($rows);
         $safe = str_starts_with($row->allocation_key, 'stripe:refund:') && $row->state === 'refunded';
@@ -255,7 +254,7 @@ final class Reversals
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
         // A loss closes through its bill, written once it is recorded, so it is never a review of its own. One recorded
         // before bills has none, and staff resolve it as before.
-        $billed = $row->state === 'lost' && ($stored !== 'lost' || $invoice->properties()->where('key', Disputes::BILL . ':' . $row->allocation_key)->exists());
+        $billed = $row->state === 'lost' && ($stored?->state !== 'lost' || isset($stored->bill_invoice_id));
         $cleared = in_array($row->state, ['won', 'cleared'], true) || $billed || $safe || $row->state === 'failed' && !$failedReview;
         $resolution = null;
         if (!$cleared && ($locked || Schema::hasTable('audits'))) {

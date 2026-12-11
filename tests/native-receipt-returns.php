@@ -156,6 +156,7 @@ $historyRow = function (string $key, array $changes = []) use ($sample) {
         'payment_intent_id' => $intent, 'kind' => $kind, 'allocation_key' => $key,
         'amount_minor' => 100, 'state' => 'refunded', 'updated_at' => 1793489520, 'provider_created_at' => null,
         'refund_id' => $kind === 'refund' ? substr($key, strlen('stripe:refund:')) : null,
+        'dispute_id' => $kind === 'dispute' ? substr($key, strlen('stripe:dispute:')) : null,
         'cash_status' => $kind === 'allocation' ? 'confirmed' : null,
     ], array_diff_key($changes, $binding)));
 };

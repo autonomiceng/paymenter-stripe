@@ -37,6 +37,12 @@ final class Ledger
         return $row;
     }
 
+    /** The Stripe id a row records: a dispute's, or a refund observation's or matched return's refund. */
+    public static function stripeId(object $row): ?string
+    {
+        return $row->kind === 'dispute' ? $row->dispute_id : $row->refund_id;
+    }
+
     /** A return's refund idempotency key and metadata tag, fixed by its payment, allocation and immutable amount. */
     public static function returnKey(string $id, string $key, int $minor): string
     {
@@ -165,8 +171,7 @@ final class Ledger
         $money = fn ($amount) => Money::display((int) $amount, $receipt['currency']);
         $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
         foreach ($reversals as $row) {
-            [, $kind, $id] = explode(':', $row->allocation_key, 3);
-            $found[] = $kind . ' ' . $id . ' (' . ($kind === 'refund' ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
+            $found[] = $row->kind . ' ' . self::stripeId($row) . ' (' . ($row->kind === 'refund' ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
         }
         return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
             . 'Checks continue automatically. Do not send another refund or credit.';

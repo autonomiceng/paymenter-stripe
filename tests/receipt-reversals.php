@@ -147,7 +147,8 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
     && count(notices()) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
-$i->properties()->where('key', 'like', Disputes::EVIDENCE_DUE . ':%')->delete(); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
+$disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
+$disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
 check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && count(audits()) === $before[0] + 1
     && count(notices()) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
 $audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
@@ -180,11 +181,11 @@ check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->wh
 check($gateway->accountDisputes($owner) === [['invoice_id' => $i->id, 'dispute' => 'stripe:dispute:' . $s->dispute->id,
     'amount_minor' => 1200, 'state' => 'lost', 'bill_invoice_id' => $bill->id]], 'The account read reports the loss with its unpaid bill');
 $other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 'email' => 'other@example.test', 'password' => 'synthetic']);
-// A loss recorded before bills has no bill property: staff resolve it.
-$billProperty = $i->properties()->where('key', 'like', Disputes::BILL . ':%')->sole(); $billProperty->delete(); auth()->login($staff);
+// A loss recorded before bills has no bill: staff resolve it.
+$disputeRow()->update(['bill_invoice_id' => null]); auth()->login($staff);
 $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'resolved', 'A loss with no bill can be resolved');
-$i->properties()->create(['key' => $billProperty->key, 'value' => $billProperty->value]);
+$disputeRow()->update(['bill_invoice_id' => $bill->id]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
     && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()

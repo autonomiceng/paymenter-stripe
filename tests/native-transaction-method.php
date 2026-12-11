@@ -35,6 +35,7 @@ $schema->create('extensions', function ($table) { $table->id(); $table->string('
 $schema->create('users', function ($table) { $table->id(); $table->unsignedBigInteger('role_id')->nullable(); });
 $schema->create('invoices', function ($table) { $table->id(); $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete(); $table->string('currency_code', 3); $table->string('number')->nullable(); $table->string('status')->default('pending'); });
 $schema->create('currencies', fn ($table) => $table->string('code', 3)->primary());
+$schema->create('properties', function ($table) { $table->id(); $table->string('key'); $table->string('model_type'); $table->unsignedBigInteger('model_id'); $table->text('value')->nullable(); $table->timestamps(); });
 DB::table('currencies')->insert(['code' => 'USD']);
 DB::table('users')->insert(['id' => 7]);
 DB::table('invoices')->insert([['id' => 12, 'user_id' => 7, 'currency_code' => 'USD'], ['id' => 13, 'user_id' => 7, 'currency_code' => 'USD']]);
@@ -62,7 +63,6 @@ function verifyNative(bool $condition): void {
     $count++;
 }
 // A store upgrading from the property-held attempt: a table without debit columns and the old record shapes.
-$schema->create('properties', function ($table) { $table->id(); $table->string('key'); $table->string('model_type'); $table->unsignedBigInteger('model_id'); $table->text('value')->nullable(); $table->timestamps(); });
 $schema->create('ae_stripe_attempts', function ($table) {
     $table->unsignedBigInteger('invoice_id')->primary(); $table->unsignedBigInteger('user_id')->index(); $table->string('renewal', 16)->nullable();
     $table->unsignedTinyInteger('retries')->default(0); $table->date('cutoff')->nullable(); $table->unsignedBigInteger('due_at')->nullable()->index();
@@ -258,13 +258,19 @@ $header = ['intent_id' => 'pi_existing', 'invoice_id' => 12, 'user_id' => 7, 'cu
 $owed = ['state' => 'refunded', 'refund_id' => 're_old', 'cash_status' => 'confirmed', 'amount_minor' => 100, 'due_at' => 1794000050];
 // Nov 1: fee rows kept every state, methods had no failure reason, returns had their own table (left as recorded).
 // Dec 4: the receipt kept Stripe's lowercase currency, without the native code or keys; a native code may be lowercase too.
-// Dec 9: both, the old one still required, and the return still owed its read.
+// Dec 9: both, the old one still required, and the return still owed its read. A lost dispute kept its bill and evidence
+// due date as invoice properties named by its ledger key.
+$dispute = ['payment_intent_id' => 'pi_existing', 'kind' => 'dispute', 'allocation_key' => 'stripe:dispute:du_old', 'amount_minor' => 1000,
+    'state' => 'lost', 'updated_at' => 1794000060];
+$disputeProperties = [['key' => 'ae_stripe_dispute_bill:stripe:dispute:du_old', 'value' => '13'],
+    ['key' => 'ae_stripe_dispute_evidence_due:stripe:dispute:du_old', 'value' => '1794500000']];
 foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_receipt_returns' => $returned],
     'ff2cb799c21188fd9189a5f745a8c58bfa2c623e' => ['currencies' => ['code' => 'eur'], 'invoices' => ['id' => 14, 'user_id' => 7, 'currency_code' => 'eur'],
         'ae_stripe_receipts' => [$header, ['intent_id' => 'pi_lower', 'invoice_id' => 14, 'currency' => 'eur', 'received_minor' => 700] + $header]],
     '5982a14bd9eefaefce8b353c379655269a8a7d05' => ['ae_stripe_receipts' => $header + ['currency_code' => 'USD'], 'ae_stripe_receipt_entries' => $owed
         + ['payment_intent_id' => 'pi_existing', 'kind' => 'allocation', 'allocation_key' => 'excess', 'sent_at' => 1794000000, 'recheck' => true,
-        'recheck_generation' => 1, 'updated_at' => 1794000050]]] as $release => $records) {
+        'recheck_generation' => 1, 'updated_at' => 1794000050], 'dispute' => $dispute,
+        'properties' => array_map(fn ($property) => $property + ['model_type' => 'App\\Models\\Invoice', 'model_id' => 12], $disputeProperties)]] as $release => $records) {
     copy($stores . '/native.sqlite', $path = $stores . '/' . ($release ?: 'new') . '.sqlite');
     $capsule->addConnection(['driver' => 'sqlite', 'database' => $path, 'foreign_key_constraints' => true], $path);
     $capsule->getDatabaseManager()->setDefaultConnection($path);
@@ -276,11 +282,11 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
         $container->make(Migrator::class)->run($migrations);
         DB::table('ae_stripe_payment_fees')->insert([['state' => 'pending'] + $fee, ['payment_intent_id' => 'pi_fee_done', 'state' => 'completed'] + $fee]);
         DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => 1, 'label' => 'Visa **** 4242']);
-        foreach ($records as $table => $rows) DB::table($table)->insert($rows);
+        foreach ($records as $table => $rows) DB::table($table === 'dispute' ? 'ae_stripe_receipt_entries' : $table)->insert($rows);
     }
     // A second run of the upgrade changes nothing more.
     $gateway->upgraded();
-    DB::table('migrations')->where('migration', 'like', '%_upgrade_ae_stripe_earlier_tables')->delete();
+    DB::table('migrations')->where('migration', 'like', '%_upgrade_ae_stripe_earlier_tables')->orWhere('migration', 'like', '%_move_dispute_facts_to_ae_stripe_receipt_entries')->delete();
     $gateway->upgraded();
     if (!$release) { $newStore = $shape([...preg_grep('/^ae_stripe_/', Schema::getTableListing(schemaQualified: false)), 'invoices', 'invoice_transactions']); continue; }
     // Today's code writes a pending fee and a receipt, and reads that receipt, the old one and the saved method.
@@ -294,9 +300,14 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
     // The lowercase native code is kept as written, so that receipt reads back and takes the keys (shape below).
     verifyNative(!isset($records['invoices']) || $read('pi_lower') === ['invoice_id' => 14, 'currency' => 'eur', 'currency_code' => 'eur', 'received_minor' => 700]);
     // The owed read stays due, and its return waits in review with its refund, cash status and amount, so the invoice is held.
-    $entries = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_existing')->get();
+    $entries = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_existing')->where('kind', 'allocation')->get();
     verifyNative(!isset($records['ae_stripe_receipt_entries']) || collect($owed)->keys()->mapWithKeys(fn ($column) => [$column => $entries[0]->$column])->all()
         === ['state' => 'review'] + $owed && Receipts\Ledger::receiptPostingPlan('pi_existing', 1000, $entries)['hold']);
+    // The dispute's id, bill and evidence due date are on its row, read in one query, and the properties are gone.
+    verifyNative(!isset($records['dispute']) || Receipts\Disputes::accountDisputes(7) === [['invoice_id' => 12, 'dispute' => 'stripe:dispute:du_old',
+        'amount_minor' => 1000, 'state' => 'lost', 'bill_invoice_id' => 13]] && DB::table('properties')->doesntExist()
+        && (array) DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->first(['dispute_id', 'evidence_due_at', 'bill_invoice_id'])
+        === ['dispute_id' => 'du_old', 'evidence_due_at' => 1794500000, 'bill_invoice_id' => 13]);
     // The pending fee keeps its first-seen time and the completed one is gone.
     verifyNative($shape(array_keys($newStore)) === $newStore && DB::table('ae_stripe_payment_fees')->orderBy('created_at')->get()->map(fn ($row) => (array) $row)->all()
         === [array_diff_key($fee, ['invoice_id' => 0]), ['payment_intent_id' => 'pi_fee_new', 'created_at' => 1794000100]]);

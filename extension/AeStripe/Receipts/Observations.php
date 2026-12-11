@@ -96,7 +96,7 @@ final class Observations
         }
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
-            'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null];
+            'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null, 'dispute_id' => $kind === 'dispute' ? $id : null];
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $amount = Money::display($latest->amount, $receipt['currency'], $current);
         // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
