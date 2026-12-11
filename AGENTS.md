@@ -27,7 +27,6 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
 - `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments.
 - `Contracts/`: interfaces that other extensions implement.
-- `Panel/`: admin panel pieces copied by `tools/panel_sync.py`; edit them at their source. Only `Panel/` declares traits.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
 `AeStripe.php` constructor. `AeStripe.php` holds that wiring, the `boot()` listener and schedule registrations, the

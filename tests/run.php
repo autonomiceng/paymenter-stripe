@@ -120,7 +120,6 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
         'ci-coverage' => ['native-ci-selection'],
-        'panel-sync' => ['panel-sync'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
     if ($suite === 'subscription-listeners') {
@@ -363,7 +362,6 @@ foreach (['account-during', 'reserved-account', 'repair-account', 'repair-servic
     (function () use ($bindingCase) { require __DIR__ . '/cleanup-bindings.php'; })();
 }
 require __DIR__ . '/domains-boundary.php';
-require __DIR__ . '/panel-sync.php';
 require __DIR__ . '/native-ci-selection.php';
 require __DIR__ . '/native-fixture-lifetime.php';
 $user = User::$row = new User(new Properties('cus_owner'));

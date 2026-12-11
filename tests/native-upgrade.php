@@ -70,8 +70,8 @@ try {
 }
 
 // php_strip_whitespace works under php -n without the optional tokenizer extension.
-// Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so only the
-// panel kit keeps traits; views are templates. Payments/Settlement.php is the only native money writer, and every
+// Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so no file
+// declares a trait; views are templates. Payments/Settlement.php is the only native money writer, and every
 // namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock. Epoch
 // deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all. Each owner below
 // is the one way AGENTS.md "Decisions" names.
@@ -97,12 +97,12 @@ $owners = [
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
     $path = substr($file->getPathname(), strlen($extension) + 1);
-    if ($file->getExtension() !== 'php' || str_starts_with($path, 'Panel/') || str_starts_with($path, 'resources/')) continue;
+    if ($file->getExtension() !== 'php' || str_starts_with($path, 'resources/')) continue;
     $code = php_strip_whitespace($file->getPathname());
     $source = preg_replace('/\x27(?:[^\x27\\\\]|\\\\.)*\x27|"(?:[^"\\\\]|\\\\.)*"/s', '', $code);
     if (!str_contains($path, '/')) check(preg_match('/\b(?:trait|interface|enum)\s+[A-Za-z_]/', $source) === 0,
         $path . ': native uploader root may declare only classes');
-    else check(preg_match('/\btrait\s+[A-Za-z_]/', $source) === 0, $path . ': only Panel/ may declare traits');
+    else check(preg_match('/\btrait\s+[A-Za-z_]/', $source) === 0, $path . ': classes own their methods; declare no traits');
     if ($path !== 'Payments/Settlement.php' && (preg_match('/ExtensionHelper::\s*(?:add\w*|\{)|withoutEvents|Credit::create|InvoiceTransaction::create|transactions\(\)->create/', $source)
         || preg_match('/DB::table\(\s*[\x27"]invoice_transactions[\x27"]/', $code))) $moneyWriters[] = $path;
     if (preg_match('/(?<![\w\\\\>:$])time\s*\(/', $source) && preg_match('/\bnamespace\s+([\w\\\\]+)\s*;/', $source, $namespace))

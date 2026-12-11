@@ -13,11 +13,6 @@ final class DomainsRenewal
     // Keep the persisted identity of existing renewal attempts.
     public const CONTEXT = 'domains';
 
-    public static function staffZone(): mixed
-    {
-        return config('domains.time_zone') ?: config('app.timezone');
-    }
-
     public static function isService(Service $service): bool
     {
         return $service->product?->server?->extension === 'Domains';
