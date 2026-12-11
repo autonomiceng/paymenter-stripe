@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, Money, Settings};
 use App\Helpers\ExtensionHelper;
 use App\Models\{Credit, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
@@ -141,6 +141,22 @@ final class Settlement
         DB::table('ae_stripe_transaction_methods')->insertOrIgnore([
             'invoice_transaction_id' => $transaction->id, 'label' => $label ?? '',
         ] + ($failed ? ['failure_reason' => $reason] : []));
+    }
+
+    /**
+     * Claims a payment the bundled Stripe gateway recorded before the move, so a refund or dispute made in Stripe is
+     * recorded here. Only when Stripe's payment is this invoice's in customer, currency and amount, and none of it was
+     * refunded by hand.
+     */
+    public static function claimBundledReceipt($user, Invoice $invoice, InvoiceTransaction $payment, object $intent): bool
+    {
+        if ((int) $payment->invoice_id !== (int) $invoice->id || (float) $payment->refunded_amount !== 0.0
+            || IntentRead::classify($intent) !== IntentRead::Succeeded || !Customers::owns($user, $intent)
+            || strtolower($intent->currency ?? '') !== strtolower($invoice->currency_code)
+            || ($intent->amount_received ?? null) !== Money::toMinorUnits($payment->amount, $invoice->currency_code)
+            || !self::claimReceipt($invoice, $intent)) return false;
+        DB::table('invoice_transactions')->where('id', $payment->id)->update(['gateway_id' => Settings::gatewayQuery()->value('id')]);
+        return true;
     }
 
     private static function claimReceipt($invoice, $intent, bool $closed = false, ?string $subscriptionInvoiceId = null): ?array
