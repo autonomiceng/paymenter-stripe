@@ -72,6 +72,12 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
   method, customer or card.
 
+## Tests
+- Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
+- Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB: locks.
+- Keep the only proof of money, ownership, permission, consent or a lock; a removed case names the case that still catches it.
+- Keep `tests/run.php`, `tests/native-pending-matrix.php` and `tests/native-ci-selection.php` in step with every case.
+
 A PR that changes structure quotes `tools/metrics.py --diff main`.
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.

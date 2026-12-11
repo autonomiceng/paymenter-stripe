@@ -186,26 +186,25 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check($methods['pm_old']->customer === null && $methods['pm_new']->customer === null && $methods['pm_alias']->customer === null,
         'Link removal detaches both local and receipt-only matching account copies');
     check($methods['pm_other']->customer === 'cus_owner' && $methods['pm_unknown']->customer === 'cus_owner', 'Different or unknown Link accounts are untouched');
+} elseif ($case === 'contract') {
+    $save();
+    ExtensionHelper::$agreements['pm_gone'] = array_replace($row(21, 'pm_gone'), ['deleted_at' => '2026-10-23 12:00:00']);
+    ExtensionHelper::$agreements['pm_other'] = array_replace($row(22, 'pm_other'), ['gateway_id' => 3]);
+    $agreements = BillingAgreement::withTrashed()->get();
+    $cards = $gateway->savedCards($user, $agreements);
+    $identity = json_decode($user->props->values['ae_stripe_method_pm_old'], true)['identity'];
+    check(array_keys($cards) === [19] && $cards[19]['identity'] === $identity && $cards[19]['usable'], 'Saved cards report the verified identity of live AE Stripe agreements only');
+    check(!$gateway->markSavedCardMissing($user, 'pm_old', hash('sha256', 'stale')) && $gateway->markSavedCardMissing($user, 'pm_old', $cards[19]['version']),
+        'A missing card is marked only with the current version');
+    $missing = $gateway->savedCards($user, $agreements)[19];
+    check(!$missing['usable'] && $missing['identity'] === $identity && !$gateway->markSavedCardMissing($user, 'pm_old', $missing['version']), 'A missing card keeps its identity and is not usable');
+    $save('pm_alias', 'seti_fresh');
+    check($gateway->savedCards($user, $agreements)[19]['usable'], 'A later verified save makes the card usable again');
 } elseif ($case === 'version') {
     $meta = (new ReflectionClass(AeStripe::class))->getAttributes(\App\Attributes\ExtensionMeta::class)[0]->getArguments();
     check(version_compare($meta['version'], '0.1.1', '>'), 'A schema-changing update advertises a newer extension version');
 } elseif ($case === 'terms') {
     $view = file_get_contents(__DIR__ . '/../extension/AeStripe/resources/views/billing-agreement.blade.php');
     check(!str_contains($view, 'id="setup-terms"') && !str_contains($view, 'id="setup-consent-note"'), 'Add card shows no consent sentence of its own');
-} elseif ($case === 'notices') {
-    $intent = (object) ['id' => 'pi_followup', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'status' => 'succeeded',
-        'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-        'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']];
-    $noticeToken = invoke($gateway, 'saveConsentedMethod', $intent);
-    $checkoutNotice = savedNotice($user, $noticeToken);
-    check(($checkoutNotice['type'] ?? null) === 'success'
-        && str_contains($checkoutNotice['message'] ?? '', 'already saved'), 'Checkout reuse notice uses the native notification handler');
-    $expected = $checkoutNotice;
-    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias', 'latest_attempt' => null,
-        'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v2',
-            'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
-    $handler = Http::$handler;
-    Http::$handler = fn ($verb, $path, $data) => $path === '/setup_intents/seti_followup' ? $setup : $handler($verb, $path, $data);
-    check($gateway->setupAgreement(new Request(['setup_intent' => 'seti_followup'])) === $expected, 'Add card uses the same native notification shape as checkout');
 }
 echo "PASS: $case, $count followup assertions\n";

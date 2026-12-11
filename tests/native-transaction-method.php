@@ -16,7 +16,8 @@ use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Migrations\{DatabaseMigrationRepository, Migrator};
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\{DB, Facade, Schema};
-use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, ReceiptPresence, TransactionMethods};
+use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, Payments, ReceiptPresence, TransactionMethods};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures;
 
 $container = new Application;
@@ -55,7 +56,54 @@ function verifyNative(bool $condition): void {
     if (!$condition) throw new RuntimeException('Native method check failed: ' . ($count + 1));
     $count++;
 }
+// A store upgrading from the property-held attempt: a table without debit columns and the old record shapes.
+$schema->create('properties', function ($table) { $table->id(); $table->string('key'); $table->string('model_type'); $table->unsignedBigInteger('model_id'); $table->text('value')->nullable(); $table->timestamps(); });
+$schema->create('ae_stripe_attempts', function ($table) {
+    $table->unsignedBigInteger('invoice_id')->primary(); $table->unsignedBigInteger('user_id')->index(); $table->string('renewal', 16)->nullable();
+    $table->unsignedTinyInteger('retries')->default(0); $table->date('cutoff')->nullable(); $table->unsignedBigInteger('due_at')->nullable()->index();
+    $table->unsignedBigInteger('agreement_id')->nullable(); $table->text('authority')->nullable();
+});
+DB::table('ae_stripe_attempts')->insert(['invoice_id' => 21, 'user_id' => 7, 'renewal' => 'active', 'retries' => 1, 'cutoff' => '2026-12-20', 'agreement_id' => 5, 'authority' => '{"services":[3]}']);
+$card = ['amount' => 1000, 'currency' => 'USD', 'customer' => 'cus_old', 'payment_method' => 'pm_old', 'confirmation_method' => 'manual'];
+$old = [21 => ['key' => 'checkout_hold', 'created' => 1794000000, 'intent' => 'pi_hold', 'agreement_id' => 5, 'params' => $card,
+        'state' => 'reconcile', 'reason' => 'Stripe received part of this payment. Check the funds before replacing it.',
+        'confirmation' => ['key' => 'checkout_hold_c', 'phase' => 'sending', 'sent_at' => 1794000100.5, 'params' => ['payment_method' => 'pm_old']]],
+    22 => ['key' => 'checkout_funds', 'created' => 1794000000, 'intent' => 'pi_funds', 'elements' => true, 'funds_pending' => true,
+        'params' => ['amount' => 500, 'customer' => 'cus_old'], 'confirmation' => ['key' => 'checkout_funds_c', 'phase' => 'sending', 'sent_at' => 1794000200, 'params' => []]],
+    23 => ['key' => 'checkout_action', 'created' => 1794000000, 'intent' => 'pi_action', 'agreement_id' => 5, 'auto_pay_agreement' => 5, 'params' => $card,
+        'automatic_renewal' => true, 'renewal' => ['state' => 'active', 'retries' => 1, 'cutoff' => '2026-12-20', 'agreement_id' => 5, 'services' => [3], 'generation' => 'g1'],
+        'confirmation' => ['key' => 'checkout_action_c', 'phase' => 'observed', 'sent_at' => 1794000300, 'params' => ['payment_method' => 'pm_old']]],
+    24 => ['key' => 'checkout_ended', 'created' => 1794000000, 'renewal_only' => true,
+        'renewal' => ['state' => 'waiting', 'retries' => 2, 'next_at' => 1794100000, 'cutoff' => '2026-12-20', 'agreement_id' => 5, 'domains' => ['service_id' => 4, 'cutoff' => 1794500000]]],
+    // A renewal reserved without authority, and a pre-Dec-4 authentication whose agreement and card sit in the confirmation.
+    25 => ['key' => 'checkout_unauthorized', 'created' => 1794000000, 'intent' => 'pi_unauthorized', 'agreement_id' => 5, 'params' => $card, 'automatic_renewal' => true],
+    26 => ['key' => 'checkout_auth', 'created' => 1794000000, 'intent' => 'pi_auth', 'params' => ['amount' => 1000, 'customer' => 'cus_old'],
+        'confirmation' => ['key' => 'checkout_auth_c', 'phase' => 'observed', 'agreement' => 5, 'sent_at' => 1794000400, 'params' => ['payment_method' => 'pm_old']]]];
+$seed = fn (array $ids) => DB::table('properties')->insert(array_map(fn ($id) => ['key' => 'ae_stripe_checkout_' . $id, 'model_type' => App\Models\User::class,
+    'model_id' => 7, 'value' => json_encode($old[$id])], $ids));
+$seed(array_keys($old));
 $gateway->installed();
+$user = (object) ['id' => 7];
+[$hold, $funds, $action] = array_map(fn ($id) => Payments\Attempt::find($user, (object) ['id' => $id]), [21, 22, 23]);
+$schedules = array_map(fn ($id) => Payments\Attempt::schedule($user, (object) ['id' => $id]), [21, 23, 24]);
+verifyNative(!DB::table('properties')->where('key', 'like', 'ae_stripe_checkout_%')->exists());
+verifyNative([$hold->state, $hold->reason, $hold->intent_id, $hold->step, $hold->sent_at, $hold->card, $hold->amount_minor] === ['hold', $old[21]['reason'], 'pi_hold', 1, 1794000100, 'pm_old', 1000]
+    && $hold->request === ['create' => $card, 'confirm' => ['payment_method' => 'pm_old']] && $schedules[0]->renewal === 'active' && $schedules[0]->authority === ['services' => [3]]);
+verifyNative([$funds->state, $funds->agreement_id, $funds->step, $funds->customer, $funds->request['confirm']] === ['funds', null, 1, 'cus_old', []]);
+verifyNative([$action->state, $action->step, $action->key, (bool) $action->needs_auto_pay, (int) $action->agreement_id] === ['action', 1, 'checkout_action', true, 5]
+    && Payments\Attempt::automatic($action, $schedules[1]) && $schedules[1]->authority === ['services' => [3], 'generation' => 'g1']);
+$read = fn (string $id) => IntentFact::of((object) ['id' => $id, 'status' => 'requires_confirmation', 'amount_received' => 0], $id);
+[$unauthorized, $auth] = array_map(fn ($id) => Payments\Attempt::find($user, (object) ['id' => $id]), [25, 26]);
+verifyNative([$unauthorized->state, $unauthorized->reason] === ['retiring', 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.']
+    && Payments\Attempt::step($unauthorized, $read('pi_unauthorized'), 'checkout_unauthorized', false, true) === null);
+verifyNative([$auth->state, (int) $auth->agreement_id, $auth->card] === ['action', 5, 'pm_old'] && Payments\Attempt::step($auth, $read('pi_auth'), null, false, false) === 2);
+verifyNative(Payments\Attempt::find($user, (object) ['id' => 24]) === null && [$schedules[2]->renewal, $schedules[2]->retries, $schedules[2]->due_at, $schedules[2]->authority]
+    === ['waiting', 2, 1794100000, ['domains' => ['service_id' => 4, 'cutoff' => 1794500000]]] && array_diff([21, 22, 23, 24], Payments\Attempt::due(10)) === []);
+// A second run, and a run after a copy whose property delete was lost, change nothing more.
+$rows = DB::table('ae_stripe_attempts')->orderBy('invoice_id')->get();
+$seed([21, 23]);
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000001_copy_ae_stripe_checkout_attempts.php')->up();
+verifyNative(DB::table('ae_stripe_attempts')->orderBy('invoice_id')->get() == $rows && !DB::table('properties')->exists());
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));

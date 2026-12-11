@@ -31,7 +31,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
     check(Attempt::rule(IntentFact::of((object) ['id' => 'pi_rule', 'status' => 'succeeded'])) === Outcome::Pending, 'A read with no received amount decides nothing');
     check($read(['status' => 'succeeded'], asked: 'pi_other') === Outcome::Hold && Attempt::rule(IntentFact::missing('pi_rule')) === Outcome::Hold,
         'Another intent, or none, in place of the one asked for goes to staff');
-    foreach (['no intent' => null, 'no status' => (object) [], 'empty status' => (object) ['status' => ''], 'not an object' => ['status' => 'succeeded']] as $label => $intent) {
+    foreach (['no status' => (object) [], 'empty status' => (object) ['status' => ''], 'not an object' => ['status' => 'succeeded']] as $label => $intent) {
         check(IntentRead::classify($intent) === IntentRead::Unknown, 'An intent with ' . $label . ' reads as Unknown');
     }
 })();

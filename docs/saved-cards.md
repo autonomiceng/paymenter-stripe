@@ -36,6 +36,23 @@ has no transaction attribute for them, so a theme that wants to show the label o
 `Paymenter\Extensions\Gateways\AeStripe\TransactionMethods::recorded($transaction)` rather than reading the table.
 This change does not modify core or theme files.
 
+## Contract for other extensions
+
+Other extensions and themes read saved-card state through the configured AE Stripe gateway, which implements
+`Paymenter\Extensions\Gateways\AeStripe\Contracts\SavedCardOwner`, and never through `ae_stripe_*` user
+properties: their keys and shape will change. Neither method calls Stripe.
+
+- `savedCards(User $user, iterable $agreements): array` returns one entry per agreement that belongs to the user,
+  is not deleted and uses the AE Stripe gateway, keyed by agreement id: `['identity' => ?string, 'usable' => bool,
+  'version' => string]`. `identity` is the card or Link account identity AE Stripe verified for this user's Stripe
+  customer and gateway (64 lowercase hex characters), or null when none was verified; copies of the same card share
+  it. `usable` is false while the card is being removed, after it was removed, or after it was marked missing.
+  `version` is opaque; pass it back unchanged.
+- `markSavedCardMissing(User $user, string $reference, string $version): bool` records that Stripe reported the
+  card with this `external_reference` missing or attached to another customer. It changes nothing and returns false
+  unless the card's verified record still has that `version` and is usable. A missing card keeps its identity and
+  can still be bound; the next verified save of that card makes it usable again.
+
 ## Copies, removal and cleanup
 
 Saving a card reuses the newest local agreement with the same Stripe fingerprint. Link saves match the full

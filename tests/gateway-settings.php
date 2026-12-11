@@ -67,7 +67,7 @@ check($neverSaved && (bool) $saved('stripe_domain_3ds'), 'An unrelated save keep
 $shown = $page->get('data.settings.stripe_3ds_over');
 $page->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_domain_3ds', false)->call('save');
 Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
-check($shown == 200 && $saved('stripe_3ds_over') === '' && !$saved('stripe_domain_3ds'),
+check($shown == 200 && $saved('stripe_3ds_over') === '' && ($off = $saved('stripe_domain_3ds')) !== null && !$off,
     'The 3D Secure amount shows 200 until saved, and cleared settings stay cleared');
 
 // A new signing secret still replaces the saved one after the usual verification.

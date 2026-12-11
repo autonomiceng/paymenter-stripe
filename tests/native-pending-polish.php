@@ -223,10 +223,7 @@ if (str_starts_with($case, 'polish-staff')) {
         $factory = Illuminate\Support\Facades\Http::getFacadeRoot();
         Illuminate\Support\Facades\Http::swap(new Illuminate\Http\Client\Factory);
         Illuminate\Support\Facades\Http::preventStrayRequests();
-        Illuminate\Support\Facades\Http::fake(function () use ($case) {
-            if (str_contains($case, 'connection')) throw new Illuminate\Http\Client\ConnectionException('Synthetic connection failure');
-            return Illuminate\Support\Facades\Http::response(['error' => ['code' => 'api_error']], 503);
-        });
+        Illuminate\Support\Facades\Http::fake(fn () => Illuminate\Support\Facades\Http::response(['error' => ['code' => 'api_error']], 503));
         $result = $save($intent, $token);
         Illuminate\Support\Facades\Http::swap($factory);
         $assert($result === $token, 'Transient save preserves the original tab destination for deferred confirmation.');

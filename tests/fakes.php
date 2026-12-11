@@ -142,7 +142,10 @@ namespace App\Models {
                 }
             } : null;
             return new class($record, $this, $value) extends Query {
-                public function __construct($stored, private Properties $properties, private string $key) { parent::__construct($stored); }
+                private bool $matches = true;
+                public function __construct(private $record, private Properties $properties, private string $key) { parent::__construct($record); }
+                public function where($key, $value) { if ($key === 'value') $this->matches = $this->matches && $this->record?->value === $value; return $this; }
+                public function update(array $data) { if (!$this->record || !$this->matches) return 0; $this->record->update($data); return 1; }
                 public function delete() { unset($this->properties->values[$this->key]); }
             };
         }

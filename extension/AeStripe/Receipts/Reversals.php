@@ -178,21 +178,6 @@ final class Reversals
         return $reviews;
     }
 
-    /** Lost disputes on any of the customer's invoices whose bill is unpaid or, with no bill, unresolved, oldest invoice first. Read-only.
-     * @return list<array{amount: string, invoice: string, url: string}> */
-    public static function customerLostDisputes(int $userId): array
-    {
-        $lost = [];
-        foreach (Disputes::accountDisputes($userId) as $dispute) {
-            if ($dispute['state'] !== 'lost' || !$invoice = Invoice::find($dispute['invoice_id'])) continue;
-            // A loss recorded before bills has none to close it, so staff resolve it as before.
-            if ($dispute['bill_invoice_id'] === null && !(self::invoiceReversalReviews($invoice)[substr($dispute['dispute'], strlen('stripe:'))]['needs_review'] ?? false)) continue;
-            $lost[] = ['amount' => Money::display($dispute['amount_minor'], $invoice->currency_code, $invoice),
-                'invoice' => Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice)];
-        }
-        return $lost;
-    }
-
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
     {
         $actor = Auth::user();
