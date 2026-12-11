@@ -54,7 +54,7 @@ foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
         check((checkoutCommand($invoice)['state'] ?? null) === 'sent', 'The native reservation has an interrupted send');
         if ($mode === 'off-on') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request(['enabled' => false]));
         if ($mode !== 'unchanged') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
-        check($service->billing_agreement_id === 4, 'The same saved card is linked when recovery resumes');
+        same('The same saved card is linked when recovery resumes', 4, $service->billing_agreement_id);
         check($gateway->autoPayCoversInvoice($invoice) === ($mode === 'unchanged'), 'Auto Pay coverage follows the reserved consent: ' . $mode);
         $stripe->beforeConfirm = null;
         $stripe->status = 'succeeded';
@@ -592,17 +592,17 @@ try {
                 'A missing Domains authority is reported to staff, unlike a Domains denial');
             $unavailable = fn () => count(array_filter(array_slice($GLOBALS['reportedErrors'] ?? [], $errors),
                 fn ($e) => $e instanceof LogicException && str_contains($e->getMessage(), 'Install or restore the Domains release')));
-            check($unavailable() === 1, 'Repeated lookups report the missing authority once, with its fix');
+            same('Repeated lookups report the missing authority once, with its fix', 1, $unavailable());
             // The limit lives in the shared cache for one hour, not the process: a later scheduler run within the hour stays quiet.
             $cache = \Illuminate\Support\Facades\Cache::class;
             check(($cache::$expiresAt['ae-stripe-domains-authority-unavailable'] ?? null) === $cache::$clock + 3600,
                 'The missing authority report limit is shared across processes for one hour');
             $cache::$clock += 3599;
             \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice);
-            check($unavailable() === 1, 'A scheduler run before the hour ends stays quiet');
+            same('A scheduler run before the hour ends stays quiet', 1, $unavailable());
             $cache::$clock += 1;
             \Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice);
-            check($unavailable() === 2, 'The missing authority is reported again once the hour expires');
+            same('The missing authority is reported again once the hour expires', 2, $unavailable());
             \Illuminate\Support\Facades\Cache::$addFails = new \RuntimeException('cache unavailable');
             check(\Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::context($invoice) === null && $unavailable() === 3,
                 'A cache error still reports the missing authority, and the lookup returns null');
@@ -737,7 +737,7 @@ try {
             };
             check($gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 1,
                 'A temporary refusal leaves one shared attempt waiting for its scheduled retry');
-            check($suffixes($calls) === ['DOMAIN'], 'A Domains renewal, whose one line names no service, is charged with the DOMAIN suffix');
+            same('A Domains renewal, whose one line names no service, is charged with the DOMAIN suffix', ['DOMAIN'], $suffixes($calls));
             $dueRetry();
             $stripe->status = 'processing';
             $stripe->beforeConfirm = null;

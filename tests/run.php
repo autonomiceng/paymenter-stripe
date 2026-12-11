@@ -58,6 +58,11 @@ function check($value, $label) {
     if (!$value) throw new RuntimeException($label);
     ++$count;
 }
+/** A strict comparison whose failure prints the expected and actual values. */
+function same($label, $expected, $actual) {
+    if ($expected !== $actual) throw new RuntimeException($label . "\nexpected: " . var_export($expected, true) . "\nactual: " . var_export($actual, true));
+    check(true, $label);
+}
 function savedNotice($user, $token) {
     check(is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token), 'Successful save returns a valid tab token');
     $state = json_decode($user->props->values['ae_stripe_notice_' . hash('sha256', $token)] ?? 'null', true);
