@@ -56,9 +56,10 @@ POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the 
 session, Accept application/json and X-CSRF-TOKEN:
 
 ```json
-{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v1"}
+{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v2"}
 ```
 
+Send the `version` that `autoPayConsent()` returned with the words the customer saw; any other is refused.
 `agreement_id` is the native numeric ID, not the Stripe reference or ULID. The account
 scope requires fresh authenticated acceptance even for an existing saved card; the older
 new-services-only `auto_pay_new_services_v2` record grants nothing new. Off: `{"enabled":false}`.

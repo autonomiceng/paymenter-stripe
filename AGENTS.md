@@ -72,6 +72,17 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
   method, customer or card.
 
+## Small changes
+Offline tests run in `php -n tests/run.php`; a native suite runs by name with `PAY_NATIVE_SUITE` (CONTRIBUTING.md).
+
+| Change | Where it goes | Test |
+| --- | --- | --- |
+| A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `tests/settings.php`, native `gateway-settings` |
+| A refusal's words | The constant or sentence in its owner; Stripe declines in `Payments/Rules.php` | Update the test that pins the sentence; a wording change gets no new test |
+| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | native `receipt-reversals` |
+| A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `tests/handlers.php` |
+| When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS` and `nextRetry()`; `docs/auto-pay.md` | `tests/renewal-retries.php` |
+
 ## Tests
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
 - Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB: locks.
