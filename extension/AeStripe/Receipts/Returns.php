@@ -507,7 +507,10 @@ final class Returns
             // A succeeded refund can later fail; neither outcome can become pending again.
             if ($kind === 'refund' && ($previous->state === 'failed'
                 || $previous->state === 'refunded' && $state === 'open')) return false;
-            if ($previous->state === $state) return false;
+            if ($previous->state === $state) {
+                if ($kind === 'dispute' && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
+                return false;
+            }
         }
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
