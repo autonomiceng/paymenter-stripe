@@ -49,7 +49,7 @@ verifyReturn(!ReceiptPresence::settlementGuardActive(), 'An autoloadable owner i
 $read = fn (...$args) => invoke($gateway, 'readReceipt', ...$args); $write = fn (...$args) => invoke($gateway, 'writeReceipt', ...$args);
 $user = (object) ['id' => 1];
 $receipt = ['user_id' => 1, 'invoice_id' => 1, 'payment_intent_id' => 'pi_storage', 'customer' => 'cus_fixture', 'currency' => 'usd', 'currency_code' => 'USD',
-    'received_minor' => 20000, 'closed_invoice' => false, 'subscription_invoice_id' => 'in_storage', 'allocations' => []];
+    'received_minor' => 20000, 'closed_invoice' => false, 'allocations' => []];
 DB::table('ae_stripe_receipts')->insert(['intent_id' => 'pi_storage'] + array_diff_key($receipt, ['payment_intent_id' => true, 'currency' => true, 'allocations' => true]));
 verifyReturn(!ReceiptPresence::settlementGuardActive(), 'Retained receipts do not prove that the settlement guard was booted');
 // No configured gateway or native payment row: the retained receipt is still present.
@@ -76,7 +76,6 @@ foreach ($receipt['allocations'] as $key => &$a) {
 unset($a);
 $stored = DB::transaction(fn () => $read($user, 'pi_storage'));
 verifyReturn(count($stored['allocations']) === 167 && array_sum(array_column($stored['allocations'], 'amount_minor')) === 16700, 'Independent SQL rows retain every completed allocation past the old aggregate TEXT limit');
-verifyReturn($stored['subscription_invoice_id'] === 'in_storage', 'Subscription invoice binding survives native storage for recovery');
 verifyReturn(count(array_unique(array_column($stored['allocations'], 'provider_created_at'))) === 1
     && current($stored['allocations'])['provider_created_at'] === 1793400000, 'Allocation provider dates survive later state writes unchanged');
 verifyReturn(DB::table('ae_stripe_receipt_entries')->whereNotNull('due_at')->count() === 0, 'Completion leaves the due queue');

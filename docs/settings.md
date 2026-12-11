@@ -36,8 +36,6 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |
 | Customers | `/customers/{id}` | `/customers` |
-| Invoice Payments | `/invoice_payments` | None |
-| Invoices | `/invoices/{id}` | None |
 | PaymentIntents | `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}` |
 | Payment methods | `/payment_methods/{id}` | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
 | Refunds | `/refunds` | `/refunds` |

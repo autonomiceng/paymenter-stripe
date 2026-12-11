@@ -50,7 +50,6 @@ return new class extends Migration
             $table->string('currency_code', 3);
             $table->unsignedBigInteger('received_minor');
             $table->boolean('closed_invoice')->default(false);
-            $table->string('subscription_invoice_id')->nullable();
             // Declared before the foreign keys' indexes: MariaDB then reads an invoice's receipts in intent order through it,
             // instead of scanning and locking every receipt (two settlements of different invoices would queue).
             $table->index('invoice_id');

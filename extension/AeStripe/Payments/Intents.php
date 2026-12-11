@@ -51,20 +51,20 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, ?string $subscriptionInvoiceId = null)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
         if (DB::transactionLevel() > 0 && !$owned) {
-            DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
+            DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod));
             return;
         }
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $subscriptionInvoiceId) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status) {
             // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
-                Settlement::capture($user, $current, $intent, $subscriptionInvoiceId, $returns);
+                Settlement::capture($user, $current, $intent, $returns);
                 return;
             }
             if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;

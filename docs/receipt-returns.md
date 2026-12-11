@@ -188,14 +188,6 @@ native settlement on an AE transaction write; fee-only changes never settle an
 invoice. Domains must not use funds
 reserved for this return or independently credit or refund the receipt.
 
-Closed subscription receipts retain their Stripe subscription-invoice ID in the
-receipt record. Recovery re-reads that paid invoice, verifies its local binding,
-customer, currency and paid amount, then checks its complete payment list contains
-exactly the retained PaymentIntent and amount. Subscription intents do not need
-checkout `metadata.invoice_id`; checkout receipts prove that binding at capture.
-Unbound, changed, split or unreadable subscription funding remains in review with
-a resolution path. No weaker fallback to a guessed invoice is used.
-
 Checkout-attempt retirement clears only the invoice's debit in `ae_stripe_attempts` after
 settlement/review. The extension allocation, first-send marker and later recovery
 remain intact; retiring the form cannot discard a pending closed-invoice return.
@@ -254,12 +246,9 @@ combined stale-form authentication/cancellation flow. The pending return and clo
 invoice state veto funding decisions independently of the native balance; AE Stripe's
 `excess` allocation owns the receipt. Check both Domains scans before and after the
 return, with duplicate webhook, return-page and scheduler deliveries.
-For subscriptions, omit checkout metadata from the PaymentIntent. Interrupt the
-first recovery, then run only the receipt sweep: it must re-read the stored Stripe
-invoice and its complete paid-payment list, verify binding/customer/currency/amount,
-and return the whole receipt once. Changed binding or unrelated payment membership
-must stop without a refund or credit. Ending the payment attempt must preserve
-the return allocation and its recovery markers.
+Interrupt the first recovery, then run only the receipt sweep: it must return the
+whole receipt once. Ending the payment attempt must preserve the return allocation
+and its recovery markers.
 
 Unmatched external refunds, disputes, incomplete history and expired unknown sends surface
 an invoice-linked problem and resolution path. Access problems keep retrying;

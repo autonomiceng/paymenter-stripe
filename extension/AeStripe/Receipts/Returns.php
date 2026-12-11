@@ -138,11 +138,10 @@ final class Returns
         if (in_array($allocation['state'], ['credited', 'void'], true) || $allocation['state'] === 'refunded' && !$refundEvent) return;
         try {
             $intent = $this->client->request('get', '/payment_intents/' . $id, ['expand' => ['latest_charge']]);
-            $invoiceMatches = $this->receiptInvoiceMatches($snapshot);
             $otherRefunds = [];
             $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
             // Remote observations belong to the immutable receipt checked before HTTP, not to the allocation's state.
-            $checked = ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent, 'invoice_matches' => $invoiceMatches, 'others' => $otherRefunds];
+            $checked = ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent, 'others' => $otherRefunds];
             // Commit each outside refund this complete list shows, as its webhook would, before any decision or exit,
             // so neither a skipped decision nor a rolled back settlement can discard it.
             if ($otherRefunds) PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $checked, $otherRefunds) {
@@ -182,21 +181,20 @@ final class Returns
     /** The receipt, its one native payment and the intent read before the lock must still agree. */
     private function requireReturnBinding($user, $current, array $receipt, array $checked): void
     {
-        ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent, 'invoice_matches' => $invoiceMatches] = $checked;
+        ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent] = $checked;
         $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
         $payment = $payments[0] ?? null;
         abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
             && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
             && !$payment->is_credit_transaction
             && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
-        foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
+        foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice'] as $field) {
             abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
         }
         abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
             && Customers::owns($user, $receipt['customer'] ?? null)
             && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
-            && ($intent->amount_received ?? null) === $receipt['received_minor']
-            && $invoiceMatches, 409);
+            && ($intent->amount_received ?? null) === $receipt['received_minor'], 409);
     }
 
     /** One pass under the payment lock. True: pass again, after a send reservation or a send whose response is now $refund. */
@@ -316,24 +314,6 @@ final class Returns
             // A known refund ID of ours is replaced only when this list shows that refund definitively failed.
             && (!$own || RefundRead::classify($own)->failed())
             && in_array($a['refund_id'], [null, $refund->id, $own->id ?? null], true) ? $refund : null;
-    }
-
-    private function receiptInvoiceMatches(array $receipt): bool
-    {
-        if (!$receipt['closed_invoice'] || $receipt['subscription_invoice_id'] === null) return true;
-        // Subscription intents need no checkout metadata. Revalidate their stored invoice and exact paid receipt.
-        $invoice = $this->client->request('get', '/invoices/' . $receipt['subscription_invoice_id']);
-        if (($invoice->id ?? null) !== $receipt['subscription_invoice_id'] || ($invoice->status ?? null) !== 'paid'
-            || (int) ($invoice->metadata->ae_stripe_invoice_id ?? 0) !== $receipt['invoice_id']
-            || ($invoice->customer ?? null) !== $receipt['customer'] || strtolower($invoice->currency ?? '') !== $receipt['currency']
-            || ($invoice->amount_paid ?? null) !== $receipt['received_minor']
-            || ($invoice->parent->type ?? null) !== 'subscription_details' || empty($invoice->parent->subscription_details->subscription)) return false;
-        $payments = $this->client->request('get', '/invoice_payments', ['invoice' => $invoice->id, 'limit' => 100]);
-        $paid = array_values(array_filter($payments->data ?? [], fn ($p) => ($p->status ?? null) === 'paid'));
-        return ($payments->has_more ?? true) === false && count($paid) === 1
-            && ($paid[0]->amount_paid ?? null) === $receipt['received_minor']
-            && ($paid[0]->payment->type ?? null) === 'payment_intent'
-            && ($paid[0]->payment->payment_intent ?? null) === $receipt['payment_intent_id'];
     }
 
     private function findReceiptRefund(array $receipt, array $allocation, array &$otherRefunds): ?object
