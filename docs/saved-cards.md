@@ -140,4 +140,5 @@ Recovery reads up to 200 pending rows whose `retry_at` is due and whose user exi
 reads up to 200 rows older than the retention period, including those of deleted users, while preserving receipts.
 Young and future-due rows are never read, so they need no owner lock or write. Exact row identity and values are
 rechecked under the owner lock before any change. Migration `2026_12_11_000005` copied notices kept in
-`ae_stripe_notice_*` user properties by earlier versions into the table and removed the old pass positions.
+`ae_stripe_notice_*` user properties by earlier versions into the table and removed the old pass positions. A
+property it could not read, or one written without a token before Nov 8, stays where it was and is never sent.
