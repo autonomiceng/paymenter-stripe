@@ -72,6 +72,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
   method, customer or card.
 
+A PR that changes structure quotes `tools/metrics.py --diff main`.
 Before committing, pass the offline tests and lint every PHP file on PHP 8.3+.
 Before release, compare two native ZIP builds and record the sandbox checks actually run.
 Keep `dist/` ignored. Use Conventional Commits, preserve contributor attribution,
