@@ -165,6 +165,11 @@ function check($value, $label) {
     if (!$value) throw new RuntimeException($label);
     ++$count;
 }
+/** A strict comparison whose failure prints the expected and actual values. */
+function same($label, $expected, $actual) {
+    if ($expected !== $actual) throw new RuntimeException($label . "\nexpected: " . var_export($expected, true) . "\nactual: " . var_export($actual, true));
+    check(true, $label);
+}
 /** Expect an exception message; native aborts compare as "HTTP <status>". */
 function rejects($callback, $message) {
     try { $callback(); } catch (Throwable $e) {
