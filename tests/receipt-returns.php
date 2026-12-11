@@ -95,6 +95,10 @@ $inboxUp = function () {
 
 if (getenv('PAY_NATIVE_SUITE') === 'receipt-reversals') { require __DIR__ . '/receipt-reversals.php'; return; }
 
+// Deferred fields travel with Save in a single Livewire request, rather than rendering between each change.
+$saveInvoice = fn ($page, array $updates, array $params = []) => $page->update(
+    calls: [['method' => 'save', 'params' => $params, 'path' => '']], updates: $updates);
+
 // Exercise the real action's validated-submit seam, with a provider whose refund method counts calls.
 $guardCase = str_starts_with((string) getenv('PAY_OFFLINE_SUITE'), 'r3-') ? substr(getenv('PAY_OFFLINE_SUITE'), 3) : null;
 if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 'owned', 'retention', 'retention-db',
@@ -247,8 +251,10 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $itemKey = array_key_first($page->get('data.items'));
         $itemWrites = 0;
         beforeWrite('invoice_items', function () use (&$itemWrites) { ++$itemWrites; });
-        $page->set('data.' . $field, $value)->set('data.items.' . $itemKey . '.price', 50)
-            ->set('data.due_at', '2030-01-01')->call('save');
+        $updates = ['data.items.' . $itemKey . '.price' => 50, 'data.due_at' => '2030-01-01'];
+        if ($field === 'user_id') $page->set('data.' . $field, $value); // The user selector is live.
+        else $updates = ['data.' . $field => $value] + $updates;
+        $saveInvoice($page, $updates);
         beforeWrite('invoice_items', null);
         check($itemWrites === 0, 'Receipt-bound change refused before item writes: ' . $field);
         $after = $i->fresh();
@@ -355,11 +361,11 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 ExtensionHelper::addPayment($i, $path === 'gateway' ? $foreign->extension : null, $amount, null, null, isCreditTransaction: $path === 'credit');
             }
         };
-        $edit = function (bool $held) use ($path, $i, $staff) {
+        $edit = function (bool $held) use ($path, $i, $staff, $saveInvoice) {
             if ($path === 'edit') {
                 auth()->login($staff->fresh());
-                Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id])
-                    ->set('data.status', 'paid')->call('save');
+                $saveInvoice(Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]),
+                    ['data.status' => 'paid']);
             } else {
                 $request = App\Http\Requests\Api\Admin\Invoices\UpdateInvoiceRequest::create('/api/v1/admin/invoices/' . $i->id, 'PATCH', ['status' => 'paid']);
                 $request->setContainer(app())->setRedirector(app('redirect'));
@@ -412,9 +418,9 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         InvoiceTransaction::withoutEvents(fn () => ExtensionHelper::addPayment($i, null, 40));
         auth()->login($staff->fresh());
         $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
-        $page->set('data.status', 'paid')->call('save', false);
+        $saveInvoice($page, ['data.status' => 'paid'], [false]);
         check($i->fresh()->status === 'paid', 'Funded form save commits Paid');
-        $page->set('data.status', 'cancelled')->call('save', false);
+        $saveInvoice($page, ['data.status' => 'cancelled'], [false]);
         check($i->fresh()->status === 'cancelled', 'Same form can deliberately change its committed status again');
         auth()->login($owner);
     }
@@ -430,7 +436,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             DB::table('invoices')->where('id', $i->id)->update(['status' => 'paid']);
             $interleaved = true;
         });
-        $page->set('data.status', 'paid')->call('save');
+        $saveInvoice($page, ['data.status' => 'paid']);
         check($interleaved && $i->fresh()->status === 'paid' && $activations === $before,
             'Native Edit takes the locked status preimage and does not process the same Paid transition twice');
         auth()->login($owner);
@@ -452,7 +458,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
         $before = $activations;
         ExtensionHelper::addPayment($i, null, 40);
-        $page->set('data.due_at', now()->addDays(9)->toDateString())->call('save');
+        $saveInvoice($page, ['data.due_at' => now()->addDays(9)->toDateString()]);
         check($i->fresh()->status === 'paid' && $activations === $before + 1, 'An unrelated stale Edit cannot undo Paid');
         auth()->login($owner);
     }
@@ -559,7 +565,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             $before = $activations;
             auth()->login($staff->fresh());
             $edit = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
-            $edit()->set('data.status', 'pending')->call('save');
+            $saveInvoice($edit(), ['data.status' => 'pending']);
             check($i->fresh()->status === 'cancelled' && $activations === $before,
                 'Staff cannot reopen a receipt-bound cancelled bill with zero debt: ' . $returnState);
             $note = $i->adjustmentNotes()->sole();
@@ -568,7 +574,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
             if ($returnState === 'pending') {
                 $note->update(['status' => 'voided']);
                 $i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 10, 'status' => 'active']);
-                $edit()->set('data.status', 'pending')->call('save');
+                $saveInvoice($edit(), ['data.status' => 'pending']);
                 check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 10.0, 'Corrected debt can be reopened for review');
                 ExtensionHelper::addPayment($i, null, 10);
                 current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
@@ -587,7 +593,7 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         auth()->login($staff->fresh());
         $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
         $itemKey = array_key_first($page->get('data.items'));
-        $page->set('data.items.' . $itemKey . '.price', 130)->set('data.status', 'pending')->call('save');
+        $saveInvoice($page, ['data.items.' . $itemKey . '.price' => 130, 'data.status' => 'pending']);
         ExtensionHelper::addPayment($i, null, 10);
         current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
         check($i->fresh()->status === 'pending' && $i->fresh()->remaining === 20.0 && $activations === $before,
