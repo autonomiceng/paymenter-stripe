@@ -32,7 +32,7 @@ final class Saving
     public function savedMethodIdentities($user, iterable $agreements): array
     {
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($user);
         $identities = [];
         if (!$customer) return $identities;
         foreach ($agreements as $agreement) {
@@ -97,7 +97,7 @@ final class Saving
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
         [$customer, $rows, $receipt, $receipts] = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
-            return [$user->properties()->where('key', 'stripe_id')->first()?->value,
+            return [Customers::id($user),
                 BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
                 json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true),
                 $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
@@ -216,7 +216,7 @@ final class Saving
         };
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate();
         });
         $data = Details::getPaymentDetails($method);
@@ -244,7 +244,7 @@ final class Saving
         $references = array_keys($targets);
         ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate, $references) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);
         });
         $updates = [];
@@ -268,7 +268,7 @@ final class Saving
             : 'This Link account is already saved. We updated it.') : null;
         try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);
             $agreement = $kept;
             if (!$agreement) {
@@ -320,8 +320,7 @@ final class Saving
             || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)
             || $setupIntent->status !== 'succeeded') return false;
         $user = User::findOrFail($setupIntent->metadata->user_id);
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($setupIntent->customer ?? null) !== $customer) return false;
+        if (!Customers::owns($user, $setupIntent)) return false;
 
         // Get the actual payment method that will be used for future charges
         $actualPaymentMethod = $this->getActualPaymentMethod($setupIntent);

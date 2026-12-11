@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 
 use App\Models\{BillingAgreement, Gateway, Service, User};
 use Illuminate\Http\Request;
@@ -80,7 +80,7 @@ final class Enrollment
             || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()
             || (int) $generation !== Account::autoPayGeneration($user, lock: true) || Account::autoPayOn($user, lock: true)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
         self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(), $version);
     }

@@ -25,7 +25,7 @@ final class AfterPayment
                 || empty($intent->id) || empty($intent->payment_method)
                 || isset($intent->created) && $intent->created < time() - 30 * 86400) return null;
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-            if ($invoice->user_id != Auth::id() || ($intent->customer ?? null) !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) return null;
+            if ($invoice->user_id != Auth::id() || !Customers::owns($invoice->user, $intent)) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
             $token = PaymentLock::withPaymentLock($invoice, function ($user, $invoice) use ($intent, $token) {
                 foreach (PaymentLock::lockedUserProperties($user, 'ae_stripe_notice_') as $property) {
@@ -96,8 +96,7 @@ final class AfterPayment
             return;
         }
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($intent->customer ?? null) !== $customer || empty($intent->payment_method)) {
+        if (!Customers::owns($invoice->user, $intent) || empty($intent->payment_method)) {
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['invoice_id' => $invoice->id]);
             return;
         }

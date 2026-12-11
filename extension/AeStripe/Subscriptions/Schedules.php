@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\User;
@@ -23,12 +23,12 @@ final class Schedules
     {
         $invoice = Invoice::findOrFail($setupIntent->metadata->invoice_id);
         $user = $invoice->user;
-        $stripeCustomerId = $user->properties->where('key', 'stripe_id')->first();
+        $stripeCustomerId = Customers::id($user);
         // Create customer if not exists
         if (!$stripeCustomerId) {
             throw new \Exception('Stripe customer not found');
         } else {
-            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId->value);
+            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId);
         }
 
         if (($setupIntent->customer ?? null) !== $customer->id) {

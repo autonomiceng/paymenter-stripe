@@ -17,6 +17,19 @@ final class Customers
 
     public function __construct(private Client $client) {}
 
+    /** The user's Stripe customer id, kept in the `stripe_id` property the bundled gateway also reads; null before one exists. */
+    public static function id($user): ?string
+    {
+        return $user->properties()->where('key', 'stripe_id')->first()?->value;
+    }
+
+    /** Whether a customer id, or a Stripe object's customer, is the user's Stripe customer. A user without one owns nothing. */
+    public static function owns($user, object|string|null $customer): bool
+    {
+        $id = self::id($user);
+        return (string) $id !== '' && (is_object($customer) ? $customer->customer ?? null : $customer) === $id;
+    }
+
     /**
      * Ensure a Stripe Customer exists for the given user. If a customer already
      * exists it will be returned; otherwise a new customer will be created.
@@ -33,7 +46,7 @@ final class Customers
                 // The quiet interval also excludes provider reads of the previous binding.
                 abort_unless($age < self::CUSTOMER_POST_CUTOFF_SECONDS || $age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             }
-            return PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
+            return self::id($user);
         });
         if ($previous) {
             try {
@@ -44,7 +57,7 @@ final class Customers
             }
         }
         $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $includeDetails, $previous) {
-            abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
+            abort_unless(self::id($user) === $previous, 409);
             $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
             if ($stored) return json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR);
             $claim = $this->customerCreationClaim($user, $includeDetails, $previous);
@@ -60,7 +73,7 @@ final class Customers
             abort_unless($age >= self::CUSTOMER_RECOVERY_AFTER_SECONDS, 409);
             $customer = $this->recoverCustomerCreation($user, $claim);
             $claim = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer, $includeDetails) {
-                abort_unless(PaymentLock::lockedUserProperty($user, 'stripe_id')?->value === $previous, 409);
+                abort_unless(self::id($user) === $previous, 409);
                 $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
                 abort_unless($stored && json_decode($stored->value, true)['key'] === $claim['key'], 409);
                 if ($customer) return $claim;
@@ -89,7 +102,7 @@ final class Customers
             }
         }
         return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $previous, $claim, $customer) {
-            $current = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
+            $current = self::id($user);
             abort_unless(in_array($current, [$previous, $customer->id], true), 409);
             $stored = PaymentLock::lockedUserProperty($user, 'ae_stripe_customer_create');
             abort_unless($stored ? json_decode($stored->value, true)['key'] === $claim['key'] : $current === $customer->id, 409);

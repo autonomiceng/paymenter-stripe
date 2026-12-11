@@ -46,7 +46,7 @@ final class Index
     // Auto Pay on binds under the user lock alone, like a charge claim: every holder that moves bindings marks the card here first.
     public static function assertSavedMethodBindable($user, $agreement): void
     {
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($user);
         $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
         if (self::savedMethodUnavailable($user, $agreement->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
     }

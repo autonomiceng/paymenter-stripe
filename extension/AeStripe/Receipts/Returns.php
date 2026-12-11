@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
@@ -216,7 +217,7 @@ final class Returns
                     abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                 }
                 abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
-                    && !empty($receipt['customer']) && $receipt['customer'] === $user->properties()->where('key', 'stripe_id')->first()?->value
+                    && Customers::owns($user, $receipt['customer'] ?? null)
                     && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
                     && ($intent->amount_received ?? null) === $receipt['received_minor']
                     && $invoiceMatches, 409);

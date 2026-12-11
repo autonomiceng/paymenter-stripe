@@ -30,7 +30,7 @@ final class Duplicates
     private function cleanupSnapshot($user, $gateway): array
     {
         User::where('id', $user->id)->firstOrFail();
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($user);
         $rows = [...BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get()];
         $state = [];
         foreach ($rows as $row) $state[(string) $row->id] = [$row->external_reference, $row->user_id, $row->gateway_id,
@@ -62,7 +62,7 @@ final class Duplicates
         $bound = $service || Account::autoPayCard($user, lock: true) == $incoming->id;
         if (!$bound) return false;
         $reservation = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incoming->external_reference)->first()?->value ?? 'null', true);
-        if (($reservation['customer'] ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value
+        if (Customers::owns($user, $reservation['customer'] ?? null)
             && ($reservation['gateway'] ?? null) == $incoming->gateway_id) throw new DisplayException('Reserved saved card is still bound. Review its cleanup plan.');
         if ($service) {
             Log::info('AeStripe duplicate card kept: agreement is bound to a service', ['agreement_id' => $incoming->id]);

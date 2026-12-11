@@ -97,10 +97,9 @@ final class Setup
         abort_unless(in_array($version, Saving::SAVE_CONSENTS, true), 422);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         $user = User::findOrFail(Auth::id());
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
-            && $customer && ($intent->customer ?? null) === $customer, 403);
+            && Customers::owns($user, $intent), 403);
         if ($intent->status === 'requires_action') {
             abort_unless(in_array($intent->metadata->ae_stripe_setup_consent ?? null, Saving::SAVE_CONSENTS, true)
                 && !empty($intent->metadata->ae_stripe_setup_consent_at)

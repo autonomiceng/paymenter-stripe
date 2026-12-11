@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -147,7 +147,7 @@ final class Commands
             if (!empty($data['renewal_start']) && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
-                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements, $customerPay);
+                + $this->newCommand($current, $data + ['customer' => Customers::id($user)], $amount, $elements, $customerPay);
             if ($customerPay) {
                 if ($renewal) Attempt::move($current, ['renewal' => 'stopped']);
             } elseif (!empty($data['renewal_start']) && !$command['by_customer']
@@ -284,7 +284,7 @@ final class Commands
                     || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {
                     return new DisplayException('The amount due changed. Refresh the invoice before paying.');
                 }
-                if ($intent->customer !== $user->properties()->where('key', 'stripe_id')->first()?->value) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
+                if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
                 if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
                     && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
                 return Attempt::claim($user, $current, $step, $elements ? [] : $params);

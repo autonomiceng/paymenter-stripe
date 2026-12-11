@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, Paym
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\Invoice;
@@ -185,7 +185,7 @@ final class Cancellation
             } elseif (!$release) {
                 if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
-                    && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value, 409);
+                    && Customers::owns($user, $intent), 409);
                 Attempt::bind($user, $current, $attempt, $intent->id);
             } else {
                 if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $user, $current, $attempt))

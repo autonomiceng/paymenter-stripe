@@ -85,6 +85,8 @@ $owners = [
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
     // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
     'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+    // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
+    'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -106,7 +108,7 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
     if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
         || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
         $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
-    foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
+    foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $code))
         $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
 }
 check($misplaced === [], implode('; ', $misplaced));

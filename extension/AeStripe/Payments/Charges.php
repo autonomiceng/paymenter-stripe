@@ -8,6 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\PaymentRefusalNotifiedException;
 
@@ -104,7 +105,7 @@ class Charges
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
                 if (!Renewals::renewalAuthority($user, $current, $renewal, $services)) return null;
-                $customer = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
+                $customer = Customers::id($user);
                 if (!$customer) return null;
                 $amount = Ledger::paymentBalance($current, $held);
                 if ($held) return null;
@@ -149,7 +150,7 @@ class Charges
             if ($attempt?->step !== null || $attempt?->agreement_id !== null) return $attempt;
             if ($attempt || $this->cancellation->lockedPaymentOpen($user, $current)) return null;
             $data = Rules::checkoutPaymentData($current, Ledger::paymentBalance($current),
-                $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
+                Customers::id($user) ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'))
                 + ['agreement_id' => $renewal->agreement_id];
             [$next] = $this->commands->reserveCommand($current, $data);
             Attempt::move($current, ['renewal' => 'active', 'retries' => $renewal->retries + 1]);
@@ -181,7 +182,7 @@ class Charges
             $renewalStart = false;
         }
         $this->commands->paymentRetryReserved = false;
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($invoice->user);
         if (!$customer) {
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
         }

@@ -6,6 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Exceptions\DisplayException;
 use App\Models\InvoiceTransaction;
@@ -87,7 +88,7 @@ final class Intents
         $charge = $intent->latest_charge ?? null;
         // This read only avoids optional I/O. Settlement repeats its checks under locks.
         if (!is_string($charge) || !in_array($status, ['succeeded', 'processing', 'failed'], true)
-            || (!empty($intent->customer) && $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value)
+            || (!empty($intent->customer) && !Customers::owns($invoice->user, $intent))
             || strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')
             || ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true))
             || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) return $intent;

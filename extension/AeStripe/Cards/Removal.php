@@ -43,7 +43,7 @@ final class Removal
             ExtensionLocks::transaction('user:' . $owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, $agreement->external_reference));
         }
         if (($previous['gateway_id'] ?? null) == $gateway->id && ($previous['user_id'] ?? null) == $owner->id
-            && ($previous['customer'] ?? null) !== $owner->properties()->where('key', 'stripe_id')->first()?->value) {
+            && !Customers::owns($owner, $previous['customer'] ?? null)) {
             // A lost detach/progress response is resolved by a read, never by another owner's authorization.
             try {
                 foreach ($previous['copies'] as $reference => $id) {
@@ -61,7 +61,7 @@ final class Removal
             $user = User::where('id', $agreement->user_id)->firstOrFail();
             $current = BillingAgreement::withTrashed()->where('external_reference', $agreement->external_reference)->first();
             if (!$current || $current->id != $agreement->id || $current->user_id != $user->id || $current->gateway_id != $gateway->id) return null;
-            return [$user, $current, $user->properties()->where('key', 'stripe_id')->first()?->value,
+            return [$user, $current, Customers::id($user),
                 BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
                 $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
         });
@@ -117,7 +117,7 @@ final class Removal
             }
             $journal = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $copies, $matched, $journalKey, $identity) {
                 User::where('id', $user->id)->firstOrFail();
-                if ($user->properties()->where('key', 'stripe_id')->first()?->value !== $customer) return false;
+                if (!Customers::owns($user, $customer)) return false;
                 foreach ($copies as $reference => $remote) {
                     $row = BillingAgreement::withTrashed()->where('external_reference', $reference)->first();
                     if ($row && ($row->user_id != $user->id || $row->gateway_id != $gateway->id)) return false;
@@ -188,7 +188,7 @@ final class Removal
     private function reconcileRemoval($user, $gateway, string $key, array $journal, string $clicked): bool
     {
         User::where('id', $user->id)->firstOrFail();
-        $valid = $user->properties()->where('key', 'stripe_id')->first()?->value === $journal['customer'];
+        $valid = Customers::owns($user, $journal['customer']);
         $owned = [];
         foreach ($journal['copies'] as $reference => $id) {
             if ($id === null) continue;

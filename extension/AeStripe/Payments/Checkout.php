@@ -119,7 +119,7 @@ final class Checkout
         try {
             if (!$token) $intent = $this->client->request('get', '/payment_intents/' . $request->input('intent'));
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
-            $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
+            $customer = Customers::id($invoice->user);
             abort_unless(Auth::id() == $invoice->user_id && $customer, 403);
             $params = ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'];
             if ($token) {
@@ -188,7 +188,7 @@ final class Checkout
             $intent = $this->client->request('get', '/payment_intents/' . $id);
             $owner = Invoice::findOrFail($intent->metadata->invoice_id ?? null);
             abort_unless(Auth::id() == $owner->user_id && (!$invoice || $invoice->id === $owner->id)
-                && $intent->customer === $owner->user->properties()->where('key', 'stripe_id')->first()?->value
+                && Customers::owns($owner->user, $intent)
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
             $invoice = $owner;
             $secret = $request->input('payment_intent_client_secret');
