@@ -206,7 +206,7 @@ The service and its invoice show a warning explaining pending setup, automatic r
 Every attempt rechecks current account consent, service ownership, subscription state, plan and card eligibility.
 Revocation, removal, reassignment, explicit service opt-out or a newer selection cancels old work; it cannot re-enable Auto Pay.
 Stripe subscriptions retain their own billing method and reject local-only service card changes. Invoice defaults skip
-subscription services while ordinary invoice payment continues. No schema or extension version change is required.
+subscription services while ordinary invoice payment continues.
 
 Pending Auto Pay retains valid work while AE Stripe is paused or bundled Stripe is active. Ten genuine failed
 binding attempts (excluding ordinary shared-lock contention) stop automatic setup and explain manual service selection or invoice payment. Explicit

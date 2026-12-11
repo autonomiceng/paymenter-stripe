@@ -17,6 +17,9 @@
 - **Stripe webhook signing secret**: encrypted endpoint signing secret; never expose it
   in browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.
+- **Revoke previous signing secrets**: off, and cleared after each save. If a secret leaked, save its replacement
+  with this checked to stop accepting every earlier secret at once instead of after the
+  [overlap](verification.md#webhook-continuity).
 - The gateway editor never sends a saved API key or signing secret to the page. Both fields
   are masked and show only the last four characters of the saved value. Leave a field blank
   to keep its saved value; type a new value to replace it.

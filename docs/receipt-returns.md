@@ -378,7 +378,7 @@ an open work item.
 
 Pooled credit cannot identify which receipt's credit was spent. These amounts are
 context, never an inferred debit or recoverable debt. Credits made outside this
-ledger need the caller's own attribution. The later Domains consumer must combine
+ledger need the caller's own attribution. A caller must combine
 these observations with its recorded credits/obligations, and route proven repair
 to staff; it must not issue another credit or guess a debit. No automatic debit,
 service deletion, or refund on a dispute is provided here.
