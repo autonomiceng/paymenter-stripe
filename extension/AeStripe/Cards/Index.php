@@ -52,9 +52,9 @@ final class Index
         if ($value === null || !$gateway || !$customer || !hash_equals(hash('sha256', $value), $version)) return false;
         $index = self::scopedIndex($value, $customer, $gateway);
         if (!$index || !self::saved($index)) return false;
-        // The old field name stays until the record moves into a table; a concurrent write changes the value and wins.
+        // A concurrent write changes the value and wins.
         $record = json_decode($value, true);
-        $record['beco_invalid'] = true;
+        $record['missing'] = true;
         return $user->properties()->where('key', 'ae_stripe_method_' . $reference)->where('value', $value)
             ->update(['value' => json_encode($record, JSON_THROW_ON_ERROR)]) === 1;
     }
@@ -74,7 +74,7 @@ final class Index
 
     private static function saved(array $index): bool
     {
-        return !($index['removed'] ?? false) && !isset($index['removing']) && !($index['beco_invalid'] ?? false);
+        return !($index['removed'] ?? false) && !isset($index['removing']) && !($index['missing'] ?? false);
     }
 
     public static function savedMethodCopiesInUse($user, array $copies): bool
