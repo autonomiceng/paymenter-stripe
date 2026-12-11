@@ -66,7 +66,7 @@ $run('retire-scan-generation', function ($invoice, $stripe) use ($gateway) {
     $attempt['step'] = 2;
     $attempt['sent_at'] = time();
     seedCheckoutCommand($invoice, $attempt);
-    $gateway->cancelInvoicePayments($invoice, scan: $scan);
+    (new ReflectionProperty(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::class, 'cancellation'))->getValue($gateway)->cancelInvoicePayments($invoice, scan: $scan);
     check($stripe->intents[$intent->id]->status !== 'canceled',
         'A scanner rechecks the sending claim under lock before cancelling');
     $gateway->retryChargeAttempts();

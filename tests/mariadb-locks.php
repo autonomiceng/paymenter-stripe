@@ -323,12 +323,6 @@ $cases = [
             return 'settled';
         }), 'check' => fn () => $rows(941) === [[20.0, 'succeeded', false]] && !$rows(942)
             && DB::table('ae_stripe_receipts')->where('intent_id', 'pi_941')->sole()->invoice_id === 941],
-    'outbox-credit-status' => ['seed' => fn () => customerInvoice(7, 904),
-        'pause' => '/^select .* from `invoices`.*for update$/',
-        'a' => function ($gateway) { auth()->login(User::find(7)); return $gateway->cancelInvoicePayments(Invoice::find(904), true); },
-        'b' => fn () => Invoice::where('id', 904)->update(['status' => 'paid']),
-        'check' => fn ($results) => $results['a']['ok'] === false && Invoice::find(904)->status === 'paid'
-            && DB::table('invoice_transactions')->count() === 0],
     'outbox-first-core-seeders' => ['seed' => fn () => customerInvoice(7, 902), 'waits' => true,
         'pause' => '/^select .* from `invoices`.*for update$/',
         'a' => fn ($gateway) => DB::transaction(fn () => invoke($gateway, 'withPaymentLock', Invoice::find(902), fn () => 'checked')),
@@ -346,8 +340,7 @@ $cases = [
         'pause' => '/^select .* from `invoices`.*for update$/',
         'a' => fn ($gateway) => invoke($gateway, 'withPaymentLock', Invoice::find(901), fn () => 'checked'),
         'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
-            auth()->login(User::find(7));
-            return $gateway->cancelInvoicePayments(Invoice::whereKey(901)->lockForUpdate()->firstOrFail(), true);
+            return $gateway->cancelInvoicePayments(Invoice::whereKey(901)->lockForUpdate()->firstOrFail());
         }), 'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === false && Invoice::find(901)->status === 'pending'],
     'notice-retry-scope' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
@@ -835,15 +828,6 @@ $cases['outbox-return-credit-deposit'] = ['seed' => function () {
 $cases['outbox-deposit-return-credit'] = $cases['outbox-return-credit-deposit'];
 $cases['outbox-deposit-return-credit']['a'] = $cases['outbox-return-credit-deposit']['b'];
 $cases['outbox-deposit-return-credit']['b'] = $cases['outbox-return-credit-deposit']['a'];
-
-$cases['outbox-credit-after-http'] = ['seed' => function () {
-    seedCheckoutCommand(customerInvoice(7, 968), ['key' => 'checkout_968', 'intent_id' => 'pi_968']);
-}, 'pause' => '#^POST /payment_intents/pi_968/cancel$#', 'a' => function ($gateway) {
-    auth()->login(User::find(7));
-    $GLOBALS['stripeHandler'] = fn ($verb) => intentOf(968, $verb === 'get' ? 'requires_payment_method' : 'canceled', 0);
-    return $gateway->cancelInvoicePayments(Invoice::find(968), true);
-}, 'b' => fn () => Invoice::where('id', 968)->update(['status' => 'paid']),
-    'check' => fn ($results) => $results['a']['ok'] === false && Invoice::find(968)->status === 'paid' && DB::table('invoice_transactions')->count() === 0];
 
 // A core payment holds the invoice without taking the extension scope. B may already have a read view.
 foreach ([false, true] as $enclosing) {

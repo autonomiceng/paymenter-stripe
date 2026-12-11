@@ -442,9 +442,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->cancellation->invoicePaymentOpen($invoice);
     }
 
-    public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
+    public function cancelInvoicePayments($invoice): bool
     {
-        return $this->cancellation->cancelInvoicePayments($invoice, $forCredit, $expectedAttemptKey, $scan, $automated);
+        return $this->cancellation->cancelInvoicePayments($invoice);
     }
 
     public function webhook(Request $request)
