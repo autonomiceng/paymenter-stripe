@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -12,11 +11,8 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
-use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Schedules;
-use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Invoices;
 
 use App\Exceptions\DisplayException;
-use App\Models\Service;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Log};
 
@@ -34,9 +30,6 @@ final class Webhook
         'payment_intent.payment_failed' => ['intentFailed', true],
         'payment_intent.processing' => ['intentProcessing', true],
         'setup_intent.succeeded' => ['setupSucceeded', true],
-        'subscription_schedule.canceled' => ['scheduleCanceled', true],
-        'invoice.created' => ['subscriptionInvoiceCreated', true],
-        'invoice.payment_succeeded' => ['subscriptionInvoicePaid', true],
         'charge.updated' => ['chargeFee', false],
         'charge.succeeded' => ['chargeFee', false],
         'refund.failed' => ['refund', false],
@@ -47,7 +40,7 @@ final class Webhook
         'charge.dispute.closed' => ['dispute', false],
     ];
 
-    public function __construct(private Settings $settings, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
+    public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
 
     public function webhook(Request $request)
     {
@@ -136,34 +129,7 @@ final class Webhook
                     } catch (DisplayException $e) {
                         Log::warning('AeStripe saved method refused', ['user_id' => $setupIntent->metadata->user_id ?? null, 'reason' => $e->getMessage()]);
                     }
-                } elseif (isset($setupIntent->metadata->invoice_id)) {
-                    $this->schedules->setupSubscription($setupIntent);
                 }
-                break;
-            case 'scheduleCanceled':
-                $subscriptionSchedule = $event->data->object; // contains a StripeSubscriptionSchedule
-                $subscriptionId = $subscriptionSchedule->subscription ?? null;
-                $service = $subscriptionId ? Service::where('subscription_id', $subscriptionId)->first() : null;
-                if ($service) {
-                    $service->update(['subscription_id' => null]);
-                }
-                break;
-            case 'subscriptionInvoiceCreated':
-                $invoice = $event->data->object; // contains a StripeInvoice
-
-                if ($this->settings->config('stripe_use_subscriptions') !== true) {
-                    break;
-                }
-
-                // Check if its draft and does exist in our database
-                if ($invoice->status === 'draft' && ($invoice->parent->type ?? null) === 'subscription_details') {
-                    $service = Service::where('subscription_id', $invoice->parent->subscription_details->subscription)->first();
-
-                    if ($service) $this->invoices->finalizeSubscriptionInvoice($invoice, $service);
-                }
-                break;
-            case 'subscriptionInvoicePaid':
-                $this->invoices->recordSubscriptionPayment($event->data->object);
                 break;
         }
 

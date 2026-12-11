@@ -46,9 +46,9 @@ final class Observations
         if ($bundled && !(Bundled::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return;
         $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
         if (!$payment && !$row) {
-            // Reuse the gateway's checkout/subscription ownership checks. A reversal can
+            // Reuse the gateway's checkout ownership checks. A reversal can
             // arrive before settlement; retry it rather than discarding owned money.
-            if ($this->fees->feeSettlementExpected((object) ['payment_intent' => $paymentId], $paymentId)) abort(409);
+            if ($this->fees->feeSettlementExpected($paymentId)) abort(409);
             return;
         }
         $invoice = $payment?->invoice ?? Invoice::findOrFail($row->invoice_id);

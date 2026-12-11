@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep this inventory current when introducing a new property or state setting.
 PROPERTIES = """
 saved_ method_ duplicate_ removal_ save_sequence setup customer_create
-invoice_binding_ subscription_ auto_pay_default auto_pay_card auto_pay_gen
+auto_pay_default auto_pay_card auto_pay_gen
 auto_pay_consent_ auto_pay_pending dispute_suspended dispute_paid_through renewal_
 """.split()
 STATE = "webhook_continuity webhook_claim".split()

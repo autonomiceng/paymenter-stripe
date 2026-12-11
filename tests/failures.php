@@ -91,26 +91,6 @@ check(count(ExtensionHelper::$agreements) === $countBefore + 1 && ExtensionHelpe
 // Account setup uses the same safe persistence guard, without swallowing request failures.
 check(invoke($gateway, 'persistAgreement', $user, (object) ['customer' => 'cus_other']) === false,
     'Setup agreement twin rejects permanent method mismatch safely');
-$subscriptionSetup = (object) ['id' => 'seti_mismatch', 'customer' => 'cus_other', 'metadata' => (object) ['invoice_id' => 12]];
-Http::$handler = fn () => ['id' => 'cus_owner'];
-$before = count(Http::$calls);
-invoke($gateway, 'setupSubscription', $subscriptionSetup);
-check(count(Http::$calls) === $before + 1, 'Subscription setup twin rejects wrong customer before mutations');
-$subscriptionSetup->customer = 'cus_owner';
-$subscriptionSetup->payment_method = 'pm_foreign';
-Http::$handler = function ($verb, $path) {
-    if ($verb !== 'get') throw new RuntimeException('Foreign method must not mutate Stripe');
-    return match ($path) {
-        '/customers/cus_owner' => ['id' => 'cus_owner'],
-        '/payment_methods/pm_foreign' => ['id' => 'pm_foreign', 'customer' => 'cus_other'],
-        default => throw new RuntimeException('Unexpected ownership request: ' . $path),
-    };
-};
-$before = count(Http::$calls);
-invoke($gateway, 'setupSubscription', $subscriptionSetup);
-check(array_column(array_slice(Http::$calls, $before), 1) === ['/customers/cus_owner', '/payment_methods/pm_foreign']
-    && array_column(array_slice(Http::$calls, $before), 0) === ['get', 'get'],
-    'Subscription setup refuses another customer method before customer update or schedule creation');
 Http::$handler = $oldHandler;
 Gateway::$enabled = false;
 

@@ -64,8 +64,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     private Payments\Charges $charges;
     private Payments\Checkout $checkout;
     private AutoPay\TurnOn $turnOn;
-    private Subscriptions\Schedules $schedules;
-    private Subscriptions\Invoices $invoices;
     private Webhook $webhook;
 
     public function __construct($config = [])
@@ -94,9 +92,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->charges = new Payments\Charges($this->commands, $this->cancellation);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
-        $this->schedules = new Subscriptions\Schedules($this->client);
-        $this->invoices = new Subscriptions\Invoices($this->client, $this->returns);
-        $this->webhook = new Webhook($this->settings, $this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents, $this->schedules, $this->invoices);
+        $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
     }
 
     public function installed()
@@ -132,16 +128,11 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         FilamentView::registerRenderHook(PanelsRenderHook::CONTENT_START, fn () => Bundled::gatewayWarning());
         $this->cancellation->register();
         $this->registerServiceListeners();
-        // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
-        if (Bundled::bundledInactive()) $this->schedules->register();
     }
 
     /** Each owner's retry on its schedule, and the commands. */
     private function registerConsole(): void
     {
-        // Each deletion owns its provider guard. Recovery must also run on file-cache installations.
-        app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->schedules->retrySubscriptionCancellations())
-            ->name('ae-stripe:subscription-cancellations')->everyFiveMinutes());
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
             ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
@@ -203,16 +194,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function updated(Extension $gateway)
     {
         $this->endpoint->updateWebhookContinuity($gateway);
-    }
-
-    public function updateSubscription(Service $service)
-    {
-        return $this->schedules->updateSubscription($service);
-    }
-
-    public function cancelSubscription(Service $service)
-    {
-        return $this->schedules->cancelSubscription($service);
     }
 
     public function supportsBillingAgreements(): bool

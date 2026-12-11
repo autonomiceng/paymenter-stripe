@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-use App\Models\{BillingAgreement, Service, Gateway, Invoice};
+use App\Models\{BillingAgreement, Gateway, Invoice};
 use Illuminate\Support\Facades\Http;
 
 foreach ([[0.29, 29], ['19.99', 1999], [0.1 + 0.2, 30], ['1.005', 101], ['-1.005', -101], ['0.0049', 0]] as [$value, $expected]) {
@@ -45,9 +45,6 @@ Http::$handler = function ($verb, $path, $data) {
         $path === '/customers/cus_owner' => ['id' => 'cus_owner'],
         $path === '/payment_intents' => ['id' => 'pi_amount', 'payment_method_types' => $data['allowed_payment_method_types'], 'amount' => $data['amount'], 'status' => 'requires_payment_method', 'confirmation_method' => 'automatic', 'currency' => $data['currency'], 'customer' => $data['customer'], 'client_secret' => 'pi_secret'],
         $path === '/customer_sessions' => ['client_secret' => 'cuss_secret'],
-        $path === '/subscriptions/sub_test' => ['schedule' => null, 'items' => ['data' => [
-            ['id' => 'si_test', 'price' => ['product' => 'prod_test']]]]],
-        $path === '/subscription_items/si_test' => [],
         default => throw new RuntimeException('Unexpected amount test request: ' . $path),
     };
 };
@@ -55,9 +52,6 @@ $user->props->values = [];
 $amountInvoice = clone $invoice; $amountInvoice->id = 918; $amountInvoice->total = 0.29; Invoice::$rows[918] = $amountInvoice;
 $quote = $gateway->pay($amountInvoice, 0.29)['data']['quote'];
 check($quote->amount === 29, 'Checkout sends integer cents');
-$service = new Service;
-$gateway->updateSubscription($service);
-check(end(Http::$calls)[2]['price_data']['unit_amount'] === 5997, 'Subscription update retains quantity > 1');
 $user->props->values = [];
 $amountInvoice->currency_code = 'JPY'; $amountInvoice->total = 123;
 $quote = $gateway->pay($amountInvoice, 123)['data']['quote'];

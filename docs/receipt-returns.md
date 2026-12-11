@@ -180,7 +180,7 @@ Native transaction and receipt binding restrictions, including staff recovery,
 are described in the [README](../README.md). While AE Stripe boots, transaction
 restrictions also recognize its soft-deleted gateway row. Unrelated invoices and users retain native permissions.
 
-A successful checkout or exactly bound subscription payment on a closed invoice
+A successful checkout payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt
 without transaction events before sending the refund. Completion projects the
 refund or credit without reopening the invoice. Only pending invoices may enter
@@ -220,7 +220,7 @@ Never clear a reservation to retry.
 
 ## Automatic overpayment returns
 
-A successful checkout or bound subscription charge on an already paid invoice is
+A successful checkout payment on an already paid invoice is
 recorded in full. Each validated excess reserves an entry in the settlement
 transaction. After
 commit, AE Stripe returns the excess to the original method. The five-minute
@@ -246,7 +246,7 @@ customer notices show progress, completion or a problem. The outcome commits
 with its notices in the outbox, which retries failed deliveries. Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
 
-A successful checkout or exactly bound subscription payment on a closed invoice
+A successful checkout payment on a closed invoice
 returns the whole receipt automatically.
 The gross receipt is recorded immediately, suppressing transaction events on
 the closed invoice and preventing activation. Verify with native observers and the

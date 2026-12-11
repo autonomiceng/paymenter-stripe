@@ -20,11 +20,8 @@ foreach (['enabled', 'disabled', 'absent', 'deleted'] as $forkState) {
             'Unmarked webhook ownership requires bundled retirement: ' . $bundledState);
         Event::$listeners = [];
         $gateway->boot();
-        $ownsSubscriptions = in_array($bundledState, ['absent', 'deleted']);
-        check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
-            && isset(Event::$listeners[App\Events\Service\Updated::class]) === $ownsSubscriptions
-            && isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]) === $ownsSubscriptions,
-            'Disabled bundled still owns listeners; retired/absent transfers them: ' . $bundledState);
+        check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class]),
+            'Invoice cancellation and new-service defaults listen with bundled ' . $bundledState);
     }
 }
 check(count(Http::$calls) === $calls, 'Checkout visibility and boot make no Stripe requests');

@@ -12,7 +12,7 @@ $setup = nativeSetupIntent('dedupe');
 $handler = nativeMethodHandler($methods, $setup);
 $GLOBALS['stripeHandler'] = $handler;
 $serviceRows = fn () => tableRows('services', ['id']);
-$bind = fn (int $agreement) => nativeService(null)->forceFill(['billing_agreement_id' => $agreement])->save();
+$bind = fn (int $agreement) => nativeService()->forceFill(['billing_agreement_id' => $agreement])->save();
 $calls = fn (int $start) => array_slice($GLOBALS['stripeCalls'], $start);
 
 // Database read views and missing-key locks are exercised by mariadb-locks.php. These checks cover the saved result.

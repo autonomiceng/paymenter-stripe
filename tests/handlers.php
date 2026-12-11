@@ -1,8 +1,8 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{Gateway, Invoice, Service, User};
-use Illuminate\Support\Facades\{DB, Event, Http, Log};
+use App\Models\{Gateway, Invoice};
+use Illuminate\Support\Facades\{DB, Http};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 Gateway::$enabled = true;
@@ -34,102 +34,20 @@ same('An expired unconfirmed creation can safely start again without a hold', 3,
 
 unset(Invoice::$rows[919]);
 
-$service = Service::$row = new Service;
-$service->subscription_id = null;
-$service->plan->billing_period = 3;
-$service->properties->values['has_stripe_subscription'] = '1';
-$before = count(Http::$calls);
-$gateway->cancelSubscription($service);
-same('Empty subscription id stops cancellation even with marker', $before, count(Http::$calls));
-$setup = (object) ['id' => 'seti_subscription', 'customer' => 'cus_owner', 'payment_method' => 'pm_test', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
-$service->product->server = null;
-$invoice->items = [(object) ['reference_type' => Service::class, 'reference_id' => $service->id, 'reference' => $service, 'price' => '20.99']];
-Http::$handler = function ($verb, $path, $data) {
-    return match ($path) {
-        '/customers/cus_owner' => ['id' => 'cus_owner'],
-        '/payment_methods/pm_test' => ['id' => 'pm_test', 'customer' => 'cus_owner'],
-        '/products/search' => ['data' => [['id' => 'prod_test']]],
-        '/subscription_schedules' => ['subscription' => 'sub_created'],
-        default => throw new RuntimeException('Unexpected setup request: ' . $path),
-    };
-};
-invoke($gateway, 'setupSubscription', $setup);
-$schedule = end(Http::$calls);
-same('Schedule key binds setup intent and service', 'sched_seti_subscription_41', $schedule[3]['Idempotency-Key']);
-check($schedule[2]['phases'][0]['items'][0]['price_data']['unit_amount'] === 2099
-    && $schedule[2]['phases'][0]['duration'] === ['interval' => 'month', 'interval_count' => 3]
-    && !isset($schedule[2]['phases'][0]['iterations']), 'Setup fee uses minor units and lasts one billing period');
-check($schedule[2]['phases'][1]['items'][0]['price_data']['unit_amount'] === 5997
-    && $schedule[2]['billing_mode'] === ['type' => 'classic'], 'Setup amount retains quantity and classic billing');
-$before = count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search'));
-unset($service->properties->values['has_stripe_subscription']); // Interrupted between the two local writes.
-invoke($gateway, 'setupSubscription', $setup);
-same('Replay repairs a missing subscription listener marker', true, $service->properties->values['has_stripe_subscription']);
-same('Existing subscription skips products and schedule on replay', $before, count(array_filter(Http::$calls, fn ($call) => $call[1] === '/products/search')));
-$user->props->customer = '';
-try { invoke($gateway, 'setupSubscription', $setup); throw new RuntimeException('Missing expected exception'); }
-catch (Exception $error) { check($error->getMessage() === 'Stripe customer not found', 'Missing customer throws message-only exception'); }
-$user->props->customer = 'cus_owner';
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest((object) ['metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'setup_intent.succeeded'));
 same('Unrelated SetupIntent is acknowledged without effects', $before, count(Http::$calls));
-$service->subscription_id = 'sub_created';
-$gateway->webhook(eventRequest((object) ['id' => 'sched_test', 'subscription' => 'sub_created', 'metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'subscription_schedule.canceled'));
-same('Schedule cancellation uses subscription id', null, $service->subscription_id);
 
-$service->subscription_id = 'sub_test';
-$service->invoiceRows = [(object) ['invoice' => $invoice, 'created_at' => 1]];
-$stripeInvoice = (object) ['id' => 'in_test', 'currency' => 'usd', 'amount_paid' => 1999,
-    'metadata' => (object) ['ae_stripe_invoice_id' => 12],
-    'parent' => (object) ['type' => 'subscription_details', 'subscription_details' => (object) ['subscription' => 'sub_test', 'metadata' => (object) ['ae_stripe_gateway' => '1']]]];
-$paymentRows = [];
-Http::$handler = function ($verb, $path, $data) use (&$paymentRows, $stripeInvoice) {
-    if ($path === '/invoice_payments') return ['data' => $paymentRows];
-    if ($verb === 'get' && str_starts_with($path, '/payment_intents/')) {
-        check(!DB::$locked && $data === ['expand' => ['latest_charge']], 'Subscription expands charge before settlement locks');
-        return [
+$paymentIntent = (object) ['id' => 'pi_first', 'amount' => 1999, 'amount_received' => 1999, 'currency' => 'usd', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
+Http::$handler = function ($verb, $path) {
+    if ($verb === 'get' && str_starts_with($path, '/payment_intents/')) return [
         'id' => substr($path, strlen('/payment_intents/')), 'status' => 'succeeded', 'customer' => 'cus_owner',
-        'amount' => 2500, 'amount_received' => 1999, 'currency' => $stripeInvoice->currency,
+        'amount' => 2500, 'amount_received' => 1999, 'currency' => 'usd',
         'latest_charge' => ['payment_method_details' => ['type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242']]]];
-    }
     throw new RuntimeException('Unexpected payment request: ' . $path);
 };
-$deliver = fn ($object) => $gateway->webhook(eventRequest($object, type: 'invoice.payment_succeeded'));
-same('Null parent is a 2xx no-op', 200, $deliver((object) ['parent' => null])['status']);
-same('Empty invoice payments is a 2xx no-op', 200, $deliver($stripeInvoice)['status']);
-$paymentRows = [(object) ['payment' => (object) ['type' => 'payment_intent', 'payment_intent' => 'pi_subscription']]];
-$service->invoiceRows = [];
-same('No matching invoice is a 2xx no-op', 200, $deliver($stripeInvoice)['status']);
-$service->invoiceRows = [(object) ['invoice' => $invoice, 'created_at' => 1]];
-$invoice->status = 'paid';
-$paymentRows[0]->payment->payment_intent = 'pi_subscription_late';
-$before = ExtensionHelper::$applications;
-$deliver($stripeInvoice);
-check(ExtensionHelper::$applications === $before + 1 && $invoice->status === 'paid', 'Paid bound subscription invoice retains its late payment');
-check(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_subscription_late')]['label'] === 'Visa **** 4242', 'Bound subscription payment captures its method through the shared handler');
-$before = ExtensionHelper::$applications;
-$paymentRows[0]->payment->payment_intent = 'pi_subscription';
-$invoice->status = 'pending';
-$stripeInvoice->currency = 'eur';
-$deliver($stripeInvoice);
-check(ExtensionHelper::$applications === $before && end(Log::$warnings)[1] === ['service_id' => 41], 'Currency mismatch is logged without applying money');
-$stripeInvoice->currency = 'usd';
-\Illuminate\Support\Facades\DB::$modelLocks = [];
-$deliver($stripeInvoice);
-check(array_slice(\Illuminate\Support\Facades\DB::$modelLocks, 0, 4) === ['ae_stripe_locks:user:7', User::class, Invoice::class, Service::class],
-    'Subscription settlement locks the gateway scope, owner and invoice before the service');
-same('Subscription invoice records major units', 19.99, ExtensionHelper::$payments['12:pi_subscription']['amount']);
-$before = ExtensionHelper::$applications;
-$deliver($stripeInvoice);
-$paymentIntent = (object) ['id' => 'pi_subscription', 'amount' => 1999, 'amount_received' => 1999, 'currency' => 'usd', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
-$gateway->webhook(eventRequest($paymentIntent));
-same('Subscription then PaymentIntent delivery cannot reapply payment', $before, ExtensionHelper::$applications);
-$paymentIntent->id = 'pi_first';
 $gateway->webhook(eventRequest($paymentIntent));
 $before = ExtensionHelper::$applications;
-$paymentRows[0]->payment->payment_intent = 'pi_first';
-$deliver($stripeInvoice);
-same('PaymentIntent then subscription delivery cannot reapply payment', $before, ExtensionHelper::$applications);
 $paymentIntent->currency = 'JPY';
 $paymentIntent->id = 'pi_wrong_currency';
 $gateway->webhook(eventRequest($paymentIntent));
@@ -197,25 +115,6 @@ foreach ([null, 0, -1, 'invalid', 'INF', 'NaN', '1e309'] as $rateIndex => $inval
             'A valid rate records the converted fee after unavailable conversion: ' . $feeIntent->id);
     }
 }
-Http::$handler = function ($verb, $path) {
-    return match ($path) {
-        '/subscriptions/sub_test' => ['schedule' => 'sched_test'],
-        '/subscription_schedules/sched_test' => ['phases' => [
-            ['items' => [(object) []], 'start_date' => 1, 'end_date' => 2]]],
-        '/payment_methods/pm_test' => ['id' => 'pm_test', 'customer' => 'cus_owner'],
-        '/products/search' => ['data' => [['id' => 'prod_test']]],
-        default => throw new RuntimeException('Unexpected update request: ' . $path),
-    };
-};
-$gateway->updateSubscription($service);
-same('Schedule price updates preserve quantity', 5997, end(Http::$calls)[2]['phases'][0]['items'][0]->price_data['unit_amount']);
-
-// Listener failures must expose only service identity, even if the exception contains sensitive text.
-$service->dirty = ['price'];
-Http::$handler = fn () => throw new RuntimeException('sensitive request payload');
-$service->properties->values['has_stripe_subscription'] = '1';
-Event::$listeners[App\Events\Service\Updated::class](new App\Events\Service\Updated($service));
-check(end(Log::$warnings) === ['AeStripe subscription sync failed', ['service_id' => 41]], 'Listener failure logs service id only');
 Http::$handler = $oldHandler;
 Gateway::$enabled = false;
 

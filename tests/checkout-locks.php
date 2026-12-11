@@ -536,7 +536,7 @@ $invoice = nativeInvoice(381, 20, 'USD');
 $due = now()->addDays(7)->format('Y-m-d');
 $invoice->update(['due_at' => $due]);
 $agreement = nativeAgreement(381, 'pm_renewal381');
-$service = nativeService(null, [$invoice]);
+$service = nativeService([$invoice]);
 $service->update(['billing_agreement_id' => $agreement->id, 'expires_at' => $due]);
 $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_method', 'amount' => 2000, 'amount_received' => 0, 'currency' => 'usd',
     'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method_types' => ['card'], 'latest_charge' => 'ch_previous381',

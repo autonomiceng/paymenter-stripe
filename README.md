@@ -18,6 +18,7 @@ Modifications copyright (c) 2026 Autonomic Engineering.
 Paymenter's invoice page lists saved methods beside Stripe's Payment Element, which offers only a new
 method. An opt-in checkbox, unchecked by default, lets customers save a card during invoice payment.
 Saving alone never turns on Auto Pay; Auto Pay has its own consent.
+AE Stripe does not run Stripe subscriptions: renewals are charged to saved cards.
 **Status: pre-release.** Not yet validated against Stripe; the Paymenter/Stripe
 sandbox checks are pending. Complete them before accepting live payments.
 

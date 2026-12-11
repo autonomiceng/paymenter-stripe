@@ -25,29 +25,15 @@ $before = count(Http::$calls);
 $bundledSetup = (object) ['id' => 'seti_bundled', 'metadata' => (object) ['user_id' => 7, 'is_billing_agreement' => '1']];
 check($gateway->webhook(eventRequest($bundledSetup, type: 'setup_intent.succeeded'))['status'] === 200
     && count(Http::$calls) === $before, 'Bundled-style setup is not adopted while bundled enabled');
-foreach (['invoice.created', 'invoice.payment_succeeded', 'subscription_schedule.canceled'] as $type) {
-    check($gateway->webhook(eventRequest((object) ['metadata' => (object) []], type: $type))['data']['ignored'],
-        'Unmarked subscription event ignored while bundled enabled: ' . $type);
-}
 check(invoke($gateway, 'ownsWebhookObject', (object) ['parent' => (object) ['subscription_details' => (object) [
     'metadata' => (object) ['ae_stripe_gateway' => '1']]]], 'invoice.created'), 'Subscription phase metadata identifies fork invoice');
-$markedSchedule = (object) ['id' => 'sched_marked', 'subscription' => 'sub_marked',
-    'metadata' => (object) ['ae_stripe_gateway' => '1']];
-$oldSubscription = $service->subscription_id;
-$service->subscription_id = 'sub_marked';
-$markedResult = $gateway->webhook(eventRequest($markedSchedule, type: 'subscription_schedule.canceled'));
-check($markedResult['data']['received'] === true && !isset($markedResult['data']['ignored']) && $service->subscription_id === null,
-    'Valid marked subscription webhook passes ownership and cancels the linked service');
-$service->subscription_id = $oldSubscription;
 Gateway::$bundledEnabled = false;
 $before = ExtensionHelper::$applications;
 $disabledResult = $gateway->webhook(eventRequest($owned));
 check(($disabledResult['data']['ignored'] ?? false) === true && ExtensionHelper::$applications === $before,
     'Disabled but present bundled row still owns unmarked intents');
-foreach (['invoice.created', 'invoice.payment_succeeded', 'subscription_schedule.canceled', 'setup_intent.succeeded'] as $type) {
-    check(($gateway->webhook(eventRequest((object) ['metadata' => (object) []], type: $type))['data']['ignored'] ?? false) === true,
-        'Disabled but present bundled row still owns unmarked event: ' . $type);
-}
+check(($gateway->webhook(eventRequest((object) ['metadata' => (object) []], type: 'setup_intent.succeeded'))['data']['ignored'] ?? false) === true,
+    'Disabled but present bundled row still owns unmarked event: setup_intent.succeeded');
 $owned->metadata->ae_stripe_gateway = '1';
 $owned->id = 'pi_marked_disabled_bundled';
 $gateway->webhook(eventRequest($owned));

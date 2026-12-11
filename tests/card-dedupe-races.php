@@ -88,7 +88,7 @@ foreach (['incoming user', 'incoming gateway', 'incoming removed', 'incoming bou
             case 'incoming user': $change('pm_new', ['user_id' => 99]); break;
             case 'incoming gateway': $change('pm_new', ['gateway_id' => $otherGateway->id]); break;
             case 'incoming removed': $change('pm_new', ['deleted_at' => '2026-10-23 00:00:00']); break;
-            case 'incoming bound': nativeService(null)->forceFill(['billing_agreement_id' => 20])->save(); break;
+            case 'incoming bound': nativeService()->forceFill(['billing_agreement_id' => 20])->save(); break;
             case 'retained user': $change('pm_old', ['user_id' => 99]); break;
             case 'retained gateway': $change('pm_old', ['gateway_id' => $otherGateway->id]); break;
             case 'method customer': $methods['pm_new']->customer = 'cus_other'; break;
