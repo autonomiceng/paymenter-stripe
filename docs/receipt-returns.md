@@ -44,7 +44,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
-| `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals` and an `overlap` flag (below). For display only. |
+| `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
 | `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, requiring published Domains authority. Returns whether payment work remains open. The legacy console dispatch is refused. |
@@ -64,8 +64,8 @@ by allocation key rather than storing a second state machine.
 
 Pass a current invoice with its invoice lock held inside a transaction and
 `locked: true` to `receiptPostingFacts(Invoice $invoice, bool $locked = false)`.
-This takes the same transaction and ledger reads used by `invoiceFunding` and the
-native Paid gate, without acquiring a gateway scope or calling Stripe. A locked
+AE Stripe's own balance checks and the native Paid gate use this same read internally.
+It takes no gateway scope and makes no Stripe call. A locked
 read refreshes the invoice's succeeded transactions relation. The default is an
 unlocked advisory read, even inside a transaction; its result is not authority
 to reserve or spend money.
@@ -344,6 +344,7 @@ deduct zero. A refund plus any dispute other than won/cleared on the same paymen
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
+`dispute_fees` is the total Stripe fee recorded on lost-dispute transactions, in major units.
 `evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
 kept from the dispute when it opened; null when no dispute is open or Stripe gave none.
 

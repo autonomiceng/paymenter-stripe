@@ -6,7 +6,10 @@ use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 
-/** The payment notice outbox: one durable entry per recipient, delivered after commit and retried until sent. */
+/**
+ * The payment notice outbox: one durable entry per recipient, delivered after commit and retried until it is sent,
+ * skipped or failed. `sent_at` records when an entry was sent or skipped; no code reads it, it is kept for support.
+ */
 final class Outbox
 {
     private static function noticeIdentity($audit, bool $staff = false): array

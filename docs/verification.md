@@ -134,8 +134,7 @@ the original amount can complete and any excess is automatically returned throug
 The GET payment return compares Stripe's redirect secret before any write. Missing or wrong secrets show read-only status with an invoice link; the webhook, recovery or authenticated payment form can still finish it.
 
 Customer creation commits its immutable payload and retry key before HTTP. An old-key
-POST may start only while the claim is younger than `CUSTOMER_POST_CUTOFF_SECONDS`
-(23 hours). The claim counts as expired for listing, binding or replacement only at
+POST may start only while the claim is younger than 23 hours (`Claim::WINDOW_SECONDS`). The claim counts as expired for listing, binding or replacement only at
 `CUSTOMER_RECOVERY_AFTER_SECONDS` (25 hours). Stripe can keep processing after our
 client timeout: the two-hour gap allows that delayed creation to finish. Residual:
 only a Stripe processing delay above two hours could still duplicate a customer.
@@ -153,10 +152,10 @@ binding: the system cannot infer which of several legacy customers owns the lost
 
 Customer setup failures stop checkout with a plain retry message. A rejected Customer
 Session request logs only the invoice ID and HTTP status; checkout still accepts a
-new payment method without saved-method redisplay. Permanent saved-method customer
+new payment method. Permanent saved-method customer
 mismatches are logged and acknowledged after settlement. Transient request and local
 persistence failures remain retryable; retries preserve one payment and one agreement.
-Verify Customer Session failure and recovery in the sandbox as well as normal redisplay.
+Verify Customer Session failure and recovery in the sandbox.
 
 Checkout references (read for the deferred integration):
 - https://docs.stripe.com/payments/finalize-payments-on-the-server?platform=web&type=payment
