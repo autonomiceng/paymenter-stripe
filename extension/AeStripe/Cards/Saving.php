@@ -23,6 +23,7 @@ final class Saving
      * with no agreement sentence. v2 was the Add card sentence, v1 the earlier pay box and Add card line. Older
      * versions stay accepted so a form opened before an upgrade still saves.
      */
+    public const ADDED = 'Payment method added.';
     public const SAVE_CONSENT = 'off_session_v3';
     public const SAVE_CONSENTS = ['off_session_v1', 'off_session_v2', self::SAVE_CONSENT];
 

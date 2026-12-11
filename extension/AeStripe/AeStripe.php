@@ -240,7 +240,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         abort_unless(Auth::user()?->can('update', $bundled), 403);
         abort_unless(Bundled::gatewayEnabled() && !GatewayLifecycle::hasReferences($bundled), 409);
         GatewayLifecycle::disable($bundled);
-        Notification::make()->title('Core Stripe was turned off.')->success()->send();
+        Notification::make()->title(Bundled::TURNED_OFF)->success()->send();
         return redirect()->route('filament.admin.resources.gateways.index');
     }
 

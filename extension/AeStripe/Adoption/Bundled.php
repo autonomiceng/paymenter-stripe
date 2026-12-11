@@ -11,6 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 /** Whether this gateway or core's bundled Stripe gateway owns payments, and turning the bundled one off. */
 final class Bundled
 {
+    public const TURNED_OFF = 'Core Stripe was turned off.';
     public static function bundledInactive(bool $requireAbsent = false): bool
     {
         // Soft-deleted rows are excluded by the native model scope. Disabled rows still boot listeners.
@@ -46,7 +47,7 @@ final class Bundled
                 $disabled = true;
             }
         }
-        if ($disabled) Notification::make()->title('Core Stripe was turned off.')->success()->send();
+        if ($disabled) Notification::make()->title(self::TURNED_OFF)->success()->send();
     }
 
     public static function gatewayWarning()

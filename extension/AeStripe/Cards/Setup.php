@@ -80,7 +80,7 @@ final class Setup
         ]);
         return redirect()->route('account.payment-methods')->with('notification', [
             'type' => 'success',
-            'message' => 'Payment method added.',
+            'message' => Saving::ADDED,
         ]);
     }
 

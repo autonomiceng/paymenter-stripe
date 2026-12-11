@@ -94,7 +94,7 @@ final class Commands
             if ($resume !== null) return [$attempt, $intent, $outcome];
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
-            if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
+            if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }
@@ -119,7 +119,7 @@ final class Commands
             $attempt = Attempt::find($user, $current);
             $renewal = Attempt::schedule($user, $current);
             if ($held && !$attempt?->intent_id) Rules::paymentPending(self::RETURN_HOLD);
-            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException('This invoice has no payment due. Refresh the invoice.');
+            if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
@@ -278,7 +278,7 @@ final class Commands
                 // Currency before any replay: equal minor units in another currency are another debit.
                 $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
                 if ($replay) return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;
-                if ($current->status !== 'pending' || $amount <= 0) return new DisplayException('This invoice has no payment due. Refresh the invoice.');
+                if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
                 if ($changed || $intent->amount !== $amount
                     || $expectedAmount !== null && $amount !== $expectedAmount
                     || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {

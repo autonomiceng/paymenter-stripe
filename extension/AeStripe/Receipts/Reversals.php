@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\{Auth, Schema};
 /** Refunds and disputes recorded on a receipt as staff see them: history, cash summary, review decisions and their resolution. */
 final class Reversals
 {
+    public const REFUND_FAILED = 'Refund failed';
     /** Display-only history for an already authorized invoice. No provider calls, migrations or locks. */
     public static function invoiceReversalHistory(Invoice $invoice): array
     {
@@ -160,7 +161,7 @@ final class Reversals
                     'invoice_id' => $current->id, 'user_id' => $current->user_id, 'customer' => $receipt['customer'],
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
                     'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
-            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => 'Refund failed',
+            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => self::REFUND_FAILED,
                 'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $reason)]));
         }
     }
