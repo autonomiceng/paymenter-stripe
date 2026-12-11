@@ -18,8 +18,11 @@ final class Observations
 {
     private const UNMATCHED = 'Stripe reported a %s on invoice %s for a payment the bundled Stripe gateway took before the move. '
         . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
-        . 'Open the payment in Stripe. Record a refund on the invoice only if Stripe shows it completed and the invoice does not have it yet. '
-        . 'Answer a dispute in Stripe before its evidence deadline.';
+        . 'Open the payment in Stripe. %s';
+    private const UNMATCHED_STEP = [
+        'refund' => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
+        'dispute' => 'Answer the dispute in Stripe before its evidence deadline.',
+    ];
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
 
@@ -86,7 +89,7 @@ final class Observations
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         // Staff notices take their identity from the reversal, not from an audit, so its replays share one notice.
         Outbox::queuePaymentNotices(null, Staff::staffPaymentNotices('invoice', ['title' => 'Stripe ' . $kind . ' not recorded',
-            'url' => Staff::adminInvoiceUrl($invoice), 'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice))]),
+            'url' => Staff::adminInvoiceUrl($invoice), 'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind])]),
             ['kind' => 'ae_stripe_premove_reversal', 'source' => $id]);
         return false;
     }
