@@ -254,11 +254,17 @@ $fee = ['payment_intent_id' => 'pi_fee', 'invoice_id' => 12, 'created_at' => 179
 $returned = ['payment_intent_id' => 'pi_old', 'allocation_key' => 'excess', 'user_id' => 7, 'invoice_id' => 12, 'currency' => 'usd', 'received_minor' => 1000,
     'amount_minor' => 100, 'return_key' => 'ae-return-old', 'state' => 'refunded', 'updated_at' => 1794000000];
 $header = ['intent_id' => 'pi_existing', 'invoice_id' => 12, 'user_id' => 7, 'currency' => 'usd', 'received_minor' => 1000];
+// A refunded return whose refund event was recorded before the read it needed.
+$owed = ['state' => 'refunded', 'refund_id' => 're_old', 'cash_status' => 'confirmed', 'amount_minor' => 100, 'due_at' => 1794000050];
 // Nov 1: fee rows kept every state, methods had no failure reason, returns had their own table (left as recorded).
-// Dec 4: the receipt kept Stripe's lowercase currency, without the native code or keys. Dec 9: both, the old one still required.
+// Dec 4: the receipt kept Stripe's lowercase currency, without the native code or keys; a native code may be lowercase too.
+// Dec 9: both, the old one still required, and the return still owed its read.
 foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_receipt_returns' => $returned],
-    'ff2cb799c21188fd9189a5f745a8c58bfa2c623e' => ['ae_stripe_receipts' => $header],
-    '5982a14bd9eefaefce8b353c379655269a8a7d05' => ['ae_stripe_receipts' => $header + ['currency_code' => 'USD']]] as $release => $receipt) {
+    'ff2cb799c21188fd9189a5f745a8c58bfa2c623e' => ['currencies' => ['code' => 'eur'], 'invoices' => ['id' => 14, 'user_id' => 7, 'currency_code' => 'eur'],
+        'ae_stripe_receipts' => [$header, ['intent_id' => 'pi_lower', 'invoice_id' => 14, 'currency' => 'eur', 'received_minor' => 700] + $header]],
+    '5982a14bd9eefaefce8b353c379655269a8a7d05' => ['ae_stripe_receipts' => $header + ['currency_code' => 'USD'], 'ae_stripe_receipt_entries' => $owed
+        + ['payment_intent_id' => 'pi_existing', 'kind' => 'allocation', 'allocation_key' => 'excess', 'sent_at' => 1794000000, 'recheck' => true,
+        'recheck_generation' => 1, 'updated_at' => 1794000050]]] as $release => $records) {
     copy($stores . '/native.sqlite', $path = $stores . '/' . ($release ?: 'new') . '.sqlite');
     $capsule->addConnection(['driver' => 'sqlite', 'database' => $path, 'foreign_key_constraints' => true], $path);
     $capsule->getDatabaseManager()->setDefaultConnection($path);
@@ -270,7 +276,7 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
         $container->make(Migrator::class)->run($migrations);
         DB::table('ae_stripe_payment_fees')->insert([['state' => 'pending'] + $fee, ['payment_intent_id' => 'pi_fee_done', 'state' => 'completed'] + $fee]);
         DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => 1, 'label' => 'Visa **** 4242']);
-        DB::table(key($receipt))->insert(current($receipt));
+        foreach ($records as $table => $rows) DB::table($table)->insert($rows);
     }
     // A second run of the upgrade changes nothing more.
     $gateway->upgraded();
@@ -283,8 +289,14 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
     $read = fn (string $id) => array_intersect_key(Receipts\Ledger::readReceipt($user, $id) ?? [], array_flip(['invoice_id', 'currency', 'currency_code', 'received_minor']));
     verifyNative($claimed !== null && $read('pi_new') === ['invoice_id' => 13, 'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 500]
         && TransactionMethods::recorded($transaction(1)) === ['label' => 'Visa **** 4242', 'failure_reason' => null]);
-    verifyNative(isset($receipt['ae_stripe_receipts']) ? $read('pi_existing') === ['invoice_id' => 12, 'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 1000]
+    verifyNative(isset($records['ae_stripe_receipts']) ? $read('pi_existing') === ['invoice_id' => 12, 'currency' => 'usd', 'currency_code' => 'USD', 'received_minor' => 1000]
         : DB::table('ae_stripe_receipt_returns')->count() === 1);
+    // The lowercase native code is kept as written, so that receipt reads back and takes the keys (shape below).
+    verifyNative(!isset($records['invoices']) || $read('pi_lower') === ['invoice_id' => 14, 'currency' => 'eur', 'currency_code' => 'eur', 'received_minor' => 700]);
+    // The owed read stays due, and its return waits in review with its refund, cash status and amount, so the invoice is held.
+    $entries = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_existing')->get();
+    verifyNative(!isset($records['ae_stripe_receipt_entries']) || collect($owed)->keys()->mapWithKeys(fn ($column) => [$column => $entries[0]->$column])->all()
+        === ['state' => 'review'] + $owed && Receipts\Ledger::receiptPostingPlan('pi_existing', 1000, $entries)['hold']);
     // The pending fee keeps its first-seen time and the completed one is gone.
     verifyNative($shape(array_keys($newStore)) === $newStore && DB::table('ae_stripe_payment_fees')->orderBy('created_at')->get()->map(fn ($row) => (array) $row)->all()
         === [array_diff_key($fee, ['invoice_id' => 0]), ['payment_intent_id' => 'pi_fee_new', 'created_at' => 1794000100]]);

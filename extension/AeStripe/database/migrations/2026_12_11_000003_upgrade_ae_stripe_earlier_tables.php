@@ -23,8 +23,13 @@ return new class extends Migration
         // Returns recorded before Dec 7 never said whether the refund settled, so their cash status stays unknown.
         if (!Schema::hasColumn('ae_stripe_receipt_entries', 'cash_status')) Schema::table('ae_stripe_receipt_entries',
             fn (Blueprint $table) => $table->string('cash_status', 10)->nullable());
+        // Until Dec 10 a refund event on a refunded return set recheck and a due time before the read it needed. That read is
+        // still owed: the return waits in review, due as it was, so the ledger holds its invoice and the next pass reads it.
+        if (Schema::hasColumn('ae_stripe_receipt_entries', 'recheck')) DB::table('ae_stripe_receipt_entries')->where('kind', 'allocation')
+            ->where('state', 'refunded')->where('recheck', true)->whereNotNull('due_at')->update(['state' => 'review']);
         $this->drop('ae_stripe_receipt_entries', ['return_key', 'recheck', 'recheck_generation']);
         if (Schema::hasColumn('ae_stripe_receipts', 'currency')) $this->bindReceipts();
+        $this->drop('ae_stripe_receipts', ['currency', 'charge_id']);
     }
 
     /** A receipt from Dec 4 to 9 kept Stripe's lowercase currency; it gets the native code and the keys a new store has. */
@@ -32,7 +37,13 @@ return new class extends Migration
     {
         if (!Schema::hasColumn('ae_stripe_receipts', 'currency_code')) Schema::table('ae_stripe_receipts',
             fn (Blueprint $table) => $table->string('currency_code', 3)->nullable());
-        DB::table('ae_stripe_receipts')->whereNull('currency_code')->update(['currency_code' => DB::raw('upper(currency)')]);
+        // The invoice's code as stored (a native code may be lowercase) when its invoice and owner still match the receipt;
+        // otherwise the receipt's own currency in capitals, and the keys below are not added.
+        foreach (DB::table('ae_stripe_receipts')->whereNull('currency_code')->lazyById(1000, 'intent_id') as $receipt) {
+            $code = DB::table('invoices')->where('id', $receipt->invoice_id)->where('user_id', $receipt->user_id)->value('currency_code');
+            DB::table('ae_stripe_receipts')->where('intent_id', $receipt->intent_id)
+                ->update(['currency_code' => strcasecmp((string) $code, $receipt->currency) === 0 ? $code : strtoupper($receipt->currency)]);
+        }
         if (collect(Schema::getColumns('ae_stripe_receipts'))->firstWhere('name', 'currency_code')['nullable']) Schema::table('ae_stripe_receipts',
             fn (Blueprint $table) => $table->string('currency_code', 3)->nullable(false)->change());
         if (!Schema::hasIndex('invoices', 'ae_stripe_invoice_binding')) Schema::table('invoices',
@@ -49,7 +60,6 @@ return new class extends Migration
             if ($bound && !Schema::hasForeignKey('ae_stripe_receipts', $columns)) Schema::table('ae_stripe_receipts', fn (Blueprint $table) =>
                 $table->foreign($columns)->references($references)->on($parent)->restrictOnUpdate()->restrictOnDelete());
         }
-        $this->drop('ae_stripe_receipts', ['currency', 'charge_id']);
     }
 
     /** Drops the columns nothing reads any more, after the indexes on them (SQLite cannot drop an indexed column). */
