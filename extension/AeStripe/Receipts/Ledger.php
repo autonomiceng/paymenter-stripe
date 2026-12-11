@@ -57,7 +57,7 @@ final class Ledger
     {
         abort_if($locked && DB::transactionLevel() === 0, 409,
             'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
-        $native = !ExtensionLocks::holds('user:' . $invoice->user_id);
+        $native = !ExtensionLocks::holdsUser($invoice->user_id);
         $transactions = self::receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
         if ($locked) $invoice->setRelation('transactions', collect($transactions));
         $payments = [];

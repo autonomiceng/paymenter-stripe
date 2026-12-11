@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use App\Helpers\ExtensionHelper;
-use App\Models\{Gateway, Invoice};
+use App\Models\Invoice;
 use Illuminate\Console\Command;
 
 final class ResolveChargeCommand extends Command
@@ -14,7 +14,7 @@ final class ResolveChargeCommand extends Command
     public function handle(): int
     {
         try {
-            $row = Gateway::where('extension', 'AeStripe')->firstOrFail();
+            $row = Stripe\Settings::gatewayQuery()->firstOrFail();
             $gateway = ExtensionHelper::getExtension('gateway', 'AeStripe', $row->settings);
             $gateway->resolveChargeAttempt(Invoice::findOrFail($this->argument('invoice')), $this->option('intent'), $this->option('no-charge-proof') ?? '', $this->option('accounted-proof') ?? '', $this->option('checked-confirm-key') ?? '');
             $this->info($this->option('intent') && !$this->option('accounted-proof')
@@ -25,7 +25,7 @@ final class ResolveChargeCommand extends Command
             $this->error($e->getMessage());
             return self::FAILURE;
         } catch (\Throwable $e) {
-            report($e);
+            Stripe\ErrorRead::report($e, 'charge resolution');
             $this->error('Payment review was not resolved (' . get_class($e) . '). Check the payment ID or proof in the original Stripe account.');
             return self::FAILURE;
         }

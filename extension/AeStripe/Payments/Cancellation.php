@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, Paym
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\Invoice;
@@ -21,7 +21,7 @@ final class Cancellation
 
     public function invoicePaymentOpen(Invoice $invoice): bool
     {
-        abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+        abort_unless(DB::transactionLevel() === 0 || ExtensionLocks::holdsUser($invoice->user_id), 409);
         return PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->lockedPaymentOpen($user, $current));
     }
 
@@ -40,7 +40,7 @@ final class Cancellation
     /** Retire the provider form before a caller applies credit. Unknown funds keep credit waiting. */
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
     {
-        if (DB::transactionLevel() > 0 && !ExtensionLocks::holds('user:' . $invoice->user_id)) {
+        if (DB::transactionLevel() > 0 && !ExtensionLocks::holdsUser($invoice->user_id)) {
             if ($forCredit) abort_unless($invoice->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             // The native caller may hold the invoice. Defer all owner work, for the same attempt only.
             $key = $expectedAttemptKey ?? Attempt::find($invoice->user, $invoice)?->key;
@@ -185,7 +185,7 @@ final class Cancellation
             } elseif (!$release) {
                 if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
-                    && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value, 409);
+                    && Customers::owns($user, $intent), 409);
                 Attempt::bind($user, $current, $attempt, $intent->id);
             } else {
                 if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $user, $current, $attempt))

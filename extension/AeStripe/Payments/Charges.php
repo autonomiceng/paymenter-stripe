@@ -8,12 +8,14 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
 use Paymenter\Extensions\Gateways\AeStripe\PaymentRefusalNotifiedException;
 
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Http\Client\{ConnectionException, RequestException};
 use App\Models\BillingAgreement;
 
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
@@ -57,8 +59,10 @@ class Charges
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and sends its own notice.
-            } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) { report($e); break; }
-            catch (\Throwable $e) { report($e); }
+            } catch (RequestException | ConnectionException $e) {
+                Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
+                break;
+            } catch (\Throwable $e) { ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]); }
         }
     }
 
@@ -95,19 +99,18 @@ class Charges
                 $renewal = Renewals::renewalEnrollment($agreementId, $domains);
                 if (!$renewal || !Renewals::retainedRenewalInvoice($current)) return null;
                 $services = PaymentLock::lockPaymentServices([$domains['service_id']]);
-                if (PaymentLock::lockedUserProperty($user, 'ae_stripe_renewal_' . $current->id) || Attempt::find($user, $current)
-                    || Attempt::schedule($user, $current)) return null;
+                // A started renewal keeps its row while the invoice is still owed, and its charge stays on the invoice below.
+                if (Attempt::find($user, $current) || Attempt::schedule($user, $current)) return null;
                 foreach (PaymentLock::lockedTransactions($current->transactions()) as $payment) {
                     if (($payment->gateway->extension ?? null) === 'AeStripe') return null;
                 }
                 if (!Renewals::renewalAuthority($user, $current, $renewal, $services)) return null;
-                $customer = PaymentLock::lockedUserProperty($user, 'stripe_id')?->value;
+                $customer = Customers::id($user);
                 if (!$customer) return null;
                 $amount = Ledger::paymentBalance($current, $held);
                 if ($held) return null;
                 $attempt = Attempt::admit($user, $current, $this->commands->newCommand($current, ['customer' => $customer, 'agreement_id' => $agreementId], $amount));
                 Attempt::start($user, $current, $renewal);
-                $user->properties()->updateOrCreate(['key' => 'ae_stripe_renewal_' . $current->id], ['value' => 'started']);
                 return $attempt;
             });
             if ($attempt) {
@@ -147,7 +150,7 @@ class Charges
             if ($attempt?->step !== null || $attempt?->agreement_id !== null) return $attempt;
             if ($attempt || $this->cancellation->lockedPaymentOpen($user, $current)) return null;
             $data = Rules::checkoutPaymentData($current, Ledger::paymentBalance($current),
-                $user->properties()->where('key', 'stripe_id')->firstOrFail()->value)
+                Customers::id($user) ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'))
                 + ['agreement_id' => $renewal->agreement_id];
             [$next] = $this->commands->reserveCommand($current, $data);
             Attempt::move($current, ['renewal' => 'active', 'retries' => $renewal->retries + 1]);
@@ -179,7 +182,7 @@ class Charges
             $renewalStart = false;
         }
         $this->commands->paymentRetryReserved = false;
-        $customer = $invoice->user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($invoice->user);
         if (!$customer) {
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
         }

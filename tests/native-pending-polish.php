@@ -115,7 +115,7 @@ if (str_starts_with($case, 'polish-staff')) {
     invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === ($invalidate ? null : $old->id), 'Resume revalidates and completes pending setup.');
 } elseif ($case === 'polish-exhausted') {
-    $stoppedLogs = 0; Illuminate\Support\Facades\Log::listen(function ($event) use (&$stoppedLogs) { if ($event->message === 'ae_stripe_auto_pay_binding_stopped') ++$stoppedLogs; });
+    $stoppedLogs = 0; Illuminate\Support\Facades\Log::listen(function ($event) use (&$stoppedLogs) { if ($event->message === 'AeStripe Auto Pay binding stopped after 10 tries') ++$stoppedLogs; });
     $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
     for ($i = 1; $i <= 10; ++$i) {
         invoke($gateway, 'retryAutoPayInheritance');

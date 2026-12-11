@@ -8,11 +8,16 @@ namespace Paymenter\Extensions\Gateways\AeStripe {
 }
 // Every extension namespace that reads time() needs a block here; tests/native-upgrade.php fails on a missing one.
 namespace { function fakeStripeClock(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); } }
+namespace { function fakeCustomerClock(): int {
+    $clock = $GLOBALS['fakeCustomerTime'] ?? null;
+    return is_callable($clock) ? $clock() : ($clock ?? \fakeStripeClock());
+} }
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
     function time(): int { return \fakeStripeClock(); }
 }
+// Stripe\Claim reads the clock for the customer and setup claims in Cards, so both follow the customer clock.
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe {
-    function time(): int { return \fakeStripeClock(); }
+    function time(): int { return \fakeCustomerClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts {
     function time(): int { return \fakeStripeClock(); }
@@ -21,10 +26,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay {
     function time(): int { return \fakeStripeClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
-    function time(): int {
-        $clock = $GLOBALS['fakeCustomerTime'] ?? null;
-        return is_callable($clock) ? $clock() : ($clock ?? \fakeStripeClock());
-    }
+    function time(): int { return \fakeCustomerClock(); }
 }
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
     function time(): int { return \fakeStripeClock(); }
@@ -123,7 +125,7 @@ namespace App\Models {
     }
     class Properties {
         public static $beforeWrite = null;
-        public array $values = [];
+        public array $values = [], $ids = [];
         public function __construct(public string $customer) {}
         public function where($key, $value, $like = null) {
             if ($value === 'like') { // Prefix scans only, as AutoPay uses them.
@@ -132,8 +134,8 @@ namespace App\Models {
                 return new class($rows) { public function __construct(private $rows) {} public function lockForUpdate() { return $this; } public function get() { return $this->rows; } };
             }
             $stored = $value === 'stripe_id' ? $this->customer : ($this->values[$value] ?? null);
-            $record = $stored ? new class($value, $stored, $this) {
-                public function __construct(public string $key, public $value, private Properties $properties) {}
+            $record = $stored ? new class($value, $stored, $this, $this->ids[$value] ?? null) {
+                public function __construct(public string $key, public $value, private Properties $properties, public ?int $id) {}
                 public function update(array $data) {
                     $this->value = $data['value'];
                     $this->properties->updateOrCreate(['key' => $this->key], $data);
@@ -147,7 +149,8 @@ namespace App\Models {
         public function updateOrCreate($key, $data) {
             if (self::$beforeWrite) (self::$beforeWrite)($key, $data);
             if ($key['key'] === 'stripe_id') $this->customer = $data['value'];
-            else $this->values[$key['key']] = $data['value'];
+            else { $this->values[$key['key']] = $data['value']; $this->ids[$key['key']] ??= count($this->ids) + 1; }
+            return $this->where('key', $key['key'])->first();
         }
     }
     class User {

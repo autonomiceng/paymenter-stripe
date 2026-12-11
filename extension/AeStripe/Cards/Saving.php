@@ -4,13 +4,12 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Gateway, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
@@ -32,8 +31,8 @@ final class Saving
     /** Read-only identities for retained agreements, scoped to this customer and gateway. */
     public function savedMethodIdentities($user, iterable $agreements): array
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $gateway = Settings::gatewayQuery()->firstOrFail();
+        $customer = Customers::id($user);
         $identities = [];
         if (!$customer) return $identities;
         foreach ($agreements as $agreement) {
@@ -45,7 +44,7 @@ final class Saving
                 }
             } catch (ConnectionException | RequestException $e) {
                 // A provider outage must not hide methods or prevent turning Auto Pay off.
-                Log::warning('ae_stripe_method_identity_read_failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
+                Log::warning('AeStripe saved card identity read failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
             }
         }
         return $identities;
@@ -91,27 +90,27 @@ final class Saving
 
     private function persistSavedMethod($user, $method, array $consent, ?object $autoPay = null, bool $conflictRetried = false)
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
         $key = self::receiptKey($source, $incomingId);
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
-        [$customer, $rows, $receipt, $receipts] = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $key) {
+        [$customer, $rows, $receipt, $receipts] = ExtensionLocks::user($user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
-            return [$user->properties()->where('key', 'stripe_id')->first()?->value,
+            return [Customers::id($user),
                 BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
                 json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true),
                 $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
         });
         if (!$customer) return false;
-        $consent = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
+        $consent = ExtensionLocks::user($user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
             User::where('id', $user->id)->firstOrFail();
             if (!$receipt) {
-                $sequenceKey = 'ae_stripe_save_sequence';
-                $sequence = 1 + (int) (PaymentLock::lockedUserProperty($user, $sequenceKey)?->value ?? 0);
-                $user->properties()->updateOrCreate(['key' => $sequenceKey], ['value' => (string) $sequence]);
-                $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id, 'sequence' => $sequence]];
-                $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                // The receipt row's id orders saves accepted in the same second.
+                $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id]];
+                $row = $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                $receipt['consent']['sequence'] = $row->id;
+                $row->update(['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
             }
             if (($receipt['incoming'] ?? null) !== $incomingId) throw new DisplayException('This saved payment method changed. Add it again.');
             if ($receipt['removed'] ?? false) throw new DisplayException('This payment method was removed. Add a new payment method.');
@@ -126,7 +125,7 @@ final class Saving
         if (isset($receipt['reference'])) {
             // A finished save answers retries from its receipt, even after its incoming copy was detached. Retries never
             // roll a later expiry or acceptance back to this source's older values.
-            $active = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $receipt) {
+            $active = ExtensionLocks::user($user->id, function () use ($user, $gateway, $receipt) {
                 User::where('id', $user->id)->firstOrFail();
                 return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
             });
@@ -169,7 +168,7 @@ final class Saving
                     $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
                 } catch (RequestException $e) {
                     if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
-                    Log::warning('ae_stripe_duplicate_candidate_missing', ['error' => get_class($e)]);
+                    Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => get_class($e)]);
                     continue;
                 }
             }
@@ -215,9 +214,9 @@ final class Saving
             };
             if ($references($current) !== $references($rows)) throw new SavedMethodRetryException('Saved payment methods changed. Try again.');
         };
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate) {
+        ExtensionLocks::user($user->id, function () use ($user, $customer, $validate) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate();
         });
         $data = Details::getPaymentDetails($method);
@@ -243,9 +242,9 @@ final class Saving
                 && Details::savedMethodIdentity($remote) === $identity) $targets[$incoming] = null;
         }
         $references = array_keys($targets);
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $customer, $validate, $references) {
+        ExtensionLocks::user($user->id, function () use ($user, $customer, $validate, $references) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);
         });
         $updates = [];
@@ -267,9 +266,9 @@ final class Saving
         $message = $duplicate ? (($method->type ?? null) === 'card'
             ? 'This card is already saved. We updated its expiry to ' . substr($data['expiry'], 5, 2) . '/' . substr($data['expiry'], 0, 4) . '.'
             : 'This Link account is already saved. We updated it.') : null;
-        try { $saved = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
+        try { $saved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $incomingId, $reference, $kept, $rows, $data, $identity, $consent, $key, $message, $validate, $updates, $matches, $receipt, $references, $autoPay) {
             User::where('id', $user->id)->firstOrFail();
-            abort_unless($user->properties()->where('key', 'stripe_id')->first()?->value === $customer, 409);
+            abort_unless(Customers::owns($user, $customer), 409);
             $validate(true, $references);
             $agreement = $kept;
             if (!$agreement) {
@@ -303,7 +302,7 @@ final class Saving
             // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
             if ($detach) $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key . '_detach');
         } catch (ConnectionException | RequestException $e) {
-            Log::warning('ae_stripe_saved_copy_detach_failed', ['error' => get_class($e)]);
+            Log::warning('AeStripe saved card copy detach failed', ['error' => get_class($e)]);
         }
         return $saved;
     }
@@ -321,8 +320,7 @@ final class Saving
             || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)
             || $setupIntent->status !== 'succeeded') return false;
         $user = User::findOrFail($setupIntent->metadata->user_id);
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($setupIntent->customer ?? null) !== $customer) return false;
+        if (!Customers::owns($user, $setupIntent)) return false;
 
         // Get the actual payment method that will be used for future charges
         $actualPaymentMethod = $this->getActualPaymentMethod($setupIntent);

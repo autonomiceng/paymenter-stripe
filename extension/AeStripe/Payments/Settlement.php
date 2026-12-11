@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use App\Helpers\ExtensionHelper;
@@ -83,7 +83,7 @@ final class Settlement
             return true;
         }
         if (Reviews::paymentManuallyAccounted($invoice, $intent->id)) return true;
-        if (!empty($intent->customer) && $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value) {
+        if (!empty($intent->customer) && !Customers::owns($invoice->user, $intent)) {
             Log::warning('AeStripe payment customer mismatch', ['invoice_id' => $invoice->id]);
             if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'customer mismatch');
             return true;

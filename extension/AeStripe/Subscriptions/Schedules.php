@@ -3,9 +3,9 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Subscriptions;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Money};
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\User;
@@ -23,12 +23,12 @@ final class Schedules
     {
         $invoice = Invoice::findOrFail($setupIntent->metadata->invoice_id);
         $user = $invoice->user;
-        $stripeCustomerId = $user->properties->where('key', 'stripe_id')->first();
+        $stripeCustomerId = Customers::id($user);
         // Create customer if not exists
         if (!$stripeCustomerId) {
             throw new \Exception('Stripe customer not found');
         } else {
-            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId->value);
+            $customer = $this->client->request('get', '/customers/' . $stripeCustomerId);
         }
 
         if (($setupIntent->customer ?? null) !== $customer->id) {
@@ -251,7 +251,7 @@ final class Schedules
             return;
         }
         return ExtensionLocks::provider('subscription:' . $service->user_id, function () use ($service) {
-            $subscription = ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service) {
+            $subscription = ExtensionLocks::user($service->user_id, function () use ($service) {
                 $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
                 abort_unless($fresh->user_id === $service->user_id, 409);
                 return $fresh->subscription_id;
@@ -263,7 +263,7 @@ final class Schedules
                 $cancelled = $this->client->request('get', '/subscriptions/' . $subscription);
             }
             abort_unless(($cancelled->id ?? null) === $subscription && ($cancelled->status ?? null) === 'canceled', 409);
-            ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service, $subscription) {
+            ExtensionLocks::user($service->user_id, function () use ($service, $subscription) {
                 $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
                 if ($fresh->user_id !== $service->user_id || $fresh->subscription_id !== $subscription) return;
                 $fresh->update(['subscription_id' => null]);
@@ -304,18 +304,15 @@ final class Schedules
         $key = 'sched_' . $setupIntent->id . '_' . $service->id;
         // This transaction commits before any remote schedule creation. Its immutable
         // payload survives later service-write failures and partial multi-service setup.
-        $attempt = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $key, $data) {
+        $attempt = ExtensionLocks::user($user->id, function () use ($user, $property, $key, $data) {
             $user = User::where('id', $user->id)->firstOrFail();
-            $stored = $user->properties()->where('key', $property)->first()?->value;
-            if ($stored) {
-                $attempt = json_decode($stored, true, flags: JSON_THROW_ON_ERROR);
+            $attempt = Claim::stored($user, $property);
+            if ($attempt) {
                 if ($attempt['key'] === $key) return $attempt;
                 abort_unless(isset($attempt['subscription']), 409);
                 return $attempt;
             }
-            $attempt = ['key' => $key, 'data' => $data, 'created' => time()];
-            $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
-            return $attempt;
+            return Claim::store($user, $property, Claim::make($key, ['data' => $data]));
         });
         if ($attempt['key'] !== $key) {
             // A failed service write can leave a live subscription on another setup key.
@@ -327,26 +324,23 @@ final class Schedules
             abort_unless(($subscription->id ?? null) === $attempt['subscription']
                 && is_string($subscription->status ?? null) && $subscription->status !== '', 409);
             $ended = in_array($subscription->status, ['canceled', 'incomplete_expired'], true);
-            $attempt = ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $key, $data, $attempt, $ended, $setupIntent, $subscription) {
+            $attempt = ExtensionLocks::user($user->id, function () use ($user, $property, $key, $data, $attempt, $ended, $setupIntent, $subscription) {
                 $user = User::where('id', $user->id)->firstOrFail();
-                $stored = $user->properties()->where('key', $property)->first()?->value;
                 // The Stripe read ran without a lock. Refuse if another request changed the attempt.
-                abort_unless($stored && json_decode($stored, true, flags: JSON_THROW_ON_ERROR) === $attempt, 409);
+                abort_unless(Claim::stored($user, $property) === $attempt, 409);
                 if (!$ended) return $attempt;
                 abort_unless(is_int($setupIntent->created ?? null) && is_int($subscription->created ?? null)
                     && $setupIntent->created > $subscription->created, 409);
-                $replacement = ['key' => $key, 'data' => $data, 'created' => time()];
-                $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($replacement, JSON_THROW_ON_ERROR)]);
-                return $replacement;
+                return Claim::store($user, $property, Claim::make($key, ['data' => $data]));
             });
         }
         if (isset($attempt['subscription'])) return $attempt['subscription'];
-        abort_unless(time() - $attempt['created'] < 23 * 3600, 409);
+        abort_unless(Claim::live($attempt['created']), 409);
         $schedule = $this->client->request('post', '/subscription_schedules', $attempt['data'], $attempt['key']);
         $attempt['subscription'] = $schedule->subscription;
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt) {
+        ExtensionLocks::user($user->id, function () use ($user, $property, $attempt) {
             User::where('id', $user->id)->firstOrFail();
-            $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
+            Claim::store($user, $property, $attempt);
         });
         return $attempt['subscription'];
     }

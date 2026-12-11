@@ -207,7 +207,6 @@ $cases = [
     }, 'check' => fn () => DB::table('notifications')->pluck('user_id')->all() === [8]
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('state') === 'failed'
         && DB::table('ae_stripe_outbox')->where('id', 1)->value('attempts') === 8
-        && DB::table('ae_stripe_outbox')->where('id', 1)->value('last_error') === 'Notification delivery failed'
         && DB::table('ae_stripe_outbox')->where('id', 2)->value('state') === 'sent'
         && DB::table('invoice_transactions')->count() === 0],
     'outbox-allocation-http' => ['seed' => function () use ($gateway) {
@@ -1265,22 +1264,60 @@ if (getenv('PAY_TEST_CGROUP') && !in_array($argv[1] ?? null, ['worker', 'case'],
     return;
 }
 
-if (($argv[1] ?? null) === 'worker') {
-    $case = $cases[$argv[2]];
+function runWorker(array $case, string $role, $input, $output): void
+{
+    $GLOBALS['workerInput'] = $input;
+    $GLOBALS['workerOutput'] = $output;
     if (isset($case['timeout'])) DB::statement('set session innodb_lock_wait_timeout = ' . (int) $case['timeout']);
-    if ($argv[3] === 'b' && !empty($case['prepared_b'])) {
+    if ($role === 'b' && !empty($case['prepared_b'])) {
         pauseBefore('/^final-save$/');
         $userLocks = 0;
         DB::connection()->beforeExecuting(function ($sql) use (&$userLocks) {
             if (preg_match('/^select .* from `ae_stripe_locks`.*for update$/', $sql) && ++$userLocks === 7) pausePoint('final-save');
         });
     }
-    if ($argv[3] === 'a') pauseBefore($case['pause']);
-    fwrite(STDOUT, 'ready ' . DB::selectOne('select connection_id() as id')->id . "\n"); fflush(STDOUT);
-    if (fgets(STDIN) === false) throw new RuntimeException('The driver stopped before this session ran.');
-    try { $result = ['ok' => $case[$argv[3]]($gateway)]; } catch (Throwable $e) { $result = ['error' => get_class($e) . ': ' . $e->getMessage()]; }
-    fwrite(STDOUT, 'done ' . json_encode($result) . "\n");
+    if ($role === 'a') pauseBefore($case['pause']);
+    fwrite($output, 'ready ' . DB::selectOne('select connection_id() as id')->id . "\n"); fflush($output);
+    if (fgets($input) === false) throw new RuntimeException('The driver stopped before this session ran.');
+    try { $result = ['ok' => $case[$role]($GLOBALS['gateway'])]; } catch (Throwable $e) { $result = ['error' => get_class($e) . ': ' . $e->getMessage()]; }
+    fwrite($output, 'done ' . json_encode($result) . "\n");
+}
+if (($argv[1] ?? null) === 'worker') {
+    runWorker($cases[$argv[2]], $argv[3], STDIN, STDOUT);
     exit(0);
+}
+/** Each case driver is freshly booted. Copy that unseeded process before either worker can see a fixture.
+ * Disconnect before the fork so each process opens its own PDO session. The app and its writable
+ * directories are private to each worker; the immutable pinned source and vendor files stay linked. */
+function forkCaseWorkers(array $roles, array $case, string $release): array
+{
+    DB::disconnect();
+    $workers = [];
+    foreach ($roles as $role) {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        if ($pair === false) throw new RuntimeException('Could not open worker channel.');
+        [$parent, $child] = $pair;
+        $pid = pcntl_fork();
+        if ($pid === -1) throw new RuntimeException('Could not fork worker.');
+        if ($pid === 0) {
+            fclose($parent);
+            foreach ($workers as $worker) fclose($worker[1]);
+            app()->setBasePath(mariadbRoot($release));
+            $compiled = storage_path('framework/views');
+            config(['view.compiled' => $compiled]);
+            // Boot resolves Blade and registers its directives. Retain that compiler, but move its writable cache.
+            $compiler = app('blade.compiler');
+            (new ReflectionProperty($compiler, 'cachePath'))->setValue($compiler, $compiled);
+            DB::statement('set session innodb_lock_wait_timeout = 20');
+            runWorker($case, $role, $child, $child);
+            fclose($child);
+            exit(0);
+        }
+        fclose($child);
+        $workers[$role] = [null, $parent, $parent, null, $pid];
+    }
+    DB::statement('set session innodb_lock_wait_timeout = 20');
+    return $workers;
 }
 /** The next line a worker writes, or null when $stop() becomes true first. Fails after 30 seconds. */
 function workerLine(array $worker, ?callable $stop = null): ?string
@@ -1292,21 +1329,44 @@ function workerLine(array $worker, ?callable $stop = null): ?string
     }
     throw new RuntimeException('A worker stopped answering.');
 }
+/** Empty the fixture tables and restore the identities that a previous case advanced. */
+function resetFixtureTables(): void
+{
+    $tables = ['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
+    $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
+        ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
+    DB::statement('set foreign_key_checks = 0');
+    try {
+        // The fixture tables have no delete triggers. Clear them in one transaction instead of rebuilding
+        // every table and committing separately. An empty table can still have consumed an identity.
+        DB::transaction(function () use ($tables, $identities) {
+            foreach ($tables as $table) {
+                if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true)
+                    && !array_key_exists($table, $identities)) continue;
+                DB::table($table)->delete();
+            }
+        });
+        foreach ($tables as $table) {
+            if (($identities[$table] ?? 1) > 1) DB::statement('alter table `' . $table . '` auto_increment = 1');
+        }
+    } finally {
+        DB::statement('set foreign_key_checks = 1');
+    }
+}
 $deadlocks = fn () => (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value;
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
 foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
     if (getenv('PAY_MARIADB_CASE') && !in_array($name, explode(',', getenv('PAY_MARIADB_CASE')), true)) continue;
-    DB::statement('set foreign_key_checks = 0');
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
-        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'] as $table) { if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true) && !Illuminate\Support\Facades\Schema::hasTable($table)) continue; DB::table($table)->truncate(); }
-    DB::statement('set foreign_key_checks = 1');
+    $roles = !empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'];
+    $workers = ($argv[1] ?? null) === 'case' && function_exists('pcntl_fork') ? forkCaseWorkers($roles, $case, $release) : [];
+    resetFixtureTables();
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
     $case['seed']();
     $before = $deadlocks();
-    $workers = [];
-    foreach ($roles = !empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'] as $role) {
+    if (!$workers) foreach ($roles as $role) {
         $process = proc_open([$php, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=256M', __FILE__, 'worker', $name, $role],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes); // Errors go to the inherited stderr; passing it would rewind a log file.
         $workers[$role] = [$process, $pipes[0], $pipes[1]];
@@ -1334,7 +1394,15 @@ foreach ($cases as $name => $case) {
         fwrite($workers['a'][1], "go\n");
     }
     $results = ['a' => json_decode(substr(workerLine($workers['a']), 5), true), 'b' => json_decode(substr($early ?? workerLine($workers['b']), 5), true)];
-    foreach ($workers as $worker) { fclose($worker[1]); fclose($worker[2]); proc_close($worker[0]); }
+    foreach ($workers as $worker) {
+        fclose($worker[1]);
+        if (isset($worker[4])) {
+            pcntl_waitpid($worker[4], $status);
+            if (!pcntl_wifexited($status) || pcntl_wexitstatus($status) !== 0) throw new RuntimeException('A worker did not exit cleanly.');
+        } else {
+            fclose($worker[2]); proc_close($worker[0]);
+        }
+    }
     echo $name . ': B ' . ($early === null ? 'waited on A' : 'finished while A was paused') . "\n";
     echo $name . ': requests ' . json_encode($results) . '; deadlocks=' . ($deadlocks() - $before) . "\n";
     if (!empty($case['prepared_b'])) echo $name . ': saved_cards=' . DB::table('billing_agreements')->count()

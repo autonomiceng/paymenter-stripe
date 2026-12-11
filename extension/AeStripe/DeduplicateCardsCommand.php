@@ -13,7 +13,7 @@ final class DeduplicateCardsCommand extends Command
     public function handle(): int
     {
         try {
-            $row = \App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail();
+            $row = Stripe\Settings::gatewayQuery()->firstOrFail();
             $gateway = ExtensionHelper::getExtension('gateway', 'AeStripe', $row->settings);
             $skipped = $gateway->deduplicateCards((bool) $this->option('apply'), fn ($line) => $this->line($line));
             if ($skipped > 0) {

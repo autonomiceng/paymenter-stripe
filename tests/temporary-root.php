@@ -6,8 +6,9 @@ if (!class_exists('TemporaryRoot', false)) {
     final class TemporaryRoot
     {
         private bool $removed = false;
+        private readonly int $owner;
 
-        private function __construct(public readonly string $path) {}
+        private function __construct(public readonly string $path) { $this->owner = getmypid(); }
 
         /** Create a private directory in the system temporary directory, owned by this process. */
         public static function create(string $prefix): string
@@ -23,7 +24,7 @@ if (!class_exists('TemporaryRoot', false)) {
 
         public function remove(): void
         {
-            if ($this->removed) return;
+            if ($this->removed || getmypid() !== $this->owner) return;
             $this->removed = true;
             self::removeInside($this->path, $this->path);
         }

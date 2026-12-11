@@ -179,7 +179,7 @@ if ($case === 'followup-staff-race') {
         $value = json_decode($user->properties()->where('key', $first)->first()->value, true);
         $assert($value['state'] === 'failed' && $value['attempts'] === 20, 'Irrecoverable notices stop at the bounded retry cap.');
         $invoke('retrySavedMethodNotices');
-        $assert(count($exhaustedLogs) === 1 && ($exhaustedLogs[0]['invoice_id'] ?? null) === $invoice->id && ($exhaustedLogs[0]['intent_id'] ?? null) === 'pi_missing', 'Exhausted missing-intent recovery logs its invoice and intent once, including possible account-key mismatch.');
+        $assert(count($exhaustedLogs) === 1 && $exhaustedLogs[0] === ['invoice_id' => $invoice->id], 'Exhausted missing-intent recovery logs its invoice once, without the payment ID.');
         $late = clone $intent; $late->id = 'pi_missing'; $invoke('savePaidMethod', $late);
         $assert(json_decode($user->properties()->where('key', $first)->first()->value, true)['state'] === 'ready', 'A late successful webhook may complete original work without a new debit.');
     }

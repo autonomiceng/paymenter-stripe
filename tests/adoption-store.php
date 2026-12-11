@@ -250,7 +250,7 @@ Http::$handler = fn () => throw new RuntimeException('Synthetic adoption failure
 try {
     check($command->handle() === 1 && end($command->output) === 'Command failed; keep writers paused and check the manifest and database before trying again', 'Unexpected adoption failures keep the existing safe console message');
     check(!str_contains(implode("\n", $command->output), 'Synthetic adoption failure'), 'Adoption does not print the raw exception');
-    check(array_slice(\Illuminate\Support\Facades\Log::$errors, count($errors)) === [['AE Stripe adoption failed.', ['exception' => RuntimeException::class, 'code' => 'adoption_failed']]], 'Adoption logs the exception class and a fixed code, not the message');
+    check(array_slice(\Illuminate\Support\Facades\Log::$errors, count($errors)) === [['AeStripe adoption failed', ['exception' => RuntimeException::class, 'code' => 'adoption_failed']]], 'Adoption logs the exception class and a fixed code, not the message');
 } finally { Http::$handler = $failureHandler; }
 check($command->handle() === 0, 'CLI dry run succeeds with actual adapter');
 check(!str_contains(implode('\n', $command->output), 'private fixture'), 'CLI output contains no stored names');

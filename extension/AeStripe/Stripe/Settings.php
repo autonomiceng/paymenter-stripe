@@ -27,10 +27,16 @@ final class Settings
         ($this->replace)(...$values);
     }
 
+    /** The query for this gateway's row: the one place that finds it. */
+    public static function gatewayQuery()
+    {
+        return \App\Models\Gateway::where('extension', 'AeStripe');
+    }
+
     public function gatewayRowForUpdate(?int $id)
     {
         // The caller holds the gateway extension scope. Core gateway rows stay free for payment foreign keys.
-        return \App\Models\Gateway::where('extension', 'AeStripe')->where('id', $id);
+        return self::gatewayQuery()->where('id', $id);
     }
 
     public function continuityState(): array
@@ -41,7 +47,7 @@ final class Settings
 
     public function savedContinuityState(): array
     {
-        $gateway = \App\Models\Gateway::where('extension', 'AeStripe')->first();
+        $gateway = self::gatewayQuery()->first();
         $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
         return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
     }
@@ -181,7 +187,7 @@ final class Settings
 
     private function savedSecretSetting(string $name): string
     {
-        return (string) (\App\Models\Gateway::where('extension', 'AeStripe')->first()?->settings()->where('key', $name)->first()?->value ?? '');
+        return (string) (self::gatewayQuery()->first()?->settings()->where('key', $name)->first()?->value ?? '');
     }
 
     private function savedSecretPlaceholder(string $value): string
@@ -197,16 +203,27 @@ final class Settings
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
-            // The editor fills no default for a setting never saved, so it shows it here and a save keeps it. Core saves a
-            // blank field as null, which reads as the default, so a cleared one saves as empty.
-            if ($count && $name === 'stripe_3ds_over') $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $name) {
-                if ($isAeStripe($record) && !$record->settings()->where('key', $name)->exists()) $component->state(self::THREE_D_SECURE_OVER);
-            })->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
+            // Core saves a blank field as null, which reads as the default, so a cleared one saves as empty.
+            if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenNeverSaved($field, self::THREE_D_SECURE_OVER)
+                ->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
             if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
+        });
+        \Filament\Forms\Components\Checkbox::configureUsing(function ($field) {
+            if ($field->getName() === 'settings.stripe_domain_3ds') self::showDefaultWhenNeverSaved($field, true);
+        });
+    }
+
+    // The editor fills no default for a setting never saved, so it shows it here and a save keeps it.
+    private static function showDefaultWhenNeverSaved($field, mixed $default)
+    {
+        $name = preg_replace('/^settings\./', '', $field->getName(), 1);
+        return $field->afterStateHydrated(function ($component, $record) use ($name, $default) {
+            if ($record instanceof \App\Models\Gateway && $record->extension === 'AeStripe'
+                && !$record->settings()->where('key', $name)->exists()) $component->state($default);
         });
     }
 

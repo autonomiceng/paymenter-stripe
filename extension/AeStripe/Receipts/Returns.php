@@ -3,12 +3,13 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, DisputeRead, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
@@ -25,7 +26,7 @@ final class Returns
     public function withReceiptScope(int $ownerId, callable $callback): mixed
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        return ExtensionLocks::transaction('user:' . $ownerId, $callback);
+        return ExtensionLocks::user($ownerId, $callback);
     }
 
     /** Current ledger rows inside the caller's invoice transaction, without gateway scope locks or DDL. */
@@ -93,7 +94,7 @@ final class Returns
             PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
                 $user, $current, $paymentIntentId, $allocationKey, $amountMinor));
         } else {
-            abort_unless(ExtensionLocks::holds('user:' . $invoice->user_id), 409);
+            abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409);
             // The caller already holds the native prefix. Refresh the invoice by its exact key.
             $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
             abort_unless($current->user_id === $invoice->user_id, 403);
@@ -174,10 +175,11 @@ final class Returns
         try {
             $keys = $onlyKey !== null ? [$onlyKey] : PaymentLock::withPaymentLock($invoice, fn ($user) => array_keys(Ledger::readReceipt($user, $id)['allocations'] ?? []));
             foreach ($keys as $key) {
-                try { $this->advanceReceiptReturn($invoice, $id, $key); } catch (\Throwable $e) { report($e); }
+                try { $this->advanceReceiptReturn($invoice, $id, $key); }
+                catch (\Throwable $e) { ErrorRead::report($e, 'receipt return step', ['invoice_id' => $invoice->id]); }
                 if ($this->receiptStripeUnavailable) break;
             }
-        } catch (\Throwable $e) { report($e); } // Settlement is committed; the scheduler retries.
+        } catch (\Throwable $e) { ErrorRead::report($e, 'receipt returns', ['invoice_id' => $invoice->id]); } // Settlement is committed; the scheduler retries.
     }
 
     /**
@@ -216,7 +218,7 @@ final class Returns
                     abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
                 }
                 abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
-                    && !empty($receipt['customer']) && $receipt['customer'] === $user->properties()->where('key', 'stripe_id')->first()?->value
+                    && Customers::owns($user, $receipt['customer'] ?? null)
                     && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
                     && ($intent->amount_received ?? null) === $receipt['received_minor']
                     && $invoiceMatches, 409);
@@ -280,7 +282,7 @@ final class Returns
                         $this->writeReceipt($user, $id, $receipt, $key);
                         return true;
                     }
-                    if (!$found && time() - $a['sent_at'] >= 23 * 3600) {
+                    if (!$found && !Claim::live($a['sent_at'])) {
                         $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
                     } else {
                         if (!$found) {
@@ -505,7 +507,10 @@ final class Returns
             // A succeeded refund can later fail; neither outcome can become pending again.
             if ($kind === 'refund' && ($previous->state === 'failed'
                 || $previous->state === 'refunded' && $state === 'open')) return false;
-            if ($previous->state === $state) return false;
+            if ($previous->state === $state) {
+                if ($kind === 'dispute' && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
+                return false;
+            }
         }
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),

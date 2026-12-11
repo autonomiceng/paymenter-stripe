@@ -6,9 +6,10 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\{BillingAgreement, Gateway, Service, User};
+use App\Models\{BillingAgreement, Service, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -18,7 +19,7 @@ final class Enrollment
     /** The caller holds the user lock. */
     private static function nextAutoPayGeneration(User $user): int
     {
-        $next = Account::autoPayGeneration($user, lock: true) + 1;
+        $next = Account::autoPayGeneration($user) + 1;
         $user->properties()->updateOrCreate(['key' => Account::AUTO_PAY_GENERATION], ['value' => (string) $next]);
         return $next;
     }
@@ -38,7 +39,7 @@ final class Enrollment
     public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, string $version = Account::AUTO_PAY_CONSENT,
         array $extra = [], bool $cardChange = false): int
     {
-        $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+        $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('id', $agreementId)
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         abort_unless($agreement, 403);
@@ -46,7 +47,7 @@ final class Enrollment
         Attempt::stopWaiting($user);
         self::rememberAutoPayCard($user, (int) $agreement->id);
         $generation = self::nextAutoPayGeneration($user);
-        if ((Account::autoPayDefault($user, lock: true)['agreement_id'] ?? null) !== (int) $agreement->id) {
+        if ((Account::autoPayDefault($user)['agreement_id'] ?? null) !== (int) $agreement->id) {
             $record = ['version' => $version, 'user_id' => (int) $user->id,
                 'accepted_at' => $acceptedAt ?? time(), 'agreement_id' => (int) $agreement->id] + $extra;
             $user->properties()->updateOrCreate(['key' => Account::AUTO_PAY_PROPERTY], ['value' => json_encode($record, JSON_THROW_ON_ERROR)]);
@@ -75,12 +76,12 @@ final class Enrollment
     {
         $version = $metadata->ae_stripe_auto_pay ?? null;
         $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
-        $gateway = Gateway::where('extension', 'AeStripe')->first();
+        $gateway = Settings::gatewayQuery()->first();
         if (!$gateway || !in_array($version, Account::AUTO_PAY_CONSENTS, true) || !preg_match('/\A\d+\z/', $generation)
             || !Bundled::gatewayEnabled() || !Bundled::bundledInactive()
-            || (int) $generation !== Account::autoPayGeneration($user, lock: true) || Account::autoPayOn($user, lock: true)) return;
+            || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
+        $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
         self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(), $version);
     }
@@ -92,7 +93,7 @@ final class Enrollment
      */
     public static function disableAutoPay(User $user): void
     {
-        $card = Account::autoPayDefault($user, lock: true)['agreement_id'] ?? null;
+        $card = Account::autoPayDefault($user)['agreement_id'] ?? null;
         if ($card) self::rememberAutoPayCard($user, $card);
         Attempt::stopWaiting($user);
         // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
@@ -121,11 +122,11 @@ final class Enrollment
         if ($request->boolean('enabled') && !(Bundled::gatewayEnabled() && Bundled::bundledInactive())) {
             return response()->json(['message' => 'Payments are paused. Try again later or open a ticket.'], 409);
         }
-        $change = fn () => ExtensionLocks::transaction('user:' . Auth::id(), function () use ($request) {
+        $change = fn () => ExtensionLocks::user(Auth::id(), function () use ($request) {
             $user = User::where('id', Auth::id())->firstOrFail();
             // A picker change alone saves a preference, never enables or disables any service.
             if ($request->input('enabled') === null) {
-                $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+                $gateway = Settings::gatewayQuery()->firstOrFail();
                 $agreement = BillingAgreement::where('id', $request->input('agreement_id'))
                     ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);
@@ -161,18 +162,18 @@ final class Enrollment
     public static function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array
     {
         abort_unless(!$customerAgreed || Bundled::gatewayEnabled() && Bundled::bundledInactive(), 409);
-        return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::transaction('user:' . $user->id,
+        return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::user($user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();
-                $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+                $gateway = Settings::gatewayQuery()->firstOrFail();
                 $agreement = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)
                     ->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);
                 Index::assertSavedMethodBindable($user, $agreement);
-                $current = Account::autoPayDefault($user, lock: true);
+                $current = Account::autoPayDefault($user);
                 if (!$current && !$customerAgreed) {
                     // On through services linked one by one: a saved preference would not move their charges, so ask for consent.
-                    abort_unless(!Account::autoPayOn($user, lock: true), 409, 'Auto Pay is on through linked services. The customer must agree again.');
+                    abort_unless(!Account::autoPayOn($user), 409, 'Auto Pay is on through linked services. The customer must agree again.');
                     self::rememberAutoPayCard($user, (int) $agreement->id);
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }

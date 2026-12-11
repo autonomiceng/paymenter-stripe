@@ -118,7 +118,7 @@ final class NativeMoneyGuard
             }
             if (!self::owns($transaction)) return;
             abort_if($transaction->isDirty('refunded_amount') && ($transaction->exists || (float) $transaction->refunded_amount !== 0.0), 403, self::TRANSACTION);
-            abort_unless($transaction->invoice && ExtensionLocks::holds('user:' . $transaction->invoice->user_id), 403, self::TRANSACTION);
+            abort_unless($transaction->invoice && ExtensionLocks::holdsUser($transaction->invoice->user_id), 403, self::TRANSACTION);
         };
         Event::listen(['eloquent.updating: ' . InvoiceTransaction::class, 'eloquent.creating: ' . InvoiceTransaction::class], $writeGuard);
         Event::listen('eloquent.deleting: ' . InvoiceTransaction::class,

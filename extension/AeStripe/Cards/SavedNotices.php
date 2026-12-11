@@ -27,7 +27,7 @@ final class SavedNotices
     {
         if (empty($intent->metadata->invoice_id) || empty($intent->id)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::transaction('user:' . $invoice->user_id, function () use ($invoice, $intent) {
+        ExtensionLocks::user($invoice->user_id, function () use ($invoice, $intent) {
             $user = User::where('id', $invoice->user_id)->firstOrFail();
             foreach ($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->get() as $property) {
                 $notice = json_decode($property->value, true);
@@ -41,7 +41,7 @@ final class SavedNotices
     {
         if ($saved !== true && !is_array($saved)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::transaction('user:' . $invoice->user_id, function () use ($invoice, $intent, $saved) {
+        ExtensionLocks::user($invoice->user_id, function () use ($invoice, $intent, $saved) {
             $user = User::where('id', $invoice->user_id)->firstOrFail();
             foreach ($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->get() as $property) {
                 $notice = json_decode($property->value, true);
@@ -89,7 +89,7 @@ final class SavedNotices
             $context?->addMemo('aeStripeNoticeDelay', true);
         }
         if (!$done && !empty($notice['notice'])) {
-            ExtensionLocks::transaction('user:' . Auth::id(), function () use ($component, $token, &$done) {
+            ExtensionLocks::user(Auth::id(), function () use ($component, $token, &$done) {
                 $user = User::where('id', Auth::id())->firstOrFail();
                 $property = $user->properties()->where('key', $this->savedNoticeKey($token))->first();
                 $current = json_decode($property?->value ?? 'null', true);
@@ -111,7 +111,7 @@ final class SavedNotices
     // Recheck the exact reservation under the owner lock after every provider read.
     public function changeSavedNotice($snapshot, callable $change): void
     {
-        ExtensionLocks::transaction('user:' . $snapshot->model_id, function () use ($snapshot, $change) {
+        ExtensionLocks::user($snapshot->model_id, function () use ($snapshot, $change) {
             $user = User::where('id', $snapshot->model_id)->first();
             $current = $user?->properties()->where('key', $snapshot->key)->first();
             if (!$current || $current->id !== $snapshot->id || $current->value !== $snapshot->value) return;
@@ -131,7 +131,7 @@ final class SavedNotices
     public function savedNoticeBatch(string $kind)
     {
         return ExtensionLocks::transaction('notice-batch:' . $kind, function () use ($kind) {
-            $gateway = Gateway::where('extension', 'AeStripe')->firstOrFail();
+            $gateway = Settings::gatewayQuery()->firstOrFail();
             $key = 'ae_stripe_notice_cursor_' . $kind;
             $cursor = (int) ($gateway->settings()->where('key', $key)->first()?->value ?? 0);
             $query = Property::where('key', 'like', 'ae_stripe_notice_%')->where('model_type', (new User)->getMorphClass());
@@ -158,7 +158,7 @@ final class SavedNotices
             if (!Cache::add('ae-stripe-notice-warning-' . hash('sha256', $this->settings->config('stripe_secret_key') . ':' . $reason), true, 3600)) return;
             $notice = json_decode($property->value, true);
             $this->noticeWarning('AeStripe saved method confirmation delayed: ' . $reason,
-                ['invoice_id' => $notice['invoice_id'] ?? null, 'intent_id' => $notice['intent_id'] ?? null, 'stage' => $stage]);
+                ['invoice_id' => $notice['invoice_id'] ?? null, 'stage' => $stage]);
         } catch (\Throwable $e) {} // Diagnostics cannot block saving or payment settlement.
     }
 
@@ -186,7 +186,7 @@ final class SavedNotices
             $notice = json_decode($property->value, true);
             $created = $this->savedNoticeCreatedAt(is_array($notice) ? $notice : [], $property);
             if ($created !== null && $created >= time() - 30 * 86400) continue;
-            try { ExtensionLocks::transaction('user:' . $property->model_id, function () use ($property, $notice) {
+            try { ExtensionLocks::user($property->model_id, function () use ($property, $notice) {
                 if (User::where('id', $property->model_id)->exists()) return;
                 $current = Property::where('id', $property->id)->where('model_type', $property->model_type)
                     ->where('model_id', $property->model_id)->lockForUpdate()->first();
@@ -210,7 +210,7 @@ final class SavedNotices
             if ($consumeAttempt) {
                 $next += ['attempts' => $attempts, 'state' => $attempts >= 20 ? 'failed' : 'pending'];
                 if ($attempts === 20) DB::afterCommit(fn () => $this->noticeWarning('AeStripe saved method confirmation recovery exhausted; ' . ($missingIntent ? 'check Stripe account access or missing intent' : 'intent did not succeed or match'),
-                    ['invoice_id' => $notice['invoice_id'] ?? null, 'intent_id' => $notice['intent_id'] ?? null]));
+                    ['invoice_id' => $notice['invoice_id'] ?? null]));
             }
             return array_replace($notice, $next);
         }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retry storage unavailable', $property, 'local'); }

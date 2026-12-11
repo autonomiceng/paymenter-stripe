@@ -60,6 +60,10 @@ verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
 verifyNative(Schema::hasTable('ae_stripe_receipts') && Schema::hasTable('ae_stripe_receipt_entries'));
+// A store whose outbox still has the unread error column loses it on upgrade.
+Schema::table('ae_stripe_outbox', fn ($table) => $table->string('last_error')->nullable());
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_10_000002_drop_ae_stripe_outbox_last_error.php')->up();
+verifyNative(!Schema::hasColumn('ae_stripe_outbox', 'last_error') && Schema::hasColumn('ae_stripe_outbox', 'sent_at'));
 $record = fn (...$args) => invoke($gateway, 'recordTransactionMethod', ...$args);
 $intent = json_decode('{"latest_charge":{"payment_method_details":{"type":"card","card":{"brand":"visa","last4":"4242","fingerprint":"never-store"}}}}');
 DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));

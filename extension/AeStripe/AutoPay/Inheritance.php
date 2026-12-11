@@ -19,7 +19,7 @@ final class Inheritance
     {
         if (!$service->isDirty('user_id') && !$service->isDirty('billing_agreement_id')) return;
         // Serialize cancellation before SQL, using the same row order as inheritance.
-        ExtensionLocks::transaction('user:' . $service->getOriginal('user_id'), function () use ($service) {
+        ExtensionLocks::user($service->getOriginal('user_id'), function () use ($service) {
             $ownerId = $service->getOriginal('user_id');
             User::where('id', $ownerId)->firstOrFail();
             $current = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
@@ -65,14 +65,14 @@ final class Inheritance
     {
         if ($value === null) return;
         try {
-            Index::withSavedMethodBindingLock($ownerId, fn () => ExtensionLocks::transaction('user:' . $ownerId, function () use ($ownerId, $serviceId, $value) {
+            Index::withSavedMethodBindingLock($ownerId, fn () => ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $value) {
                 $user = User::where('id', $ownerId)->first();
                 $service = Service::where('id', $serviceId)->lockForUpdate()->first();
                 if (!$service || $service->user_id != $ownerId) return;
                 $property = $service->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
                 if (!$property || $property->value !== $value) return;
                 $pending = json_decode($property->value, true);
-                $record = $user ? Account::autoPayDefault($user, lock: true) : null;
+                $record = $user ? Account::autoPayDefault($user) : null;
                 // Cleanup can move this acceptance to a verified same-card survivor without renewing consent.
                 $expected = is_array($pending) && $record ? array_replace(array_diff_key($pending, ['retry' => true]), ['agreement_id' => $record['agreement_id']]) : null;
                 if (!$record || $expected !== $record || ($pending['user_id'] ?? null) != $ownerId
@@ -92,7 +92,7 @@ final class Inheritance
             try {
                 if (!Bundled::gatewayEnabled() || !Bundled::bundledInactive()) return;
                 // Persist bounded retry state without the busy cache lock; user then service rows still serialize opt-out.
-                ExtensionLocks::transaction('user:' . $ownerId, function () use ($ownerId, $serviceId, $value) {
+                ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $value) {
                     User::where('id', $ownerId)->first();
                     $service = Service::where('id', $serviceId)->where('user_id', $ownerId)->lockForUpdate()->first();
                     $property = $service?->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
@@ -101,11 +101,11 @@ final class Inheritance
                     $count = ($pending['retry']['attempts'] ?? 0) + 1;
                     $pending['retry'] = ['attempts' => $count, 'state' => $count >= 10 ? 'stopped' : 'pending'];
                     $property->update(['value' => json_encode($pending, JSON_THROW_ON_ERROR)]);
-                    if ($count === 10) Log::warning('ae_stripe_auto_pay_binding_stopped', ['service_id' => $serviceId]);
+                    if ($count === 10) Log::error('AeStripe Auto Pay binding stopped after 10 tries', ['service_id' => $serviceId]);
                 });
             } catch (\Throwable $storageError) {
                 // The original pending record is still eligible for the next scheduled pass.
-                try { Log::warning('ae_stripe_auto_pay_binding_pending', ['service_id' => $serviceId, 'error' => get_class($storageError)]); } catch (\Throwable $ignored) {}
+                try { Log::warning('AeStripe Auto Pay binding will retry', ['service_id' => $serviceId, 'error' => get_class($storageError)]); } catch (\Throwable $ignored) {}
             }
         }
     }

@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Charges;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
 
 use App\Models\BillingAgreement;
 use App\Models\Invoice;
@@ -45,7 +46,7 @@ final class TurnOn
             } catch (\App\Exceptions\DisplayException $e) {
                 return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
             } catch (\Throwable $e) {
-                report($e);
+                ErrorRead::report($e, 'Auto Pay turn-on payment', ['invoice_id' => $invoice->id]);
                 return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or open a ticket.'];
             }
             return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];

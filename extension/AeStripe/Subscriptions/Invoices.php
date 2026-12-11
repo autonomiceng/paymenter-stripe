@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
 
 use App\Models\{InvoiceTransaction, Service, User};
@@ -41,7 +41,7 @@ final class Invoices
 
     private function subscriptionCanCollect(Service $service): bool
     {
-        return ExtensionLocks::transaction('user:' . $service->user_id, function () use ($service) {
+        return ExtensionLocks::user($service->user_id, function () use ($service) {
             $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             return $fresh->user_id === $service->user_id && $fresh->subscription_id === $service->subscription_id
                 && $fresh->subscription_id !== null && $fresh->status !== Service::STATUS_CANCELLED
@@ -53,13 +53,12 @@ final class Invoices
     {
         $current = $this->client->request('get', '/invoices/' . $stripeInvoice->id);
         $property = 'ae_stripe_invoice_binding_' . $stripeInvoice->id;
-        $claim = ExtensionLocks::transaction('user:' . $service->user_id, function () use ($stripeInvoice, $service, $current, $property) {
+        $claim = ExtensionLocks::user($service->user_id, function () use ($stripeInvoice, $service, $current, $property) {
             $fresh = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             abort_unless($fresh->user_id === $service->user_id && $fresh->subscription_id === $service->subscription_id, 409);
             if (!$fresh->subscription_id || $fresh->status === Service::STATUS_CANCELLED || $fresh->cancellation()->exists()) return null;
             $user = User::findOrFail($service->user_id);
-            $stored = $user->properties()->where('key', $property)->first();
-            $claim = $stored ? json_decode($stored->value, true, flags: JSON_THROW_ON_ERROR) : null;
+            $claim = Claim::stored($user, $property);
             $invoices = $this->subscriptionInvoices($fresh);
             $bound = $current->metadata->ae_stripe_invoice_id ?? $claim['invoice_id'] ?? null;
             $invoice = $bound ? ($invoices[$bound] ?? null) : (count($invoices) === 1 ? reset($invoices) : null);
@@ -68,10 +67,7 @@ final class Invoices
                 return null;
             }
             if ($claim) abort_unless($claim['invoice_id'] === $invoice->id && $claim['service_id'] === $service->id, 409);
-            else {
-                $claim = ['key' => 'binding_' . bin2hex(random_bytes(16)), 'invoice_id' => $invoice->id, 'service_id' => $service->id];
-                $user->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($claim, JSON_THROW_ON_ERROR)]);
-            }
+            else $claim = Claim::store($user, $property, ['key' => Claim::key('binding'), 'invoice_id' => $invoice->id, 'service_id' => $service->id]);
             return $claim;
         });
         if (!$claim) return false;

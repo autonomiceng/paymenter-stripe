@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 /**
  * An invoice's payment attempt: its stored debit, its renewal schedule, and the one rule for what a Stripe read means
@@ -136,7 +137,7 @@ final class Attempt
     {
         $attempt = self::find($user, $invoice);
         if ($attempt && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
-            && ($intent->customer ?? null) === $user->properties()->where('key', 'stripe_id')->first()?->value) self::bind($user, $invoice, $attempt, $intent->id);
+            && Customers::owns($user, $intent)) self::bind($user, $invoice, $attempt, $intent->id);
     }
 
     /**

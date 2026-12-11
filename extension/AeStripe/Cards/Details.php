@@ -99,8 +99,7 @@ final class Details
 
     public static function methodCustomerMatches($user, $method): bool
     {
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
-        if (!$customer || ($method->customer ?? null) !== $customer) {
+        if (!Customers::owns($user, $method)) {
             \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
             return false;
         }

@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\User;
@@ -97,10 +97,9 @@ final class Setup
         abort_unless(in_array($version, Saving::SAVE_CONSENTS, true), 422);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         $user = User::findOrFail(Auth::id());
-        $customer = $user->properties()->where('key', 'stripe_id')->first()?->value;
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
-            && $customer && ($intent->customer ?? null) === $customer, 403);
+            && Customers::owns($user, $intent), 403);
         if ($intent->status === 'requires_action') {
             abort_unless(in_array($intent->metadata->ae_stripe_setup_consent ?? null, Saving::SAVE_CONSENTS, true)
                 && !empty($intent->metadata->ae_stripe_setup_consent_at)
@@ -122,17 +121,14 @@ final class Setup
         $property = 'ae_stripe_setup';
         $digest = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
         $reserve = function (?string $completedKey = null) use ($user, $property, $digest) {
-            return ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $digest, $completedKey) {
+            return ExtensionLocks::user($user->id, function () use ($user, $property, $digest, $completedKey) {
                 $owner = User::where('id', $user->id)->firstOrFail();
-                $stored = $owner->properties()->where('key', $property)->first()?->value;
-                $attempt = $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : null;
+                $attempt = Claim::stored($owner, $property);
                 if ($attempt && $attempt['key'] !== $completedKey) {
                     abort_unless(isset($attempt['intent']) || $attempt['digest'] === $digest, 409);
                     return $attempt;
                 }
-                $attempt = ['key' => 'setup_' . bin2hex(random_bytes(16)), 'digest' => $digest, 'created' => time()];
-                $owner->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt, JSON_THROW_ON_ERROR)]);
-                return $attempt;
+                return Claim::store($owner, $property, Claim::make(Claim::key('setup'), ['digest' => $digest]));
             });
         };
         $attempt = $reserve();
@@ -167,13 +163,12 @@ final class Setup
             return $intent;
         }
         // Commit the retry key before HTTP. An ambiguous response must never create a second intent.
-        abort_unless(time() - $attempt['created'] < 23 * 3600, 409);
+        abort_unless(Claim::live($attempt['created']), 409);
         $intent = $this->client->request('post', '/setup_intents', $data, $attempt['key']);
-        ExtensionLocks::transaction('user:' . $user->id, function () use ($user, $property, $attempt, $intent) {
+        ExtensionLocks::user($user->id, function () use ($user, $property, $attempt, $intent) {
             $owner = User::where('id', $user->id)->firstOrFail();
-            $current = json_decode($owner->properties()->where('key', $property)->first()->value, true, flags: JSON_THROW_ON_ERROR);
-            abort_unless($current['key'] === $attempt['key'], 409);
-            $owner->properties()->updateOrCreate(['key' => $property], ['value' => json_encode($attempt + ['intent' => $intent->id], JSON_THROW_ON_ERROR)]);
+            abort_unless((Claim::stored($owner, $property)['key'] ?? null) === $attempt['key'], 409);
+            Claim::store($owner, $property, $attempt + ['intent' => $intent->id]);
         });
         return $intent;
     }

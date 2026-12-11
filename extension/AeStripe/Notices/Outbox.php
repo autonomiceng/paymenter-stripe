@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
-use Paymenter\Extensions\Gateways\AeStripe\DeliverReturnMail;
 
 /** The payment notice outbox: one durable entry per recipient, delivered after commit and retried until sent. */
 final class Outbox
@@ -63,7 +62,7 @@ final class Outbox
             'kind' => $identity['kind'] . (isset($notice['staff_scope']) ? ':staff' : ':customer'),
             'source' => $identity['source'], 'recipient_id' => $notice['user_id'],
             'payload' => json_encode($notice, JSON_THROW_ON_ERROR), 'state' => 'pending', 'attempts' => 0,
-            'next_at' => time(), 'sent_at' => null, 'last_error' => null,
+            'next_at' => time(), 'sent_at' => null,
         ]);
     }
 
@@ -112,7 +111,7 @@ final class Outbox
                     } else Notification::create($notice);
                 }
                 DB::table('ae_stripe_outbox')->where('id', $id)->update([
-                    'state' => $live ? 'sent' : 'skipped', 'sent_at' => time(), 'last_error' => null,
+                    'state' => $live ? 'sent' : 'skipped', 'sent_at' => time(),
                 ]);
             });
         } catch (\Throwable $e) {
@@ -126,7 +125,6 @@ final class Outbox
                     DB::table('ae_stripe_outbox')->where('id', $id)->update([
                         'attempts' => $attempts, 'state' => $failed ? 'failed' : 'pending',
                         'next_at' => time() + min(86400, 60 * 2 ** min($attempts - 1, 11)),
-                        'last_error' => 'Notification delivery failed',
                     ]);
                     if ($failed) Log::error('AeStripe notice delivery failed', ['outbox_id' => $id, 'kind' => $row->kind]);
                 });

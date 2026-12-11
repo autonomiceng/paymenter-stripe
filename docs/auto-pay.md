@@ -38,8 +38,10 @@ the invoices oldest first, after checking they are the customer's own at the amo
 shown. It charges the first invoice with `chargeAccepted()` before anything turns on, so a
 card that declines leaves Auto Pay off. The consent goes on that payment, and recording
 its success turns Auto Pay on with the card; then it pays the rest with
-`chargeAutoPayAccepted()`. A first payment still processing turns Auto Pay on once it
-goes through. It returns `enabled`, each invoice's `id` and `status`, and a
+`chargeAutoPayAccepted()`. Auto Pay turns on only with the payment that carries this
+request's consent, once that payment goes through. An earlier payment of the first invoice
+that is still processing does not turn it on. While the first payment is processing, the
+other open invoices wait for the customer to pay them. It returns `enabled`, each invoice's `id` and `status`, and a
 customer `message` when the first payment or the switch failed; keep the dialog open and
 show that message. Later invoice results have an optional `message` when a payment
 fails. A `processing` result means the payment is pending and may have no message;

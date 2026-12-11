@@ -48,6 +48,17 @@ final class ErrorRead
             $this->advice ?? $payment->advice, $this->unknown, $this->currency);
     }
 
+    /** Log context for a failed request: never the reply or the URL, which can carry provider ids. */
+    public function context(): array { return ['http_status' => $this->status, 'code' => $this->code]; }
+
+    /** Reports an unexpected failure of $step; one caused by a Stripe request logs a warning with this context instead. */
+    public static function report(\Throwable $e, string $step, array $context = []): void
+    {
+        for ($cause = $e; $cause && !$cause instanceof RequestException && !$cause instanceof ConnectionException; $cause = $cause->getPrevious());
+        if (!$cause) report($e);
+        else \Illuminate\Support\Facades\Log::warning('AeStripe ' . $step . ': Stripe request failed', $context + self::ofRequest($cause)->context());
+    }
+
     /** Stripe has no object with the requested id. */
     public function missing(): bool
     {

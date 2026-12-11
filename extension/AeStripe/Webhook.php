@@ -19,7 +19,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Invoices;
 use App\Exceptions\DisplayException;
 use App\Models\Service;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{DB, Log};
 
 /** The Stripe webhook: checks the signature, the gateway state and the API version, then sends each event to its owner. */
 final class Webhook
@@ -35,7 +35,7 @@ final class Webhook
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
         if (!Bundled::gatewayEnabled()) {
-            \Illuminate\Support\Facades\Log::info('AeStripe webhook deferred: gateway disabled or missing');
+            Log::info('AeStripe webhook deferred: gateway disabled or missing');
             return response()->json(['error' => 'Gateway disabled'], 503);
         }
 
@@ -44,7 +44,7 @@ final class Webhook
             return response()->json(['error' => 'Invalid event'], 400);
         }
         if (($event->api_version ?? null) !== self::API_VERSION) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe webhook deferred: unsupported API version', [
+            Log::warning('AeStripe webhook deferred: unsupported API version', [
                 'expected_api_version' => self::API_VERSION,
             ]);
             return response()->json(['error' => 'Unsupported API version'], 503);
@@ -94,7 +94,7 @@ final class Webhook
                 try {
                     $this->afterPayment->savePaidMethod($paymentIntent);
                 } catch (DisplayException $e) {
-                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['payment_intent_id' => $paymentIntent->id ?? null, 'reason' => $e->getMessage()]);
+                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $paymentIntent->metadata->invoice_id ?? null, 'reason' => $e->getMessage()]);
                 }
                 break;
             case 'payment_intent.payment_failed':
@@ -122,7 +122,7 @@ final class Webhook
                     try {
                         $this->saving->setupBillingAgreement($setupIntent);
                     } catch (DisplayException $e) {
-                        \Illuminate\Support\Facades\Log::warning('AeStripe saved method refused', ['setup_intent_id' => $setupIntent->id ?? null, 'reason' => $e->getMessage()]);
+                        Log::warning('AeStripe saved method refused', ['user_id' => $setupIntent->metadata->user_id ?? null, 'reason' => $e->getMessage()]);
                     }
                 } elseif (isset($setupIntent->metadata->invoice_id)) {
                     $this->schedules->setupSubscription($setupIntent);

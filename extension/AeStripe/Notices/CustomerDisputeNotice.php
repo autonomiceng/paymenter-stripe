@@ -1,6 +1,6 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe;
+namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 
 use Filament\Actions\Action;
 use Filament\Schemas\Components\Group;
@@ -11,7 +11,6 @@ use Livewire\Livewire;
 use Paymenter\Extensions\Gateways\AeStripe\Panel\{Row, Value};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Presentation\{Reader, State};
 use Paymenter\Extensions\Gateways\AeStripe\Panel\Support\Sheet;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Reversals;
 
 /** A lost dispute on any of the customer's invoices, under the native customer page head until its bill is paid or

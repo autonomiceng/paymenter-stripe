@@ -43,10 +43,7 @@ final class Disputes
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
             'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($current));
-        // Stripe sends 0 when the issuer takes no response, which is no deadline.
-        if ($state === 'open' && is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
-            $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
-        }
+        if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
         if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
             'Payment disputed', 'You disputed your payment of %s with your bank.');
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
@@ -55,6 +52,15 @@ final class Disputes
             $facts['dispute_fee'] = Money::display(Money::toMinorUnits($fee, $current->currency_code), $current->currency_code, $current);
         }
         return $facts + self::settle((int) $user->id);
+    }
+
+    /** Also on a replay of an open dispute, so one opened before deadlines were stored gets its deadline. */
+    public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
+    {
+        // Stripe sends 0 when the issuer takes no response, which is no deadline.
+        if (is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
+            $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
+        }
     }
 
     /**
@@ -88,7 +94,7 @@ final class Disputes
     /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
     private static function notify($user, Invoice $current, object $dispute, string $key, string $kind, string $title, string $what, array $stopped): string
     {
-        $autoPay = Account::autoPayOn($user, lock: true);
+        $autoPay = Account::autoPayOn($user);
         Enrollment::disableAutoPay($user);
         if ($autoPay) $stopped[] = 'turned off Auto Pay';
         $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);

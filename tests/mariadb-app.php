@@ -11,10 +11,15 @@ $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
 require_once __DIR__ . '/temporary-root.php';
 require_once __DIR__ . '/fixtures/checkout-command.php';
-$root = TemporaryRoot::create('ae-stripe-mariadb-');
-foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
-foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'themes', 'lang'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
-foreach (['bootstrap/app.php', 'bootstrap/providers.php', 'composer.json'] as $path) copy($release . '/' . $path, $root . '/' . $path);
+function mariadbRoot(string $release): string
+{
+    $root = TemporaryRoot::create('ae-stripe-mariadb-');
+    foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
+    foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'themes', 'lang'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
+    foreach (['bootstrap/app.php', 'bootstrap/providers.php', 'composer.json'] as $path) copy($release . '/' . $path, $root . '/' . $path);
+    return $root;
+}
+$root = mariadbRoot($release);
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'https://paymenter.example.com',
     'DB_CONNECTION' => 'mariadb', 'DB_HOST' => getenv('PAY_MARIADB_HOST') ?: '127.0.0.1', 'DB_PORT' => getenv('PAY_MARIADB_PORT'),
     'DB_DATABASE' => getenv('PAY_MARIADB_DATABASE') ?: 'paymenter_locks', 'DB_USERNAME' => getenv('PAY_MARIADB_USER') ?: 'root',
@@ -74,8 +79,8 @@ function pausePoint(string $subject): void
     foreach ($GLOBALS['pauses'] as $index => $pattern) {
         if (!preg_match($pattern, $subject)) continue;
         unset($GLOBALS['pauses'][$index]);
-        fwrite(STDOUT, "paused\n"); fflush(STDOUT);
-        if (fgets(STDIN) === false) throw new RuntimeException('The driver stopped while this session was paused.');
+        fwrite($GLOBALS['workerOutput'] ?? STDOUT, "paused\n"); fflush($GLOBALS['workerOutput'] ?? STDOUT);
+        if (fgets($GLOBALS['workerInput'] ?? STDIN) === false) throw new RuntimeException('The driver stopped while this session was paused.');
     }
 }
 DB::connection()->beforeExecuting(fn ($sql) => pausePoint($sql));

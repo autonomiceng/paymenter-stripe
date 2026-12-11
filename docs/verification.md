@@ -214,9 +214,9 @@ once it is ten minutes old. Each recovery scan reads an open authentication and
 settles the result if the webhook or return was missed. Failed rows use the intent ID.
 A new payment or an eligible [renewal retry](auto-pay.md) reserves its own command.
 Processing bank debits show pending and block another payment,
-including pre-upgrade Processing transactions with no attempt property. Recorded successes
-with an unpaid remainder finish their attempt so the rest can be paid. Fully settled
-attempt properties are removed. Sent review-alert markers remain for durable deduplication.
+including Processing transactions with no attempt row. Recorded successes
+with an unpaid remainder finish their attempt so the rest can be paid. A fully settled
+attempt's row is removed. A payment review queues its staff alert once, with its audit.
 Core cron treats every exception as a failed-payment email; the extension returns its required
 boolean for pending/uncertain console calls and shows a pending message for customer calls.
 This also means core's successful-charge counter includes pending console outcomes.

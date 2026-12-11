@@ -146,6 +146,10 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
     && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
     && count(notices()) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
+// A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
+$i->properties()->where('key', 'like', Disputes::EVIDENCE_DUE . ':%')->delete(); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
+check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && count(audits()) === $before[0] + 1
+    && count(notices()) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
 $audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
 check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
     'Invoice reversal audits retain the full Stripe ID without the native integer ID cast, while receipt readers keep id');

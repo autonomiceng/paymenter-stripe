@@ -66,7 +66,7 @@ foreach (['setup', 'cleanup', 'server failure', 'receipt'] as $case) {
                 'Setup retains the later matching agreement');
         }
     }
-    $candidateWarnings = array_filter(array_slice(warnings(), $warnings), fn ($warning) => $warning[0] === 'ae_stripe_duplicate_candidate_missing');
+    $candidateWarnings = array_filter(array_slice(warnings(), $warnings), fn ($warning) => str_ends_with($warning[0], ': method missing in Stripe'));
     check($candidateWarnings && !array_filter($candidateWarnings, fn ($warning) => $warning[1] !== ['error' => RequestException::class]),
         'Missing candidate warnings contain only a fixed code and exception class');
 }

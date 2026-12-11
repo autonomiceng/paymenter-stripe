@@ -2,10 +2,11 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Exceptions\DisplayException;
 use App\Models\InvoiceTransaction;
@@ -39,7 +40,7 @@ final class Intents
         try { $this->recordIntentPayment($fact->intent, 'succeeded'); }
         catch (\PDOException | QueryException | DisplayException $e) { throw $e; }
         catch (\Throwable $e) {
-            report($e);
+            ErrorRead::report($e, 'payment recording', ['invoice_id' => $invoice->id]);
             if (!Settlement::posted($invoice, $fact->id)) Rules::paymentPending('Stripe received this payment. We will finish recording it automatically.');
         }
         if (Settlement::posted($invoice, $fact->id)) return $outcome;
@@ -53,7 +54,7 @@ final class Intents
     public function recordIntentPayment($intent, $status, bool $prepareMethod = true, ?string $subscriptionInvoiceId = null)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        $owned = ExtensionLocks::holds('user:' . $invoice->user_id);
+        $owned = ExtensionLocks::holdsUser($invoice->user_id);
         if (DB::transactionLevel() > 0 && !$owned) {
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $subscriptionInvoiceId));
             return;
@@ -87,7 +88,7 @@ final class Intents
         $charge = $intent->latest_charge ?? null;
         // This read only avoids optional I/O. Settlement repeats its checks under locks.
         if (!is_string($charge) || !in_array($status, ['succeeded', 'processing', 'failed'], true)
-            || (!empty($intent->customer) && $intent->customer !== $invoice->user->properties()->where('key', 'stripe_id')->first()?->value)
+            || (!empty($intent->customer) && !Customers::owns($invoice->user, $intent))
             || strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')
             || ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true))
             || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) return $intent;

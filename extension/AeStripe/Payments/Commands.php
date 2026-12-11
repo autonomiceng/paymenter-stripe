@@ -7,8 +7,8 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Money, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
@@ -40,13 +40,13 @@ final class Commands
             [$attempt, $earlier, $renewing] = $this->reserveCommand($invoice, $data, $elements, $expectedRenewalKey, $resume);
             $creating = $attempt->intent_id === null;
             try {
-                if ($creating && time() - $attempt->created_at >= 23 * 3600) {
+                if ($creating && !Claim::live($attempt->created_at)) {
                     // Its key may have expired. Creation never confirms, so an orphan cannot have charged. Recovery moves
                     // its command to a fresh key, keeping the renewal budget; anyone else ends it.
                     if ($resume === null) $this->refusals->endCommand($invoice, $attempt, unfunded: true);
                     else {
                         $resume = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::same($stored = Attempt::find($user, $current), $attempt)
-                            && $stored->intent_id === null ? Attempt::rekey($user, $current, 'checkout_' . bin2hex(random_bytes(16))) : null) ?? Rules::paymentPending();
+                            && $stored->intent_id === null ? Attempt::rekey($user, $current, Claim::key('checkout')) : null) ?? Rules::paymentPending();
                         if ($expectedRenewalKey !== null) $expectedRenewalKey = $resume->key;
                     }
                     continue;
@@ -139,7 +139,7 @@ final class Commands
                 || strtolower($data['accepted_currency']) !== strtolower($current->currency_code))) {
                 throw new DisplayException('The amount due changed. Refresh the invoice before paying.');
             }
-            if (isset($data['auto_pay_agreement']) && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== $data['auto_pay_agreement']) {
+            if (isset($data['auto_pay_agreement']) && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== $data['auto_pay_agreement']) {
                 throw new DisplayException('The Auto Pay card changed. Refresh Payment methods before paying.');
             }
             $customerPay = $elements || array_key_exists('renewal_start', $data) && !$data['renewal_start'];
@@ -147,7 +147,7 @@ final class Commands
             if (!empty($data['renewal_start']) && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
-                + $this->newCommand($current, $data + ['customer' => PaymentLock::lockedUserProperty($user, 'stripe_id')?->value], $amount, $elements, $customerPay);
+                + $this->newCommand($current, $data + ['customer' => Customers::id($user)], $amount, $elements, $customerPay);
             if ($customerPay) {
                 if ($renewal) Attempt::move($current, ['renewal' => 'stopped']);
             } elseif (!empty($data['renewal_start']) && !$command['by_customer']
@@ -183,7 +183,7 @@ final class Commands
             if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
-                    : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
+                    : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
                         ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
             }
             $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
@@ -209,7 +209,7 @@ final class Commands
      */
     public function newCommand($invoice, array $data, int $amount, bool $elements = false, bool $customerPay = false): array
     {
-        $key = 'checkout_' . bin2hex(random_bytes(16));
+        $key = Claim::key('checkout');
         $params = Rules::checkoutPaymentData($invoice, $amount, $data['customer']);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
@@ -262,7 +262,7 @@ final class Commands
                     if (!$authority && !$replay) Attempt::move($current, ['renewal' => 'stopped']);
                 }
                 if ($stored->needs_auto_pay
-                    && (int) (Account::autoPayDefault($user, true)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
+                    && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
                 if (!$elements && $revoked === null) {
                     $card = $stored->card;
                     $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();
@@ -284,7 +284,7 @@ final class Commands
                     || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {
                     return new DisplayException('The amount due changed. Refresh the invoice before paying.');
                 }
-                if ($intent->customer !== $user->properties()->where('key', 'stripe_id')->first()?->value) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
+                if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
                 if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
                     && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
                 return Attempt::claim($user, $current, $step, $elements ? [] : $params);

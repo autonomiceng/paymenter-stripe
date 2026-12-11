@@ -73,8 +73,8 @@ try {
 // Ignore comments and quoted strings when checking for non-class declarations. Classes own their methods, so only the
 // panel kit keeps traits; views are templates. Payments/Settlement.php is the only native money writer, and every
 // namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock. Epoch
-// deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all (Subscriptions/
-// keeps its own clock for now). Each owner below is the one way AGENTS.md "Decisions" names.
+// deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all. Each owner below
+// is the one way AGENTS.md "Decisions" names.
 $extension = realpath(__DIR__ . '/../extension/AeStripe');
 $moneyWriters = $clockReaders = [];
 $owners = [
@@ -85,6 +85,14 @@ $owners = [
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
     // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
     'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+    // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
+    'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
+    // ExtensionLocks::user and holdsUser name the user's scope.
+    'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
+    // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
+    'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
+    // Settings::gatewayQuery finds this gateway's row.
+    'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -99,10 +107,17 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
         || preg_match('/DB::table\(\s*[\x27"]invoice_transactions[\x27"]/', $code))) $moneyWriters[] = $path;
     if (preg_match('/(?<![\w\\\\>:$])time\s*\(/', $source) && preg_match('/\bnamespace\s+([\w\\\\]+)\s*;/', $source, $namespace))
         $clockReaders[$namespace[1]] = $path;
-    if (!str_starts_with($path, 'Subscriptions/') && preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
+    if (preg_match('/\bnow\(\)\s*->\s*timestamp\b|\\\\time\s*\(/', $source))
         $misplaced[] = $path . ' reads epoch time from now()->timestamp or \\time(); use time()';
-    foreach ($owners as $what => [$allowed, $pattern]) if (!in_array($path, $allowed, true) && preg_match($pattern, $source))
-        $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
+    if (preg_match('/\b(?:Log::\w+|noticeWarning)\(\s*(?![\x27"]AeStripe )[\x27"]/', $code))
+        $misplaced[] = $path . ' logs a message without the "AeStripe " prefix';
+    if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
+        || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
+        $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
+    foreach ($owners as $what => [$allowed, $pattern]) {
+        $owned = array_filter($allowed, fn ($owner) => str_ends_with($owner, '/') ? str_starts_with($path, $owner) : $path === $owner);
+        if (!$owned && preg_match($pattern, $code)) $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);
+    }
 }
 check($misplaced === [], implode('; ', $misplaced));
 check($moneyWriters === [], 'Only Payments/Settlement.php may add payments, credit or invoice_transactions rows: ' . implode(', ', $moneyWriters));
