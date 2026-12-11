@@ -120,8 +120,8 @@ final class Returns
     /**
      * The one step that moves a return: read Stripe, then record under the payment lock what the read means for its row.
      * A reservation, the worker, the reply to our own refund and that refund's webhook all run it. A refunded return is
-     * read only for its refund's webhook, and only that refund's failure changes it. A step that fails leaves the return
-     * in review and due, then throws: the worker reports it, and the webhook answers an error so Stripe sends it again.
+     * read only for its refund's webhook, and only that refund's failure changes it. A failed step leaves unfinished
+     * returns in review and due, then throws: the worker reports it, and the webhook answers an error so Stripe sends it again.
      */
     private function advanceReceiptReturn($invoice, string $id, string $key, bool $refundEvent = false): void
     {
@@ -166,9 +166,9 @@ final class Returns
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = Ledger::readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];
-                // A lost commit acknowledgement can follow a successful local commit. A refund event that could not be
-                // read or applied leaves even a refunded return unproved, so the worker checks it again.
-                if (in_array($a['state'], ['credited', 'void'], true) || $a['state'] === 'refunded' && !$refundEvent) return;
+                // An outage gives no new evidence about a confirmed refund. Stripe retries the failed webhook.
+                if (in_array($a['state'], ['credited', 'void'], true)
+                    || $a['state'] === 'refunded' && (!$refundEvent || $this->receiptStripeUnavailable)) return;
                 $a['state'] = 'review';
                 $a['reason'] = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
                 $this->writeReceipt($user, $id, $receipt, $key);
