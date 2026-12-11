@@ -1,20 +1,14 @@
 <x-filament::section role="alert" icon="heroicon-o-exclamation-triangle" icon-color="warning">
-    <x-slot name="heading">Core Stripe and AE Stripe are both on.</x-slot>
-    <p>Customers are using core Stripe.</p>
+    <x-slot name="heading">AE Stripe is installed but off.</x-slot>
+    <p>Customers cannot pay or save cards with AE Stripe while the bundled Stripe gateway is installed, even when it is disabled: Paymenter still runs it, and both would handle the same Stripe payments.</p>
     @foreach ($gateways as $gateway)
         <div class="mt-2">
-            <p>Core Stripe #{{ $gateway['id'] }}</p>
+            <p>Bundled Stripe gateway #{{ $gateway['id'] }}</p>
             @if ($gateway['hasReferences'])
-                <p>Pause checkout, collection and webhook delivery, then review the import plan:</p>
+                <p>It has saved cards or Stripe subscriptions, so deleting it now would leave them on a deleted gateway. Follow docs/migrating-from-bundled.md: back up and pause checkout, collection and webhook delivery, review the dry run below, apply its plan, optionally redisplay cards, then delete this gateway under Gateways.</p>
                 <code>php artisan ae-stripe:adopt-bundled --confirm-paused --source-gateway={{ $gateway['id'] }}</code>
-            @elseif ($gateway['canUpdate'])
-                <form method="POST" action="{{ route('extensions.gateways.ae-stripe.disable-core') }}">
-                    @csrf
-                    <input type="hidden" name="gateway_id" value="{{ $gateway['id'] }}">
-                    <x-filament::button type="submit" color="warning">Turn off core Stripe</x-filament::button>
-                </form>
             @else
-                <p>Ask a staff member with gateway update permission to turn off core Stripe.</p>
+                <p>It has no saved cards or Stripe subscriptions. Delete it under Gateways to turn on AE Stripe.</p>
             @endif
         </div>
     @endforeach

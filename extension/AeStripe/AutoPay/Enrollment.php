@@ -145,7 +145,7 @@ final class Enrollment
      */
     public static function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array
     {
-        abort_unless(!$customerAgreed || Bundled::takesPayments(), 409);
+        abort_unless(!$customerAgreed || Bundled::takesPayments(), 409, Rules::PAUSED);
         return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::user($user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();

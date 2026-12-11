@@ -91,6 +91,11 @@ $run('return-secret', function ($invoice, $stripe) use ($gateway) {
             && checkoutCommand($invoice) === $attempt,
             'A missing or wrong redirect secret shows a next step without changing the payment');
     }
+    \App\Models\Gateway::$bundled = true;
+    try { $result = $gateway->finishPayment(new Request(['payment_intent' => $intent->id, 'payment_intent_client_secret' => $intent->client_secret])); }
+    finally { \App\Models\Gateway::$bundled = false; }
+    check(($result['data']['message'] ?? null) === \Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED && !$stripe->charges
+        && $intent->status === 'requires_confirmation', 'With bundled Stripe installed a bound return does not send the second confirmation');
     $gateway->finishPayment(new Request(['payment_intent' => $intent->id, 'payment_intent_client_secret' => $intent->client_secret]));
     check(count($stripe->charges) === 1 && isset(ExtensionHelper::$payments['920:' . $intent->id]), 'A bound bank return can finish its original manual payment');
 });

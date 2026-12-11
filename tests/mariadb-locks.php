@@ -1332,6 +1332,8 @@ foreach ($cases as $name => $case) {
     resetFixtureTables();
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
+    // The adoption case leaves its bundled row turned off, which still pauses this gateway; later cases start after its deletion.
+    App\Models\Gateway::where('extension', 'Stripe')->delete();
     $case['seed']();
     $before = $deadlocks();
     if (!$workers) foreach ($roles as $role) {

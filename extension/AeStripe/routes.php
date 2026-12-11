@@ -13,10 +13,6 @@ Route::post('/extensions/ae-stripe/setup-consent', [AeStripe::class, 'setupConse
     ->middleware(['web', 'auth'])
     ->name('extensions.gateways.ae-stripe.setup-consent');
 
-Route::post('/extensions/ae-stripe/disable-core', [AeStripe::class, 'disableCore'])
-    ->middleware(['web', 'auth'])
-    ->name('extensions.gateways.ae-stripe.disable-core');
-
 Route::post('/extensions/ae-stripe/confirm', [AeStripe::class, 'confirmPayment'])
     ->middleware(['web', 'auth'])
     ->name('extensions.gateways.ae-stripe.confirm');

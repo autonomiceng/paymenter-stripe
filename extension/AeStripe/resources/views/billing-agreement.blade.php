@@ -119,7 +119,7 @@ Alpine.data('aeStripeSetup', (config) => {
                                 body: JSON.stringify({intent: config.intent, consent: true, version: config.consentVersion}),
                             });
                             if (!result.ok) {
-                                failSetup('Could not save your payment method. Try again.');
+                                failSetup((await result.json().catch(() => ({}))).message || 'Could not save your payment method. Try again.');
                                 return;
                             }
                             if (disposed) return;

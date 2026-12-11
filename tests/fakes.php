@@ -150,13 +150,12 @@ namespace App\Models {
     }
     class User {
         public static $row;
-        public static $staff = false, $gatewayUpdate = false;
+        public static $staff = false;
         public static $noticeStaff = null;
         public $role_id = null;
         public $permissions = [];
         public function hasPermission($permission) { return in_array($permission, $this->permissions, true); }
         public function canAccessPanel($panel) { return self::$staff; }
-        public function can($ability, $model) { return self::$gatewayUpdate; }
         public $id = 7;
         public $name = 'Test';
         public $email = 'user@example.test';
@@ -230,7 +229,7 @@ namespace App\Models {
         public static $rows = null;
         public static $enabled = true;
         public static $present = true, $deleted = false;
-        public static $bundled = true;
+        public static $bundled = false;
         public static $bundledEnabled = false;
         public static $bundledDeleted = false;
         public static function withTrashed() { return new class {

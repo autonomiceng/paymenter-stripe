@@ -137,12 +137,7 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         'ci-coverage' => ['native-ci-selection'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
-    if ($suite === 'subscription-listeners') {
-        $bundled = Gateway::$bundled;
-        Gateway::$bundled = false;
-        $gateway->boot();
-        Gateway::$bundled = $bundled;
-    }
+    if ($suite === 'subscription-listeners') $gateway->boot();
     foreach ($files as $file) require __DIR__ . '/' . $file . '.php';
     echo "PASS: $count $suite assertions\n";
     return;
@@ -211,18 +206,18 @@ if (in_array('--setup-intents', $argv, true)) {
 }
 
 \Illuminate\Console\Application::$callbacks = [];
+Gateway::$bundled = true;
 $gateway->boot();
 check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
     && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
     'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
-    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/disable-core', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
+    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
 check(isset(Event::$listeners[App\Events\Service\Updated::class], Event::$listeners[App\Events\ServiceCancellation\Created::class]),
     'Standalone fork registers legacy subscription callbacks');
-Gateway::$bundled = true;
 if ($suite === 'boot-routes') { echo "PASS: $count boot-route assertions\n"; return; }
 // The shared invoke helper refuses a method it cannot find, and one found both on the gateway and on a static class.
 rejects(fn () => invoke($gateway, 'noSuchMethod'), 'invoke: noSuchMethod matches none');
@@ -304,7 +299,7 @@ check($gateway->webhook($valid)['status'] === 503, 'Disabled webhook is not ackn
 check(count(Http::$calls) === $before, 'Disabled webhook makes no HTTP requests');
 check(Log::$lines === ['AeStripe webhook deferred: gateway disabled or missing'], 'Disabled log contains no payload or secrets');
 $before = count(Http::$calls);
-rejects(fn () => $gateway->pay($invoice, 20), 'HTTP 409');
+rejects(fn () => $gateway->pay($invoice, 20), Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED);
 check(count(Http::$calls) === $before, 'Disabled checkout rejects before any HTTP request');
 $oldHandler = Http::$handler;
 $disabledSetupId = 'seti_abcdefghijklmnopqrstuvwxyz';
@@ -322,15 +317,16 @@ Http::$handler = function ($verb, $path) use ($disabledSetupIntent, $disabledSet
     throw new RuntimeException('Unexpected disabled setup request: ' . $path);
 };
 $before = count(Http::$calls);
-rejects(fn () => $gateway->createBillingAgreement($user), 'HTTP 409');
+rejects(fn () => $gateway->createBillingAgreement($user), Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED);
 check(count(Http::$calls) === $before, 'Disabled agreement creation makes no HTTP requests');
 $before = count(Http::$calls);
-rejects(fn () => $gateway->setupAgreement(new Request(['setup_intent' => $disabledSetupId])), 'HTTP 409');
-check(count(Http::$calls) === $before, 'Disabled setup redirect makes no HTTP requests');
+check($gateway->setupAgreement(new Request(['setup_intent' => $disabledSetupId])) === ['type' => 'danger', 'message' => Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED]
+    && count(Http::$calls) === $before, 'Disabled setup redirect says payments are paused and makes no HTTP requests');
 $disabledSetupIntent->status = 'requires_payment_method';
 $before = count(Http::$calls);
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true])), 'HTTP 409');
-check(count(Http::$calls) === $before, 'Disabled setup consent makes no HTTP requests');
+$response = $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true]));
+check($response['status'] === 409 && $response['data']['message'] === Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED && count(Http::$calls) === $before,
+    'Disabled setup consent says payments are paused and makes no HTTP requests');
 Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/gateway-lifecycle.php';

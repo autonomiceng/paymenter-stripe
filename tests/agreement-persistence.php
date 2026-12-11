@@ -84,6 +84,11 @@ if ($scenario === 'all') {
     DB::$tables['ae_stripe_locks']['user:7'] = ['scope' => 'user:7'];
     DB::$tables['ae_stripe_receipts'] ??= [];
     $tablesBefore = DB::$tables;
+    ExtensionHelper::$agreements = [];
+    Gateway::$bundled = true;
+    try { $gateway->webhook(eventRequest($agreementPaid)); } finally { Gateway::$bundled = false; }
+    check(isset(ExtensionHelper::$payments['12:pi_duplicate']) && ExtensionHelper::$agreements === [],
+        'With bundled Stripe installed a payment webhook settles the payment and saves no card');
     $entries = [
         'persistence' => fn () => invoke($gateway, 'persistAgreement', $user, $agreementMethod),
         'redirect' => fn () => $gateway->setupAgreement(new Request(['setup_intent' => $agreementSetup->id])),

@@ -25,7 +25,7 @@ class Charges
 
     public function retryChargeAttempts(): void
     {
-        $collect = Bundled::gatewayEnabled();
+        $collect = Bundled::takesPayments();
         Outbox::retryPaymentNotices();
         foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
@@ -89,7 +89,7 @@ class Charges
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (Bundled::gatewayEnabled() && Renewals::retainedRenewalInvoice($invoice)
+        if (Bundled::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
             && ($domains = DomainsRenewal::context($invoice))) {
             $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
@@ -187,7 +187,7 @@ class Charges
             // The consent is kept with the payment attempt, so every confirmation of it, recovered or not, carries it.
             $request = new PaymentRequest($payer, $customer, $billingAgreement->id, $acceptedAmount,
                 $acceptedAmount === null ? null : strtolower($acceptedCurrency ?? $invoice->currency_code), $requireAutoPay, $autoPayConsent ?? []);
-            if (!Bundled::gatewayEnabled()) {
+            if (!Bundled::takesPayments()) {
                 $this->commands->reserveCommand($invoice, $request, paused: true);
                 $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');

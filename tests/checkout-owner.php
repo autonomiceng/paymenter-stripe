@@ -14,7 +14,7 @@ foreach (['enabled', 'disabled', 'absent', 'deleted'] as $forkState) {
         Gateway::$bundled = $bundledState !== 'absent';
         Gateway::$bundledEnabled = $bundledState !== 'disabled';
         Gateway::$bundledDeleted = $bundledState === 'deleted';
-        check($gateway->canUseGateway(20, 'USD', 'invoice', []) === ($forkState === 'enabled' && $bundledState !== 'active'),
+        check($gateway->canUseGateway(20, 'USD', 'invoice', []) === ($forkState === 'enabled' && in_array($bundledState, ['absent', 'deleted'])),
             'Checkout ownership: fork ' . $forkState . ', bundled ' . $bundledState);
         check(invoke($gateway, 'ownsWebhookObject', (object) [], 'payment_intent.succeeded') === in_array($bundledState, ['absent', 'deleted']),
             'Unmarked webhook ownership requires bundled retirement: ' . $bundledState);
@@ -31,5 +31,5 @@ check(count(Http::$calls) === $calls, 'Checkout visibility and boot make no Stri
 Event::$listeners = $listeners;
 Route::$routes = $routes;
 Gateway::$enabled = false;
-Gateway::$present = Gateway::$bundled = true;
-Gateway::$deleted = Gateway::$bundledDeleted = Gateway::$bundledEnabled = false;
+Gateway::$present = true;
+Gateway::$deleted = Gateway::$bundled = Gateway::$bundledDeleted = Gateway::$bundledEnabled = false;

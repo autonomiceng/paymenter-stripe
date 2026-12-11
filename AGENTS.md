@@ -32,7 +32,7 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
 `AeStripe.php` constructor. `AeStripe.php` holds that wiring, a `boot()` that registers the console schedules, page
 hooks and service listeners in a fixed order and calls `register()` on the owners of the invoice and subscription
-listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), the `disableCore` staff action, and
+listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), and
 one-line public methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
 tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
 (`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that

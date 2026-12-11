@@ -83,13 +83,13 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
     invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Resolved reservation lets pending inheritance finish.');
 } elseif (str_starts_with($case, 'paused-create-')) {
-    // A service ordered during a pause or while bundled Stripe is active waits for AE Stripe card payments.
+    // A service ordered during a pause or while bundled Stripe is installed, even disabled, waits for AE Stripe card payments.
     $missing = preg_match('/-(noconsent|nocard)$/', $case, $match) ? $match[1] : null;
     if ($missing !== 'noconsent') $setDefault();
     if ($missing === 'nocard') $old->delete();
     $bundled = str_contains($case, 'bundled') ? App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => false]) : null;
-    $pause = fn () => $bundled ? $bundled->update(['enabled' => true]) : $native->update(['enabled' => false]);
-    $resume = fn () => $bundled ? $bundled->update(['enabled' => false]) : $native->update(['enabled' => true]);
+    $pause = fn () => $bundled ? $bundled->restore() : $native->update(['enabled' => false]);
+    $resume = fn () => $bundled ? $bundled->delete() : $native->update(['enabled' => true]);
     $binds = 0;
     Service::updated(function ($service) use (&$binds) { if ($service->wasChanged('billing_agreement_id') && $service->billing_agreement_id) ++$binds; });
     $notices = fn ($page) => array_filter($delivered($page), fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'Auto Pay setup'));

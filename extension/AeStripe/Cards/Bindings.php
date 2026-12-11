@@ -6,6 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
@@ -71,7 +72,8 @@ final class Bindings
                 ExtensionLocks::user(Auth::id(), function () use ($component, $agreement, $gateway, $servicePage) {
                     $user = User::where('id', Auth::id())->firstOrFail();
                     $current = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->lockForUpdate()->first();
-                    if (!$current || !Bundled::gatewayEnabled()) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+                    if (!$current) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+                    if (!Bundled::takesPayments()) throw new SavedMethodRetryException(Rules::PAUSED);
                     Index::assertSavedMethodBindable($user, $current);
                     if ($servicePage) {
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();

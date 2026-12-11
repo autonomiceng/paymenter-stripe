@@ -30,7 +30,7 @@ final class Schedules
                 // If the service is not a stripe subscription, skip
                 return;
             }
-            if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
+            if (Bundled::takesPayments() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
                 try {
                     $this->updateSubscription($event->service);
                 } catch (Exception $e) {
@@ -312,7 +312,7 @@ final class Schedules
     public function attemptSubscriptionCancellation(int $id): void
     {
         try {
-            if (!Bundled::bundledInactive(requireAbsent: true)) return;
+            if (!Bundled::bundledInactive()) return;
             $service = Service::where('id', $id)->first();
             if (!$service || !$service->subscription_id
                 || $service->properties()->where('key', 'has_stripe_subscription')->first()?->value !== '1'
@@ -325,7 +325,7 @@ final class Schedules
 
     public function retrySubscriptionCancellations(): void
     {
-        if (!Bundled::bundledInactive(requireAbsent: true)) return;
+        if (!Bundled::bundledInactive()) return;
         Service::whereNotNull('subscription_id')
             ->whereHas('properties', fn ($query) => $query->where('key', 'has_stripe_subscription')->where('value', '1'))
             ->where(fn ($query) => $query->where('status', Service::STATUS_CANCELLED)->orWhereHas('cancellation'))

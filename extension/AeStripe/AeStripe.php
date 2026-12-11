@@ -11,11 +11,9 @@ use App\Models\Extension;
 use App\Models\Invoice;
 use App\Models\Service;
 use App\Models\User;
-use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
@@ -135,7 +133,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->cancellation->register();
         $this->registerServiceListeners();
         // Core boots disabled gateways too. Let the bundled listener own legacy subscriptions.
-        if (Bundled::bundledInactive(requireAbsent: true)) $this->schedules->register();
+        if (Bundled::bundledInactive()) $this->schedules->register();
     }
 
     /** Each owner's retry on its schedule, and the commands. */
@@ -197,28 +195,14 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Bundled::takesPayments();
     }
 
-    public function disableCore(Request $request)
-    {
-        $request->validate(['gateway_id' => 'required|integer']);
-        $bundled = \App\Models\Gateway::where('extension', 'Stripe')->where('id', $request->input('gateway_id'))->firstOrFail();
-        abort_unless(Auth::user()?->can('update', $bundled), 403);
-        abort_unless(Bundled::gatewayEnabled() && !GatewayLifecycle::hasReferences($bundled), 409);
-        GatewayLifecycle::disable($bundled);
-        Notification::make()->title(Bundled::TURNED_OFF)->success()->send();
-        return redirect()->route('filament.admin.resources.gateways.index');
-    }
-
     public function enabled(Extension $gateway)
     {
         $this->updated($gateway);
-        Bundled::disableEmptyBundled();
     }
 
     public function updated(Extension $gateway)
     {
         $this->endpoint->updateWebhookContinuity($gateway);
-
-        if ($gateway->enabled && $gateway->wasChanged('enabled')) Bundled::disableEmptyBundled();
     }
 
     public function updateSubscription(Service $service)
@@ -233,7 +217,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function supportsBillingAgreements(): bool
     {
-        return true;
+        return Bundled::takesPayments();
     }
 
     public function createBillingAgreement($user)
