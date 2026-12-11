@@ -15,9 +15,6 @@ use Illuminate\Support\Facades\DB;
 /** Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. */
 final class Refusals
 {
-    // Renewals::RENEWAL_RETRY_DAYS in the refusal notice's words, for a delay of up to six days.
-    private const RETRY_DELAY = [1 => 'one day', 2 => 'two days', 3 => 'three days', 4 => 'four days', 5 => 'five days', 6 => 'six days'];
-
     public function __construct(private Settings $settings) {}
 
     /** Retire this command, returning whether its linked refusal notice was queued under the same lock. */
@@ -102,7 +99,7 @@ final class Refusals
         Attempt::move($invoice, ['renewal' => $willRetry ? 'waiting' : 'stopped', 'due_at' => $due]);
         if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
             Rules::paymentFailureReason($error, $invoice)
-            . ($willRetry ? ' We will try this card again in ' . self::RETRY_DELAY[Renewals::RENEWAL_RETRY_DAYS] . '. To pay now with another card, open the invoice.'
+            . ($willRetry ? ' We will try this card again in ' . Renewals::retryDelayWords() . '. To pay now with another card, open the invoice.'
                 . ' A new Auto Pay card stops these retries.'
                 : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
             $attempt->key);

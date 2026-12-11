@@ -127,7 +127,7 @@ class Charges
     {
         $domains = Renewals::retainedRenewalInvoice($invoice) ? DomainsRenewal::context($invoice) : null;
         $before = $scan['attempt'];
-        if ($scan['schedule']->renewal === 'waiting' && ($scan['schedule']->due_at ?? PHP_INT_MAX) <= time()
+        if (Renewals::retryDue($scan['schedule'])
             && $before?->state !== 'funds' && $before?->step === null && $before?->agreement_id === null
             && !$this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $before?->key, scan: $scan)) return null;
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
@@ -143,7 +143,7 @@ class Charges
                 Attempt::move($current, ['renewal' => 'stopped']);
                 return null;
             }
-            if ($renewal->due_at > time()) return null;
+            if (!Renewals::retryDue($renewal)) return null;
             // Missing or revoked Domains authority defers this scan without consuming the schedule.
             if ($frozen && ($domains !== $frozen || !Renewals::renewalAuthority($user, $current, $renewal))) return null;
             // Never replace uncertainty, money in flight, or a newer customer's payment form.

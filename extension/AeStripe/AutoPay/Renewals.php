@@ -16,6 +16,17 @@ final class Renewals
     public const RENEWAL_RETRIES = 3;
     public const RENEWAL_RETRY_DAYS = 2;
 
+    /** The delay in the refusal notice's words; a delay it cannot name fails the renewal retry tests. */
+    public static function retryDelayWords(): string
+    {
+        return match (self::RENEWAL_RETRY_DAYS) { 1 => 'one day', 2 => 'two days', 3 => 'three days', 4 => 'four days', 5 => 'five days', 6 => 'six days' };
+    }
+
+    public static function retryDue(object $renewal): bool
+    {
+        return $renewal->renewal === 'waiting' && ($renewal->due_at ?? PHP_INT_MAX) <= time();
+    }
+
     /**
      * After a definite decline of a renewal debit: whether its card is tried again, and when the next try is due. Only a
      * temporary decline retries, while retries remain and the next try falls before the cutoff. The caller still checks
