@@ -28,7 +28,7 @@ final class Checkout
 
     public function pay($invoice, $total)
     {
-        abort_unless(Bundled::takesPayments(), 409);
+        if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $invoice->user_id, 403);
         try {
             [$attempt, $quote, $status] = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => [

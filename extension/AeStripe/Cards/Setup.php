@@ -22,7 +22,7 @@ final class Setup
 
     public function createBillingAgreement($user)
     {
-        abort_unless(Bundled::takesPayments(), 409);
+        if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
@@ -49,7 +49,7 @@ final class Setup
 
     public function setupAgreement(Request $request)
     {
-        abort_unless(Bundled::takesPayments(), 409);
+        if (!Bundled::takesPayments()) return redirect()->route('account.payment-methods')->with('notification', ['type' => 'danger', 'message' => Rules::PAUSED]);
         $request->validate([
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);

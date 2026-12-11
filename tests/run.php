@@ -299,7 +299,7 @@ check($gateway->webhook($valid)['status'] === 503, 'Disabled webhook is not ackn
 check(count(Http::$calls) === $before, 'Disabled webhook makes no HTTP requests');
 check(Log::$lines === ['AeStripe webhook deferred: gateway disabled or missing'], 'Disabled log contains no payload or secrets');
 $before = count(Http::$calls);
-rejects(fn () => $gateway->pay($invoice, 20), 'HTTP 409');
+rejects(fn () => $gateway->pay($invoice, 20), Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED);
 check(count(Http::$calls) === $before, 'Disabled checkout rejects before any HTTP request');
 $oldHandler = Http::$handler;
 $disabledSetupId = 'seti_abcdefghijklmnopqrstuvwxyz';
@@ -317,11 +317,11 @@ Http::$handler = function ($verb, $path) use ($disabledSetupIntent, $disabledSet
     throw new RuntimeException('Unexpected disabled setup request: ' . $path);
 };
 $before = count(Http::$calls);
-rejects(fn () => $gateway->createBillingAgreement($user), 'HTTP 409');
+rejects(fn () => $gateway->createBillingAgreement($user), Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED);
 check(count(Http::$calls) === $before, 'Disabled agreement creation makes no HTTP requests');
 $before = count(Http::$calls);
-rejects(fn () => $gateway->setupAgreement(new Request(['setup_intent' => $disabledSetupId])), 'HTTP 409');
-check(count(Http::$calls) === $before, 'Disabled setup redirect makes no HTTP requests');
+check($gateway->setupAgreement(new Request(['setup_intent' => $disabledSetupId])) === ['type' => 'danger', 'message' => Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED]
+    && count(Http::$calls) === $before, 'Disabled setup redirect says payments are paused and makes no HTTP requests');
 $disabledSetupIntent->status = 'requires_payment_method';
 $before = count(Http::$calls);
 $response = $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true]));
