@@ -194,6 +194,7 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
     [$table, $row] = $write;
     if ($table === 'properties') $trace('insert', gapOf([$row['key'], $row['model_id'], $row['model_type']]), $row['key']);
     if ($table === 'ae_stripe_attempts') $trace('insert', 'attempts', 'attempt:' . $row['invoice_id']); // No request reads this table with a lock.
+    if ($table === 'ae_stripe_card_notices') $trace('insert', 'notices', 'notice:' . $row['user_id']); // Nor this one.
     if ($table === 'audits') $trace('insert', 'audits:' . gapCount($GLOBALS['gapAudits'], [$row['auditable_type'], (int) $row['auditable_id']], true), 'audit');
     if ($table === 'ae_stripe_receipt_entries') {
         $trace('insert', 'receipts:' . gapCount($GLOBALS['gapReceipts'], [$row['payment_intent_id'], $row['allocation_key']]), 'receipt');
@@ -377,7 +378,7 @@ $indexNow();
 // A SEPA method is not saved, so each notice is discarded after its reservation.
 $firstTrace = traced(function () use ($gateway, $firstNotice) { auth()->login(User::findOrFail(11)); invoke($gateway, 'saveConsentedMethod', $firstNotice, null); });
 $secondTrace = traced(function () use ($gateway, $secondNotice) { auth()->login(User::findOrFail(12)); invoke($gateway, 'saveConsentedMethod', $secondNotice, null); });
-check($insertedKey($firstTrace, 'ae_stripe_notice_') && $insertedKey($secondTrace, 'ae_stripe_notice_'), 'Each return reserves its saved card notice');
+check($insertedKey($firstTrace, 'notice:') && $insertedKey($secondTrace, 'notice:'), 'Each return reserves its saved card notice');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two customers reserving saved card notices at once never deadlock');
 // Two customers remove a saved card at once: each records its removal journal before detaching.
 $removing = $methods = [];

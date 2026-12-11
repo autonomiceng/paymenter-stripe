@@ -189,8 +189,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
         $broken->invoice = $invoice;
         try { invoke($gateway, 'deliverSavedMethodNotice', $broken); throw new RuntimeException('Expected delivery failure'); }
         catch (RuntimeException $e) { $assert($e->getMessage() === 'Synthetic delivery failure', 'Notice delivery failure is observable.'); }
-        $state = json_decode($user->properties()->where('key', 'ae_stripe_notice_' . hash('sha256', $token))->firstOrFail()->value, true);
-        $assert(!$state['consumed'], 'Failed delivery rolls back its claim so the same tab can retry.');
+        $assert(DB::table('ae_stripe_card_notices')->where('token', $token)->value('state') === 'ready', 'Failed delivery rolls back its claim so the same tab can retry.');
     }
     if ($case === 'notice-guards') {
         $account = Livewire::test(App\Livewire\Client\PaymentMethods::class);
@@ -199,13 +198,12 @@ if (in_array($case, ['transaction', 'checkout', 'pending-retry'], true)) {
         // Invoke only the guard so native invoice routing does not reject ownership before it runs.
         $component = new App\Livewire\Invoices\Show; $component->invoice = $foreign;
         invoke($gateway, 'deliverSavedMethodNotice', $component);
-        $original = $user->properties()->where('key', 'like', 'ae_stripe_notice_%')->first();
-        $assert($original !== null, 'Foreign invoice delivery does not consume the intended notice.');
-        $saved = json_decode($original->value, true); $wrong = $saved; $wrong['user_id'] = 999;
-        $original->update(['value' => json_encode($wrong)]);
+        $original = DB::table('ae_stripe_card_notices')->first();
+        $assert($original?->state === 'ready', 'Foreign invoice delivery does not consume the intended notice.');
+        DB::table('ae_stripe_card_notices')->where('id', $original->id)->update(['user_id' => 999]);
         $page = Livewire::withQueryParams(['saved_notice' => $token ?? str_repeat('a', 32)])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
-        $assert(!$delivered($page) && $original->fresh()->value === json_encode($wrong), 'A mismatched notice user cannot receive confirmation.');
-        $original->update(['value' => json_encode($saved)]);
+        $assert(!$delivered($page) && DB::table('ae_stripe_card_notices')->find($original->id)->state === 'ready', 'A mismatched notice user cannot receive confirmation.');
+        DB::table('ae_stripe_card_notices')->where('id', $original->id)->update(['user_id' => $original->user_id]);
     }
     $page = Livewire::withQueryParams(['saved_notice' => $token ?? str_repeat('a', 32)])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
     $assert(count($delivered($page)) === 1, 'The checkout destination claims and delivers its confirmation.');

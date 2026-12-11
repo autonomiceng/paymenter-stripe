@@ -5,53 +5,51 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\{Gateway, Invoice, Property, User};
+use App\Models\{Invoice, User};
 use Illuminate\Support\Facades\{Auth, Cache, DB, Log};
 
 /** The notice that a card saved while paying is ready: reserved, shown once, retried and expired. */
 final class SavedNotices
 {
+    public const TABLE = 'ae_stripe_card_notices';
+    /** How long a notice is kept. A payment older than this queues none, so a replayed save cannot revive a dropped one. */
+    public const RETENTION = 30 * 86400;
+
     public function __construct(private Settings $settings) {}
 
-    public function savedNoticeKey(string $token): string
+    /** Queue the tab's notice for a paid intent inside the caller's payment lock; null when its receipt already showed one. */
+    public function reserve($user, $invoice, $intent, string $token): ?string
     {
-        return 'ae_stripe_notice_' . hash('sha256', $token);
-    }
-
-    public function savedNoticeReceipt($intent): string
-    {
-        return 'ae_stripe_saved_' . hash('sha256', $intent->id . ':' . $intent->payment_method);
+        $notices = DB::table(self::TABLE)->where('user_id', $user->id);
+        $existing = (clone $notices)->where('intent_id', $intent->id)->where('invoice_id', $invoice->id)->value('token');
+        if ($existing !== null) return $existing;
+        // Stable replacement for a reused token; another intent never overwrites its destination.
+        while ((clone $notices)->where('token', $token)->exists()) $token = substr(hash('sha256', $token . ':' . $intent->id . ':' . $invoice->id), 0, 32);
+        $receiptKey = Records::receiptKey($intent->id, $intent->payment_method);
+        if (Records::read($user, $receiptKey)['notice_consumed'] ?? false) return null;
+        DB::table(self::TABLE)->insert(['user_id' => $user->id, 'token' => $token, 'invoice_id' => $invoice->id, 'intent_id' => $intent->id,
+            'receipt_key' => $receiptKey, 'state' => 'pending', 'created_at' => time()]);
+        return $token;
     }
 
     public function discardSavedMethodNotices($intent): void
     {
         if (empty($intent->metadata->invoice_id) || empty($intent->id)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::user($invoice->user_id, function () use ($invoice, $intent) {
-            $user = User::where('id', $invoice->user_id)->firstOrFail();
-            foreach ($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->get() as $property) {
-                $notice = json_decode($property->value, true);
-                if (($notice['intent_id'] ?? null) === $intent->id && ($notice['invoice_id'] ?? null) == $invoice->id
-                    && ($notice['state'] ?? null) === 'pending') $user->properties()->where('key', $property->key)->delete();
-            }
-        });
+        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->where('state', 'pending')->delete());
     }
 
     public function completeSavedMethodNotices($intent, $saved): void
     {
         if ($saved !== true && !is_array($saved)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::user($invoice->user_id, function () use ($invoice, $intent, $saved) {
-            $user = User::where('id', $invoice->user_id)->firstOrFail();
-            foreach ($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->get() as $property) {
-                $notice = json_decode($property->value, true);
-                if (($notice['intent_id'] ?? null) !== $intent->id || ($notice['invoice_id'] ?? null) != $invoice->id
-                    || ($notice['user_id'] ?? null) != $user->id || !in_array($notice['state'] ?? null, ['pending', 'failed'], true) || ($notice['consumed'] ?? false)) continue;
-                $notice['state'] = 'ready';
-                $notice['notice'] = ['type' => 'success', 'message' => is_array($saved) ? $saved['message'] : Saving::ADDED];
-                $user->properties()->updateOrCreate(['key' => $property->key], ['value' => json_encode($notice, JSON_THROW_ON_ERROR)]);
-            }
-        });
+        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->whereIn('state', ['pending', 'failed'])
+            ->update(['state' => 'ready', 'message' => is_array($saved) ? $saved['message'] : Saving::ADDED]));
+    }
+
+    private function ofIntent($invoice, $intent)
+    {
+        return DB::table(self::TABLE)->where('user_id', $invoice->user_id)->where('invoice_id', $invoice->id)->where('intent_id', $intent->id);
     }
 
     private function savedNoticeForPage($component): ?array
@@ -60,17 +58,14 @@ final class SavedNotices
         if (\Livewire\store($component)->get('aeStripeNoticeDone', false)) return null;
         $token = \Livewire\store($component)->get('aeStripeSavedNotice') ?? request()->input('saved_notice');
         if (!is_string($token) || !preg_match('/\A[a-f0-9]{32}\z/', $token)) return null;
-        $property = $component->invoice->user->properties()->where('key', $this->savedNoticeKey($token))->first();
-        $notice = json_decode($property?->value ?? 'null', true);
-        if (!is_array($notice) || ($notice['user_id'] ?? null) != Auth::id() || ($notice['invoice_id'] ?? null) != $component->invoice->id) $notice = null;
-        return [$token, $property, $notice];
+        return [$token, DB::table(self::TABLE)->where('user_id', Auth::id())->where('token', $token)->where('invoice_id', $component->invoice->id)->first()];
     }
 
     public function savedNoticePollInterval($component): int
     {
-        $state = $this->savedNoticeForPage($component);
-        if (!$state || ($state[2]['state'] ?? null) !== 'pending' || ($state[2]['consumed'] ?? false)) return 0;
-        return ($state[2]['backoff'] ?? 0) > 0 ? 60 : 5;
+        $notice = $this->savedNoticeForPage($component)[1] ?? null;
+        if ($notice?->state !== 'pending') return 0;
+        return $notice->backoff > 0 ? 60 : 5;
     }
 
     public function deliverSavedMethodNotice($component, $context = null): void
@@ -81,45 +76,42 @@ final class SavedNotices
             }
             return;
         }
-        [$token, $snapshot, $notice] = $state;
+        [$token, $notice] = $state;
         $context?->addMemo('aeStripeSavedNotice', $token);
-        $done = !$notice || ($notice['consumed'] ?? false);
-        if (!$done && ($notice['state'] ?? null) === 'pending' && ($notice['backoff'] ?? 0) > 0) {
+        $done = !$notice || $notice->state === 'shown';
+        if ($notice?->state === 'pending' && $notice->backoff > 0) {
             if (!\Livewire\store($component)->get('aeStripeNoticeDelay', false)) $component->notify('Saving your payment method is delayed. We will keep trying.', 'warning');
             $context?->addMemo('aeStripeNoticeDelay', true);
         }
-        if (!$done && !empty($notice['notice'])) {
-            ExtensionLocks::user(Auth::id(), function () use ($component, $token, &$done) {
+        if ($notice?->state === 'ready') {
+            ExtensionLocks::user(Auth::id(), function () use ($component, $notice) {
                 $user = User::where('id', Auth::id())->firstOrFail();
-                $property = $user->properties()->where('key', $this->savedNoticeKey($token))->first();
-                $current = json_decode($property?->value ?? 'null', true);
-                $done = true;
-                if (!$current || ($current['user_id'] ?? null) != $user->id || ($current['invoice_id'] ?? null) != $component->invoice->id
-                    || ($current['consumed'] ?? false) || empty($current['notice'])) return;
-                $component->notify($current['notice']['message'], $current['notice']['type']);
-                $current['consumed'] = true; $current['consumed_at'] = time();
-                if (isset($current['receipt_key'])) {
-                    $receipt = json_decode($user->properties()->where('key', $current['receipt_key'])->first()?->value ?? 'null', true);
-                    if (is_array($receipt)) $user->properties()->updateOrCreate(['key' => $current['receipt_key']], ['value' => json_encode(array_replace($receipt, ['notice_consumed' => true]), JSON_THROW_ON_ERROR)]);
-                }
-                $property->update(['value' => json_encode($current, JSON_THROW_ON_ERROR)]);
+                // The claim: only the request that moves the row from ready shows it. A failure rolls the claim back.
+                if (!DB::table(self::TABLE)->where('id', $notice->id)->where('state', 'ready')->update(['state' => 'shown'])) return;
+                $component->notify($notice->message, 'success');
+                $this->consumeReceipt($user, $notice->receipt_key);
             });
+            $done = true;
         }
         $context?->addMemo('aeStripeNoticeDone', $done);
     }
 
-    // Recheck the exact reservation under the owner lock after every provider read.
+    // Recheck the exact row under the owner lock after every provider read. $change returns columns to set, or null to drop it.
     public function changeSavedNotice($snapshot, callable $change): void
     {
-        ExtensionLocks::user($snapshot->model_id, function () use ($snapshot, $change) {
-            $user = User::where('id', $snapshot->model_id)->first();
-            $current = $user?->properties()->where('key', $snapshot->key)->first();
-            if (!$current || $current->id !== $snapshot->id || $current->value !== $snapshot->value) return;
-            $notice = json_decode($current->value, true);
-            $next = $change($user, is_array($notice) ? $notice : [], $current);
-            if ($next === null) $user->properties()->where('key', $current->key)->delete();
-            else $current->update(['value' => json_encode($next, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+        ExtensionLocks::user($snapshot->user_id, function () use ($snapshot, $change) {
+            $row = DB::table(self::TABLE)->where('id', $snapshot->id);
+            if ((clone $row)->first() != $snapshot) return;
+            $next = $change(User::where('id', $snapshot->user_id)->first());
+            if ($next === null) $row->delete();
+            elseif ($next) $row->update($next);
         });
+    }
+
+    /** Mark the card's save receipt so a replayed save cannot queue its notice again. */
+    private function consumeReceipt($user, ?string $key): void
+    {
+        if ($user && $key && is_array($receipt = Records::read($user, $key))) Records::write($user, $key, array_replace($receipt, ['notice_consumed' => true]));
     }
 
     public function noticeWarning(string $message, array $context = []): void
@@ -127,92 +119,45 @@ final class SavedNotices
         try { Log::warning($message, $context); } catch (\Throwable $e) {} // Notice housekeeping cannot fail a settled payment.
     }
 
-    // Durable keyset rotation survives cache eviction without rewriting young or future-due reservations.
-    public function savedNoticeBatch(string $kind)
+    /** Pending notices due for a retry whose user still exists, the longest due first. */
+    public function dueSavedNotices()
     {
-        return ExtensionLocks::transaction('notice-batch:' . $kind, function () use ($kind) {
-            $gateway = Settings::gatewayQuery()->firstOrFail();
-            $key = 'ae_stripe_notice_cursor_' . $kind;
-            $cursor = (int) ($gateway->settings()->where('key', $key)->first()?->value ?? 0);
-            $query = Property::where('key', 'like', 'ae_stripe_notice_%')->where('model_type', (new User)->getMorphClass());
-            if ($kind === 'orphans') $query->whereNotIn('model_id', User::select('id'));
-            else $query->whereIn('model_id', User::select('id'));
-            if ($kind === 'retry') $query->where('value', 'like', '%"state"%"pending"%');
-            $rows = (clone $query)->where('id', '>', $cursor)->orderBy('id')->limit(200)->get();
-            if ($rows->isEmpty() && $cursor) $rows = $query->orderBy('id')->limit(200)->get();
-            $gateway->settings()->updateOrCreate(['key' => $key], ['value' => (string) ($rows->last()?->id ?? 0)]);
-            return $rows;
-        });
+        return DB::table(self::TABLE)->where('state', 'pending')->where('retry_at', '<=', time())->whereIn('user_id', User::select('id'))
+            ->orderBy('retry_at')->orderBy('id')->limit(200)->get();
     }
 
-    private function savedNoticeCreatedAt(array $notice, $property): ?int
-    {
-        return is_numeric($notice['created_at'] ?? null) ? (int) $notice['created_at']
-            : ($property->created_at?->timestamp ?? $property->updated_at?->timestamp);
-    }
-
-    public function savedNoticeAccessWarning(string $reason, $property, string $stage): void
+    public function savedNoticeAccessWarning(string $reason, $notice, string $stage): void
     {
         try {
             // Aggregate by configured account key, without logging the key or provider response.
             if (!Cache::add('ae-stripe-notice-warning-' . hash('sha256', $this->settings->config('stripe_secret_key') . ':' . $reason), true, 3600)) return;
-            $notice = json_decode($property->value, true);
-            $this->noticeWarning('AeStripe saved method confirmation delayed: ' . $reason,
-                ['invoice_id' => $notice['invoice_id'] ?? null, 'stage' => $stage]);
+            $this->noticeWarning('AeStripe saved method confirmation delayed: ' . $reason, ['invoice_id' => $notice->invoice_id, 'stage' => $stage]);
         } catch (\Throwable $e) {} // Diagnostics cannot block saving or payment settlement.
     }
 
     public function pruneSavedMethodNotices(): void
     {
-        foreach ($this->savedNoticeBatch('prune') as $property) {
-            $snapshot = json_decode($property->value, true);
-            $created = $this->savedNoticeCreatedAt(is_array($snapshot) ? $snapshot : [], $property);
-            if ($created !== null && $created >= time() - 30 * 86400) continue;
-            try { $this->changeSavedNotice($property, function ($user, $notice, $current) {
-                $created = $this->savedNoticeCreatedAt($notice, $current);
-                // Unknown legacy age starts a retention period once; it cannot discard consented work.
-                if ($created === null) return array_replace($notice, ['created_at' => time()]);
-                if ($created >= time() - 30 * 86400) return $notice;
-                if (isset($notice['receipt_key'])) {
-                    $receipt = json_decode($user->properties()->where('key', $notice['receipt_key'])->first()?->value ?? 'null', true);
-                    if (is_array($receipt)) $user->properties()->updateOrCreate(['key' => $notice['receipt_key']],
-                        ['value' => json_encode(array_replace($receipt, ['notice_consumed' => true]), JSON_THROW_ON_ERROR)]);
-                }
-                return null; // Retire only notice metadata; payment and saving receipts remain intact.
-            }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retention storage unavailable', $property, 'local'); }
-        }
-        // Missing owners get their own bounded pass so they cannot displace live retention or recovery.
-        foreach ($this->savedNoticeBatch('orphans') as $property) {
-            $notice = json_decode($property->value, true);
-            $created = $this->savedNoticeCreatedAt(is_array($notice) ? $notice : [], $property);
-            if ($created !== null && $created >= time() - 30 * 86400) continue;
-            try { ExtensionLocks::user($property->model_id, function () use ($property, $notice) {
-                if (User::where('id', $property->model_id)->exists()) return;
-                $current = Property::where('id', $property->id)->where('model_type', $property->model_type)
-                    ->where('model_id', $property->model_id)->lockForUpdate()->first();
-                if (!$current || $current->value !== $property->value) return;
-                $created = $this->savedNoticeCreatedAt(is_array($notice) ? $notice : [], $current);
-                if ($created !== null && $created >= time() - 30 * 86400) return;
-                if ($created === null) $current->update(['value' => json_encode(array_replace(is_array($notice) ? $notice : [], ['created_at' => time()]), JSON_THROW_ON_ERROR)]);
-                else $current->delete(); // Only expired notice metadata; never saving or payment receipts.
-            }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retention storage unavailable', $property, 'local'); }
+        // A notice whose user is gone is dropped too; payment and saving receipts remain intact.
+        foreach (DB::table(self::TABLE)->where('created_at', '<', time() - self::RETENTION)->orderBy('id')->limit(200)->get() as $notice) {
+            try { $this->changeSavedNotice($notice, function ($user) use ($notice) { $this->consumeReceipt($user, $notice->receipt_key); return null; }); }
+            catch (\Throwable $e) { $this->savedNoticeAccessWarning('retention storage unavailable', $notice, 'local'); }
         }
     }
 
-    public function deferSavedNotice($property, ?int $delay = null, bool $consumeAttempt = false, bool $missingIntent = false): void
+    public function deferSavedNotice($notice, ?int $delay = null, bool $consumeAttempt = false, bool $missingIntent = false): void
     {
-        try { $this->changeSavedNotice($property, function ($user, $notice) use ($delay, $consumeAttempt, $missingIntent) {
-            if (($notice['state'] ?? null) !== 'pending') return $notice;
+        try { $this->changeSavedNotice($notice, function () use ($notice, $delay, $consumeAttempt, $missingIntent) {
+            if ($notice->state !== 'pending') return [];
             // Only the intent's own missing/mismatched/non-success state consumes its budget.
-            $attempts = ($notice['attempts'] ?? 0) + (int) $consumeAttempt;
-            $backoff = min(6, ($notice['backoff'] ?? 0) + 1);
+            $attempts = $notice->attempts + (int) $consumeAttempt;
+            $backoff = min(6, $notice->backoff + 1);
             $next = ['backoff' => $backoff, 'retry_at' => time() + ($delay ?? min(3600, 60 * 2 ** ($consumeAttempt ? min($attempts, 6) : $backoff - 1)))];
             if ($consumeAttempt) {
                 $next += ['attempts' => $attempts, 'state' => $attempts >= 20 ? 'failed' : 'pending'];
                 if ($attempts === 20) DB::afterCommit(fn () => $this->noticeWarning('AeStripe saved method confirmation recovery exhausted; ' . ($missingIntent ? 'check Stripe account access or missing intent' : 'intent did not succeed or match'),
-                    ['invoice_id' => $notice['invoice_id'] ?? null]));
+                    ['invoice_id' => $notice->invoice_id]));
             }
-            return array_replace($notice, $next);
-        }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retry storage unavailable', $property, 'local'); }
+            return $next;
+        }); } catch (\Throwable $e) { $this->savedNoticeAccessWarning('retry storage unavailable', $notice, 'local'); }
     }
 }

@@ -10,12 +10,9 @@ $invoke = fn ($method, ...$args) => invoke($gateway, $method, ...$args);
 $intent = json_decode(json_encode(['id' => 'pi_followup', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
     'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
     'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
-$notice = function ($token, $changes = []) use ($user, $invoice, $intent) {
-    $key = 'ae_stripe_notice_' . hash('sha256', $token);
-    $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($changes + ['token' => $token, 'user_id' => $user->id,
-        'invoice_id' => $invoice->id, 'intent_id' => $intent->id, 'created_at' => now()->timestamp, 'state' => 'pending', 'consumed' => false])]);
-    return $key;
-};
+$notice = fn ($token, $changes = []) => DB::table('ae_stripe_card_notices')->insertGetId($changes + ['token' => $token, 'user_id' => $user->id,
+    'invoice_id' => $invoice->id, 'intent_id' => $intent->id, 'created_at' => now()->timestamp, 'state' => 'pending']);
+$stored = fn ($id) => ($row = DB::table('ae_stripe_card_notices')->find($id)) ? (array) $row : null;
 $requests = []; $error = null; $methodError = null;
 Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
 Http::fake(function ($request) use (&$requests, &$error, &$methodError, $intent, &$methods, $assert) {
@@ -71,7 +68,7 @@ if ($case === 'followup-staff-race') {
         $assert($failed, 'An actual transient saving failure remains retryable by the webhook sender.');
         Http::swap($factory);
         $assert($gateway->webhook($request)->getStatusCode() === 200 && App\Models\InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->count() === 1, 'Retried saving completes without another settlement.');
-        $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Recovered saving finishes the original tab destination.');
+        $assert($stored($key)['state'] === 'ready', 'Recovered saving finishes the original tab destination.');
         echo "PASS: $checks pending follow-up checks ($case, $theme)\n"; return;
     }
     $armed = $case !== 'followup-webhook-discard-log';
@@ -81,40 +78,40 @@ if ($case === 'followup-staff-race') {
         Log::listen(function ($event) use (&$refusalLogs) { if ($event->message === 'AeStripe saved method refused') { ++$refusalLogs; throw new RuntimeException('Synthetic logging failure'); } });
     }
     DB::listen(function ($query) use (&$armed) {
-        if ($armed && str_contains($query->sql, 'properties') && in_array('ae_stripe_notice_%', $query->bindings, true)) throw new RuntimeException('Synthetic notice storage outage');
+        if ($armed && str_contains($query->sql, '"ae_stripe_card_notices"')) throw new RuntimeException('Synthetic notice storage outage');
     });
     try { $response = $gateway->webhook($request); } catch (Throwable $e) { $assert(false, 'Notice-only storage failures must not fail a settled webhook.'); }
     $assert($response->getStatusCode() === 200, 'Settled webhook acknowledges notice-only outage.');
     if ($case === 'followup-webhook-discard-log') $assert($refusalLogs === 1, 'The post-settlement refusal log actually failed.');
     $armed = false; $invoke = fn ($method, ...$args) => invoke($gateway, $method, ...$args);
     $invoke('retrySavedMethodNotices');
-    $state = json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true);
+    $state = $stored($key);
     $assert(str_contains($case, 'discard') ? $state === null : ($state['state'] ?? null) === 'ready', 'Original notice recovers or safely retires after storage returns.');
     $assert($gateway->webhook($request)->getStatusCode() === 200 && App\Models\InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->count() === 1, 'Duplicate webhook never duplicates settlement.');
 } elseif (in_array($case, ['followup-queue-local-budget', 'followup-queue-save-budget', 'followup-queue-notice-budget', 'followup-queue-save-outage'], true)) {
     $key = $notice($token, ['attempts' => 19]); $armed = true; $faults = 0;
     if ($case === 'followup-queue-save-outage') $methodError = 503;
     DB::listen(function ($query) use (&$armed, &$faults, $case) {
-        if (!$armed || !str_starts_with($query->sql, 'select')) return;
+        if (!$armed) return;
+        $select = str_starts_with($query->sql, 'select');
         $fail = match ($case) {
-            'followup-queue-local-budget' => str_contains($query->sql, '"invoices"'),
-            'followup-queue-save-budget' => in_array('ae_stripe_saved_%', $query->bindings, true),
-            'followup-queue-notice-budget' => DB::transactionLevel() > 0 && str_contains($query->sql, '"properties"."model_id" = ?')
-                && in_array('ae_stripe_notice_%', $query->bindings, true),
+            'followup-queue-local-budget' => $select && str_contains($query->sql, '"invoices"'),
+            'followup-queue-save-budget' => $select && in_array('ae_stripe_saved_%', $query->bindings, true),
+            'followup-queue-notice-budget' => str_starts_with($query->sql, 'update "ae_stripe_card_notices"') && str_contains($query->sql, '"state" in'),
             default => false,
         };
         if ($fail) { ++$faults; throw new RuntimeException('Synthetic local recovery outage'); }
     });
     for ($i = 0; $i < 22; ++$i) {
         $invoke('retrySavedMethodNotices');
-        $state = json_decode($user->properties()->where('key', $key)->first()->value, true);
+        $state = $stored($key);
         $assert($state['state'] === 'pending' && $state['attempts'] === 19 && $state['retry_at'] > now()->timestamp, 'Local or saving outages back off without exhausting confirmations.');
         Illuminate\Support\Carbon::setTestNow(now()->addHours(2));
     }
     $armed = false; $methodError = null;
     $assert($faults > 0 || $case === 'followup-queue-save-outage', 'The intended local fault actually fired.');
     $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Local or saving recovery completes the original confirmation after access returns.');
+    $assert($stored($key)['state'] === 'ready', 'Local or saving recovery completes the original confirmation after access returns.');
 } elseif (str_starts_with($case, 'followup-queue')) {
     if ($case === 'followup-queue-missing') $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing']);
     elseif ($case === 'followup-queue-progress') {
@@ -131,17 +128,15 @@ if ($case === 'followup-staff-race') {
     } elseif ($case === 'followup-queue-state-race') {
         $key = $notice($token); $changed = false;
         Http::fake(function () use (&$changed, $user, $key) {
-            $changed = true; $user->properties()->where('key', $key)->update(['value' => '{"state":"ready","replacement":true}']);
+            $changed = true; DB::table('ae_stripe_card_notices')->where('id', $key)->update(['state' => 'ready', 'message' => 'Replacement.']);
             return Http::response(['error' => ['code' => 'resource_missing']], 404);
         });
         $invoke('retrySavedMethodNotices');
-        $assert($changed && $user->properties()->where('key', $key)->first()->value === '{"state":"ready","replacement":true}', 'A provider read cannot overwrite concurrent replacement state.');
+        $assert($changed && [$stored($key)['state'], $stored($key)['message'], $stored($key)['backoff']] === ['ready', 'Replacement.', 0], 'A provider read cannot overwrite concurrent replacement state.');
         echo "PASS: $checks pending follow-up checks ($case, $theme)\n"; return;
     } elseif ($case === 'followup-queue-storage') {
         $first = $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing']);
-        DB::listen(function ($query) use ($first) { if (str_starts_with($query->sql, 'select') && in_array($first, $query->bindings, true)) throw new RuntimeException('Synthetic per-item storage failure'); });
-    } elseif ($case === 'followup-queue-spaces') {
-        // Legacy/imported JSON need not use the current encoder's whitespace.
+        DB::listen(function ($query) use ($first) { if (str_starts_with($query->sql, 'select * from "ae_stripe_card_notices" where "id" = ?') && $query->bindings === [$first]) throw new RuntimeException('Synthetic per-item storage failure'); });
     } elseif ($case === 'followup-queue-malformed') {
         $error = 'malformed'; $first = $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing', 'attempts' => 19]);
     } elseif (str_starts_with($case, 'followup-queue-terminal')) {
@@ -154,36 +149,33 @@ if ($case === 'followup-staff-race') {
         $first = $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing', 'attempts' => 19]);
     } else throw new RuntimeException('Unknown queue case');
     $key = $notice($token);
-    if ($case === 'followup-queue-spaces') {
-        $row = $user->properties()->where('key', $key)->first(); $row->update(['value' => json_encode(json_decode($row->value, true), JSON_PRETTY_PRINT)]);
-    }
     $invoke('retrySavedMethodNotices');
     if ($case === 'followup-queue-progress') $invoke('retrySavedMethodNotices');
     if (str_starts_with($case, 'followup-queue-outage-')) {
-        $assert(count($requests) === 1 && json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'pending', 'Global access/outage failure backs off without fanning out across the queue.');
+        $assert(count($requests) === 1 && $stored($key)['state'] === 'pending', 'Global access/outage failure backs off without fanning out across the queue.');
         for ($i = 0; $i < 22; ++$i) {
-            $state = json_decode($user->properties()->where('key', $first)->first()->value, true);
+            $state = $stored($first);
             $assert($state['state'] === 'pending' && $state['attempts'] === 19 && $state['retry_at'] > now()->timestamp, 'Provider outages preserve the near-cap attempt count and pending confirmation.');
             Illuminate\Support\Carbon::setTestNow(now()->addHours(2)); $invoke('retrySavedMethodNotices');
         }
         $error = 'restored'; Illuminate\Support\Carbon::setTestNow(now()->addHours(2)); $invoke('retrySavedMethodNotices');
-        $assert(json_decode($user->properties()->where('key', $first)->first()->value, true)['state'] === 'ready', 'Restored provider access completes a near-cap consented save.');
+        $assert($stored($first)['state'] === 'ready', 'Restored provider access completes a near-cap consented save.');
     }
     if ($case === 'followup-queue-malformed') {
-        $firstState = json_decode($user->properties()->where('key', $first)->first()->value, true);
+        $firstState = $stored($first);
         $assert($firstState['state'] === 'pending' && $firstState['attempts'] === 19, 'Unreadable provider responses preserve the near-cap confirmation budget.');
         $error = 'restored'; Illuminate\Support\Carbon::setTestNow(now()->addHours(2)); $invoke('retrySavedMethodNotices');
-        $assert(json_decode($user->properties()->where('key', $first)->first()->value, true)['state'] === 'ready', 'Readable provider responses resume the original consented save.');
+        $assert($stored($first)['state'] === 'ready', 'Readable provider responses resume the original consented save.');
     }
     if (str_starts_with($case, 'followup-queue-terminal')) {
-        $value = json_decode($user->properties()->where('key', $first)->first()->value, true);
+        $value = $stored($first);
         $assert($value['state'] === 'failed' && $value['attempts'] === 20, 'Irrecoverable notices stop at the bounded retry cap.');
         $invoke('retrySavedMethodNotices');
         $assert(count($exhaustedLogs) === 1 && $exhaustedLogs[0] === ['invoice_id' => $invoice->id], 'Exhausted missing-intent recovery logs its invoice once, without the payment ID.');
         $late = clone $intent; $late->id = 'pi_missing'; $invoke('savePaidMethod', $late);
-        $assert(json_decode($user->properties()->where('key', $first)->first()->value, true)['state'] === 'ready', 'A late successful webhook may complete original work without a new debit.');
+        $assert($stored($first)['state'] === 'ready', 'A late successful webhook may complete original work without a new debit.');
     }
-    $value = json_decode($user->properties()->where('key', $key)->firstOrFail()->value, true);
+    $value = $stored($key);
     $assert(($value['state'] ?? null) === 'ready', 'Later valid confirmation recovers past missing or ineligible older reservations.');
     $assert(count(array_filter($requests, fn ($p) => str_contains($p, 'payment_intents'))) <= (str_starts_with($case, 'followup-queue-outage-') ? 26 : ($case === 'followup-queue-malformed' ? 3 : 2)), 'Ineligible records do not generate provider reads.');
 } elseif (str_starts_with($case, 'followup-after-commit')) {
@@ -215,20 +207,13 @@ if ($case === 'followup-staff-race') {
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Later recovery completes the committed setup once.');
 } elseif ($case === 'followup-retention') {
     $receipt = $user->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => json_encode(['payment' => 'pi_retained', 'notice_consumed' => false])]);
-    foreach (['pending', 'ready', 'consumed'] as $index => $state) {
-        $changes = ['state' => $state === 'consumed' ? 'ready' : $state, 'created_at' => now()->subDays(31)->timestamp,
-            'consumed' => $state === 'consumed', 'notice' => ['type' => 'success', 'message' => 'Saved.'], 'receipt_key' => $receipt->key];
-        if ($state === 'consumed') $changes['consumed_at'] = now()->subDays(31)->timestamp;
-        $key = $notice(str_repeat((string) ($index + 1), 32), $changes);
-        $user->properties()->where('key', $key)->update(['created_at' => now()->subDays(31), 'updated_at' => now()->subDays(31)]);
+    foreach (['pending', 'ready', 'shown'] as $index => $state) {
+        $notice(str_repeat((string) ($index + 1), 32), ['state' => $state, 'created_at' => now()->subDays(31)->timestamp, 'message' => 'Saved.', 'receipt_key' => $receipt->key]);
     }
-    $legacy = $notice(str_repeat('f', 32));
-    $legacyState = json_decode($user->properties()->where('key', $legacy)->first()->value, true); unset($legacyState['created_at']);
-    $user->properties()->where('key', $legacy)->update(['value' => json_encode($legacyState), 'created_at' => now()->subDays(31), 'updated_at' => now()->subDays(31)]);
     $live = $notice($token, ['created_at' => now()->subDays(29)->timestamp]);
     $invoke('pruneSavedMethodNotices');
     $assert($receipt->fresh() !== null && json_decode($receipt->fresh()->value, true)['notice_consumed'] === true, 'Pruning preserves payment/consent receipts and prevents replay revival.');
-    $assert($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->count() === 1 && $user->properties()->where('key', $live)->exists(), 'Retention removes abandoned pending and ready notices while preserving recoverable work.');
+    $assert(DB::table('ae_stripe_card_notices')->count() === 1 && $stored($live) !== null, 'Retention removes abandoned pending and ready notices while preserving recoverable work.');
 } elseif (in_array($case, ['followup-contention', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure'], true) || str_starts_with($case, 'followup-stopped')) {
     $setDefault(); $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
     try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
@@ -281,7 +266,7 @@ if ($case === 'followup-staff-race') {
         $assert($interrupted && $service->fresh()->billing_agreement_id === null, 'Interrupted ownership round trip cannot revive old work.');
     } else {
         $fail = true;
-        DB::listen(function ($query) use (&$fail) { if ($fail && str_contains($query->sql, 'properties') && in_array('ae_stripe_notice_%', $query->bindings, true)) throw new RuntimeException('Synthetic pruning error'); });
+        DB::listen(function ($query) use (&$fail) { if ($fail && str_contains($query->sql, '"ae_stripe_card_notices"')) throw new RuntimeException('Synthetic pruning error'); });
         try { invoke($gateway, 'retryAutoPayInheritance'); } catch (Throwable $e) { $assert(false, 'Notice pruning failure must not block inheritance.'); }
         $fail = false;
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Pending setup proceeds despite notice pruning failure.');

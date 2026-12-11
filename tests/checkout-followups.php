@@ -56,7 +56,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $handler = Http::$handler;
     Http::$handler = function ($verb, $path, $data) use ($handler, $user) {
         $result = $handler($verb, $path, $data);
-        if (str_ends_with($path, '/detach')) $user->props->values['ae_stripe_notice_fixture'] = json_encode(['consumed' => true]);
+        if (str_ends_with($path, '/detach')) DB::table('ae_stripe_card_notices')->insert(['user_id' => $user->id, 'token' => str_repeat('f', 32), 'invoice_id' => 12, 'intent_id' => 'pi_fixture', 'state' => 'shown', 'created_at' => time()]);
         return $result;
     };
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null,

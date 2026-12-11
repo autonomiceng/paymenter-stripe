@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Saved-card notices after payment (Cards/SavedNotices.php, Cards/AfterPayment.php) on the native harness: owner events,
 // transactions, Livewire claims and scheduler turns cannot be proved by the offline models.
-use App\Models\{Invoice, Property, Service, User};
+use App\Models\{Invoice, Service, User};
 use Illuminate\Support\Facades\{Cache, DB, Http, Log};
 use Livewire\Livewire;
 if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
@@ -29,38 +29,26 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $key = $notice($token, ['attempts' => 19]); $methodError = substr($case, strlen('final-method-'));
     if ($methodError !== 'connection') $methodError = (int) $methodError;
     $invoke('retrySavedMethodNotices');
-    $state = json_decode($user->properties()->where('key', $key)->first()->value, true);
+    $state = $stored($key);
     $assert($state['state'] === 'pending' && $state['attempts'] === 19, 'A saving-stage missing method preserves the succeeded intent confirmation budget.');
     $methodError = null; Illuminate\Support\Carbon::setTestNow(now()->addDays(2)); $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Method access restoration completes the original confirmation.');
-} elseif ($case === 'final-retention') {
-    $receipt = $user->properties()->create(['key' => 'ae_stripe_saved_retention', 'value' => '{"notice_consumed":false}']);
-    foreach (['pending', 'ready', 'consumed'] as $i => $state) {
-        $key = $notice(str_repeat((string) ($i + 1), 32), ['state' => $state, 'created_at' => 'invalid date', 'receipt_key' => $receipt->key, 'consumed' => $state === 'consumed']);
-        $user->properties()->where('key', $key)->update(['created_at' => now()->subDays(31), 'updated_at' => now()->subDays(31)]);
-    }
-    $legacy = $notice(str_repeat('a', 32), ['created_at' => null]);
-    $user->properties()->where('key', $legacy)->update(['created_at' => null, 'updated_at' => null]);
-    $live = $notice($token, ['created_at' => now()->subDays(29)->timestamp]); $invoke('pruneSavedMethodNotices');
-    $assert($user->properties()->where('key', 'like', 'ae_stripe_notice_%')->count() === 2, 'Malformed old dates expire using safe property timestamps; unknown age stays recoverable.');
-    $assert(json_decode($receipt->fresh()->value, true)['notice_consumed'] === true, 'Date fallback preserves receipt consumption history.');
-    $assert($user->properties()->where('key', $live)->exists() && is_numeric(json_decode($user->properties()->where('key', $legacy)->first()->value, true)['created_at']), 'Unknown age is initialized once without discarding a recent save.');
+    $assert($stored($key)['state'] === 'ready', 'Method access restoration completes the original confirmation.');
 } elseif ($case === 'final-rotation') {
     for ($i = 0; $i < 210; ++$i) $notice(str_pad(dechex($i), 32, '0', STR_PAD_LEFT), ['retry_at' => now()->addDay()->timestamp]);
     $key = $notice($token); $writes = 0; $locks = 0;
     DB::listen(function ($query) use (&$writes, &$locks) {
-        if (str_starts_with($query->sql, 'update "properties"')) ++$writes;
+        if (str_starts_with($query->sql, 'update "ae_stripe_card_notices"')) ++$writes;
         if (DB::transactionLevel() && str_starts_with($query->sql, 'select * from "users"')) ++$locks;
     });
-    $invoke('pruneSavedMethodNotices'); $invoke('pruneSavedMethodNotices'); $invoke('retrySavedMethodNotices');
-    $assert($writes === 0 && $locks === 0, 'Young and future-due notices rotate without owner locks or metadata writes.');
+    $invoke('pruneSavedMethodNotices'); $invoke('pruneSavedMethodNotices');
+    $assert($writes === 0 && $locks === 0, 'Young and future-due notices are passed over without owner locks or writes.');
     $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A bounded cursor reaches live work past a full future-due batch.');
+    $assert($stored($key)['state'] === 'ready', 'A retry reaches live work past a full future-due batch.');
 } elseif (str_starts_with($case, 'final-row-')) {
     $error = (int) substr($case, strlen('final-row-')); $first = $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing', 'attempts' => 19]);
     $key = $notice($token); $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A row-specific refusal does not stop another customer confirmation.');
-    $state = json_decode($user->properties()->where('key', $first)->first()->value, true);
+    $assert($stored($key)['state'] === 'ready', 'A row-specific refusal does not stop another customer confirmation.');
+    $state = $stored($first);
     $assert($state['attempts'] === 19 && $state['state'] === 'pending', 'An uncertain row refusal never exhausts consented saving.');
 } elseif ($case === 'final-backoff' || $case === 'final-diagnostics') {
     $logs = []; Log::listen(function ($event) use (&$logs) { $logs[] = [$event->message, $event->context]; });
@@ -68,7 +56,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $error = $backingOff ? 'malformed' : 404;
     $key = $notice($token, ['intent_id' => 'pi_missing', 'attempts' => $attempts]); $delays = [];
     for ($i = 0; $i < 8; ++$i) {
-        $invoke('retrySavedMethodNotices'); $state = json_decode($user->properties()->where('key', $key)->first()->value, true);
+        $invoke('retrySavedMethodNotices'); $state = $stored($key);
         $delays[] = $state['retry_at'] - now()->timestamp;
         if ($backingOff) $assert($state['state'] === 'pending' && $state['attempts'] === $attempts, 'Independent backoff cannot exhaust the intent budget.');
         Illuminate\Support\Carbon::setTestNow(now()->addSeconds($delays[array_key_last($delays)] + 1));
@@ -76,7 +64,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     if ($backingOff) $assert($delays[1] > $delays[0] && max($delays) <= 3600, 'Transient delays grow independently and remain bounded.');
     else $assert(count($logs) > 0 && count($logs) <= 8 && !str_contains(json_encode($logs), 'rk_test_fixture'), 'Missing account access is diagnosed before exhaustion without exposing the key.');
     $error = 'restored'; $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'Restored access completes the retained destination.');
+    $assert($stored($key)['state'] === 'ready', 'Restored access completes the retained destination.');
 } elseif ($case === 'final-late-notice' || $case === 'final-delay-notice') {
     $key = $notice($token, ['state' => $case === 'final-late-notice' ? 'failed' : 'pending', 'backoff' => 3]); $invoice->update(['status' => 'paid']);
     $page = Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
@@ -93,34 +81,32 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $key = $notice($token); $logs = [];
     Log::listen(function ($event) use (&$logs) { $logs[] = $event->message; });
     if ($case === 'final-logging') DB::listen(function ($query) {
-        if (DB::transactionLevel() && str_starts_with($query->sql, 'select') && str_contains($query->sql, '"properties"."model_id" = ?')
-            && in_array('ae_stripe_notice_%', $query->bindings, true)) throw new RuntimeException('Synthetic notice completion outage');
+        if (str_starts_with($query->sql, 'update "ae_stripe_card_notices"') && str_contains($query->sql, '"state" in')) throw new RuntimeException('Synthetic notice completion outage');
     });
     for ($i = 0; $i < ($case === 'final-logging' ? 5 : 1); ++$i) {
-        $invoke('retrySavedMethodNotices'); $state = json_decode($user->properties()->where('key', $key)->first()->value, true);
+        $invoke('retrySavedMethodNotices'); $state = $stored($key);
         if ($case === 'final-logging') Illuminate\Support\Carbon::setTestNow(now()->addSeconds($state['retry_at'] - now()->timestamp + 1));
     }
     $assert(count($logs) === ($case === 'final-logging' ? 1 : 0), 'Recovery warnings are bounded and successful saving emits no outage warning.');
 } elseif ($case === 'final-replacement') {
     $key = $notice($token); $replacement = null;
-    $user->properties()->create(['key' => 'fixture_anchor', 'value' => '1']);
     Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
-    Http::fake(function () use ($user, $key, &$replacement) {
-        $value = $user->properties()->where('key', $key)->first()->value;
-        $user->properties()->where('key', $key)->delete();
-        $replacement = $user->properties()->create(['key' => $key, 'value' => $value]);
+    Http::fake(function () use ($key, $stored, &$replacement) {
+        $row = $stored($key); unset($row['id']);
+        DB::table('ae_stripe_card_notices')->where('id', $key)->delete();
+        $replacement = DB::table('ae_stripe_card_notices')->insertGetId($row);
         return Http::response(['error' => ['code' => 'resource_missing']], 404);
     });
     $invoke('retrySavedMethodNotices');
-    $assert($replacement && !isset(json_decode($replacement->fresh()->value, true)['retry_at']), 'An equal-value replacement row is not the reservation read before HTTP.');
+    $assert($replacement && $stored($replacement)['retry_at'] === 0, 'An equal-value replacement row is not the reservation read before HTTP.');
 } elseif ($case === 'final-prune-isolation') {
     $first = $notice(str_repeat('a', 32), ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
     $key = $notice($token, ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
     DB::listen(function ($query) use ($first) {
-        if (DB::transactionLevel() && str_starts_with($query->sql, 'select') && in_array($first, $query->bindings, true)) throw new RuntimeException('Synthetic per-row retention failure');
+        if (DB::transactionLevel() && str_starts_with($query->sql, 'select * from "ae_stripe_card_notices" where "id" = ?') && $query->bindings === [$first]) throw new RuntimeException('Synthetic per-row retention failure');
     });
     try { $invoke('pruneSavedMethodNotices'); } catch (Throwable $e) { $assert(false, 'A per-row retention failure must not stop the batch.'); }
-    $assert($user->properties()->where('key', $first)->exists() && !$user->properties()->where('key', $key)->exists(), 'An individual failure leaves its row retryable and retires unrelated old metadata.');
+    $assert($stored($first) !== null && $stored($key) === null, 'An individual failure leaves its row retryable and retires unrelated old metadata.');
 } elseif ($case === 'final-terminal-status' || $case === 'final-diagnostics-account') {
     $logs = []; Log::listen(function ($event) use (&$logs) { $logs[] = $event->message; });
     if ($case === 'final-terminal-status') {
@@ -143,8 +129,8 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         return Http::response(str_ends_with($path, '/detach') ? ['customer' => null] + $methods[basename(dirname($path))] : $methods[basename($path)]);
     });
     $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready', 'A saving-stage row refusal does not block a later live confirmation.');
-    $assert(json_decode($user->properties()->where('key', $first)->first()->value, true)['attempts'] === 19, 'A saving-stage refusal preserves the intent budget.');
+    $assert($stored($key)['state'] === 'ready', 'A saving-stage row refusal does not block a later live confirmation.');
+    $assert($stored($first)['attempts'] === 19, 'A saving-stage refusal preserves the intent budget.');
 } elseif ($case === 'final-render-pcre') {
     // Exercise the real invoice render hook: a callback-only unit cannot prove checkout survives.
     require __DIR__ . '/native-render-failure.php';
@@ -158,7 +144,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     catch (Throwable $e) { $failure = $e; }
     $assert(Paymenter\Extensions\Gateways\AeStripe\RenderFailure::$hits === 1, 'The extension notice injection actually received the PCRE null result.');
     $assert(!$failure && is_string($rendered) && str_contains($rendered, 'wire:id') && str_contains($rendered, 'showPayModal'), 'A failed notice injection preserves the unpaid invoice and checkout controls.');
-    $assert(!$requests && $invoice->fresh()->status === 'pending' && json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'pending', 'Render failure neither charges nor consumes the saved-card confirmation.');
+    $assert(!$requests && $invoice->fresh()->status === 'pending' && $stored($key)['state'] === 'pending', 'Render failure neither charges nor consumes the saved-card confirmation.');
 } elseif ($case === 'final-browser') {
     mkdir($fixtureViews . '/invoices', 0700, true);
     $view = file_get_contents(($themeRoot ?: $release . '/themes/default') . '/views/invoices/show.blade.php');
@@ -179,7 +165,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $run = proc_open([getenv('PAYMENTER_TEST_NODE') ?: 'node', __DIR__ . '/native-notice-poll.mjs', $fixture], [], $pipes);
     $assert(is_resource($run) && proc_close($run) === 0, 'The real browser polls the native component and delivers once without manual refresh.');
 } elseif ($case === 'final-residual-retry' || $case === 'final-residual-prune') {
-    // Real property queries and a fresh cache per scheduler turn reproduce retention and recovery stalls.
+    // Real queries and a fresh cache per scheduler turn reproduce retention and recovery stalls.
     $retry = $case === 'final-residual-retry';
     for ($i = 0; $i < 210; ++$i) $notice(str_pad(dechex($i), 32, '0', STR_PAD_LEFT), ['retry_at' => now()->addDay()->timestamp]);
     $key = $notice($token, $retry ? [] : ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
@@ -190,35 +176,26 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         invoke($worker, $retry ? 'retrySavedMethodNotices' : 'pruneSavedMethodNotices');
     };
     $run();
-    $assert($user->properties()->where('key', $key)->exists()
-        && (!$retry || json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'pending'), 'The first bounded turn leaves the later reservation untouched.');
-    $run();
-    $assert($retry ? json_decode($user->properties()->where('key', $key)->first()->value, true)['state'] === 'ready'
-        : !$user->properties()->where('key', $key)->exists(), 'Fresh scheduler caches still reach work beyond the first notice batch.');
+    $assert($retry ? $stored($key)['state'] === 'ready' : $stored($key) === null, 'Fresh scheduler caches still reach work beyond a full batch of future-due notices.');
 } elseif ($case === 'final-residual-orphans') {
     $orphan = User::create(['email' => 'orphan@example.com', 'password' => 'synthetic']);
-    $rows = [];
-    for ($i = 0; $i < 210; ++$i) $rows[] = ['model_type' => $orphan->getMorphClass(), 'model_id' => $orphan->id,
-        'key' => 'ae_stripe_notice_orphan_' . $i, 'value' => json_encode(['state' => 'pending', 'created_at' => now()->timestamp]), 'created_at' => now(), 'updated_at' => now()];
-    $expired = ['model_type' => $orphan->getMorphClass(), 'model_id' => $orphan->id, 'key' => 'ae_stripe_notice_expired',
-        'value' => json_encode(['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]), 'created_at' => now(), 'updated_at' => now()];
-    DB::table('properties')->insert([...$rows, $expired]);
+    for ($i = 0; $i < 210; ++$i) $notice(str_pad(dechex($i), 32, '0', STR_PAD_LEFT), ['user_id' => $orphan->id]);
+    $expired = $notice(str_repeat('e', 32), ['user_id' => $orphan->id, 'state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
     $receipt = $orphan->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => '{"notice_consumed":false}']);
-    $foreign = Property::create(array_replace($expired, ['model_type' => Service::class]));
     $orphan->delete();
-    $assert(Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->count() === 212, 'Native user deletion leaves orphan property rows.');
+    $assert(DB::table('ae_stripe_card_notices')->where('user_id', $orphan->id)->count() === 211, 'Native user deletion leaves orphan notice rows.');
     $liveExpired = $notice($token, ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
     $liveRecent = $notice(str_repeat('c', 32));
     for ($turn = 0; $turn < 2; ++$turn) {
         Cache::flush(); Cache::purge('database');
         $invoke('pruneSavedMethodNotices');
-        if ($turn === 0) $assert(!$user->properties()->where('key', $liveExpired)->exists(), 'Orphans do not consume live retention capacity.');
+        if ($turn === 0) $assert($stored($liveExpired) === null, 'Orphans do not consume live retention capacity.');
     }
-    $assert(!Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->where('key', $expired['key'])->exists(), 'Expired orphan notices are eventually retired with fresh scheduler caches.');
-    $assert(Property::where('model_type', $orphan->getMorphClass())->where('model_id', $orphan->id)->where('key', 'like', 'ae_stripe_notice_%')->count() === 210
-        && $receipt->fresh() && $foreign->fresh() && $user->properties()->where('key', $liveRecent)->exists(), 'Retention preserves recent orphans, saving receipts, other model types and live reservations.');
+    $assert($stored($expired) === null, 'Expired orphan notices are eventually retired with fresh scheduler caches.');
+    $assert(DB::table('ae_stripe_card_notices')->where('user_id', $orphan->id)->count() === 210
+        && $receipt->fresh() && $stored($liveRecent) !== null, 'Retention preserves recent orphans, saving receipts and live reservations.');
     Http::assertNothingSent();
     $invoke('retrySavedMethodNotices');
-    $assert(json_decode($user->properties()->where('key', $liveRecent)->first()->value, true)['state'] === 'ready', 'Orphans cannot consume the live recovery batch.');
+    $assert($stored($liveRecent)['state'] === 'ready', 'Orphans cannot consume the live recovery batch.');
 } else throw new RuntimeException('Unknown final follow-up case');
 echo "PASS: $checks final follow-up checks ($case, $theme)\n";

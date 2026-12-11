@@ -13,7 +13,7 @@ $cases = ['transaction', 'checkout', 'pending-retry', 'polish-staff', 'polish-st
     'polish-owner', 'polish-owner-callback', 'polish-exhausted', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
     'polish-select-service', 'polish-select-invoice', 'polish-select-account', 'polish-deferred', 'polish-deferred-first', 'polish-deferred-before',
     'polish-deferred-recovery', 'polish-token', 'polish-legacy', 'polish-prune', 'polish-refused',
-    'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage', 'followup-queue-terminal', 'followup-queue-terminal-log-failure', 'followup-queue-local-budget', 'followup-queue-save-budget', 'followup-queue-notice-budget', 'followup-queue-save-outage', 'followup-queue-state-race', 'followup-queue-malformed', 'followup-queue-spaces',
+    'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage', 'followup-queue-terminal', 'followup-queue-terminal-log-failure', 'followup-queue-local-budget', 'followup-queue-save-budget', 'followup-queue-notice-budget', 'followup-queue-save-outage', 'followup-queue-state-race', 'followup-queue-malformed',
     'followup-after-commit-gateway', 'followup-after-commit-bundled', 'followup-after-commit-state', 'followup-after-commit-log',
     'followup-retention', 'followup-contention', 'followup-stopped', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure',
     'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard', 'followup-webhook-discard-log', 'followup-webhook-save-failure'];
@@ -26,7 +26,7 @@ foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup
 // Cards/AfterPayment.php gives 401 the warning and stop of 403 and 429 those of 503, and every other 4xx one
 // warning without a stop, so one status stands for each group.
 foreach (['403', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;
-foreach (['transfer-race', 'transfer-order', 'method-404', 'retention', 'rotation', 'row-400', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
+foreach (['transfer-race', 'transfer-order', 'method-404', 'rotation', 'row-400', 'backoff', 'diagnostics', 'late-notice', 'delay-notice',
     'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'logging', 'clean-log', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;
 foreach (['403', 'connection'] as $error) $cases[] = 'final-method-' . $error;
 foreach (['retry', 'prune', 'orphans'] as $suffix) $cases[] = 'final-residual-' . $suffix;

@@ -649,7 +649,7 @@ namespace Illuminate\Support\Facades {
         public static $tables = [], $locks = [], $updates = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, default => new \AdoptionQuery($name) }; }
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, default => new \AdoptionQuery($name) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -994,6 +994,28 @@ namespace Filament\Support\Facades {
 namespace Filament\View { class PanelsRenderHook { const PAGE_HEADER_WIDGETS_BEFORE = 'panels::page.header-widgets.before'; const PAGE_START = 'panels::page.start'; const CONTENT_START = 'panels::content.start'; } }
 
 namespace {
+    /** Saved-card notice rows by id, with the filters the notice owner uses. */
+    class CardNoticeQuery {
+        private array $filters = [];
+        public function where($key, $operator, $value = null) { $this->filters[] = func_num_args() === 2 ? [$key, '=', $operator] : [$key, $operator, $value]; return $this; }
+        public function whereIn($key, $values) { $this->filters[] = [$key, 'in', $values]; return $this; }
+        public function orderBy($key) { return $this; }
+        public function limit($value) { return $this; }
+        public function get() {
+            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'] ?? [], fn ($row) => !array_filter($this->filters, fn ($filter) => !match ($filter[1]) {
+                '=' => $row[$filter[0]] == $filter[2], '<' => $row[$filter[0]] < $filter[2], '<=' => $row[$filter[0]] <= $filter[2], 'in' => in_array($row[$filter[0]], $filter[2]) }));
+            return array_values(array_map(fn ($row) => (object) $row, $rows));
+        }
+        public function first() { return $this->get()[0] ?? null; }
+        public function value($key) { return $this->first()?->$key; }
+        public function exists() { return (bool) $this->get(); }
+        public function insert($row) {
+            $id = max([0, ...array_keys(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'] ?? [])]) + 1;
+            \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$id] = ['id' => $id] + $row + ['receipt_key' => null, 'message' => null, 'attempts' => 0, 'backoff' => 0, 'retry_at' => 0];
+        }
+        public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id] = array_replace((array) $row, $values); return count($rows); }
+        public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id]); }
+    }
     class AttemptQuery {
         public static $beforeWrite = null;
         private array $filters = [], $present = [];
