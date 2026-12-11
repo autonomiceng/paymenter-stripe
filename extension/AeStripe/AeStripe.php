@@ -339,11 +339,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->returns->withReceiptScope($ownerId, $callback);
     }
 
-    public function prepareReceiptReturn(Invoice $invoice, string $paymentIntentId): ?array
-    {
-        return $this->returns->prepareReceiptReturn($invoice, $paymentIntentId);
-    }
-
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
         return $this->returns->allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor);

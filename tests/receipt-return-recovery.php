@@ -660,7 +660,6 @@ $underCallerLocks = fn (callable $work) => $gateway->withReceiptScope((int) $i->
     return $work($current);
 });
 rejects(fn () => $underCallerLocks(fn ($current) => $gateway->allocateReceiptReturn($current, 'pi_return', 'domains:old:1', 500)), 'HTTP 409');
-rejects(fn () => $gateway->prepareReceiptReturn($i, 'pi_return'), 'HTTP 409');
 check(!$returns() && !$s->posts, 'A payment without a receipt record is refused and leaves no allocation');
 $gateway->withReceiptScope((int) $i->user_id, fn () => DB::table('ae_stripe_receipts')->insert($header));
 $underCallerLocks(function ($current) use ($gateway, $s) {
