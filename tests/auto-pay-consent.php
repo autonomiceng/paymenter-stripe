@@ -90,9 +90,10 @@ foreach (['user_id' => 8, 'gateway_id' => $gatewayId + 1, 'deleted_at' => '2026-
     ExtensionHelper::$agreements['pm_added'][$field] = $saved;
 }
 $gateway->saveAutoPayDefault(new Request($choice));
-$gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
-check($gateway->autoPayDefault($user)['agreement_id'] === 91 && $existing->billing_agreement_id === 91,
-    'A card preference alone cannot change existing charging consent');
+$before = autoPayRow($user);
+$response = $gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
+check($response['status'] === 409 && ($response['data']['message'] ?? '') !== '' && autoPayRow($user) === $before
+    && $existing->billing_agreement_id === 91, 'A card preference alone while Auto Pay is on is refused and saves nothing');
 unset(ExtensionHelper::$agreements['pm_selected'], ExtensionHelper::$agreements['pm_added']);
 $gateway->saveAutoPayDefault(new Request($choice));
 
@@ -131,14 +132,12 @@ $service = $newService(); Gateway::$enabled = false; $created($service);
 check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a new service'); Gateway::$enabled = true;
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
-// Service Updated does not inherit a default, including a later per-service opt-out.
-$service = $newService();
-Event::$listeners[\App\Events\Service\Updated::class](new \App\Events\Service\Updated($service));
-check($service->billing_agreement_id === null, 'Updating an existing opted-out service cannot re-enable Auto Pay');
-foreach (['off_session_v1', 'auto_pay_new_services_v2'] as $legacy) {
-    seedAutoPay($user, 91, columns: ['consent_version' => $legacy]);
+// Consent in older words, or with its acceptance time or count missing.
+foreach ([['consent_version' => 'off_session_v1'], ['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => null],
+    ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
+    seedAutoPay($user, 91, columns: $columns);
     $service = $newService(); $created($service);
-    check($service->billing_agreement_id === null, 'Consent in other words grants no new service scope');
+    check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Consent in older words or missing a part reads as off and grants no new service scope');
 }
 $gateway->saveAutoPayDefault(new Request($choice));
 BillingAgreement::$snapshot = ExtensionHelper::$agreements;

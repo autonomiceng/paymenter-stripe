@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Auth;
 /** Turning Auto Pay on, off or to another card, and the email that confirms each change. */
 final class Enrollment
 {
+    private const CARD_PICK_WHILE_ON = 'Auto Pay was turned on for this account with another card. Reload the page to change the Auto Pay card.';
+
     /**
      * On with the chosen card: links every recurring service to it, stores the consent and queues the "Auto Pay is on"
      * email, or with $cardSetBy, staff move the existing consent to the card and queue the card-changed email. The same
@@ -109,14 +111,14 @@ final class Enrollment
         }
         $change = fn () => ExtensionLocks::user(Auth::id(), function () use ($request) {
             $user = User::where('id', Auth::id())->firstOrFail();
-            // A picker change alone saves a preference, never enables or disables any service.
+            // A picker change alone saves a preference while Auto Pay is off, never enables or disables any service.
             if ($request->input('enabled') === null) {
                 $gateway = Settings::gatewayQuery()->firstOrFail();
                 $agreement = BillingAgreement::where('id', $request->input('agreement_id'))
                     ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
                 abort_unless($agreement, 403);
                 Index::assertSavedMethodBindable($user, $agreement);
-                Account::rememberAutoPayCard($user, (int) $agreement->id);
+                if (!Account::rememberAutoPayCard($user, (int) $agreement->id)) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
                 return response()->json(['ok' => true]);
             }
             if (!$request->boolean('enabled')) {

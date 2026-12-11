@@ -136,29 +136,37 @@ final class Account
         return $id && $gateway && BillingAgreement::where('id', $id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
     }
 
-    /** Consent to charge $agreementId, given at $acceptedAt (by phone when $staffId took it), recorded as choice $generation. */
-    public static function storeAutoPayConsent(User $user, int $agreementId, int $acceptedAt, int $generation, ?int $staffId = null): void
+    /**
+     * Consent to charge $agreementId, given at $acceptedAt (by phone when $staffId took it), recorded as choice
+     * $generation; $cardSetBy staff moved it to this card. The only writer of consent: it sets every part at once.
+     */
+    public static function storeAutoPayConsent(User $user, int $agreementId, int $acceptedAt, int $generation, ?int $staffId = null,
+        ?int $cardSetBy = null): void
     {
         self::save($user, ['card_id' => $agreementId, 'consent_version' => self::AUTO_PAY_CONSENT, 'consented_at' => $acceptedAt,
-            'consent_generation' => $generation, 'consent_staff_id' => $staffId] + self::NO_CONSENT);
+            'consent_generation' => $generation, 'consent_staff_id' => $staffId, 'card_set_by' => $cardSetBy,
+            'card_set_at' => $cardSetBy === null ? null : time()]);
     }
 
-    /** Staff move the customer's consent to another card: the consent stays, the card and who moved it are new. */
+    /** Staff move the customer's consent to another card: the acceptance stays; the card, its count and who moved it are new. */
     public static function storeStaffAutoPayCard(User $user, int $agreementId, int $generation, int $staffId): void
     {
-        self::save($user, ['card_id' => $agreementId, 'consent_generation' => $generation, 'card_set_by' => $staffId, 'card_set_at' => time()]);
+        $consent = self::consented($user) ?? throw new \LogicException('Staff can move only a recorded Auto Pay consent.');
+        self::storeAutoPayConsent($user, $agreementId, $consent->consentedAt, $generation, $consent->consentStaffId, $staffId);
     }
 
     /** Off keeps the card as the customer's choice. */
     public static function forgetAutoPayConsent(User $user): void { self::save($user, self::NO_CONSENT); }
 
     /**
-     * A card pick alone, from the picker or staff with Auto Pay off. While it is on, only a turn-on changes the card; a
-     * consent whose card is gone already reads off and goes with the pick.
+     * A card pick alone, from the picker or staff with Auto Pay off. False, saving nothing, while a consent charges
+     * another card: only a turn-on changes that card. A consent whose card is gone already reads off and goes with the pick.
      */
-    public static function rememberAutoPayCard(User $user, int $agreementId): void
+    public static function rememberAutoPayCard(User $user, int $agreementId): bool
     {
-        if (!self::consented($user)) self::save($user, ['card_id' => $agreementId] + self::NO_CONSENT);
+        if ($consent = self::consented($user)) return $consent->cardId === $agreementId;
+        self::save($user, ['card_id' => $agreementId] + self::NO_CONSENT);
+        return true;
     }
 
     /** A removed card stops being the choice and ends the consent that charges it, counted as a new choice. */
