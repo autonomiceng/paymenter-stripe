@@ -78,7 +78,7 @@ $method = fn ($id) => ['id' => $id, 'type' => 'card', 'customer' => 'cus_fixture
     'card' => ['fingerprint' => 'fp_fixture', 'brand' => 'visa', 'last4' => '4242', 'exp_month' => 6, 'exp_year' => 2030]];
 $methods = ['pm_old' => $method('pm_old'), 'pm_new' => $method('pm_new')];
 $setupId = 'seti_' . str_repeat('s', 24);
-$setup = ['id' => $setupId, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new', 'latest_attempt' => null,
+$setup = ['id' => $setupId, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
     'metadata' => ['user_id' => (string) $user->id, 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
         'ae_stripe_setup_consent_user' => (string) $user->id, 'ae_stripe_setup_consent_at' => '1794071700']];
 Illuminate\Support\Facades\Http::fake(function ($request) use (&$methods, $setup, $setupId, $assert) {

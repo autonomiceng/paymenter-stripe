@@ -10,7 +10,7 @@ $consentAgreements = ExtensionHelper::$agreements;
 ExtensionHelper::$agreements = [];
 $previousHandler = Http::$handler;
 $agreementIntent = (object) ['id' => 'seti_consent', 'status' => 'requires_payment_method',
-    'customer' => 'cus_owner', 'payment_method' => 'pm_consent', 'latest_attempt' => null,
+    'customer' => 'cus_owner', 'payment_method' => 'pm_consent',
     'metadata' => (object) ['is_billing_agreement' => '1', 'user_id' => '7', 'ae_stripe_gateway' => '1']];
 Http::$handler = function ($verb, $path, $data) use ($agreementIntent) {
     if ($path === '/setup_intents/seti_consent') {

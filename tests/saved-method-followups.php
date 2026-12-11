@@ -55,7 +55,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check(ExtensionHelper::$agreements === $before, 'A removed receipt cannot recreate an agreement');
     try { $save('pm_new', 'seti_other'); throw new RuntimeException('A new source must not restore a removed reference'); }
     catch (\App\Exceptions\DisplayException $e) { check(str_contains($e->getMessage(), 'removed'), 'New sources cannot restore removed provider references'); }
-    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'latest_attempt' => null,
+    $setup = (object) ['id' => 'seti_followup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new',
         'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
     $handler = Http::$handler;
@@ -133,7 +133,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
 } elseif (in_array($case, ['cleanup-setup', 'cleanup-checkout'], true)) {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
     $methods['pm_old']->allow_redisplay = 'unspecified';
-    $setup = (object) ['id' => 'seti_cleanup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias', 'latest_attempt' => null,
+    $setup = (object) ['id' => 'seti_cleanup', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias',
         'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
     $paid = (object) ['id' => 'pi_cleanup', 'customer' => 'cus_owner', 'payment_method' => 'pm_alias',

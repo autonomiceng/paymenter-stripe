@@ -17,16 +17,6 @@ final class Client
     public function request($method, $url, $data = [], ?string $idempotencyKey = null)
     {
         $response = StripeRequest::send($this->settings->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);
-        return $this->readStripeObject($response->object());
-    }
-
-    public function readStripeObject($value)
-    {
-        if (!is_object($value) && !is_array($value)) return $value;
-        foreach ($value as $key => $child) {
-            if (is_object($value)) $value->$key = $this->readStripeObject($child);
-            else $value[$key] = $this->readStripeObject($child);
-        }
-        return $value;
+        return $response->object();
     }
 }

@@ -168,7 +168,7 @@ if ($case === 'http') {
     $journal = json_decode($user->props->values['ae_stripe_removal_pm_new'] ?? 'null', true);
     check(is_array($journal) && count($journal['detached'] ?? []) === 2, 'Durable removal progress records both detached copies');
 } elseif ($case === 'notice-first') {
-    $setup = (object) ['id' => 'seti_first', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new', 'latest_attempt' => null,
+    $setup = (object) ['id' => 'seti_first', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new',
         'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
             'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1700000000']];
     $handler = Http::$handler;

@@ -31,7 +31,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', $type)];
         $tables = DB::$tables;
         $setup = (object) ['id' => 'seti_dedupe_new', 'status' => 'succeeded', 'customer' => 'cus_owner',
-            'payment_method' => 'pm_new', 'latest_attempt' => null, 'metadata' => (object) ['user_id' => '7',
+            'payment_method' => 'pm_new', 'metadata' => (object) ['user_id' => '7',
                 'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
                 'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1794071700']];
         $intent = (object) ['id' => 'pi_dedupe_new', 'status' => 'succeeded', 'customer' => 'cus_owner',

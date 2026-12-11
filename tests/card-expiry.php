@@ -18,7 +18,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         BillingAgreement::$snapshot = null;
         $gateway = new AeStripe([]);
         $setup = (object) ['id' => 'seti_expiry', 'status' => 'succeeded', 'customer' => 'cus_owner',
-            'payment_method' => 'pm_new', 'latest_attempt' => null, 'metadata' => (object) [
+            'payment_method' => 'pm_new', 'metadata' => (object) [
                 'user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
                 'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1700000000']];
         $card = fn ($id, $month, $year) => (object) ['id' => $id, 'customer' => 'cus_owner', 'type' => 'card',
