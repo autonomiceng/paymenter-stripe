@@ -61,7 +61,7 @@ not enable it. The authenticated CSRF-protected setup-consent endpoint checks th
 SetupIntent's user, customer, purpose and unfinished status, then records
 `off_session_v3`, authenticated user ID and server acceptance time in Stripe metadata.
 Legacy forms without a version retain `off_session_v1`; a v1 authentication resume
-keeps its original metadata. Both versions save only a payment method. Neither can
+keeps its original metadata. Every consent version saves only a payment method. None can
 enroll services through a webhook or redirect. Existing agreements stay unchanged.
 The line appears before the Stripe controls, so the customer reads it before
 choosing. Choosing Link or Save card is the agreement: the form records consent
