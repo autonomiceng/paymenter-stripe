@@ -129,11 +129,10 @@ function invoiceStaff(): void
 }
 function pendingNotice(string $kind, string $title = 'Queued payment notice', array $recipients = [7]): void
 {
-    static $sequence = 0;
     if (!User::find(7)->role_id) invoiceStaff();
     $scope = $kind === 'ae_stripe_payment_refused' ? ['invoice_id' => 591]
         : ['staff_scope' => $kind === 'ae_stripe_access_refused' ? 'gateway' : 'invoice'];
-    invoke($GLOBALS['gateway'], 'storePaymentNotices', ['kind' => $kind, 'source' => 'fixture_' . ++$sequence],
+    invoke($GLOBALS['gateway'], 'storePaymentNotices', ['kind' => $kind, 'source' => bin2hex(random_bytes(16))],
         array_map(fn ($id) => ['user_id' => $id, 'title' => $title, 'body' => 'Fixture', 'url' => '/'] + $scope, $recipients));
 }
 function dueNotices(): void
@@ -613,7 +612,7 @@ foreach (['role', 'permission', 'fallback'] as $change) {
         invoke($gateway, 'withPaymentLock', Invoice::find(965), function () use ($gateway) {
             invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'checkout_audience'],
                 invoke($gateway, 'staffPaymentNotices', 'invoice', [
-                'title' => 'Staff review', 'body' => 'Private fixture', 'url' => '/admin/invoices/965/edit']));
+                    'title' => 'Staff review', 'body' => 'Private fixture', 'url' => '/admin/invoices/965/edit']));
             invoke($gateway, 'queueRefusalNotice', Invoice::find(965), 'Customer refusal', 'confirm_audience');
         });
         $down = false; dueNotices();
