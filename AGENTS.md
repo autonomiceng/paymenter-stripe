@@ -65,7 +65,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
   `report($e)`: an unexpected exception.
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
-- `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
+- `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
   scope by name, the outbox table or a gateway row lookup outside the owners, a log message without the `AeStripe `
   prefix, and a log or report call given a caught request exception or a context key named for an intent, payment

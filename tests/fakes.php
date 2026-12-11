@@ -6,7 +6,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe {
         return is_callable($clock) ? $clock() : ($clock ?? \time());
     }
 }
-// Every extension namespace that reads time() needs a block here; tests/native-upgrade.php fails on a missing one.
+// Every extension namespace that reads time() needs a block here; tests/architecture.php fails on a missing one.
 namespace { function fakeStripeClock(): int { return $GLOBALS['fakeStripeTime'] ?? \time(); } }
 namespace { function fakeCustomerClock(): int {
     $clock = $GLOBALS['fakeCustomerTime'] ?? null;

@@ -346,6 +346,7 @@ require __DIR__ . '/fee-recovery-review.php';
 require __DIR__ . '/schema-scheduler.php';
 require __DIR__ . '/transaction-method.php';
 require __DIR__ . '/native-upgrade.php';
+require __DIR__ . '/architecture.php';
 require __DIR__ . '/agreement-persistence.php';
 require __DIR__ . '/saved-method-dedupe.php';
 require __DIR__ . '/card-expiry.php';
