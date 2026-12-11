@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-use Paymenter\Extensions\Gateways\AeStripe\Adoption;
+use Paymenter\Extensions\Gateways\AeStripe\Adoption\Adoption;
 
 class AdoptionFake
 {
@@ -165,6 +165,6 @@ foreach (['empty account', 'missing gateway'] as $invalid) {
     rejects(fn () => $a->run(), 'Stripe account mismatch');
     check($f->writes === 0 && $f->manifests === [], 'Preflight refuses ' . $invalid . ' before persistence');
 }
-foreach (['Adoption.php', 'AdoptionStore.php', 'AdoptBundledCommand.php'] as $file) {
+foreach (['Adoption/Adoption.php', 'Adoption/AdoptionStore.php', 'AdoptBundledCommand.php'] as $file) {
     check(!preg_match('/->(?:delete|forceDelete|truncate)\s*\(|\bDELETE\s+FROM\b/i', file_get_contents(__DIR__ . '/../extension/AeStripe/' . $file)), 'No destructive operation in ' . $file);
 }

@@ -217,3 +217,11 @@ Event::$listeners[App\Events\Service\Updated::class](new App\Events\Service\Upda
 check(end(Log::$warnings) === ['AeStripe subscription sync failed', ['service_id' => 41]], 'Listener failure logs service id only');
 Http::$handler = $oldHandler;
 Gateway::$enabled = false;
+
+// The setup guide's event table is what staff check on an existing endpoint, so it names exactly the events registered.
+preg_match('/^\| Events \|.*?\n\n/ms', file_get_contents(__DIR__ . '/../docs/stripe-setup.md'), $table);
+preg_match_all('/`([a-z_.]+)`/', $table[0], $documented);
+$registered = array_keys(Paymenter\Extensions\Gateways\AeStripe\Webhook::EVENTS);
+sort($documented[1]);
+sort($registered);
+check($documented[1] === $registered, 'docs/stripe-setup.md lists every event the webhook registers and no other');

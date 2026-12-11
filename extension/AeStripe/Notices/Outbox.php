@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 /** The payment notice outbox: one durable entry per recipient, delivered after commit and retried until sent. */
 final class Outbox
 {
-    public static function noticeIdentity($audit, bool $staff = false): array
+    private static function noticeIdentity($audit, bool $staff = false): array
     {
         $v = $audit->new_values;
         if (isset($v['notice_identity'])) return $v['notice_identity'];

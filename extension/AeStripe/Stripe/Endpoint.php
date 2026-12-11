@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
+use Paymenter\Extensions\Gateways\AeStripe\Webhook;
 
 use App\Exceptions\DisplayException;
 use App\Models\Extension;
@@ -29,10 +30,7 @@ final class Endpoint
 
     private function webhookEvents(array $existing = []): array
     {
-        return in_array('*', $existing, true) ? $existing : array_values(array_unique(array_merge($existing, [
-            'payment_intent.succeeded', 'payment_intent.payment_failed', 'payment_intent.processing',
-            'setup_intent.succeeded', 'subscription_schedule.canceled', 'invoice.created', 'invoice.payment_succeeded', 'charge.updated', 'charge.succeeded', 'refund.failed', 'refund.updated', 'refund.created',
-            'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'])));
+        return in_array('*', $existing, true) ? $existing : array_values(array_unique(array_merge($existing, array_keys(Webhook::EVENTS))));
     }
 
     private function reserveContinuity($gateway): array

@@ -13,6 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 final class Attempt
 {
     public const MISSING = 'Stripe cannot find this payment. Restore access to its original Stripe account before releasing it.';
+    public const LOST = 'Stripe returned a different payment ID. Link the verified payment before continuing.';
     private const TABLE = 'ae_stripe_attempts';
     /** The debit's columns as a schedule-only row holds them. agreement_id is the schedule's too and stays. */
     private const NONE = ['key' => null, 'state' => null, 'intent_id' => null, 'step' => null, 'sent_at' => null, 'card' => null,
@@ -241,7 +242,7 @@ final class Attempt
         if ($row->state === 'hold') return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
         if ($outcome === Outcome::Hold) self::hold($invoice, match (true) {
             $fact->intent === null && $fact->lost => self::MISSING,
-            $fact->lost => 'Stripe returned a different payment ID. Link the verified payment before continuing.',
+            $fact->lost => self::LOST,
             default => 'Stripe received part of this payment. Check the funds before replacing it.',
         });
         elseif ($outcome === Outcome::Funds && $row->state !== 'funds') self::move($invoice, ['state' => 'funds', 'reason' => null]);

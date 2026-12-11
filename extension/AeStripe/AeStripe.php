@@ -21,7 +21,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\View;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
@@ -357,11 +356,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Account::autoPayCoversInvoice($invoice);
     }
 
-    public function invoiceAutoPayDates(Invoice $invoice): array
-    {
-        return Account::invoiceAutoPayDates($invoice);
-    }
-
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
     {
         return $this->turnOn->turnOnAutoPayAndPay($user, $agreement, $invoices, $version);
@@ -485,12 +479,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function invoicePaymentOpen(Invoice $invoice): bool
     {
         return $this->cancellation->invoicePaymentOpen($invoice);
-    }
-
-    /** The PaymentIntent of the invoice's current payment attempt, for callers outside the gateway. */
-    public function invoicePaymentIntent(Invoice $invoice): ?string
-    {
-        return Attempt::find($invoice->user, $invoice)?->intent_id;
     }
 
     public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool

@@ -240,7 +240,7 @@ $foreign = clone $service; $foreign->id = 42; $foreign->user_id = 99;
 $invoiceDates->items = [(object) ['reference_type' => Service::class, 'reference' => $service],
     (object) ['reference_type' => Service::class, 'reference' => $foreign],
     (object) ['reference_type' => null, 'reference' => $service]];
-check(array_keys($gateway->invoiceAutoPayDates($invoiceDates)) === [41], 'Invoice opt-in dates cover only owner-matching service lines, without invoice-level Auto Pay');
+check(array_keys(invoke($gateway, 'invoiceAutoPayDates', $invoiceDates)) === [41], 'Invoice opt-in dates cover only owner-matching service lines, without invoice-level Auto Pay');
 // Turn on and pay: the first ticked invoice is charged before Auto Pay turns on, so a card that declines leaves
 // Auto Pay off and the dialog gets the reason; a paid first invoice turns it on and pays the rest as Auto Pay.
 $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']) extends AeStripe {

@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Cache;
 final class Index
 {
     public const BINDING_RETRY = 'Saved payment methods are being updated. Try again in a moment.';
+    public const CHANGED_RETRY = 'Saved payment methods changed. Try again.';
 
     public static function savedMethodLock(int $userId)
     {

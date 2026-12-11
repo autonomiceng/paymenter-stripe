@@ -107,8 +107,7 @@ final class Returns
     {
         $receipt = Ledger::readReceipt($user, $id) ?? Ledger::refuseMissingReceipt();
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
-        if (!isset($receipt['allocations'][$key])) abort_if(Ledger::invoiceFunding($invoice)['invalid'], 409,
-            'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.');
+        if (!isset($receipt['allocations'][$key])) abort_if(Ledger::invoiceFunding($invoice)['invalid'], 409, Ledger::DISAGREE);
         Ledger::reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));

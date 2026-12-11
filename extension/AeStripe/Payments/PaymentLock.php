@@ -113,7 +113,7 @@ final class PaymentLock
      * read of a missing credit locks the credits user_id index gap shared with other customers, and two customers who
      * each lock that gap and then insert their credit deadlock.
      */
-    public static function lockedCredit($user, string $currency): ?Credit
+    private static function lockedCredit($user, string $currency): ?Credit
     {
         $credit = Credit::where('user_id', $user->id)->where('currency_code', $currency)->orderBy('id');
         $id = ExtensionLocks::currentRead($credit)->value('id');

@@ -124,7 +124,7 @@ def metrics(files):
                                             for p, s in tests.items() if p.endswith(".mjs"))
     # Duplicate-owner patterns skip the one file that owns the access.
     for label, pattern, owner in [
-        # The property key in a query or write, as tests/native-upgrade.php guards it; audit fields share the name.
+        # The property key in a query or write, as tests/architecture.php guards it; audit fields share the name.
         ("Customer Stripe id property access", r"['\"]key['\"]\s*(?:,|=>)\s*['\"]stripe_id['\"]", "Cards/Customers.php"),
         ("Direct gateway lookups", r"Gateway::where\(\s*['\"]extension['\"]\s*,\s*['\"]AeStripe['\"]", "Stripe/Settings.php"),
         ("Idempotency window literals", r"\b23\s*\*\s*3600\b", "Stripe/Claim.php"),

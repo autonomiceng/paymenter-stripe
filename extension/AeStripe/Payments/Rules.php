@@ -11,12 +11,18 @@ final class Rules
     private const SEND_ANSWER_SECONDS = 600;
 
     private const DECLINED = 'This payment was declined.';
+    public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
+    public const PENDING = 'Payment pending. Refresh the invoice to check its status.';
+    public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
+    public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
+    public const UNAVAILABLE = 'Stripe is unavailable. We will check this payment automatically.';
+    public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
 
     /** The customer's words for a refusal, with their next step. */
     public static function paymentFailureReason(ErrorRead $error, $invoice): string
     {
         if ($error->currency) return "This card can't be charged in " . $invoice->currency_code . '. Use another payment method.';
-        if ($error->accessRefused()) return 'Payments are paused. Try again later or open a ticket.';
+        if ($error->accessRefused()) return self::PAUSED;
         return self::refusal($error)[1];
     }
 
@@ -49,7 +55,7 @@ final class Rules
         return [self::DECLINED, 'Stripe refused this payment. Choose another payment method or open a ticket.'];
     }
 
-    public static function paymentPending(string $message = 'Payment pending. Refresh the invoice to check its status.'): never
+    public static function paymentPending(string $message = self::PENDING): never
     {
         throw new PaymentPendingException($message);
     }

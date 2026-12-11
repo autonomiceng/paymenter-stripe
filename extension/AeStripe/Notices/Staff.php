@@ -20,7 +20,7 @@ final class Staff
     }
 
     /** Whether a staff member can open a notice destination, so no page shows details or links they cannot follow. */
-    public static function canOpen(User $staff, string $destination): bool
+    private static function canOpen(User $staff, string $destination): bool
     {
         // Filament checks resource viewAny before the edit page's own permissions.
         $permissions = match ($destination) {

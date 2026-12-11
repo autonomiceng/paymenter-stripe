@@ -219,7 +219,7 @@ class Charges
             if (!$this->commands->paymentRetryReserved) throw $e;
             report($e);
             if (app()->runningInConsole()) return true;
-            Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
+            Rules::paymentPending(Rules::CHECKING);
         } catch (PaymentPendingException $e) {
             // Core cron ignores the bool and emails failure for every thrown exception.
             if (app()->runningInConsole()) return true;

@@ -128,7 +128,6 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         $gateway->boot();
         Gateway::$bundled = $bundled;
     }
-    if ($suite === 'adoption') require_once __DIR__ . '/../extension/AeStripe/Adoption.php';
     foreach ($files as $file) require __DIR__ . '/' . $file . '.php';
     echo "PASS: $count $suite assertions\n";
     return;
@@ -346,6 +345,7 @@ require __DIR__ . '/fee-recovery-review.php';
 require __DIR__ . '/schema-scheduler.php';
 require __DIR__ . '/transaction-method.php';
 require __DIR__ . '/native-upgrade.php';
+require __DIR__ . '/architecture.php';
 require __DIR__ . '/agreement-persistence.php';
 require __DIR__ . '/saved-method-dedupe.php';
 require __DIR__ . '/card-expiry.php';

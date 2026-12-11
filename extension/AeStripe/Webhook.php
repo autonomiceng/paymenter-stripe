@@ -26,6 +26,28 @@ final class Webhook
 {
     private const API_VERSION = StripeRequest::API_VERSION;
 
+    /**
+     * The events `Stripe/Endpoint` subscribes to, each with its case in handleWebhookEvent and whether an event about an
+     * object the bundled gateway owns is ignored. `docs/stripe-setup.md` lists the same events; `tests/handlers.php` compares them.
+     */
+    public const EVENTS = [
+        'payment_intent.succeeded' => ['intentSucceeded', true],
+        'payment_intent.payment_failed' => ['intentFailed', true],
+        'payment_intent.processing' => ['intentProcessing', true],
+        'setup_intent.succeeded' => ['setupSucceeded', true],
+        'subscription_schedule.canceled' => ['scheduleCanceled', true],
+        'invoice.created' => ['subscriptionInvoiceCreated', true],
+        'invoice.payment_succeeded' => ['subscriptionInvoicePaid', true],
+        'charge.updated' => ['chargeFee', false],
+        'charge.succeeded' => ['chargeFee', false],
+        'refund.failed' => ['refund', false],
+        'refund.updated' => ['refund', false],
+        'refund.created' => ['refund', false],
+        'charge.dispute.created' => ['dispute', false],
+        'charge.dispute.updated' => ['dispute', false],
+        'charge.dispute.closed' => ['dispute', false],
+    ];
+
     public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
 
     public function webhook(Request $request)
@@ -53,8 +75,8 @@ final class Webhook
         $event = $this->client->readStripeObject($event);
 
         $object = $event->data->object;
-        if ((str_starts_with($event->type, 'payment_intent.') || $event->type === 'setup_intent.succeeded'
-            || in_array($event->type, ['invoice.created', 'invoice.payment_succeeded', 'subscription_schedule.canceled']))
+        // An endpoint set to all events also sends payment intent events the table leaves out; they get the same check.
+        if ((self::EVENTS[$event->type][1] ?? str_starts_with($event->type, 'payment_intent.'))
             && !Bundled::ownsWebhookObject($object, $event->type)) {
             return response()->json(['ignored' => true]);
         }
@@ -75,17 +97,15 @@ final class Webhook
             PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
         }
 
-        // Handle the event
-        switch ($event->type) {
-            case 'payment_intent.processing':
+        switch (self::EVENTS[$event->type][0] ?? null) {
+            case 'intentProcessing':
                 $paymentIntent = $event->data->object; // contains a StripePaymentIntent
                 if (!isset($paymentIntent->metadata->invoice_id)) {
                     break;
                 }
                 $this->intents->recordIntentPayment($paymentIntent, 'processing');
                 break;
-                // Normal payment
-            case 'payment_intent.succeeded':
+            case 'intentSucceeded':
                 $paymentIntent = $event->data->object; // contains a StripePaymentIntent
                 if (!isset($paymentIntent->metadata->invoice_id)) {
                     break;
@@ -97,25 +117,20 @@ final class Webhook
                     $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $paymentIntent->metadata->invoice_id ?? null, 'reason' => $e->getMessage()]);
                 }
                 break;
-            case 'payment_intent.payment_failed':
+            case 'intentFailed':
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
                 $this->intents->recordIntentPayment($object, 'failed');
                 break;
-            case 'refund.created':
-            case 'refund.failed':
-            case 'refund.updated':
+            case 'refund':
                 if (!$this->returns->advanceReturnOnRefund($object)) $this->returns->recordReceiptReversalEvent($object, 'refund');
                 break;
-            case 'charge.dispute.created':
-            case 'charge.dispute.updated':
-            case 'charge.dispute.closed':
+            case 'dispute':
                 $this->returns->recordReceiptReversalEvent($object, 'dispute');
                 break;
-            case 'charge.succeeded':
-            case 'charge.updated':
+            case 'chargeFee':
                 if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);
                 break;
-            case 'setup_intent.succeeded':
+            case 'setupSucceeded':
                 $setupIntent = $event->data->object; // contains a StripeSetupIntent
                 // If it's a billing agreement, call setupBillingAgreement
                 if (($setupIntent->metadata->is_billing_agreement ?? null) === '1') {
@@ -128,7 +143,7 @@ final class Webhook
                     $this->schedules->setupSubscription($setupIntent);
                 }
                 break;
-            case 'subscription_schedule.canceled':
+            case 'scheduleCanceled':
                 $subscriptionSchedule = $event->data->object; // contains a StripeSubscriptionSchedule
                 $subscriptionId = $subscriptionSchedule->subscription ?? null;
                 $service = $subscriptionId ? Service::where('subscription_id', $subscriptionId)->first() : null;
@@ -136,7 +151,7 @@ final class Webhook
                     $service->update(['subscription_id' => null]);
                 }
                 break;
-            case 'invoice.created':
+            case 'subscriptionInvoiceCreated':
                 $invoice = $event->data->object; // contains a StripeInvoice
 
                 if ($this->settings->config('stripe_use_subscriptions') !== true) {
@@ -150,11 +165,9 @@ final class Webhook
                     if ($service) $this->invoices->finalizeSubscriptionInvoice($invoice, $service);
                 }
                 break;
-            case 'invoice.payment_succeeded':
+            case 'subscriptionInvoicePaid':
                 $this->invoices->recordSubscriptionPayment($event->data->object);
                 break;
-            default:
-                // Not a event type we care about, just return 200
         }
 
         return response()->json(['received' => true]);

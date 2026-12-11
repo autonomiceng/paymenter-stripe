@@ -23,6 +23,7 @@ final class Account
     // latest choice, so a payment that lands later never turns Auto Pay on over it.
     public const AUTO_PAY_GENERATION = 'ae_stripe_auto_pay_gen';
     public const AUTO_PAY_PENDING = 'ae_stripe_auto_pay_pending';
+    public const AUTO_PAY_CHANGED = 'Auto Pay changed. Refresh the invoice before paying.';
 
     /**
      * The one Auto Pay consent, shown word for word wherever Auto Pay can be turned on: the pay dialog here, and any

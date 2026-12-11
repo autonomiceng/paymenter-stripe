@@ -1,10 +1,8 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-namespace Paymenter\Extensions\Gateways\AeStripe;
+namespace Paymenter\Extensions\Gateways\AeStripe\Adoption;
 
-use RuntimeException;
-
-final class AdoptionRefusal extends RuntimeException {}
+use Paymenter\Extensions\Gateways\AeStripe\AdoptionRefusal;
 
 /** Pure planner and coordinator; the store owns locks, persistence and Stripe transport. */
 final class Adoption

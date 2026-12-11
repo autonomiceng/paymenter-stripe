@@ -15,7 +15,7 @@ final class ExtensionLocks
         return self::$currentReads ? $query->lockForUpdate() : $query;
     }
 
-    public static function holds(string $scope): bool
+    private static function holds(string $scope): bool
     {
         return DB::transactionLevel() > 0 && self::$scope === $scope;
     }

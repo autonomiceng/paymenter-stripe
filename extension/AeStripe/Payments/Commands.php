@@ -67,12 +67,12 @@ final class Commands
                 } else {
                     $this->paymentStripeUnavailable = true;
                     if (!$error->unknown) $this->refusals->notifyPaymentAccessRefusal();
-                    Rules::paymentPending($error->unknown ? 'Stripe is unavailable. We will check this payment automatically.' : Rules::paymentFailureReason($error, $invoice));
+                    Rules::paymentPending($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice));
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
             if ($creating && $fact->lost) {
-                Reviews::storePaymentHold($invoice, $attempt, 'Stripe returned a different payment ID. Link the verified payment before continuing.');
+                Reviews::storePaymentHold($invoice, $attempt, Attempt::LOST);
                 Rules::paymentReconcileMessage();
             }
             // The request that reserved this command owns it; a replaced reservation leaves only an unconfirmed orphan.
@@ -184,7 +184,7 @@ final class Commands
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
                     : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
-                        ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : 'This payment was not completed. Refresh the invoice to try another payment.');
+                        ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : Rules::NOT_COMPLETED);
             }
             $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
         });
@@ -250,7 +250,7 @@ final class Commands
                 Renewals::requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
                 $step = Attempt::step($stored, $fact, $ownerKey, isset($params['confirmation_token']), $recovering);
                 if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $user, $current, $stored)
-                    || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending('Payment changed. Refresh the invoice to check its status.');
+                    || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return $intent; // Nothing to send: the read below already decides.
                 // Revoked authority (the renewal's, Auto Pay's, the saved card's) or a changed balance: a claimed send is then
                 // canceled, not replayed. If it reached Stripe, the cancel fails and its own outcome settles.
@@ -310,20 +310,20 @@ final class Commands
             } else $result = $send;
         } catch (RequestException | ConnectionException $e) {
             $this->paymentStripeUnavailable = true;
-            Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
+            Rules::paymentPending(Rules::CHECKING);
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }
         catch (\Throwable $e) {
             // The sent Confirm never reruns: a lock conflict leaves its claim, and this outcome, to recovery.
             if (DB::transactionLevel() > 0 || !PaymentLock::lockConflict($e)) throw $e;
-            Rules::paymentPending('We are checking this payment automatically. Refresh the invoice for its status.');
+            Rules::paymentPending(Rules::CHECKING);
         }
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($fact->received === null) Rules::paymentPending(); // Stripe did not say what it received: nothing is decided.
         if ($outcome === Outcome::Released) {
             $this->cancelPaymentCommand($invoice, $command, $result, recovered: $recovering);
-            throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
+            throw new DisplayException(Rules::NOT_COMPLETED);
         }
         // A refusal is this intent's own outcome: it ends the command, and the intent is never confirmed again.
         $reason = Rules::paymentFailureReason($refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error), $invoice);

@@ -174,14 +174,14 @@ $cases = [
         }
         App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => $source->id, 'external_reference' => 'pm_adopt', 'name' => 'Fixture', 'type' => 'card']);
     }, 'pause' => '#^POST /payment_methods/pm_adopt$#', 'a' => function () {
-        require_once __DIR__ . '/../extension/AeStripe/Adoption.php';
-        require_once __DIR__ . '/../extension/AeStripe/AdoptionStore.php';
+        require_once __DIR__ . '/../extension/AeStripe/Adoption/Adoption.php';
+        require_once __DIR__ . '/../extension/AeStripe/Adoption/AdoptionStore.php';
         $GLOBALS['stripeHandler'] = function ($verb, $path) {
             if ($path === '/account') return ['id' => 'acct_fixture'];
             check(DB::transactionLevel() === 0, 'Adoption redisplay HTTP runs outside every transaction');
             return ['id' => 'pm_adopt'];
         };
-        $adoption = new Paymenter\Extensions\Gateways\AeStripe\Adoption(new Paymenter\Extensions\Gateways\AeStripe\AdoptionStore);
+        $adoption = new Paymenter\Extensions\Gateways\AeStripe\Adoption\Adoption(new Paymenter\Extensions\Gateways\AeStripe\Adoption\AdoptionStore);
         $plan = $adoption->run(); $applied = $adoption->run($plan['digest']);
         return $adoption->redisplay($applied, $applied['manifest'])['pm_adopt'];
     }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),

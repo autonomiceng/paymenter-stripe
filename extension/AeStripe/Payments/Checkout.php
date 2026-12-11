@@ -49,7 +49,7 @@ final class Checkout
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
-                ? 'Payment received. Refresh the invoice to check its status.' : 'Payment pending. Refresh the invoice to check its status.']);
+                ? 'Payment received. Refresh the invoice to check its status.' : Rules::PENDING]);
         }
         if ($outcome === Outcome::Pending && $attempt->step !== null) {
             Rules::paymentPending('We are checking the earlier payment. Refresh the invoice for its status.');
@@ -124,7 +124,7 @@ final class Checkout
             $params = ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'];
             if ($token) {
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
-                if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException('Auto Pay changed. Refresh the invoice before paying.');
+                if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException(Account::AUTO_PAY_CHANGED);
                 $data = ['customer' => $customer, 'accepted_amount' => (int) $request->input('amount'),
                     'accepted_currency' => strtolower($request->input('currency')), 'metadata' => [
                         'ae_stripe_consent' => $save ? '1' : '0',
@@ -148,7 +148,7 @@ final class Checkout
                 }
                 // Only a saved card's own Confirm after authentication is still owed here.
                 $owed = $outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual';
-                if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException('This payment was not completed. Refresh the invoice to try another payment.');
+                if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException(Rules::NOT_COMPLETED);
                 abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1')
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
                 if ($owed) $intent = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency, outcome: $outcome);
@@ -164,10 +164,10 @@ final class Checkout
             if (!$token || !$this->commands->paymentRetryReserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
             return response()->json(['message' => $this->commands->paymentRetryReserved
-                ? 'We are checking this payment automatically. Refresh the invoice for its status.'
+                ? Rules::CHECKING
                 : 'Could not prepare your payment. Try again.'], 409);
         } catch (RequestException | ConnectionException $e) {
-            return response()->json(['message' => 'Stripe is unavailable. We will check this payment automatically.'], 503);
+            return response()->json(['message' => Rules::UNAVAILABLE], 503);
         }
     }
 
@@ -182,7 +182,7 @@ final class Checkout
             abort_unless(Auth::id() == $invoice->user_id, 403);
         }
         try {
-            if (!Bundled::gatewayEnabled()) throw new DisplayException('Payments are paused. Try again later or open a ticket.');
+            if (!Bundled::gatewayEnabled()) throw new DisplayException(Rules::PAUSED);
             $id = $request->input('payment_intent');
             if (!is_string($id) || !preg_match('/^pi_[a-zA-Z0-9]+$/', $id)) throw new DisplayException('Could not check this payment. Open the invoice to check its status.');
             $intent = $this->client->request('get', '/payment_intents/' . $id);

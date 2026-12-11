@@ -25,7 +25,8 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Subscriptions/`: Stripe subscriptions of services and their invoices.
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
-- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments.
+- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
+  bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
 - `Contracts/`: interfaces that other extensions implement.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
@@ -52,7 +53,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
-  only `Stripe/Endpoint.php` and `AdoptionStore.php` call `StripeRequest` with other credentials.
+  only `Stripe/Endpoint.php` and `Adoption/AdoptionStore.php` call `StripeRequest` with other credentials.
 - Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
@@ -65,11 +66,22 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
   `report($e)`: an unexpected exception.
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
-- `tests/native-upgrade.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
+- `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
   scope by name, the outbox table or a gateway row lookup outside the owners, a log message without the `AeStripe `
   prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
   method, customer or card.
+
+## Small changes
+Offline tests run in `php -n tests/run.php`; a native suite runs by name with `PAY_NATIVE_SUITE` (CONTRIBUTING.md).
+
+| Change | Where it goes | Test |
+| --- | --- | --- |
+| A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `tests/settings.php`, native `gateway-settings` |
+| A refusal's words | The constant or sentence in its owner; Stripe declines in `Payments/Rules.php` | Update the test that pins the sentence; a wording change gets no new test |
+| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | native `receipt-reversals` |
+| A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `tests/handlers.php` |
+| When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS` and `nextRetry()`; `docs/auto-pay.md` | `tests/renewal-retries.php` |
 
 ## Tests
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
