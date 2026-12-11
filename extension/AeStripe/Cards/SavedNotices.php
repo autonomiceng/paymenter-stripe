@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Inheritance;
 
 use App\Models\{Gateway, Invoice, Property, User};
 use Illuminate\Support\Facades\{Auth, Cache, DB, Log};
@@ -13,35 +12,6 @@ use Illuminate\Support\Facades\{Auth, Cache, DB, Log};
 final class SavedNotices
 {
     public function __construct(private Settings $settings) {}
-
-    /** Livewire page hooks: notice state kept between requests, the notice poll, notices delivered, and the saved method binding. */
-    public function register(Inheritance $inheritance): void
-    {
-        app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
-            \Livewire\store($component)->set('aeStripePendingState', $memo['aeStripePendingState'] ?? null);
-            \Livewire\store($component)->set('aeStripeSavedNotice', $memo['aeStripeSavedNotice'] ?? null);
-            \Livewire\store($component)->set('aeStripeNoticeDone', $memo['aeStripeNoticeDone'] ?? false);
-            \Livewire\store($component)->set('aeStripeNoticeDelay', $memo['aeStripeNoticeDelay'] ?? false);
-        });
-        app(\Livewire\EventBus::class)->on('render', function ($component) {
-            return function ($html, $replaceHtml) use ($component) {
-                if ($interval = $this->savedNoticePollInterval($component)) {
-                    // Skip non-element prefixes and respect quoted '>' inside the actual root tag.
-                    $root = '/\A(?:\s|<!--.*?-->|<\?.*?\?>|<!DOCTYPE[^>]*>)*<[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/s';
-                    $patched = preg_replace_callback($root, fn ($match) => $match[0] . '<span hidden data-ae-stripe-notice-poll wire:key="ae-stripe-notice-poll-' . $interval . '" wire:poll.' . $interval . 's="$refresh"></span>', $html, 1);
-                    if (is_string($patched)) $replaceHtml($patched);
-                }
-            };
-        });
-        app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) use ($inheritance) {
-            $this->settings->hideInternalSettings($component);
-            $this->deliverSavedMethodNotice($component, $context);
-            $inheritance->deliverAutoPayPendingNotice($component, $context);
-        });
-        app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
-            Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
-        });
-    }
 
     public function savedNoticeKey(string $token): string
     {

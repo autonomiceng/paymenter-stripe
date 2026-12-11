@@ -6,23 +6,14 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Disputes;
 
 use App\Models\{BillingAgreement, Service, User};
-use Illuminate\Support\Facades\{Auth, DB, Event, Log};
+use Illuminate\Support\Facades\{Auth, DB, Log};
 
 /** A new recurring service takes the account Auto Pay card, retried until bound, noted while pending. */
 final class Inheritance
 {
     public function __construct(private SavedNotices $savedNotices) {}
-
-    /** Service listeners: a changed owner or card drops pending Auto Pay, a dispute hold resumes, and a new service inherits Auto Pay. */
-    public function register(): void
-    {
-        Service::updating(fn ($service) => $this->invalidatePendingAutoPay($service));
-        Service::updating(fn ($service) => Disputes::resumed($service));
-        Event::listen(\App\Events\Service\Created::class, fn ($event) => $this->applyNewServiceAutoPay($event->service));
-    }
 
     public function invalidatePendingAutoPay(Service $service): void
     {

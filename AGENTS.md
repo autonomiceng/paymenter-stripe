@@ -30,13 +30,13 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Contracts/`: interfaces that other extensions implement.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
-`AeStripe.php` constructor. `AeStripe.php` holds that wiring, a `boot()` that calls each owner's `register()` for its
-listeners and page hooks in a fixed order, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), the
-`disableCore` staff action, and one-line public methods that Paymenter, routes, commands or other extensions call. Add
-no method only tests call: tests reach owners through `tests/Support/invoke.php`. The root keeps classes other
-extensions load by name (`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands,
-exceptions and code that many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`, and
-`Console`, which schedules each owner's retry); moving them breaks callers.
+`AeStripe.php` constructor. `AeStripe.php` holds that wiring, a `boot()` that registers the console schedules, page
+hooks and service listeners in a fixed order and calls `register()` on the owners of the invoice and subscription
+listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`), the `disableCore` staff action, and
+one-line public methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
+tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
+(`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that
+many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`); moving them breaks callers.
 
 ## Decisions
 One way for each choice that recurs; copy the file named, not the nearest example.
