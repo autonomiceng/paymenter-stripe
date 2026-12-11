@@ -63,7 +63,7 @@ consent path. Successful opted-in card/Link payments create/update one native
 agreement per user, gateway and payment-method ID, serialized by user-row lock.
 The agreement is saved when the payment confirms or returns from the bank; the
 `payment_intent.succeeded` webhook saves it again if that step failed.
-Choosing Link or Save card in account setup records `off_session_v2` agreement to saving and redisplay before confirming the SetupIntent. Saving a card,
+Choosing Link or Save card in account setup records `off_session_v3` agreement to saving and redisplay before confirming the SetupIntent. Saving a card,
 in account setup or at checkout, does not by itself link it to services or turn on Auto Pay. Only the
 customer's separate [Auto Pay](auto-pay.md) consent does that.
 
