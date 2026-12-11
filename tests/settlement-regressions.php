@@ -18,7 +18,7 @@ $reset = function () use ($owner) {
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
 };
 
-(function () use ($gateway, $reset, &$applications) {
+(function () use ($gateway, $reset) {
     $reset();
     $invoice = nativeInvoice(112, 20, 'USD');
     $intent = (object) ['id' => 'pi_received', 'status' => 'succeeded', 'amount' => 2000,

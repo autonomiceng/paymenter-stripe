@@ -52,6 +52,7 @@ if (str_starts_with($case, 'polish-staff')) {
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Repeated callbacks cannot restore staff opt-out.');
     $service->update(['expires_at' => now()->addDay()]);
+    $assert($service->fresh()->billing_agreement_id === null, 'Updating a service after staff opt-out leaves it unlinked.');
     Illuminate\Support\Facades\Artisan::call('app:cron-job');
     $assert($service->invoices()->count() === 1, 'Native renewal still issues an invoice after staff opt-out.');
     Illuminate\Support\Facades\Http::assertNothingSent();

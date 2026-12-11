@@ -6,8 +6,8 @@ views, and `/extensions/ae-stripe/webhook` endpoint.
 
 The `stripe_id` user property stays shared so existing Stripe customers and
 attached payment methods remain accessible. Existing Stripe metadata keys
-(`invoice_id`, `user_id`, `is_billing_agreement`, `service_id`,
-`billing_agreement_id`, `product_id`) retain their upstream meaning.
+(`invoice_id`, `user_id`, `is_billing_agreement`, `billing_agreement_id`)
+retain their upstream meaning.
 Use the same Stripe account and mode during migration. Native agreement rows
 still belong to a gateway ID; sharing a customer does not migrate those rows.
 

@@ -298,23 +298,9 @@ namespace App\Models {
         public array $pendingInvoices = [];
         public function getMorphClass() { return self::class; }
         public function invoices() { return new Query($this->pendingInvoices[0] ?? null); }
-        public array $invoiceRows = [];
         public static function where($key, $value) { return new Query(self::$row && self::$row->$key === $value ? self::$row : null, Service::class); }
         public function update($values) { foreach ($values as $key => $value) $this->$key = $value; }
         public function properties() { return $this->properties; }
-        public function cancellation() { return new Query($this->cancellation); }
-        public function invoiceItems() { return new class($this->invoiceRows) {
-            public function __construct(private $rows) {}
-            public function where($key, $value) {
-                if ($key !== 'invoice_id') throw new \RuntimeException('Unexpected invoice item filter: ' . $key);
-                $this->rows = array_filter($this->rows, fn ($row) => ($row->invoice_id ?? $row->invoice->id) == $value);
-                return $this;
-            }
-            public function whereHas($relation, $callback) { $this->rows = array_filter($this->rows, fn ($row) => $row->invoice->status === 'pending'); return $this; }
-            public function get() { return $this->rows; }
-            public function latest($field) { usort($this->rows, fn ($a, $b) => $b->created_at <=> $a->created_at); return $this; }
-            public function first() { return array_values($this->rows)[0] ?? null; }
-        }; }
         public array $dirty = ['price'];
         public function __construct() {
             $this->properties = new Properties('');

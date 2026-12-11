@@ -207,7 +207,7 @@ Gateway::$bundled = true;
 $gateway->boot();
 check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listeners[App\Events\Service\Created::class])
     && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
-    'Invoice cancellation and new-service defaults listen even while bundled Stripe owns subscriptions');
+    'Boot listens only for invoice cancellation and new-service defaults');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
     '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
