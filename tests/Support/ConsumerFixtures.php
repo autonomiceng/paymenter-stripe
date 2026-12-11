@@ -18,13 +18,13 @@ if (!class_exists(TransactionMethods::class)) require_once dirname(__DIR__, 2) .
 final class ConsumerFixtures
 {
     private const METHODS = 'ae_stripe_transaction_methods';
-    private const METHOD_MIGRATION = '2026_10_26_000001_create_ae_stripe_transaction_methods';
+    private const TABLES_MIGRATION = '2026_12_11_000001_create_ae_stripe_tables';
 
     /** Transaction method storage alone, for a consumer that fakes the gateway instead of installing it. */
     public static function installTransactionMethods(): void
     {
         if (Schema::hasTable(self::METHODS)) return;
-        (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/' . self::METHOD_MIGRATION . '.php')->up();
+        (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/' . self::TABLES_MIGRATION . '.php')->createTransactionMethods();
     }
 
     /**

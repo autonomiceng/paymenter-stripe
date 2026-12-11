@@ -39,10 +39,12 @@ $capsule->setEventDispatcher($container['events']); $capsule->bootEloquent();
 $container->instance('db', $capsule->getDatabaseManager());
 $container->bind('db.schema', fn () => $capsule->getConnection()->getSchemaBuilder());
 Facade::setFacadeApplication($container);
-(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_11_11_000001_create_ae_stripe_locks.php')->up();
-(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_10_000001_create_ae_stripe_attempts.php')->up();
 Http::preventStrayRequests();
 Schema::create('users', fn ($t) => $t->id());
+// The gateway's tables add keys to these native tables.
+Schema::create('invoices', function ($t) { $t->id(); $t->foreignId('user_id'); $t->string('currency_code', 3); });
+Schema::create('invoice_transactions', function ($t) { $t->id(); $t->string('transaction_id'); });
+(require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_11_000001_create_ae_stripe_tables.php')->up();
 Schema::create('extensions', function ($t) {
     $t->id(); $t->string('extension'); $t->string('type'); $t->boolean('enabled'); $t->softDeletes();
 });

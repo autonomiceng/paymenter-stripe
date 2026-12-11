@@ -928,7 +928,7 @@ namespace Illuminate\Database\Schema {
 }
 namespace Illuminate\Support\Facades {
     class Schema {
-        public static $checks = 0, $beforeCheck = null, $beforeCreate = null, $afterRename = null, $afterColumnRename = null;
+        public static $checks = 0, $beforeCheck = null, $afterRename = null, $afterColumnRename = null;
         public static function rename($from, $to) { if (DB::$locked) throw new \RuntimeException('MySQL DDL ends the active transaction'); DB::$tables[$to] = DB::$tables[$from]; unset(DB::$tables[$from]); if ($hook = self::$afterRename) $hook(); }
         public static function table($table, $callback) { if (DB::$locked) throw new \RuntimeException('MySQL DDL ends the active transaction'); $callback(new class($table) extends \Illuminate\Database\Schema\Blueprint {
             public function __construct(private $table) { parent::__construct($table); }
@@ -955,7 +955,7 @@ namespace Illuminate\Support\Facades {
             return array_keys($rows[array_key_first($rows)] ?? []);
         }
         public static function hasTable($name) { ++self::$checks; if ($hook = self::$beforeCheck) $hook(); return isset(DB::$tables[$name]); }
-        public static function create($name, $callback) { if ($hook = self::$beforeCreate) $hook(); if (isset(DB::$tables[$name])) throw new \RuntimeException('Table exists'); DB::$tables[$name] = []; $callback(new \Illuminate\Database\Schema\Blueprint($name)); }
+        public static function create($name, $callback) { if (isset(DB::$tables[$name])) throw new \RuntimeException('Table exists'); DB::$tables[$name] = []; $callback(new \Illuminate\Database\Schema\Blueprint($name)); }
         public static function dropIfExists($name) { unset(DB::$tables[$name], self::$columns[$name], self::$foreignKeys[$name]); }
     }
 }
