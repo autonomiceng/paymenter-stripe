@@ -937,6 +937,7 @@ namespace Illuminate\Support\Facades {
         public static $foreignTables = [], $inspectedTables = [], $columns = [], $indexes = [], $foreignKeys = [];
         public static function hasForeignKey($table, $columns) { return in_array($columns, self::$foreignKeys[$table] ?? [], true); }
         public static function hasIndex($table, $columns) { return in_array($columns, self::$indexes[$table] ?? [], true); }
+        public static function getIndexes($table) { return []; }
         public static function hasColumn($table, $column) { return in_array($column, self::$columns[$table] ?? []) || in_array($column, self::getColumnListing($table)); }
         public static function getTableListing($schema = null, $schemaQualified = true) {
             $schemas = ['paymenter' => DB::$tables] + self::$foreignTables;
