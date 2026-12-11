@@ -243,51 +243,20 @@ final class Commands
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
             $method = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
                 ? $this->client->request('get', '/payment_methods/' . $fact->card) : null;
-            $send = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering, &$command, &$renewing) {
-                $command = $stored = Attempt::find($user, $current);
+            // Under the lock: what to send (the intent when nothing is owed, a refusal, the claimed send to replay or a
+            // new claim), the stored command, and whether it is the automatic renewal's own.
+            [$send, $command, $renewing] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering) {
+                $stored = Attempt::find($user, $current);
                 $renewal = Attempt::schedule($user, $current);
                 $renewing = Attempt::automatic($stored, $renewal);
                 Renewals::requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
                 $step = Attempt::step($stored, $fact, $ownerKey, isset($params['confirmation_token']), $recovering);
                 if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $user, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
-                if ($read !== Outcome::Pending) return $intent; // Nothing to send: the read below already decides.
-                // Revoked authority (the renewal's, Auto Pay's, the saved card's) or a changed balance: a claimed send is then
-                // canceled, not replayed. If it reached Stripe, the cancel fails and its own outcome settles.
-                [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === 'sent'];
-                if ($renewing) {
-                    $authority = $renewal->renewal === 'active' ? Renewals::renewalAuthority($user, $current, $renewal) : false;
-                    if ($authority === null) Rules::paymentPending();
-                    if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
-                    if (!$authority && !$replay) Attempt::move($current, ['renewal' => 'stopped']);
-                }
-                if ($stored->needs_auto_pay
-                    && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
-                if (!$elements && $revoked === null) {
-                    $card = $stored->card;
-                    $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();
-                    $index = $active ? Index::savedMethodIndex($user, $card, $intent->customer, $active->gateway) : [];
-                    if (!$active || $active->user_id != $user->id || ($active->gateway->extension ?? null) !== 'AeStripe' || $active->external_reference !== $card
-                        || ($intent->payment_method ?? null) !== $card || !empty($index['removing']) || !empty($index['removed'])) $revoked = 'This payment method was removed. Choose another payment method.';
-                    elseif (($method->customer ?? null) !== $intent->customer) $revoked = 'This payment method is no longer saved. Choose another payment method.';
-                    $params = ['payment_method' => $card] + $params;
-                }
-                if ($revoked !== null) return new DisplayException($revoked);
-                $amount = Ledger::paymentBalance($current, $held);
-                if ($held) Rules::paymentPending(self::RETURN_HOLD);
-                // Currency before any replay: equal minor units in another currency are another debit.
-                $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
-                if ($replay) return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;
-                if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
-                if ($changed || $intent->amount !== $amount
-                    || $expectedAmount !== null && $amount !== $expectedAmount
-                    || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {
-                    return new DisplayException('The amount due changed. Refresh the invoice before paying.');
-                }
-                if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
-                if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
-                    && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
-                return Attempt::claim($user, $current, $step, $elements ? [] : $params);
+                if ($read !== Outcome::Pending) return [$intent, $stored, $renewing]; // Nothing to send: the read below already decides.
+                $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $renewing, $intent, $method);
+                return [$revoked !== null ? new DisplayException($revoked)
+                    : $this->claimConfirm($user, $current, $stored, $step, $intent, $params, $expectedAmount, $expectedCurrency), $stored, $renewing];
             });
             if (!$send instanceof DisplayException && $send !== $intent) {
                 $command = $send;
@@ -339,5 +308,52 @@ final class Commands
             catch (PaymentPendingException) {}
         } else $this->refusals->endCommand($invoice, $command, notice: $recovering ? $reason : null);
         throw new DisplayException($reason);
+    }
+
+    /**
+     * Revoked authority (the renewal's, Auto Pay's, the saved card's): a claimed send is then canceled, not replayed.
+     * If it reached Stripe, the cancel fails and its own outcome settles.
+     */
+    private function revokedConfirm($user, $current, object $stored, ?object $renewal, bool $renewing, $intent, $method): ?string
+    {
+        [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === 'sent'];
+        if ($renewing) {
+            $authority = $renewal->renewal === 'active' ? Renewals::renewalAuthority($user, $current, $renewal) : false;
+            if ($authority === null) Rules::paymentPending();
+            if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
+            if (!$authority && !$replay) Attempt::move($current, ['renewal' => 'stopped']);
+        }
+        if ($stored->needs_auto_pay
+            && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
+        if (!$elements && $revoked === null) {
+            $card = $stored->card;
+            $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();
+            $index = $active ? Index::savedMethodIndex($user, $card, $intent->customer, $active->gateway) : [];
+            if (!$active || $active->user_id != $user->id || ($active->gateway->extension ?? null) !== 'AeStripe' || $active->external_reference !== $card
+                || ($intent->payment_method ?? null) !== $card || !empty($index['removing']) || !empty($index['removed'])) $revoked = 'This payment method was removed. Choose another payment method.';
+            elseif (($method->customer ?? null) !== $intent->customer) $revoked = 'This payment method is no longer saved. Choose another payment method.';
+        }
+        return $revoked;
+    }
+
+    /** A changed balance, account or form refuses the send; a claimed send replays; otherwise this caller claims the Confirm. */
+    private function claimConfirm($user, $current, object $stored, int $step, $intent, array $params, ?int $expectedAmount, ?string $expectedCurrency): object
+    {
+        [$elements, $replay] = [$stored->agreement_id === null, $stored->state === 'sent'];
+        $amount = Ledger::paymentBalance($current, $held);
+        if ($held) Rules::paymentPending(self::RETURN_HOLD);
+        // Currency before any replay: equal minor units in another currency are another debit.
+        $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
+        if ($replay) return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;
+        if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
+        if ($changed || $intent->amount !== $amount
+            || $expectedAmount !== null && $amount !== $expectedAmount
+            || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {
+            return new DisplayException('The amount due changed. Refresh the invoice before paying.');
+        }
+        if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
+        if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
+            && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
+        return Attempt::claim($user, $current, $step, $elements ? [] : ['payment_method' => $stored->card] + $params);
     }
 }

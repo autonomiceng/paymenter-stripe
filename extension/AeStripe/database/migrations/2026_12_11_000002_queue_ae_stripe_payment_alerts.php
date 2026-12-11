@@ -17,7 +17,8 @@ return new class extends Migration
     {
         if (!Schema::hasTable('properties')) return;
         foreach (DB::table('properties')->where('model_type', 'App\\Models\\User')->where('key', 'like', 'ae_stripe_payment_alert_%')->orderBy('id')->get() as $property) DB::transaction(function () use ($property) {
-            $invoice = preg_match('/^ae_stripe_payment_alert_([0-9]+)_(.+)$/', $property->key, $match) ? Invoice::find($match[1]) : null;
+            if (!preg_match('/^ae_stripe_payment_alert_([0-9]+)_(.+)$/', $property->key, $match)) return; // The like above also matches other keys.
+            $invoice = Invoice::find($match[1]);
             $audit = $invoice ? Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
                 ->where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $match[2])->first() : null;
             if ($audit && empty(json_decode((string) $property->value, true)['sent']) && !in_array($invoice->status, ['paid', 'cancelled'], true))

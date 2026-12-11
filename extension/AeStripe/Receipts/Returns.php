@@ -206,27 +206,12 @@ final class Returns
             $otherRefunds = [];
             $refund = $this->findReceiptRefund($snapshot, $allocation, $otherRefunds);
             // Remote observations belong to the immutable receipt checked before HTTP, not to the allocation's state.
-            $bound = function ($user, $current, array $receipt) use ($id, $snapshot, $intent, $invoiceMatches) {
-                $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
-                $payment = $payments[0] ?? null;
-                abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
-                    && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
-                    && !$payment->is_credit_transaction
-                    && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
-                foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
-                    abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
-                }
-                abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
-                    && Customers::owns($user, $receipt['customer'] ?? null)
-                    && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
-                    && ($intent->amount_received ?? null) === $receipt['received_minor']
-                    && $invoiceMatches, 409);
-            };
+            $checked = ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent, 'invoice_matches' => $invoiceMatches, 'others' => $otherRefunds];
             // Commit each outside refund this complete list shows, as its webhook would, before any decision or exit,
             // so neither a skipped decision nor a rolled back settlement can discard it.
-            if ($otherRefunds) PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $bound, $otherRefunds) {
+            if ($otherRefunds) PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $checked, $otherRefunds) {
                 $receipt = Ledger::readReceipt($user, $id);
-                $bound($user, $current, $receipt);
+                $this->requireReturnBinding($user, $current, $receipt, $checked);
                 $released = false;
                 foreach ($otherRefunds as $r) if (count(array_filter($receipt['allocations'], fn ($o) => $o['key'] === ($r->metadata->ae_stripe_return ?? null)
                     && $o['amount_minor'] === ($r->amount ?? null))) !== 1) {
@@ -234,100 +219,12 @@ final class Returns
                 }
                 if ($released) Settlement::release($current);
             }, withCredit: true);
-            $sending = false;
-            $process = function ($user, $current, ?Credit $credit) use ($id, $key, $intent, $bound, &$refund, $otherRefunds, &$sending) {
-                $receipt = Ledger::readReceipt($user, $id);
-                $a = &$receipt['allocations'][$key];
-                // A finished return ignores every read but the failure of the refund that finished it, which always applies.
-                if (in_array($a['state'], ['credited', 'void'], true) || $a['state'] === 'refunded'
-                    && !(RefundRead::classify($refund)->failed() && $refund->id === $a['refund_id'])) return false;
-                $bound($user, $current, $receipt);
-                $reversals = Ledger::receiptObservations($id);
-                $hasDispute = $hold = $openDispute = false;
-                foreach ($reversals as $row) {
-                    $hasDispute = $hasDispute || $row->kind === 'dispute';
-                    $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
-                    $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
-                }
-                $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
-                $charge = $intent->latest_charge ?? null;
-                // A void keeps priority. Otherwise only recorded disputes that ended in our favor allow a match.
-                $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
-                    ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $otherRefunds, $reversals) : null;
-                $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
-                // A matched outside refund counts as paid from its recorded state, never from the older list object.
-                $read = $external ? RefundRead::Succeeded : RefundRead::classify($refund);
-                if ($found) {
-                    abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']
-                        && strtolower($found->currency ?? '') === $receipt['currency'] && !empty($found->id)
-                        && ($found === $external || ($found->metadata->ae_stripe_return ?? null) === $a['key']), 409);
-                    abort_unless($a['refund_id'] === null || $a['refund_id'] === $found->id || $found === $external, 409);
-                    if ($a['refund_id'] !== $found->id) $a['cash_status'] = null;
-                    $a['refund_id'] = $found->id;
-                    $a['provider_created_at'] ??= Ledger::providerCreatedAt($found);
-                    // A failure is final: no later read counts this refund's cash again.
-                    if ($read->failed()) $a['cash_status'] = 'failed';
-                    elseif ($read === RefundRead::Succeeded && ($a['cash_status'] ?? null) !== 'failed') $a['cash_status'] = 'confirmed';
-                }
-                // A recorded or linked outside refund bars our send, even after it fails.
-                if (!$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
-                    || $hold || !$found && $a['refund_id'] !== null)) {
-                    $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
-                    $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
-                } else {
-                    if (!$found && $a['sent_at'] === null) {
-                        // Commit a send reservation only after reads prove a refund can run; the next pass decides again.
-                        $a['sent_at'] = time();
-                        $this->writeReceipt($user, $id, $receipt, $key);
-                        return true;
-                    }
-                    if (!$found && !Claim::live($a['sent_at'])) {
-                        $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
-                    } else {
-                        if (!$found) {
-                            // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
-                            abort_unless(DB::transactionLevel() === 1, 409);
-                            $sending = true;
-                            $refund = $this->client->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
-                                'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
-                            abort_unless(is_object($refund), 409);
-                            return true; // Apply the response under the locks it needs.
-                        }
-                        $a['state'] = match (true) {
-                            $read->failed() => 'credited',
-                            $read === RefundRead::Succeeded => $external || $a['cash_status'] === 'confirmed' ? 'refunded' : 'review',
-                            default => 'pending',
-                        };
-                        if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
-                        if ($a['state'] === 'credited') {
-                            $a['credit_id'] = Settlement::credit($user, $receipt, $a['amount_minor'], $credit)->id;
-                        }
-                        if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                            unset($a['reason']);
-                        } else {
-                            $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
-                                : ($read === RefundRead::NeedsAction ? 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.' : 'Stripe is processing the refund. We will check it automatically.');
-                        }
-                    }
-                }
-                // A completed refund or credit normally replaces reserved money with a debit.
-                // Only a decrease in worst exposure makes more funding available to settle.
-                $canRelease = $current->status === 'pending' && !$receipt['closed_invoice']
-                    && in_array($a['state'], ['void', 'refunded', 'credited'], true);
-                $entries = Ledger::receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key');
-                $worstBefore = $canRelease ? Ledger::receiptPostingPlan($id, $receipt['received_minor'],
-                    ExtensionLocks::currentRead($entries)->get())['worst'] : null;
-                $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
-                if ($a['state'] === 'void') Reversals::flagFailedRefunds($current, $receipt);
-                if ($worstBefore !== null && Ledger::receiptPostingPlan($id, $receipt['received_minor'],
-                    ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
-                    Settlement::release($current);
-                }
-                $this->queueReceiptReturn($user, $current, $receipt, $key, $read === RefundRead::NeedsAction);
-                return false;
+            // Each pass reserves, sends or applies a response. A send leaves its response in $refund, so the next pass,
+            // or a pass rerun after a lock conflict, applies it and never sends again.
+            $pass = function ($user, $current, ?Credit $credit) use ($checked, $key, &$refund) {
+                return $this->advanceReturnPass($user, $current, $credit, $checked, $key, $refund);
             };
-            // Each pass reserves, sends or applies a response. A lock conflict reruns a pass only before its send.
-            while (PaymentLock::withPaymentLock($invoice, $process, fn () => !$sending, withCredit: RefundRead::classify($refund)->failed())) $sending = false;
+            while (PaymentLock::withPaymentLock($invoice, $pass, fn () => true, withCredit: RefundRead::classify($refund)->failed())) {}
         } catch (\Throwable $e) {
             if ($e instanceof ConnectionException || $e instanceof RequestException
                 && (in_array($e->response->status(), [401, 403], true) || $e->response->status() >= 500)) $this->receiptStripeUnavailable = true;
@@ -344,6 +241,126 @@ final class Returns
             });
             throw $e;
         }
+    }
+
+    /** The receipt, its one native payment and the intent read before the lock must still agree. */
+    private function requireReturnBinding($user, $current, array $receipt, array $checked): void
+    {
+        ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent, 'invoice_matches' => $invoiceMatches] = $checked;
+        $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+        $payment = $payments[0] ?? null;
+        abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
+            && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
+            && !$payment->is_credit_transaction
+            && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+        foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice', 'subscription_invoice_id'] as $field) {
+            abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
+        }
+        abort_unless(($intent->id ?? null) === $id && IntentRead::classify($intent) === IntentRead::Succeeded
+            && Customers::owns($user, $receipt['customer'] ?? null)
+            && ($intent->customer ?? null) === $receipt['customer'] && strtolower($intent->currency ?? '') === $receipt['currency']
+            && ($intent->amount_received ?? null) === $receipt['received_minor']
+            && $invoiceMatches, 409);
+    }
+
+    /** One pass under the payment lock. True: pass again, after a send reservation or a send whose response is now $refund. */
+    private function advanceReturnPass($user, $current, ?Credit $credit, array $checked, string $key, ?object &$refund): bool
+    {
+        $id = $checked['id'];
+        $receipt = Ledger::readReceipt($user, $id);
+        $a = &$receipt['allocations'][$key];
+        // A finished return ignores every read but the failure of the refund that finished it, which always applies.
+        if (in_array($a['state'], ['credited', 'void'], true) || $a['state'] === 'refunded'
+            && !(RefundRead::classify($refund)->failed() && $refund->id === $a['refund_id'])) return false;
+        $this->requireReturnBinding($user, $current, $receipt, $checked);
+        $reversals = Ledger::receiptObservations($id);
+        $hasDispute = $hold = $openDispute = false;
+        foreach ($reversals as $row) {
+            $hasDispute = $hasDispute || $row->kind === 'dispute';
+            $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
+            $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
+        }
+        $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
+        $charge = $checked['intent']->latest_charge ?? null;
+        // A void keeps priority. Otherwise only recorded disputes that ended in our favor allow a match.
+        $external = !$canVoid && !$openDispute && is_object($charge) && isset($charge->disputed) && (!$charge->disputed || $hasDispute)
+            ? $this->externalReceiptReturn($receipt, $a, $charge, $refund, $checked['others'], $reversals) : null;
+        $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
+        // A matched outside refund counts as paid from its recorded state, never from the older list object.
+        $read = $external ? RefundRead::Succeeded : RefundRead::classify($refund);
+        if ($found) $a = $this->withFoundRefund($a, $receipt, $id, $found, $external, $read);
+        // A recorded or linked outside refund bars our send, even after it fails.
+        if (!$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
+            || $hold || !$found && $a['refund_id'] !== null)) {
+            $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
+            $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
+        } elseif (!$found && $a['sent_at'] === null) {
+            // Commit a send reservation only after reads prove a refund can run; the next pass decides again.
+            $a['sent_at'] = time();
+            $this->writeReceipt($user, $id, $receipt, $key);
+            return true;
+        } elseif (!$found && !Claim::live($a['sent_at'])) {
+            $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
+        } elseif (!$found) {
+            // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
+            abort_unless(DB::transactionLevel() === 1, 409);
+            $refund = $this->client->request('post', '/refunds', ['payment_intent' => $id, 'amount' => $a['amount_minor'],
+                'metadata' => ['ae_stripe_return' => $a['key']]], $a['key']);
+            abort_unless(is_object($refund), 409);
+            return true; // Apply the response under the locks it needs.
+        } else {
+            $a['state'] = match (true) {
+                $read->failed() => 'credited',
+                $read === RefundRead::Succeeded => $external || $a['cash_status'] === 'confirmed' ? 'refunded' : 'review',
+                default => 'pending',
+            };
+            if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
+            if ($a['state'] === 'credited') {
+                $a['credit_id'] = Settlement::credit($user, $receipt, $a['amount_minor'], $credit)->id;
+            }
+            if (in_array($a['state'], ['refunded', 'credited'], true)) {
+                unset($a['reason']);
+            } else {
+                $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
+                    : ($read === RefundRead::NeedsAction ? 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.' : 'Stripe is processing the refund. We will check it automatically.');
+            }
+        }
+        $this->recordReturnPass($user, $current, $receipt, $id, $key, $found, $read);
+        return false;
+    }
+
+    private function withFoundRefund(array $a, array $receipt, string $id, object $found, ?object $external, RefundRead $read): array
+    {
+        abort_unless(($found->payment_intent ?? null) === $id && ($found->amount ?? null) === $a['amount_minor']
+            && strtolower($found->currency ?? '') === $receipt['currency'] && !empty($found->id)
+            && ($found === $external || ($found->metadata->ae_stripe_return ?? null) === $a['key']), 409);
+        abort_unless($a['refund_id'] === null || $a['refund_id'] === $found->id || $found === $external, 409);
+        if ($a['refund_id'] !== $found->id) $a['cash_status'] = null;
+        $a['refund_id'] = $found->id;
+        $a['provider_created_at'] ??= Ledger::providerCreatedAt($found);
+        // A failure is final: no later read counts this refund's cash again.
+        if ($read->failed()) $a['cash_status'] = 'failed';
+        elseif ($read === RefundRead::Succeeded && ($a['cash_status'] ?? null) !== 'failed') $a['cash_status'] = 'confirmed';
+        return $a;
+    }
+
+    private function recordReturnPass($user, $current, array $receipt, string $id, string $key, ?object $found, RefundRead $read): void
+    {
+        $a = $receipt['allocations'][$key];
+        // A completed refund or credit normally replaces reserved money with a debit.
+        // Only a decrease in worst exposure makes more funding available to settle.
+        $canRelease = $current->status === 'pending' && !$receipt['closed_invoice']
+            && in_array($a['state'], ['void', 'refunded', 'credited'], true);
+        $entries = Ledger::receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key');
+        $worstBefore = $canRelease ? Ledger::receiptPostingPlan($id, $receipt['received_minor'],
+            ExtensionLocks::currentRead($entries)->get())['worst'] : null;
+        $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
+        if ($a['state'] === 'void') Reversals::flagFailedRefunds($current, $receipt);
+        if ($worstBefore !== null && Ledger::receiptPostingPlan($id, $receipt['received_minor'],
+            ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
+            Settlement::release($current);
+        }
+        $this->queueReceiptReturn($user, $current, $receipt, $key, $read === RefundRead::NeedsAction);
     }
 
     /**

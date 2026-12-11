@@ -13,11 +13,47 @@ use Illuminate\Http\Client\{ConnectionException, RequestException};
 use App\Models\Invoice;
 use App\Models\Service;
 use Carbon\Carbon;
+use App\Events\Service\Updated;
+use App\Events\ServiceCancellation\Created;
+use Exception;
+use Illuminate\Support\Facades\Event;
 
 /** Stripe subscriptions of services: the schedule created once per setup, price and renewal date changes, and cancellation with its retry. */
 final class Schedules
 {
     public function __construct(private Client $client) {}
+
+    public function register(): void
+    {
+        Event::listen(Updated::class, function (Updated $event) {
+            if ($event->service->properties->where('key', 'has_stripe_subscription')->first()?->value !== '1' || !$event->service->subscription_id) {
+                // If the service is not a stripe subscription, skip
+                return;
+            }
+            if (Bundled::gatewayEnabled() && ($event->service->isDirty('price') || $event->service->isDirty('expires_at'))) {
+                try {
+                    $this->updateSubscription($event->service);
+                } catch (Exception $e) {
+                    \Illuminate\Support\Facades\Log::warning('AeStripe subscription sync failed', ['service_id' => $event->service->id]);
+                }
+            }
+            // Check if the service is canceled
+            if ($event->service->isDirty('status') && $event->service->status === Service::STATUS_CANCELLED) {
+                $id = $event->service->id;
+                \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->attemptSubscriptionCancellation($id));
+            }
+        });
+
+        Event::listen(Created::class, function (Created $event) {
+            $service = $event->cancellation->service;
+            if ($service->properties->where('key', 'has_stripe_subscription')->first()?->value !== '1' || !$service->subscription_id) {
+                // If the service is not a stripe subscription, skip
+                return;
+            }
+            $id = $service->id;
+            \Illuminate\Support\Facades\DB::afterCommit(fn () => $this->attemptSubscriptionCancellation($id));
+        });
+    }
 
     public function setupSubscription($setupIntent)
     {

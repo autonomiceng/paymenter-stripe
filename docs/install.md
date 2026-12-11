@@ -6,8 +6,9 @@ before accepting live payments; see [verification](verification.md).
 
 1. Build: `python3 tools/build_release.py --output dist/AeStripe.zip`.
 2. Verify: `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
-3. Before replacing an existing installation, pause collection and back up its
-   database and extension files. Paymenter's uploader can report success even if
+3. An installation from before commit `90266e57` (10 December 2026) cannot be upgraded in place; see
+   [README](../README.md). Before replacing a later installation, pause collection
+   and back up its database and extension files. Paymenter's uploader can report success even if
    a migration failed. If that happens, keep collection paused and restore the
    previous files and database before retrying. Do not resume on a partial upgrade.
 4. Upload through Paymenter's native extension uploader. The archive has one
