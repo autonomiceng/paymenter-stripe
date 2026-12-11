@@ -60,7 +60,7 @@ final class Duplicates
         $service = $incoming->services()->first();
         $bound = $service || Account::autoPayCard($user) == $incoming->id;
         if (!$bound) return false;
-        $reservation = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incoming->external_reference)->first()?->value ?? 'null', true);
+        $reservation = Records::read($user, Records::reservationKey($incoming->external_reference));
         if (Customers::owns($user, $reservation['customer'] ?? null)
             && ($reservation['gateway'] ?? null) == $incoming->gateway_id) throw new DisplayException('Reserved saved card is still bound. Review its cleanup plan.');
         if ($service) {
@@ -78,24 +78,24 @@ final class Duplicates
     {
         $method = $this->client->request('get', '/payment_methods/' . $incoming->external_reference);
         if (($method->id ?? null) !== $incoming->external_reference || !($identity = $this->cardIdentity($method))) {
-            if (isset($snapshot['properties']['ae_stripe_duplicate_' . $incoming->external_reference]) || ($method->customer ?? null) === null) {
+            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)]) || ($method->customer ?? null) === null) {
                 throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
             }
             return null;
         }
         if (($method->customer ?? null) !== null && $method->customer !== $snapshot['customer']) {
-            if (isset($snapshot['properties']['ae_stripe_duplicate_' . $method->id])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+            if (isset($snapshot['properties'][Records::reservationKey($method->id)])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
             return null;
         }
-        $receipt = json_decode($snapshot['properties']['ae_stripe_duplicate_' . $method->id] ?? 'null');
-        if (($receipt->customer ?? null) === $snapshot['customer'] && ($receipt->gateway ?? null) == $gateway->id) {
-            $candidates = array_filter($snapshot['rows'], fn ($row) => $row->external_reference === ($receipt->kept ?? null));
+        $receipt = Records::decode($snapshot['properties'][Records::reservationKey($method->id)] ?? null);
+        if (Records::reservedFor($receipt, $snapshot['customer'], $gateway)) {
+            $candidates = array_filter($snapshot['rows'], fn ($row) => $row->external_reference === ($receipt['kept'] ?? null));
             if (!$candidates) {
                 if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException('Detached saved card could not be reconciled. Review it manually.');
                 if (!$apply) throw new SavedMethodRetryException('Unused saved card reservation needs cancellation. Run cleanup with --apply.');
                 ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $method) {
                     $this->cleanupUnchanged($user, $gateway, $snapshot);
-                    $user->properties()->where('key', 'ae_stripe_duplicate_' . $method->id)->delete();
+                    $user->properties()->where('key', Records::reservationKey($method->id))->delete();
                 });
                 $report('Cancelled unused reservation for saved card #' . $incoming->id . '; its original method is still attached.');
                 return null;
@@ -133,7 +133,7 @@ final class Duplicates
         foreach ($snapshot['rows'] as $current) if ($current->id == $row->id && $current->external_reference === $row->external_reference) $incoming = $current;
         if (!$incoming) return;
         if (!$snapshot['customer']) {
-            if (isset($snapshot['properties']['ae_stripe_duplicate_' . $incoming->external_reference])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
+            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)])) throw new DisplayException('Reserved saved card could not be reconciled. Review it manually.');
             return;
         }
         $candidate = $this->cleanupCandidate($user, $gateway, $incoming, $snapshot, $apply, $report);
@@ -160,9 +160,9 @@ final class Duplicates
         $reserved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $method, $kept, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
             if (!$detached && $this->duplicateIsBound($user, $incoming, $report)) return null;
-            $user->properties()->updateOrCreate(['key' => 'ae_stripe_duplicate_' . $method->id], ['value' => json_encode([
+            Records::write($user, Records::reservationKey($method->id), [
                 'customer' => $snapshot['customer'], 'gateway' => $gateway->id, 'kept' => $kept->external_reference,
-            ], JSON_THROW_ON_ERROR)]);
+            ]);
             return $this->cleanupSnapshot($user, $gateway);
         });
         if (!$reserved) return;
@@ -177,11 +177,10 @@ final class Duplicates
         ExtensionLocks::user($user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {
             $this->cleanupUnchanged($user, $gateway, $reserved, bindings: true);
             $this->reconcileDuplicateBindings($user, $incoming, $kept);
-            foreach ($user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get() as $property) {
-                $receipt = json_decode($property->value, true);
-                if (($receipt['reference'] ?? null) !== $method->id || ($receipt['consent']['user_id'] ?? null) != $user->id) continue;
+            foreach (Records::receipts($user) as $key => $receipt) {
+                if (($receipt['reference'] ?? null) !== $method->id || !Records::savedBy($receipt, $user)) continue;
                 $receipt['reference'] = $kept->external_reference;
-                $user->properties()->updateOrCreate(['key' => $property->key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                Records::write($user, $key, $receipt);
             }
             $incoming->delete();
             $report('Removed duplicate saved card #' . $incoming->id . '.');
