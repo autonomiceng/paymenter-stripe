@@ -35,8 +35,15 @@ if (getenv('PAY_NATIVE_SUITE') === 'receipt-storage') {
 if (getenv('PAY_NATIVE_SUITE')) {
     // A separate process: the native suite declares its own helpers on real Paymenter classes. It inherits the
     // descriptors: passing STDOUT rewinds a file log, so the child would overwrite output written before it started.
-    $run = proc_open([getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=512M', __DIR__ . '/native-suite.php'], [], $pipes);
-    exit(proc_close($run));
+    $suite = getenv('PAY_NATIVE_SUITE');
+    $suites = $suite === 'receipt-returns' ? ['receipt-return-guards', 'receipt-return-recovery'] : [$suite];
+    if ($suite === 'receipt-returns' && str_starts_with((string) getenv('PAY_OFFLINE_SUITE'), 'r3-')) $suites = ['receipt-return-guards'];
+    foreach ($suites as $name) {
+        putenv('PAY_NATIVE_SUITE=' . $name);
+        $run = proc_open([getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=512M', __DIR__ . '/native-suite.php'], [], $pipes);
+        if ($status = proc_close($run)) exit($status);
+    }
+    exit(0);
 }
 if (getenv('PAY_CLEANUP_CASE') === 'notice-native' || getenv('PAY_BINDING_CASE') === 'native' || getenv('PAY_CHECKOUT_NATIVE')) {
     require __DIR__ . '/native-saved-notices.php';

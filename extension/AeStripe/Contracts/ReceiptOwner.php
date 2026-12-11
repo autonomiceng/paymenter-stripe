@@ -9,7 +9,6 @@ interface ReceiptOwner
 {
     public function autoPayDefault(User $user): ?array;
     public function autoPayGeneration(User $user): int;
-    public function prepareReceiptReturn(Invoice $invoice, string $paymentIntentId): ?array;
     public function withReceiptScope(int $ownerId, callable $callback): mixed;
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array;
     public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array;

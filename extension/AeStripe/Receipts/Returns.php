@@ -78,14 +78,6 @@ final class Returns
         });
     }
 
-    /** Every capture records its receipt before the native payment, so null is the only answer; a payment without one is refused. */
-    public function prepareReceiptReturn(Invoice $invoice, string $paymentIntentId): ?array
-    {
-        abort_unless(DB::transactionLevel() === 0 && preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId), 409);
-        if (!Ledger::receiptHeaders()->where('intent_id', $paymentIntentId)->exists()) Ledger::refuseMissingReceipt();
-        return null;
-    }
-
     /** Under caller locks, reserve from the current ledger. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {

@@ -36,7 +36,6 @@ discovery and the independent receipt presence read remain separate checks.
 | --- | --- |
 | `autoPayDefault($user)` | Read account consent; not authority to charge a particular invoice. |
 | `autoPayGeneration($user)` | The account's Auto Pay choice count, zero before the first choice. A plain read; the caller's user scope makes it current. |
-| `prepareReceiptReturn($invoice, $paymentIntentId)` | Check before opening a transaction: null when the receipt is recorded; a payment without a receipt record is refused with the fix. |
 | `withReceiptScope($ownerId, $work)` | Start the caller's money transaction with the gateway scope held. |
 | `allocateReceiptReturn($invoice, $paymentIntentId, $allocationKey, $amountMinor)` | Reserve the exact caller allocation locally; send after commit. Outside a transaction, reserve and send itself. |
 | `receiptReturnStatus($invoice, $paymentIntentId, $allocationKey)` | Current allocation or null. |

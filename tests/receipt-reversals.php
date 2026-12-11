@@ -181,6 +181,10 @@ check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->wh
 check($gateway->accountDisputes($owner) === [['invoice_id' => $i->id, 'dispute' => 'stripe:dispute:' . $s->dispute->id,
     'amount_minor' => 1200, 'state' => 'lost', 'bill_invoice_id' => $bill->id]], 'The account read reports the loss with its unpaid bill');
 $other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 'email' => 'other@example.test', 'password' => 'synthetic']);
+// A loss that needed no bill stores 0: nothing is left to review and the dispute is closed.
+$disputeRow()->update(['bill_invoice_id' => 0]);
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'cleared'
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'A loss that needed no bill is cleared and closed');
 // A loss recorded before bills has no bill: staff resolve it.
 $disputeRow()->update(['bill_invoice_id' => null]); auth()->login($staff);
 $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');

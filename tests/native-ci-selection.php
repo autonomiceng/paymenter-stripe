@@ -192,8 +192,8 @@ for ($run = 1; $run <= 2; ++$run) {
 }
 $ciCoverage = require __DIR__ . '/ci-coverage.php';
 $tests = array_map('basename', array_merge(glob(__DIR__ . '/*.php'), glob(__DIR__ . '/*.mjs')));
-$jobs = ['offline' => array_values(array_diff($tests, ['receipt-returns.php', 'receipt-reversals.php', 'native-suite.php', 'setup-modal.mjs', 'entered.mjs'])),
-    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-returns.php', 'receipt-reversals.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
+$jobs = ['offline' => array_values(array_diff($tests, ['receipt-return-guards.php', 'receipt-return-recovery.php', 'receipt-reversals.php', 'native-suite.php', 'setup-modal.mjs', 'entered.mjs'])),
+    'native' => ['run.php', 'native-pending-matrix.php', 'native-suites.php', 'native-suite.php', 'receipt-return-guards.php', 'receipt-return-recovery.php', 'receipt-reversals.php'], 'browser' => ['setup-modal.mjs', 'entered.mjs'],
     'mariadb' => ['entered.php', 'mariadb-locks.php', 'mariadb-app.php', 'temporary-root.php']];
 $coverage = function (array $jobs, array ...$selected) use ($fixture, $ciCoverage) {
     $directory = $fixture . '/coverage-' . bin2hex(random_bytes(4));
@@ -204,7 +204,7 @@ $coverage = function (array $jobs, array ...$selected) use ($fixture, $ciCoverag
 [$problems, $suites, $support] = $coverage($jobs);
 check($problems === [] && $support === 11 && $suites + $support === count($tests), 'Coverage passes when CI jobs together loaded every test file');
 $without = fn ($job, $file) => array_replace($jobs, [$job => array_values(array_diff($jobs[$job], [$file]))]);
-check($coverage($without('native', 'receipt-returns.php'))[0] === ['No CI job loaded these suites: receipt-returns.php'], 'A suite the native registry names but no job loaded fails coverage');
+check($coverage($without('native', 'receipt-return-guards.php'))[0] === ['No CI job loaded these suites: receipt-return-guards.php'], 'A suite the native registry names but no job loaded fails coverage');
 check($coverage($without('browser', 'setup-modal.mjs'))[0] === ['No CI job loaded these suites: setup-modal.mjs'], 'A browser check the matrix names but no job loaded fails coverage');
 check($coverage($without('browser', 'entered.mjs'))[0] === ['No CI job loaded these support files: entered.mjs'], 'Missing browser recorder evidence fails coverage');
 check($coverage($without('native', 'native-suite.php'))[0] === ['No CI job loaded these support files: native-suite.php'], 'A support file no job loaded fails coverage');
