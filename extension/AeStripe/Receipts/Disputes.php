@@ -9,11 +9,13 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\{Fees, PaymentLock, Settleme
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
-use App\Models\{Invoice, Property, Service};
+use App\Models\{Invoice, Service};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
+ * A dispute is its ledger row: Stripe's id in dispute_id, the evidence due date when it opened (epoch seconds) in
+ * evidence_due_at, and once lost, its bill's invoice id in bill_invoice_id, 0 when none was needed.
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
@@ -27,10 +29,6 @@ final class Disputes
     public const SUSPENDED = 'ae_stripe_dispute_suspended';
     /** Beside the mark: the service's paid-through date when the hold began, empty when it had none. */
     public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
-    /** On the disputed invoice, suffixed with the dispute's ledger key: its bill's id, empty when none was needed. */
-    public const BILL = 'ae_stripe_dispute_bill';
-    /** On the disputed invoice, suffixed with the dispute's ledger key: Stripe's evidence due date when it opened, in epoch seconds. */
-    public const EVIDENCE_DUE = 'ae_stripe_dispute_evidence_due';
     /** True only while settle() sets the expiry of held services. */
     private static bool $settling = false;
 
@@ -59,7 +57,7 @@ final class Disputes
     {
         // Stripe sends 0 when the issuer takes no response, which is no deadline.
         if (is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
-            $current->properties()->updateOrCreate(['key' => self::EVIDENCE_DUE . ':' . $key], ['value' => (string) $due]);
+            self::entry($current, $key)->update(['evidence_due_at' => $due]);
         }
     }
 
@@ -151,14 +149,14 @@ final class Disputes
     /** Once per lost dispute: its bill, or a record that none was needed. settle() then applies it to what is held. */
     private static function bill(Invoice $current, string $key, int $minor): array
     {
-        if ($current->properties()->where('key', self::BILL . ':' . $key)->exists()) return [];
+        if (self::entry($current, $key)->whereNotNull('bill_invoice_id')->exists()) return [];
         $bill = match (true) {
             $minor <= 0 => null,
             // The loss already raised what a pending invoice owes.
             $current->status === Invoice::STATUS_PENDING => $current,
             default => self::newBill($current, $minor),
         };
-        $current->properties()->create(['key' => self::BILL . ':' . $key, 'value' => (string) $bill?->id]);
+        self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill?->id]);
         return $bill ? ['bill' => Staff::invoiceLabel($bill)] : [];
     }
 
@@ -205,8 +203,7 @@ final class Disputes
     {
         // No dirty check: settling again changes nothing, so a later save of the closed bill does nothing.
         if (!$gone && !in_array($invoice->status, ['paid', 'cancelled'], true)) return;
-        if (Property::where('model_type', $invoice->getMorphClass())->where('key', 'like', self::BILL . ':%')
-            ->where('value', (string) $invoice->id)->exists()) self::settle((int) $invoice->user_id);
+        if (Ledger::receiptEntries()->where('bill_invoice_id', $invoice->id)->exists()) self::settle((int) $invoice->user_id);
     }
 
     /**
@@ -218,24 +215,30 @@ final class Disputes
     public static function accountDisputes(int $userId): array
     {
         $disputes = [];
-        foreach (Ledger::receiptRows()->where('user_id', $userId)->where('kind', 'dispute')->whereIn('state', ['open', 'won', 'lost'])
-            ->orderBy('invoice_id')->orderBy('allocation_key')->get() as $row) {
-            $bill = Property::where('model_type', (new Invoice)->getMorphClass())->where('model_id', $row->invoice_id)
-                ->where('key', self::BILL . ':' . $row->allocation_key)->value('value');
+        foreach (Ledger::receiptRows()->leftJoin('invoices as bill', 'bill.id', '=', 'bill_invoice_id')->where('ae_stripe_receipts.user_id', $userId)
+            ->where('kind', 'dispute')->whereIn('state', ['open', 'won', 'lost'])->orderBy('ae_stripe_receipts.invoice_id')->orderBy('allocation_key')
+            ->get(['ae_stripe_receipts.invoice_id', 'allocation_key', 'amount_minor', 'state', 'bill_invoice_id', 'bill.status as bill_status']) as $row) {
             // A bill staff deleted no longer asks for anything, so its loss is closed.
-            $closed = $row->state === 'lost' && $bill !== null
-                && ($bill === '' || !($invoice = Invoice::find($bill)) || in_array($invoice->status, [Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true));
+            $closed = $row->state === 'lost' && $row->bill_invoice_id !== null
+                && in_array($row->bill_status, [null, Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true);
             $disputes[] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
-                'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $bill ? (int) $bill : null];
+                'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $row->bill_invoice_id ? (int) $row->bill_invoice_id : null];
         }
         return $disputes;
     }
 
     /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
-    public static function evidenceDue(Invoice $invoice, array $keys): ?int
+    public static function evidenceDue(Invoice $invoice, array $disputeIds): ?int
     {
-        $due = $keys ? $invoice->properties()->whereIn('key', array_map(fn ($key) => self::EVIDENCE_DUE . ':' . $key, $keys))->pluck('value')->min() : null;
+        $due = $disputeIds ? Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('kind', 'dispute')->whereIn('dispute_id', $disputeIds)->min('evidence_due_at') : null;
         return $due === null ? null : (int) $due;
+    }
+
+    /** The dispute's ledger row, by its key among the disputed invoice's receipts. */
+    private static function entry(Invoice $current, string $key)
+    {
+        return Ledger::receiptEntries()->where('kind', 'dispute')->where('allocation_key', $key)
+            ->whereIn('payment_intent_id', Ledger::receiptHeaders()->where('invoice_id', $current->id)->select('intent_id'));
     }
 
     /**

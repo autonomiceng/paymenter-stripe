@@ -303,8 +303,9 @@ foreach (['' => null, '87428f6fd665de65330e8a59414635b9e9222ba5' => ['ae_stripe_
     $entries = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_existing')->where('kind', 'allocation')->get();
     verifyNative(!isset($records['ae_stripe_receipt_entries']) || collect($owed)->keys()->mapWithKeys(fn ($column) => [$column => $entries[0]->$column])->all()
         === ['state' => 'review'] + $owed && Receipts\Ledger::receiptPostingPlan('pi_existing', 1000, $entries)['hold']);
-    // The dispute's id, bill and evidence due date are on its row, and the properties are gone.
-    verifyNative(!isset($records['dispute']) || DB::table('properties')->doesntExist()
+    // The dispute's id, bill and evidence due date are on its row, read in one query, and the properties are gone.
+    verifyNative(!isset($records['dispute']) || Receipts\Disputes::accountDisputes(7) === [['invoice_id' => 12, 'dispute' => 'stripe:dispute:du_old',
+        'amount_minor' => 1000, 'state' => 'lost', 'bill_invoice_id' => 13]] && DB::table('properties')->doesntExist()
         && (array) DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->first(['dispute_id', 'evidence_due_at', 'bill_invoice_id'])
         === ['dispute_id' => 'du_old', 'evidence_due_at' => 1794500000, 'bill_invoice_id' => 13]);
     // The pending fee keeps its first-seen time and the completed one is gone.
