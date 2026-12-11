@@ -219,7 +219,7 @@ final class Checkout
             $message = 'We are checking this payment automatically. Open the invoice for its status.';
         } catch (\Throwable $e) {
             if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;
-            report($e);
+            ErrorRead::report($e, 'payment return check', ['invoice_id' => $invoice?->id]);
             $message = 'Could not finish checking this payment. Open the invoice to check its status.';
         }
         return view('gateways.ae-stripe::payment-return', ['message' => $message,

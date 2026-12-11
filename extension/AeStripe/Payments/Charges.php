@@ -62,7 +62,7 @@ class Charges
             } catch (RequestException | ConnectionException $e) {
                 Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
                 break;
-            } catch (\Throwable $e) { report($e); }
+            } catch (\Throwable $e) { ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]); }
         }
     }
 

@@ -34,7 +34,7 @@ final class Fees
                 }
                 $this->recordChargeFee((object) ['payment_intent' => $row->payment_intent_id, 'paid' => true, 'status' => 'succeeded']);
             } catch (\Throwable $e) {
-                report($e);
+                ErrorRead::report($e, 'payment fee retry', ['invoice_id' => ($transaction ?? null)?->invoice?->id]);
                 if (time() - $row->created_at < 72 * 3600) continue;
                 // The failed transaction rolled back. Past the deadline, staff record the fee.
                 try {

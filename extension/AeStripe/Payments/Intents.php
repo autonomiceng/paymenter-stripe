@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
@@ -40,7 +40,7 @@ final class Intents
         try { $this->recordIntentPayment($fact->intent, 'succeeded'); }
         catch (\PDOException | QueryException | DisplayException $e) { throw $e; }
         catch (\Throwable $e) {
-            report($e);
+            ErrorRead::report($e, 'payment recording', ['invoice_id' => $invoice->id]);
             if (!Settlement::posted($invoice, $fact->id)) Rules::paymentPending('Stripe received this payment. We will finish recording it automatically.');
         }
         if (Settlement::posted($invoice, $fact->id)) return $outcome;

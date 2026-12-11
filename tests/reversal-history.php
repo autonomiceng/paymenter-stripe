@@ -17,7 +17,7 @@ foreach ([
     [$key, $kind, $state, $refundId, $amount, $updated] = $fixture + [5 => 1000];
     $source = $kind === 'refund' ? 'stripe:refund:' . $refundId : $key;
     $entry = ['allocation_key' => $source, 'state' => $state, 'refund_id' => $refundId, 'amount_minor' => $amount,
-        'updated_at' => $updated, 'provider_created_at' => null];
+        'updated_at' => $updated, 'provider_created_at' => null, 'credit_id' => null, 'cash_status' => null];
     DB::$tables['ae_stripe_receipts']['pi_history'] = ['intent_id' => 'pi_history'] + array_diff_key($binding, ['payment_intent_id' => true]);
     DB::$tables['ae_stripe_receipt_entries']['pi_history:' . $source] = $entry + ['payment_intent_id' => 'pi_history', 'kind' => $kind];
 }

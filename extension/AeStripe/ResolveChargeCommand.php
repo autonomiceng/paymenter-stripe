@@ -25,7 +25,7 @@ final class ResolveChargeCommand extends Command
             $this->error($e->getMessage());
             return self::FAILURE;
         } catch (\Throwable $e) {
-            report($e);
+            Stripe\ErrorRead::report($e, 'charge resolution');
             $this->error('Payment review was not resolved (' . get_class($e) . '). Check the payment ID or proof in the original Stripe account.');
             return self::FAILURE;
         }

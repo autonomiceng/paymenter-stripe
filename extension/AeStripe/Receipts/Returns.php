@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, IntentRead, RefundRead, Money, DisputeRead, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, DisputeRead, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -175,10 +175,11 @@ final class Returns
         try {
             $keys = $onlyKey !== null ? [$onlyKey] : PaymentLock::withPaymentLock($invoice, fn ($user) => array_keys(Ledger::readReceipt($user, $id)['allocations'] ?? []));
             foreach ($keys as $key) {
-                try { $this->advanceReceiptReturn($invoice, $id, $key); } catch (\Throwable $e) { report($e); }
+                try { $this->advanceReceiptReturn($invoice, $id, $key); }
+                catch (\Throwable $e) { ErrorRead::report($e, 'receipt return step', ['invoice_id' => $invoice->id]); }
                 if ($this->receiptStripeUnavailable) break;
             }
-        } catch (\Throwable $e) { report($e); } // Settlement is committed; the scheduler retries.
+        } catch (\Throwable $e) { ErrorRead::report($e, 'receipt returns', ['invoice_id' => $invoice->id]); } // Settlement is committed; the scheduler retries.
     }
 
     /**
