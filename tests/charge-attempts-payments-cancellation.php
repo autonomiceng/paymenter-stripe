@@ -193,7 +193,6 @@ foreach (['staff', 'invoice'] as $path) foreach (['missing-funds', 'wrong-invoic
         };
         $proof = 'Original account support evidence for this payment';
         $before = [Audit::$rows, Notification::$rows, ExtensionHelper::$payments];
-        $locks = count(DB::$modelLocks);
         if ($path === 'staff') {
             try { $gateway->resolveChargeAttempt($invoice, null, $proof); $released = true; }
             catch (\App\Exceptions\DisplayException $e) { $released = false; }
@@ -227,7 +226,6 @@ foreach (['staff', 'invoice'] as $path) foreach (['missing-funds', 'wrong-invoic
                 $resolved = array_values(array_filter(Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_attempt_resolved'));
                 check(count($resolved) === 1 && $resolved[0]['new_values']['payment_intent_id'] === $attempt['intent_id']
                     && $resolved[0]['new_values']['evidence'] === $proof, 'Staff release audits the original identity and evidence');
-                check(!in_array(Audit::class, array_slice(DB::$modelLocks, $locks), true), 'Staff release checks prior reviews without audit range locks');
             }
         }
     });
@@ -253,10 +251,10 @@ $run('missing-refused-success', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = fn ($verb, $path) => $verb === 'get' && $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
     rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence says no charge'),
         'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
-    check(checkoutCommand($invoice) !== null, 'A refused success still protects known funds when Stripe later answers 404');
+    Audit::$rows = [];
     rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, 'Original account support evidence says no charge'),
         'This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
-    check(checkoutCommand($invoice) !== null, 'An older refused-success audit protects funds without the new property field');
+    check(checkoutCommand($invoice) !== null, 'The payment review still protects funds after the audit is pruned');
 });
 
 $run('intent-swap', function ($invoice, $stripe) use ($gateway) {
@@ -304,6 +302,8 @@ $run('accounted-funds', function ($invoice, $stripe) use ($gateway) {
         'Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
     $intent->status = 'canceled';
     $gateway->resolveChargeAttempt($invoice, null, '', 'Stripe refund re_verified accounts for the received funds');
+    Audit::$rows = [];
+    $intent->status = 'succeeded';
     $gateway->webhook(eventRequest($intent));
     check(!ExtensionHelper::$payments, 'A late delivery cannot apply funds staff already refunded or credited');
     check($gateway->charge($invoice, 20, new BillingAgreement) === true && count($stripe->charges) === 1,

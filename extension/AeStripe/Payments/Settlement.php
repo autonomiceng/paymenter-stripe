@@ -89,7 +89,7 @@ final class Settlement
             $returns();
             return true;
         }
-        if (Reviews::paymentManuallyAccounted($invoice, $intent->id)) return true;
+        if (Reviews::paymentReview($intent->id, $invoice->id)?->accounted_at !== null) return true;
         if (!empty($intent->customer) && !Customers::owns($invoice->user, $intent)) {
             Log::warning('AeStripe payment customer mismatch', ['invoice_id' => $invoice->id]);
             if ($status === 'succeeded') Reviews::recordPaymentReview($invoice, $intent, 'customer mismatch');

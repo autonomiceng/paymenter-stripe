@@ -52,7 +52,7 @@ final class Fees
     {
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
-        if (Reviews::paymentReviewed($paymentId, $intent->metadata->invoice_id ?? null)) return false;
+        if (Reviews::paymentReview($paymentId, $intent->metadata->invoice_id ?? null)) return false;
         // Only a payment this gateway created is ever settled here.
         return isset($intent->metadata->invoice_id, $intent->metadata->ae_stripe_gateway);
     }
@@ -135,12 +135,12 @@ final class Fees
 
     private function stopPaymentFee(string $paymentId, $invoice): void
     {
-        $audit = Audit::create([
+        Audit::create([
             'event' => 'ae_stripe_fee_review', 'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
             'old_values' => [], 'new_values' => ['payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id,
                 'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.'],
         ]);
-        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
+        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fee_review', 'source' => $paymentId], Staff::staffPaymentNotices('invoice', [
             'title' => 'Stripe fee missing',
             'url' => Staff::adminInvoiceUrl($invoice),
             'body' => Staff::invoiceNoticeBody('fee', 'Fee missing on invoice ' . Staff::invoiceLabel($invoice) . '.',

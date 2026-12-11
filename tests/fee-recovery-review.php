@@ -25,12 +25,11 @@ use Illuminate\Support\Facades\{DB, Http};
         $intent->metadata = (object) ['ae_stripe_gateway' => '1', 'invoice_id' => 12];
         rejects(fn () => $deliver($type), 'HTTP 409');
         // A review on another invoice does not release this payment.
-        Audit::$rows[] = ['event' => 'ae_stripe_payment_review', 'auditable_type' => Invoice::class, 'auditable_id' => 13, 'new_values' => ['payment_intent_id' => 'pi_review']];
+        DB::$tables['ae_stripe_payment_reviews'][$intent->id] = ['intent_id' => $intent->id, 'invoice_id' => 13, 'accounted_at' => null];
         rejects(fn () => $deliver($type), 'HTTP 409');
-        Audit::$rows = $audits;
-        Audit::$rows[] = ['event' => 'ae_stripe_payment_review', 'auditable_type' => Invoice::class, 'auditable_id' => 12, 'new_values' => ['payment_intent_id' => 'pi_review']];
+        DB::$tables['ae_stripe_payment_reviews'][$intent->id]['invoice_id'] = 12;
         check($deliver($type)['data'] === ['ignored' => true], 'Refused payment is acknowledged: ' . $type);
-        Audit::$rows = $audits;
+        unset(DB::$tables['ae_stripe_payment_reviews'][$intent->id]);
         $intent->metadata = (object) [];
     }
     $intent->id = 'pi_wrong'; rejects($deliver, 'HTTP 409'); $intent->id = 'pi_review';

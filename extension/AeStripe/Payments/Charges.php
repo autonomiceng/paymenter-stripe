@@ -226,7 +226,7 @@ class Charges
             if ($e instanceof PaymentRefusalNotifiedException) return false;
             if (isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
                 return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
-                    && Reviews::invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
+                    && Outbox::queued(['kind' => 'ae_stripe_payment_refused', 'source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
         }

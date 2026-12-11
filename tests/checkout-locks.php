@@ -119,17 +119,12 @@ $GLOBALS['stripeCalls'] = [];
 $guardInvoice = nativeInvoice(9991);
 foreach (['gateway', 'user:8', 'user:7'] as $scope) {
     Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::transaction($scope, function () use ($scope, $guardInvoice) {
-        $read = fn () => App\Models\Audit::where('auditable_type', $guardInvoice->getMorphClass())
-            ->where('auditable_id', $guardInvoice->id)->where('event', 'fixture')->first();
+        $read = fn () => DB::table('ae_stripe_payment_reviews')->where('intent_id', 'fixture')->where('invoice_id', $guardInvoice->id)->first();
         $write = fn () => DB::table('ae_stripe_receipts')->where('invoice_id', -1)->update(['user_id' => 7]);
         if ($scope !== 'user:7') {
             rejects($read, 'Review guard needs the owner lock');
             rejects($write, 'Return write needs owner lock');
         } else { $read(); $write(); check(true, 'The matching owner scope permits review reads and return writes'); }
-        $gatewayRead = fn () => App\Models\Audit::where('auditable_type', App\Models\Gateway::class)
-            ->where('auditable_id', 1)->where('event', 'fixture')->first();
-        if ($scope === 'gateway') { $gatewayRead(); check(true, 'Gateway reviews use the gateway scope'); }
-        else rejects($gatewayRead, 'Review guard needs the owner lock');
     });
 }
 $transaction = 0;
@@ -365,6 +360,7 @@ $firstTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $firstRevi
 $secondTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $secondReview, 'succeeded', false));
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two mismatched payments settling at once never deadlock on their review alerts');
 check(App\Models\Audit::where('event', 'ae_stripe_payment_review')->whereIn('auditable_id', [311, 312])->count() === 2
+    && DB::table('ae_stripe_payment_reviews')->whereIn('invoice_id', [311, 312])->count() === 2
     && !App\Models\InvoiceTransaction::whereIn('invoice_id', [311, 312])->exists(), 'Each mismatched payment gets one staff review and no payment');
 // Two customers return from paying with "save card" at once: each reserves its saved card notice.
 $GLOBALS['stripeHandler'] = function ($verb, $path) {
@@ -721,13 +717,14 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'customer') (function () use ($gateway)
         'event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
         'auditable_id' => 372, 'old_values' => [], 'new_values' => ['attempt_key' => 'customer_privacy']]));
     $role->update(['permissions' => []]);
-    DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, invoke($gateway, 'staffPaymentNotices', 'invoice', $notice)));
+    DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'customer_privacy'],
+        invoke($gateway, 'staffPaymentNotices', 'invoice', $notice)));
     $creationSafe = !DB::table('ae_stripe_outbox')->where('source', 'customer_privacy')->exists()
         && App\Models\Audit::find($audit->id);
     $role->update(['permissions' => $permissions]);
     $queued = invoke($gateway, 'staffPaymentNotices', 'invoice', $notice);
     check(count($queued) === 1, 'An authorized recipient can be queued');
-    DB::transaction(fn () => invoke($gateway, 'storePaymentNotices', ['kind' => $audit->event, 'source' => 'revoked_privacy'], $queued));
+    DB::transaction(fn () => invoke($gateway, 'storePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'revoked_privacy'], $queued));
     $role->update(['permissions' => []]);
     $row = DB::table('ae_stripe_outbox')->where('source', 'revoked_privacy')->first();
     invoke($gateway, 'deliverPaymentNotices', $row->id);

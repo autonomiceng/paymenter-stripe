@@ -190,6 +190,7 @@ final class Cancellation
             if ($accountedEvidence !== '') {
                 if ($attempt->intent_id !== $intent->id || !in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
+                Reviews::accountFunds($current, $attempt);
                 $this->refusals->endAttempt($user, $current);
             } elseif (!$release) {
                 if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
@@ -202,13 +203,13 @@ final class Cancellation
                 Reviews::requireNoFundsToRelease($current, $attempt);
                 $this->refusals->endAttempt($user, $current);
             }
-            $resolution = Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
+            Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'payment_intent_id' => $intent?->id, 'evidence' => $accountedEvidence ?: $evidence,
                     'funds_accounted' => $accountedEvidence !== '', 'checked_confirm_key' => $checkedConfirmKey ?: null,
                 ]]);
             if ($release || $accountedEvidence !== '') DB::afterCommit(fn () => $this->refusals->notifyUnpaidInvoice($current,
-                'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $resolution->id));
+                'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $attempt->key));
         });
     }
 }

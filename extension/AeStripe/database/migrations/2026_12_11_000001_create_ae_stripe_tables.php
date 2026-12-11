@@ -38,6 +38,15 @@ return new class extends Migration
             $table->text('authority')->nullable();
         });
 
+        // Payments/Reviews.php: funds under review or already accounted for by staff.
+        Schema::create('ae_stripe_payment_reviews', function (Blueprint $table) {
+            $table->string('intent_id')->primary();
+            $table->unsignedBigInteger('invoice_id');
+            $table->string('reason');
+            $table->unsignedBigInteger('accounted_at')->nullable();
+            $table->unsignedBigInteger('created_at');
+        });
+
         // Receipts/Ledger.php: a receipt stays bound to its invoice, owner and native currency code, not Stripe's
         // lowercase denomination. The two native keys serve that binding and the lookup of a payment's receipt.
         Schema::table('invoices', fn (Blueprint $table) => $table->unique(['id', 'user_id', 'currency_code'], 'ae_stripe_invoice_binding'));
@@ -77,6 +86,8 @@ return new class extends Migration
             $table->string('dispute_id')->nullable();
             $table->unsignedBigInteger('evidence_due_at')->nullable();
             $table->unsignedBigInteger('bill_invoice_id')->nullable();
+            $table->char('resolved_key', 64)->nullable();
+            $table->char('notice_key', 64)->nullable();
             $table->unsignedBigInteger('updated_at');
             $table->index(['kind', 'state', 'updated_at'], 'ae_stripe_receipt_observation');
             // A closed bill finds its dispute through this; an account's disputes use the index above.
@@ -198,7 +209,7 @@ return new class extends Migration
     {
         foreach (['ae_stripe_service_holds', 'ae_stripe_auto_pay_pending', 'ae_stripe_auto_pay'] as $table) Schema::dropIfExists($table);
         foreach (['ae_stripe_transaction_methods', 'ae_stripe_moves', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
-            'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
+            'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_payment_reviews', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
         Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));
     }

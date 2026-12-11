@@ -87,10 +87,9 @@ final class Observations
         if ($payment && (($payment->gateway->extension ?? null) === 'AeStripe'
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
-        // Staff notices take their identity from the reversal, not from an audit, so its replays share one notice.
-        Outbox::queuePaymentNotices(null, Staff::staffPaymentNotices('invoice', ['title' => 'Stripe ' . $kind . ' not recorded',
-            'url' => Staff::adminInvoiceUrl($invoice), 'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind])]),
-            ['kind' => 'ae_stripe_premove_reversal', 'source' => $id]);
+        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal', 'source' => $id], Staff::staffPaymentNotices('invoice', [
+            'title' => 'Stripe ' . $kind . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind])]));
         return false;
     }
 
@@ -158,10 +157,11 @@ final class Observations
         foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $returns->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
         }
-        $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+        Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $facts]);
-        Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', [
+        $identity = ['kind' => 'ae_stripe_receipt_reversal:' . ($failedReview ? 'failed_review' : $state), 'source' => $id];
+        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
             'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);

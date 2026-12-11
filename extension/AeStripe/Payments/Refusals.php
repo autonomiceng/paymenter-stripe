@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
-use App\Models\{Audit, Gateway};
+use App\Models\Audit;
 use Illuminate\Support\Facades\DB;
 
 /** Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. */
@@ -56,11 +56,10 @@ final class Refusals
 
     private function queueRefusalNotice($invoice, string $reason, string $eventKey): void
     {
-        $key = hash('sha256', $eventKey . ':' . $reason);
-        $audit = Reviews::paymentRefusal($invoice, $key);
-        $audit ??= Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
-            'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => $key, 'notice_source' => $eventKey]]);
-        Outbox::queuePaymentNotices($audit, [['user_id' => $invoice->user_id, 'title' => 'Payment not completed',
+        $identity = ['kind' => 'ae_stripe_payment_refused', 'source' => $eventKey];
+        if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
+            'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => hash('sha256', $eventKey . ':' . $reason), 'notice_source' => $eventKey]]);
+        Outbox::queuePaymentNotices($identity, [['user_id' => $invoice->user_id, 'invoice_id' => $invoice->id, 'title' => 'Payment not completed',
             'body' => $reason, 'url' => route('invoices.show', $invoice)]]);
     }
 
@@ -72,10 +71,10 @@ final class Refusals
                 ExtensionLocks::transaction('gateway', function () use ($id) {
                     $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
                     $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));
-                    $audit = Reviews::accessRefusal($gateway, $fingerprint);
-                    $audit ??= Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
+                    $identity = ['kind' => 'ae_stripe_access_refused', 'source' => $fingerprint];
+                    if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
                         'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
-                    Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('gateway', [
+                    Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', [
                         'title' => 'Stripe access needs attention',
                         'body' => 'Stripe refused payment checks. Check the API key and its permissions.',
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),

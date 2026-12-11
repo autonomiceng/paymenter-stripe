@@ -403,5 +403,6 @@ The required note (at most 1,000 bytes), actor and complete Stripe ID are stored
 idempotent. A stale key returns 409; reload and check the changed evidence.
 New receipt/allocation/dispute or invoice-credit evidence reopens review.
 Allocation retry/notification timestamps alone do not reopen an unchanged case.
-This writes only an audit entry: no refund, debit, invoice status, canonical reversal
-state, ledger entry or receipt hold is changed. Existing inbox messages remain history.
+The refund or dispute entry stores the resolved review key without changing its recorded
+time. No refund, debit, invoice status, canonical reversal state or receipt hold changes.
+Existing inbox messages remain history.

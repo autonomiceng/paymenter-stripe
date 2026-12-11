@@ -211,8 +211,7 @@ final class Disputes
 
     /**
      * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid,
-     * cancelled or deleted, or when it needed none; one recorded before bills existed reads lost. Read-only, no provider call, safe
-     * inside the caller's transaction.
+     * cancelled or deleted, or when it needed none. Read-only, no provider call, safe inside the caller's transaction.
      * @return list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>
      */
     public static function accountDisputes(int $userId): array
@@ -222,7 +221,7 @@ final class Disputes
             ->where('kind', 'dispute')->whereIn('state', ['open', 'won', 'lost'])->orderBy('ae_stripe_receipts.invoice_id')->orderBy('allocation_key')
             ->get(['ae_stripe_receipts.invoice_id', 'allocation_key', 'amount_minor', 'state', 'bill_invoice_id', 'bill.status as bill_status']) as $row) {
             // A bill staff deleted no longer asks for anything, so its loss is closed.
-            $closed = $row->state === 'lost' && $row->bill_invoice_id !== null
+            $closed = $row->state === 'lost'
                 && in_array($row->bill_status, [null, Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true);
             $disputes[] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
                 'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $row->bill_invoice_id ? (int) $row->bill_invoice_id : null];

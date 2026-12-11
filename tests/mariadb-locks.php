@@ -127,54 +127,36 @@ function invoiceStaff(): void
     $role = App\Models\Role::create(['name' => 'Invoice staff', 'permissions' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update']]);
     foreach ([7, 8] as $id) User::find($id)->update(['role_id' => $role->id]);
 }
-function pendingNotice(string $event, string $type = Invoice::class, string $title = 'Queued payment notice'): void
+function pendingNotice(string $kind, string $title = 'Queued payment notice', array $recipients = [7]): void
 {
+    static $sequence = 0;
     if (!User::find(7)->role_id) invoiceStaff();
-    pendingOutbox(App\Models\Audit::create(['event' => $event, 'auditable_type' => $type, 'auditable_id' => 591,
-        'old_values' => [], 'new_values' => ['notice_sent' => false, 'notices' => [[
-            'user_id' => 7, 'title' => $title, 'body' => 'Fixture', 'url' => '/',
-        ]]]]));
-}
-/** Stores an audit's notices as undelivered outbox rows, as the event's writer stores them before delivery. */
-function pendingOutbox($audit): void
-{
-    $customer = $audit->event === 'ae_stripe_payment_refused';
-    $scope = $customer ? ['invoice_id' => (int) $audit->auditable_id]
-        : ['staff_scope' => $audit->auditable_type === App\Models\Gateway::class ? 'gateway' : 'invoice'];
-    invoke($GLOBALS['gateway'], 'storePaymentNotices', invoke($GLOBALS['gateway'], 'noticeIdentity', $audit, !$customer),
-        array_map(fn ($notice) => $notice + $scope, $audit->new_values['notices']));
+    $scope = $kind === 'ae_stripe_payment_refused' ? ['invoice_id' => 591]
+        : ['staff_scope' => $kind === 'ae_stripe_access_refused' ? 'gateway' : 'invoice'];
+    invoke($GLOBALS['gateway'], 'storePaymentNotices', ['kind' => $kind, 'source' => 'fixture_' . ++$sequence],
+        array_map(fn ($id) => ['user_id' => $id, 'title' => $title, 'body' => 'Fixture', 'url' => '/'] + $scope, $recipients));
 }
 function dueNotices(): void
 {
-    if (Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox')) DB::table('ae_stripe_outbox')->where('state', 'pending')->update(['next_at' => 0]);
-    else foreach (App\Models\Audit::where('new_values->notice_sent', false)->get() as $audit) $audit->update(['new_values' => array_replace($audit->new_values, ['notice_retry_at' => 0])]);
+    DB::table('ae_stripe_outbox')->where('state', 'pending')->update(['next_at' => 0]);
 }
-function noticeAuditCount(string $event, bool $sent): int
+function noticeCount(string $event, bool $sent): int
 {
-    return App\Models\Audit::where('event', $event)->get()->filter(function ($audit) use ($sent) {
-        $identity = invoke($GLOBALS['gateway'], 'noticeIdentity', $audit);
-        $rows = DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-            ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get();
-        $complete = $rows->isNotEmpty() && $rows->every(fn ($row) => in_array($row->state, ['sent', 'skipped'], true));
-        return $sent ? $complete : $rows->isNotEmpty() && !$complete;
-    })->count();
+    return DB::table('ae_stripe_outbox')->where('kind', 'like', $event . ':%')->get()->groupBy('source')
+        ->filter(fn ($rows) => $rows->every(fn ($row) => in_array($row->state, ['sent', 'skipped'], true)) === $sent)->count();
 }
 $cases = [
     'outbox-recipient-failure' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 961); customerInvoice(8, 962); invoiceStaff();
-        $audit = App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class, 'auditable_id' => 961,
-            'old_values' => [], 'new_values' => ['attempt_key' => 'checkout_961', 'notice_sent' => false, 'notices' => [
-                ['user_id' => 7, 'title' => 'Review', 'body' => 'Fixture', 'url' => '/'],
-                ['user_id' => 8, 'title' => 'Review', 'body' => 'Fixture', 'url' => '/']]]]);
-        pendingOutbox($audit);
+        pendingNotice('ae_stripe_attempt_review', 'Review', [7, 8]);
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         App\Models\Notification::created(function ($notice) { if ($notice->user_id === 7) throw new RuntimeException('private provider detail'); });
-        $id = Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox') ? 1 : App\Models\Audit::where('event', 'ae_stripe_attempt_review')->value('id');
+        $id = 1;
         invoke($gateway, 'deliverPaymentNotices', $id);
         for ($n = 1; $n < 8; ++$n) { dueNotices(); invoke($gateway, 'deliverPaymentNotices', $id); }
         return 'failed';
     }, 'b' => function ($gateway) {
-        $id = Illuminate\Support\Facades\Schema::hasTable('ae_stripe_outbox') ? 2 : App\Models\Audit::where('event', 'ae_stripe_attempt_review')->value('id');
+        $id = 2;
         invoke($gateway, 'deliverPaymentNotices', $id);
         return 'delivered';
     }, 'check' => fn () => DB::table('notifications')->pluck('user_id')->all() === [8]
@@ -301,7 +283,7 @@ $cases = [
         customerInvoice(7, 591); customerInvoice(8, 592);
         foreach (['ae_stripe_attempt_review', 'ae_stripe_payment_refused', 'ae_stripe_access_refused', 'ae_stripe_payment_review',
             'ae_stripe_fee_review', 'ae_stripe_receipt_return', 'ae_stripe_receipt_reversal'] as $event) {
-            pendingNotice($event, $event === 'ae_stripe_access_refused' ? App\Models\Gateway::class : Invoice::class);
+            pendingNotice($event);
         }
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryPaymentFees');
@@ -311,7 +293,7 @@ $cases = [
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         return 'retried';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => DB::table('ae_stripe_outbox')->count() === 7 && noticeAuditCount('ae_stripe_attempt_review', true) === 1
+    'check' => fn () => DB::table('ae_stripe_outbox')->count() === 7 && noticeCount('ae_stripe_attempt_review', true) === 1
         && DB::table('ae_stripe_outbox')->where('state', 'sent')->count() === 6
         // The seeded role can open invoices, but must not receive a gateway-access notice.
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_access_refused:staff')->where('recipient_id', 7)->value('state') === 'skipped'
@@ -327,7 +309,7 @@ $cases = [
         });
         invoke($gateway, 'retryPaymentNotices');
         check(count($attempted) === 100, 'The first failing batch is bounded to 100 notices');
-        pendingNotice('ae_stripe_attempt_review', Invoice::class, 'New payment notice');
+        pendingNotice('ae_stripe_attempt_review', 'New payment notice');
         invoke($gateway, 'retryPaymentNotices');
         check(count($attempted) === 102 && in_array('New payment notice', $attempted, true),
             '101 persistently failing notices cannot starve a new notice');
@@ -340,7 +322,7 @@ $cases = [
         check(count($attempted) === 202, 'Due failures get another bounded batch after their retry time');
         return 'retried';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
-    'check' => fn () => noticeAuditCount('ae_stripe_attempt_review', false) === 102
+    'check' => fn () => noticeCount('ae_stripe_attempt_review', false) === 102
         && DB::table('notifications')->count() === 0 && Invoice::find(592)->status === 'paid'],
     'refusal-events' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
@@ -352,7 +334,7 @@ $cases = [
         foreach (['first', 'second'] as $event) {
             seedCheckoutCommand((object) ['id' => 591, 'user' => User::find(7)], ['key' => 'checkout_' . $event, 'state' => 'hold']);
             $gateway->resolveChargeAttempt(Invoice::find(591), null, 'Verified no charge in the original account');
-            if ($event === 'first') check(noticeAuditCount('ae_stripe_payment_refused', false) === 1, 'Failed refusal delivery retains its own retry marker');
+            if ($event === 'first') check(noticeCount('ae_stripe_payment_refused', false) === 1, 'Failed refusal delivery retains its own retry marker');
         }
         dueNotices();
         invoke($gateway, 'retryPaymentNotices');
@@ -360,7 +342,7 @@ $cases = [
         return 'resolved';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
     'check' => fn () => App\Models\Audit::where('event', 'ae_stripe_attempt_resolved')->count() === 2
-        && noticeAuditCount('ae_stripe_payment_refused', true) === 2
+        && noticeCount('ae_stripe_payment_refused', true) === 2
         && DB::table('notifications')->where('user_id', 7)->where('title', 'Payment not completed')->count() === 2
         && Invoice::find(591)->status === 'pending' && Invoice::find(592)->status === 'paid'],
     // Real recipient foreign keys and a full retry batch expose deleted users blocking later notices.
@@ -368,24 +350,20 @@ $cases = [
         customerInvoice(7, 591); customerInvoice(8, 592);
         $deleted = User::forceCreate(['id' => 98, 'first_name' => 'Former', 'last_name' => 'Staff',
             'email' => 'former@example.test', 'password' => 'synthetic']);
-        $notice = fn ($id) => ['user_id' => $id, 'title' => 'Queued payment notice', 'body' => 'Fixture', 'url' => '/'];
         foreach (array_merge(array_fill(0, 100, [98]), [[98, 7], [8]]) as $recipients) {
-            pendingOutbox(App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
-                'auditable_id' => 591, 'old_values' => [], 'new_values' => [
-                    'notice_sent' => false, 'notices' => array_map($notice, $recipients)]]));
+            pendingNotice('ae_stripe_attempt_review', recipients: $recipients);
         }
-        invoiceStaff();
         $deleted->delete();
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         invoke($gateway, 'retryPaymentNotices');
-        check(noticeAuditCount('ae_stripe_attempt_review', true) === 100,
+        check(noticeCount('ae_stripe_attempt_review', true) === 100,
             'Deleted-only recipients complete the first retry batch');
         invoke($gateway, 'retryPaymentNotices');
         invoke($gateway, 'retryPaymentNotices');
         return 'retried';
     }, 'b' => fn ($gateway) => settle($gateway, 592),
     'check' => fn () => DB::table('notifications')->orderBy('user_id')->pluck('user_id')->all() === [7, 8]
-        && noticeAuditCount('ae_stripe_attempt_review', true) === 102
+        && noticeCount('ae_stripe_attempt_review', true) === 102
         && Invoice::find(592)->status === 'paid'],
     'staff-reversal-notice-retry' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 561); customerInvoice(8, 562);
@@ -395,7 +373,7 @@ $cases = [
         $GLOBALS['pauses'] = []; $down = true;
         App\Models\Notification::created(function () use (&$down) { if ($down) throw new RuntimeException('Delivery failed'); });
         invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund');
-        check(DB::table('notifications')->count() === 0 && noticeAuditCount('ae_stripe_receipt_reversal', false) === 1, 'Notice rollback retains the committed reversal and pending audit');
+        check(DB::table('notifications')->count() === 0 && noticeCount('ae_stripe_receipt_reversal', false) === 1, 'Notice rollback retains the committed reversal and pending notice');
         dueNotices();
         $down = false;
         pauseBefore('/^insert into `notifications`/');
@@ -406,7 +384,7 @@ $cases = [
         invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund');
         return 'retried';
     }, 'check' => fn () => DB::table('ae_stripe_receipt_entries')->count() === 1 && DB::table('notifications')->count() === 2
-        && noticeAuditCount('ae_stripe_receipt_reversal', true) === 1],
+        && noticeCount('ae_stripe_receipt_reversal', true) === 1],
     'staff-reversals' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 561); customerInvoice(8, 562);
         invoiceStaff();
@@ -468,17 +446,17 @@ $cases = [
             // Let the first delivery fail after its insert; pause only the retry.
             $GLOBALS['pauses'] = [];
             invoke($gateway, 'notifyPaymentAccessRefusal');
-            check(DB::table('notifications')->count() === 0 && noticeAuditCount('ae_stripe_access_refused', false) === 1, 'Failed delivery keeps its pending audit only');
+            check(DB::table('notifications')->count() === 0 && noticeCount('ae_stripe_access_refused', false) === 1, 'Failed delivery keeps its pending notice only');
             dueNotices();
             pauseBefore('/^insert into `notifications`/');
             invoke($gateway, 'notifyPaymentAccessRefusal');
             return 'retried';
         }, 'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
-            DB::table('audits')->count(); // Dedupe must also survive an older enclosing transaction snapshot.
+            DB::table('ae_stripe_outbox')->count(); // Dedupe must also survive an older enclosing transaction snapshot.
             invoke($gateway, 'notifyPaymentAccessRefusal');
             return 'reviewed';
         }), 'check' => fn () => DB::table('notifications')->where('user_id', 7)->where('title', 'Stripe access needs attention')->count() === 1
-            && noticeAuditCount('ae_stripe_access_refused', true) === 1],
+            && noticeCount('ae_stripe_access_refused', true) === 1],
     'gateway-access' => ['seed' => fn () => customerInvoice(7, 812),
         'pause' => '/^insert into `audits`/', 'a' => fn ($gateway) => invoke($gateway, 'notifyPaymentAccessRefusal') ?? 'recorded',
         'b' => fn () => App\Helpers\ExtensionHelper::addPayment(812, 'Other', 20, null, 'other_812')->id,
@@ -633,9 +611,8 @@ foreach (['role', 'permission', 'fallback'] as $change) {
         $down = true;
         App\Models\Notification::created(function () use (&$down) { if ($down) throw new RuntimeException('Inbox unavailable'); });
         invoke($gateway, 'withPaymentLock', Invoice::find(965), function () use ($gateway) {
-            $audit = App\Models\Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
-                'auditable_id' => 965, 'old_values' => [], 'new_values' => ['attempt_key' => 'checkout_audience']]);
-            invoke($gateway, 'queuePaymentNotices', $audit, invoke($gateway, 'staffPaymentNotices', 'invoice', [
+            invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'checkout_audience'],
+                invoke($gateway, 'staffPaymentNotices', 'invoice', [
                 'title' => 'Staff review', 'body' => 'Private fixture', 'url' => '/admin/invoices/965/edit']));
             invoke($gateway, 'queueRefusalNotice', Invoice::find(965), 'Customer refusal', 'confirm_audience');
         });
@@ -1196,7 +1173,7 @@ function workerLine(array $worker, ?callable $stop = null): ?string
 /** Empty the fixture tables and restore the identities that a previous case advanced. */
 function resetFixtureTables(): void
 {
-    $tables = ['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+    $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
         'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
         ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();

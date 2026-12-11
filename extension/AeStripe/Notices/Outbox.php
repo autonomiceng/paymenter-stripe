@@ -12,51 +12,30 @@ use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
  */
 final class Outbox
 {
-    private static function noticeIdentity($audit, bool $staff = false): array
+    private static function entries(array $identity)
     {
-        $v = $audit->new_values;
-        if (isset($v['notice_identity'])) return $v['notice_identity'];
-        $kind = $audit->event;
-        $source = match ($kind) {
-            'ae_stripe_attempt_review' => $v['attempt_key'] ?? null,
-            'ae_stripe_payment_refused' => $v['notice_source'] ?? null,
-            'ae_stripe_access_refused' => $v['key_fingerprint'] ?? null,
-            'ae_stripe_payment_review', 'ae_stripe_fee_review' => $v['payment_intent_id'] ?? null,
-            'ae_stripe_receipt_return' => $v['refund_id'] ?? $v['key'] ?? null,
-            'ae_stripe_receipt_reversal' => $v['stripe_id'] ?? null,
-            default => null,
-        };
-        if (in_array($kind, ['ae_stripe_receipt_return', 'ae_stripe_receipt_reversal'], true)) $kind .= ':' . ($v['state'] ?? $v['status'] ?? 'review');
-        if ($staff && $audit->event === 'ae_stripe_receipt_return') $kind .= ':detail:' . hash('sha256', $v['reason'] ?? '');
-        return ['kind' => $kind, 'source' => (string) ($source ?: 'audit_' . $audit->id)];
+        return DB::table('ae_stripe_outbox')->where('source', $identity['source'])
+            ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer']);
+    }
+
+    public static function queued(array $identity): bool
+    {
+        return self::entries($identity)->exists();
     }
 
     // Runs in the transaction recording the event. Delivery acquires only its own outbox row.
-    public static function queuePaymentNotices($audit, array $notices, ?array $identity = null): void
+    public static function queuePaymentNotices(array $identity, array $notices): void
     {
-        $identities = [];
-        foreach ($notices as $notice) {
-            if (!isset($notice['staff_scope'])) $notice['invoice_id'] = $audit->auditable_type === (new Invoice)->getMorphClass() ? (int) $audit->auditable_id : null;
-            $key = $identity ?? self::noticeIdentity($audit, isset($notice['staff_scope']));
-            self::storePaymentNotices($key, [$notice]);
-            $identities[$key['kind'] . ':' . $key['source']] = $key;
-        }
-        DB::afterCommit(function () use ($identities) {
-            foreach ($identities as $identity) foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-                ->whereIn('kind', [$identity['kind'] . ':staff', $identity['kind'] . ':customer'])->get() as $row) {
-                self::deliverPaymentNotices($row->id);
-            }
+        if (!$notices) return;
+        self::storePaymentNotices($identity, $notices);
+        DB::afterCommit(function () use ($identity) {
+            foreach (self::entries($identity)->get() as $row) self::deliverPaymentNotices($row->id);
         });
     }
 
-    /** One customer email that belongs to no audit, stored in the caller's transaction and delivered after it commits. */
     public static function queueMail(array $identity, array $notice): void
     {
-        self::storePaymentNotices($identity, [$notice]);
-        DB::afterCommit(function () use ($identity) {
-            foreach (DB::table('ae_stripe_outbox')->where('source', $identity['source'])
-                ->where('kind', $identity['kind'] . ':customer')->get() as $row) self::deliverPaymentNotices($row->id);
-        });
+        self::queuePaymentNotices($identity, [$notice]);
     }
 
     public static function storePaymentNotices(array $identity, array $notices): void

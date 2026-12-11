@@ -28,8 +28,8 @@ $owners = [
     'an Auto Pay table' => [['AutoPay/Account.php', 'database/'], '/[\x27"]ae_stripe_auto_pay(?:_pending)?[\x27"]/'],
     // Receipts/Disputes reads and writes the dispute holds; migrations own the table.
     'the service holds table' => [['Receipts/Disputes.php', 'database/'], '/[\x27"]ae_stripe_service_holds[\x27"]/'],
-    // Payments/Reviews reads back the audit rows the code decides on.
-    'an audit new_values query' => [['Payments/Reviews.php'], '/new_values->/'],
+    'the payment reviews table' => [['Payments/Reviews.php', 'database/'], '/[\x27"]ae_stripe_payment_reviews[\x27"]/'],
+    'an audit new_values query' => [[], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
     // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.

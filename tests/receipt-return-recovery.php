@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction, Notification};
+use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Notification};
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
 
@@ -757,13 +757,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
         Illuminate\Support\Facades\Mail::fake(); DB::table('email_logs')->delete();
         [$i, $s] = $setup(); $inboxDown();
         if ($case === 'return') $deliver($s);
-        else {
-            $audit = invoke($gateway, 'withPaymentLock', $i, fn () => Audit::create([
-                'event' => 'ae_stripe_payment_refused', 'auditable_type' => $i->getMorphClass(), 'auditable_id' => $i->id,
-                'old_values' => [], 'new_values' => ['notice_sent' => false, 'notice_source' => 'ownership-' . $case,
-                    'notices' => [['user_id' => 7, 'title' => 'Payment not completed', 'body' => 'Fixture', 'url' => route('invoices.show', $i)]]]]));
-            DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
-        }
+        else invoke($gateway, 'withPaymentLock', $i, fn () => invoke($gateway, 'queueRefusalNotice', $i, 'Fixture', 'ownership-' . $case));
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
         // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.
         if ($case === 'return') Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $i->id)->update(['user_id' => 99]));

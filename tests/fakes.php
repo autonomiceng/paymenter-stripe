@@ -363,43 +363,7 @@ namespace App\Models {
     }
     class Audit extends \stdClass {
         public function __construct(array $row) { foreach ($row as $key => $value) $this->$key = $value; }
-        public function update(array $values) {
-            foreach (self::$rows as $index => $row) if ($row['id'] === $this->id) self::$rows[$index] = array_replace($row, $values);
-            foreach ($values as $key => $value) $this->$key = $value;
-        }
         public static $rows = [], $fail = false;
-        public static function whereIn($key, $values) { return self::where($key, $values); }
-        public static function where($key, $value) { return new class($key, $value) {
-            private $filters = [], $currentRead = false, $order = [], $maximum = null;
-            public function __construct($key, $value) { $this->where($key, $value); }
-            public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-            public function whereIn($key, $values) { return $this->where($key, $values); }
-            public function lockForUpdate() { $this->currentRead = true; \Illuminate\Support\Facades\DB::$modelLocks[] = isset($this->filters['id']) ? Audit::class . ':' . $this->filters['id'] : Audit::class; return $this; }
-            public function orderBy($key) { $this->order[] = $key; return $this; }
-            public function limit($n) { $this->maximum = $n; return $this; }
-            public function first() {
-                if (!$this->currentRead && \Illuminate\Support\Facades\DB::$locked && !\Illuminate\Support\Facades\DB::$userLocked && !\Illuminate\Support\Facades\DB::$gatewayLocked) throw new \RuntimeException('Review guard needs the owner lock');
-                return $this->get()[0] ?? null;
-            }
-            public function get() {
-                $rows = [];
-                foreach (Audit::$rows as $row) {
-                    foreach ($this->filters as $key => $value) {
-                        $actual = str_starts_with($key, 'new_values->') ? ($row['new_values'][substr($key, 12)] ?? null) : ($row[$key] ?? null);
-                        if (is_array($value) ? !in_array($actual, $value, true) : $actual !== $value) continue 2;
-                    }
-                    $rows[] = new Audit($row);
-                }
-                $value = fn ($row, $key) => str_starts_with($key, 'new_values->') ? ($row->new_values[substr($key, 12)] ?? null) : ($row->$key ?? null);
-                usort($rows, function ($a, $b) use ($value) {
-                    foreach ($this->order as $key) if (($comparison = $value($a, $key) <=> $value($b, $key)) !== 0) return $comparison;
-                    return 0;
-                });
-                return $this->maximum === null ? $rows : array_slice($rows, 0, $this->maximum);
-            }
-            public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
-            public function firstOrFail() { return $this->first() ?? throw new \RuntimeException('Missing audit'); }
-        }; }
         public static function create($row) {
             if (!\Illuminate\Support\Facades\DB::$locked) throw new \RuntimeException('Review record lock missing');
             if (self::$fail) { self::$fail = false; throw new \RuntimeException('Review record unavailable'); }
@@ -618,6 +582,7 @@ namespace Illuminate\Support\Facades {
         public static $concurrentAgreements = [], $concurrentPayments = [];
         public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
+            'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),
             'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
@@ -738,6 +703,7 @@ namespace {
             return array_map(fn ($row) => (object) $row, array_slice($rows, 0, $this->maximum));
         }
         public function first() { return $this->get()[0] ?? null; }
+        public function exists() { return $this->first() !== null; }
         public function insertOrIgnore($row) {
             foreach (\Illuminate\Support\Facades\DB::$tables['ae_stripe_outbox'] ?? [] as $stored) {
                 if ($stored['kind'] === $row['kind'] && $stored['source'] === $row['source'] && $stored['recipient_id'] === $row['recipient_id']) return 0;
@@ -984,7 +950,7 @@ namespace {
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id]); }
     }
-    /** A table keyed by one column, with the equality filters and writes the Auto Pay owner uses; $defaults fill an insert. */
+    /** A table keyed by one column, with equality filters and writes; $defaults fill an insert. */
     class KeyedQuery {
         private array $filters = [];
         public function __construct(private string $table, private string $key, private array $defaults) {}
@@ -996,6 +962,15 @@ namespace {
         }
         public function first() { return $this->get()[0] ?? null; }
         public function select($key) { return array_column(array_map(fn ($row) => (array) $row, $this->get()), $key); }
+        public function insertOrIgnore(array $row) {
+            $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
+            if (isset($rows[$row[$this->key]])) return 0;
+            $rows[$row[$this->key]] = $row + $this->defaults;
+            return 1;
+        }
+        public function upsert(array $row, array $unique, array $update) {
+            if (!$this->insertOrIgnore($row)) $this->where($this->key, $row[$this->key])->update(array_intersect_key($row, array_flip($update)));
+        }
         public function updateOrInsert(array $match, array $values) {
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
             $rows[$match[$this->key]] = array_replace($rows[$match[$this->key]] ?? $match + $this->defaults, $values);

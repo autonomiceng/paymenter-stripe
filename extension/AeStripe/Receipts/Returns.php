@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Reviews, Settlement};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Settlement;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
@@ -341,28 +341,33 @@ final class Returns
         $id = $receipt['payment_intent_id'];
         $outcome = ['payment_intent_id' => $id, 'allocation' => $key, 'state' => $a['state'],
             'reason' => $a['reason'] ?? '', 'staff_only' => (int) $this->receiptStripeUnavailable];
-        if (!Reviews::receiptReturnRecorded($current, $outcome)) {
-            $audit = Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
-                'old_values' => [], 'new_values' => $outcome + $a]);
-            $notices = [];
+        // Even a void return with no recipients has a recorded outcome.
+        $entry = Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', 'allocation')->where('allocation_key', $key);
+        $noticeKey = hash('sha256', json_encode($outcome, JSON_THROW_ON_ERROR));
+        if ((ExtensionLocks::currentRead($entry)->first()->notice_key ?? null) === $noticeKey) return;
+        $entry->update(['notice_key' => $noticeKey]);
+        Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+            'old_values' => [], 'new_values' => $outcome + $a]);
+        $kind = 'ae_stripe_receipt_return:' . $a['state'];
+        $source = $a['refund_id'] ?? $a['key'];
+        if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') {
             $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
-            if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') $notices[] = ['user_id' => $user->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
+            $notice = ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
                 'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
                 'credited' => ['title' => 'Refund added as credit', 'body' => 'We could not refund your payment method, so ' . $amount . ' is now account credit.'],
                 'pending' => ['title' => 'Refund on its way', 'body' => 'Your refund of ' . $amount . ' is on its way.'],
                 default => ['title' => 'Refund delayed', 'body' => 'Your refund of ' . $amount . ' is delayed while we check it. Open a ticket if you have questions.'],
             };
-            if ($a['state'] === 'review' || $needsAction) {
-                $notices = array_merge($notices, Staff::staffPaymentNotices('invoice', [
-                    'title' => 'Payment return needs review', 'url' => Staff::adminInvoiceUrl($current),
-                    'body' => 'Invoice ' . Staff::invoiceLabel($current) . ': ' . $a['reason']]));
+            Outbox::queuePaymentNotices(['kind' => $kind, 'source' => $source], [$notice]);
+            if (in_array($a['state'], ['refunded', 'credited'], true)) {
+                Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key']], $notice);
             }
-            Outbox::queuePaymentNotices($audit, $notices);
-            if (!$this->receiptStripeUnavailable && in_array($a['state'], ['refunded', 'credited'], true)) {
-                Outbox::queuePaymentNotices($audit, [$notices[0]], [
-                    'kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key'],
-                ]);
-            }
+        }
+        if ($a['state'] === 'review' || $needsAction) {
+            $identity = ['kind' => $kind . ':detail:' . hash('sha256', $a['reason'] ?? ''), 'source' => $source];
+            Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
+                'title' => 'Payment return needs review', 'url' => Staff::adminInvoiceUrl($current),
+                'body' => 'Invoice ' . Staff::invoiceLabel($current) . ': ' . $a['reason']]));
         }
     }
 }
