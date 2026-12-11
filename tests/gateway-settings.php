@@ -40,6 +40,7 @@ $nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'va
     'endpoint' => 'we_fixture', 'delivery' => 'endpoint', 'credentials' => $credentials, 'previous' => []], JSON_PRETTY_PRINT), 'encrypted' => true]);
 $saved = fn (string $key) => $nativeGateway->settings()->where('key', $key)->first()?->value;
 
+$neverSaved = !$nativeGateway->settings()->where('key', 'stripe_domain_3ds')->exists();
 $page = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
 $html = $page->html();
 check(!array_diff(array_keys($page->get('data.settings')), array_column($gateway->getConfig(), 'name')) && !str_contains($html, 'acct_fixture'),
@@ -61,10 +62,13 @@ check(!$page->instance()->getErrorBag()->any(), 'A save with blank secret fields
 foreach ($credentials as $key => $value) check($saved($key) === $value, "A blank save keeps the saved $key");
 check($saved('ae_stripe_webhook_continuity') === $continuity, 'A blank save keeps webhook continuity byte-for-byte');
 check(count($GLOBALS['stripeCalls']) === $calls, 'Keeping the saved credentials needs no Stripe verification');
-// The 3D Secure amount, never saved before this page, showed its default; a host who clears it keeps it cleared on later saves.
-$shown = $page->get('data.settings.stripe_3ds_over'); $page->set('data.settings.stripe_3ds_over', '')->call('save');
+// The 3D Secure settings, never saved before this page, showed their defaults; a host who clears them keeps them cleared on later saves.
+check($neverSaved && (bool) $saved('stripe_domain_3ds'), 'An unrelated save keeps 3D Secure for domain purchases on when it was never saved');
+$shown = $page->get('data.settings.stripe_3ds_over');
+$page->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_domain_3ds', false)->call('save');
 Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
-check($shown == 200 && $saved('stripe_3ds_over') === '', 'The 3D Secure amount shows 200 until saved, and a cleared one stays cleared');
+check($shown == 200 && $saved('stripe_3ds_over') === '' && !$saved('stripe_domain_3ds'),
+    'The 3D Secure amount shows 200 until saved, and cleared settings stay cleared');
 
 // A new signing secret still replaces the saved one after the usual verification.
 $GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
