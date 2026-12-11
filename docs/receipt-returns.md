@@ -270,6 +270,9 @@ with API reads.
 
 ## Refund and dispute observations
 
+`Receipts/Observations.php` records what Stripe reports on a receipt;
+`Receipts/Returns.php` sends returns and keeps their state.
+
 Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disputes
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`) are
 recorded in the same receipt ledger under `stripe:refund:<id>` or

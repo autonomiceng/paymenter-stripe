@@ -32,6 +32,10 @@ use Illuminate\Support\Facades\{DB, Http};
         check($deliver($type)['data'] === ['ignored' => true], 'Foreign charge is acknowledged: ' . $type);
         $intent->metadata = (object) ['ae_stripe_gateway' => '1', 'invoice_id' => 12];
         rejects(fn () => $deliver($type), 'HTTP 409');
+        // A review on another invoice does not release this payment.
+        Audit::$rows[] = ['event' => 'ae_stripe_payment_review', 'auditable_type' => Invoice::class, 'auditable_id' => 13, 'new_values' => ['payment_intent_id' => 'pi_review']];
+        rejects(fn () => $deliver($type), 'HTTP 409');
+        Audit::$rows = $audits;
         Audit::$rows[] = ['event' => 'ae_stripe_payment_review', 'auditable_type' => Invoice::class, 'auditable_id' => 12, 'new_values' => ['payment_intent_id' => 'pi_review']];
         check($deliver($type)['data'] === ['ignored' => true], 'Refused payment is acknowledged: ' . $type);
         Audit::$rows = $audits;

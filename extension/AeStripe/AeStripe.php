@@ -62,6 +62,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     private Cards\Setup $setup;
     private AutoPay\Inheritance $inheritance;
     private Receipts\Returns $returns;
+    private Receipts\Observations $observations;
     private Payments\Refusals $refusals;
     private Payments\Intents $intents;
     private Payments\Cancellation $cancellation;
@@ -90,7 +91,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->duplicates = new Cards\Duplicates($this->client);
         $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
-        $this->returns = new Receipts\Returns($this->client, $this->fees);
+        $this->returns = new Receipts\Returns($this->client);
+        $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns);
         $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
@@ -100,7 +102,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->turnOn = new AutoPay\TurnOn($this->charges);
         $this->schedules = new Subscriptions\Schedules($this->client);
         $this->invoices = new Subscriptions\Invoices($this->client, $this->returns);
-        $this->webhook = new Webhook($this->settings, $this->client, $this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->intents, $this->schedules, $this->invoices);
+        $this->webhook = new Webhook($this->settings, $this->client, $this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents, $this->schedules, $this->invoices);
     }
 
     public function installed()
