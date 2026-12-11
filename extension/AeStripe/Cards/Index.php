@@ -26,7 +26,7 @@ final class Index
 
     public static function savedMethodIndex($user, string $reference, $customer, $gateway): array
     {
-        return self::scopedIndex(self::indexValue($user, $reference), $customer, $gateway);
+        return Records::index(Records::value($user, Records::methodKey($reference)), $customer, $gateway);
     }
 
     /** Saved-card state for other extensions, keyed by agreement id; docs/saved-cards.md names the contract. No Stripe calls. */
@@ -37,8 +37,8 @@ final class Index
         $cards = [];
         foreach ($agreements as $agreement) {
             if (!$gateway || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id || $agreement->trashed()) continue;
-            $value = self::indexValue($user, $agreement->external_reference);
-            $index = $customer ? self::scopedIndex($value, $customer, $gateway) : [];
+            $value = Records::value($user, Records::methodKey($agreement->external_reference));
+            $index = $customer ? Records::index($value, $customer, $gateway) : [];
             $cards[$agreement->id] = ['identity' => $index['identity'] ?? null, 'usable' => self::saved($index), 'version' => hash('sha256', (string) $value)];
         }
         return $cards;
@@ -47,30 +47,17 @@ final class Index
     /** Marks a saved card missing at Stripe while its record still has this version; a later verified save clears it. */
     public static function markSavedCardMissing(User $user, string $reference, string $version): bool
     {
-        $value = self::indexValue($user, $reference);
+        $value = Records::value($user, Records::methodKey($reference));
         $gateway = Settings::gatewayQuery()->first();
         $customer = Customers::id($user);
         if ($value === null || !$gateway || !$customer || !hash_equals(hash('sha256', $value), $version)) return false;
-        $index = self::scopedIndex($value, $customer, $gateway);
+        $index = Records::index($value, $customer, $gateway);
         if (!$index || !self::saved($index)) return false;
         // A concurrent write changes the value and wins.
-        $record = json_decode($value, true);
+        $record = Records::decode($value);
         $record['missing'] = true;
-        return $user->properties()->where('key', 'ae_stripe_method_' . $reference)->where('value', $value)
-            ->update(['value' => json_encode($record, JSON_THROW_ON_ERROR)]) === 1;
-    }
-
-    private static function indexValue($user, string $reference): ?string
-    {
-        return $user->properties()->where('key', 'ae_stripe_method_' . $reference)->first()?->value;
-    }
-
-    private static function scopedIndex(?string $value, $customer, $gateway): array
-    {
-        $index = json_decode($value ?? 'null', true);
-        if (($index['customer'] ?? null) !== $customer || ($index['gateway_id'] ?? null) != $gateway->id) return [];
-        if (isset($index['identity']) && (!is_string($index['identity']) || !preg_match('/\A[0-9a-f]{64}\z/', $index['identity']))) unset($index['identity']);
-        return $index;
+        return $user->properties()->where('key', Records::methodKey($reference))->where('value', $value)
+            ->update(['value' => Records::encode($record)]) === 1;
     }
 
     private static function saved(array $index): bool
@@ -101,9 +88,8 @@ final class Index
 
     public static function savedMethodUnavailable($user, string $reference, $customer, $gateway): bool
     {
-        $reservation = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $reference)->first()?->value ?? 'null', true);
+        $reservation = Records::read($user, Records::reservationKey($reference));
         $index = self::savedMethodIndex($user, $reference, $customer, $gateway);
-        return (($reservation['customer'] ?? null) === $customer && ($reservation['gateway'] ?? null) == $gateway->id)
-            || ($index['removed'] ?? false) || isset($index['removing']);
+        return Records::reservedFor($reservation, $customer, $gateway) || ($index['removed'] ?? false) || isset($index['removing']);
     }
 }

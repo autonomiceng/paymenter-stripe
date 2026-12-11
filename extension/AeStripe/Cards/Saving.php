@@ -64,11 +64,9 @@ final class Saving
     /** A finished save's answer from its receipt, with no read of its incoming copy, which may be detached. Null while unfinished. */
     public function finishedSave($user, string $source, string $incomingId)
     {
-        $receipt = json_decode($user->properties()->where('key', self::receiptKey($source, $incomingId))->first()?->value ?? 'null', true);
+        $receipt = Records::read($user, Records::receiptKey($source, $incomingId));
         return isset($receipt['reference']) ? $this->persistAgreement($user, (object) ['id' => $incomingId], ['source' => $source]) : null;
     }
-
-    private static function receiptKey(string $source, string $incomingId): string { return 'ae_stripe_saved_' . hash('sha256', $source . ':' . $incomingId); }
 
     /** $autoPay: the paid PaymentIntent's metadata, whose Auto Pay consent turns Auto Pay on with the saved card. */
     public function persistAgreement($user, $method, array $consent = [], ?object $autoPay = null)
@@ -94,14 +92,13 @@ final class Saving
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
-        $key = self::receiptKey($source, $incomingId);
+        $key = Records::receiptKey($source, $incomingId);
         // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
         [$customer, $rows, $receipt, $receipts] = ExtensionLocks::user($user->id, function () use ($user, $gateway, $key) {
             User::where('id', $user->id)->firstOrFail();
             return [Customers::id($user),
                 BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
-                json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true),
-                $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
+                Records::read($user, $key), Records::receipts($user)];
         });
         if (!$customer) return false;
         $consent = ExtensionLocks::user($user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
@@ -109,9 +106,9 @@ final class Saving
             if (!$receipt) {
                 // The receipt row's id orders saves accepted in the same second.
                 $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id]];
-                $row = $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                $row = Records::write($user, $key, $receipt);
                 $receipt['consent']['sequence'] = $row->id;
-                $row->update(['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+                $row->update(['value' => Records::encode($receipt)]);
             }
             if (($receipt['incoming'] ?? null) !== $incomingId) throw new DisplayException('This saved payment method changed. Add it again.');
             if ($receipt['removed'] ?? false) throw new DisplayException('This payment method was removed. Add a new payment method.');
@@ -137,10 +134,10 @@ final class Saving
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
         if (($method->customer ?? null) === null) {
             // An unfinished return from the previous release may refer to a duplicate it already detached.
-            $legacy = json_decode($user->properties()->where('key', 'ae_stripe_duplicate_' . $incomingId)->first()?->value ?? 'null');
-            if (($legacy->customer ?? null) === $customer && ($legacy->gateway ?? null) == $gateway->id) {
+            $legacy = Records::read($user, Records::reservationKey($incomingId));
+            if (Records::reservedFor($legacy, $customer, $gateway)) {
                 $retained = null;
-                foreach ($rows as $row) if ($row->external_reference === ($legacy->kept ?? null)) $retained = $row;
+                foreach ($rows as $row) if ($row->external_reference === ($legacy['kept'] ?? null)) $retained = $row;
                 if (!$retained) throw new DisplayException('This payment method was removed. Add a new payment method.');
                 $remote = $this->client->request('get', '/payment_methods/' . $retained->external_reference);
                 if (($remote->customer ?? null) === $customer && ($identity = Details::savedMethodIdentity($method)) !== null
@@ -158,11 +155,10 @@ final class Saving
         foreach ($rows as $row) {
             if (($method->type ?? null) === 'link' && $row->type !== 'link') continue;
             // Local card types are display brands. Verify the actual Stripe identity for every brand.
-            $known = json_decode($user->properties()->where('key', 'ae_stripe_method_' . $row->external_reference)->first()?->value ?? 'null', true);
+            $known = Records::read($user, Records::methodKey($row->external_reference));
             // A fresh provider reference can replace a failed removal without reusing its uncertain copies.
-            if (($known['customer'] ?? null) === $customer && ($known['gateway_id'] ?? null) == $gateway->id
-                && (isset($known['removing']) || ($known['removed'] ?? false))) continue;
-            if ($identity !== null && ($known['customer'] ?? null) === $customer && ($known['gateway_id'] ?? null) == $gateway->id
+            if (Records::scoped($known, $customer, $gateway) && (isset($known['removing']) || ($known['removed'] ?? false))) continue;
+            if ($identity !== null && Records::scoped($known, $customer, $gateway)
                 && ($known['identity'] ?? null) !== null && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
                 try {
@@ -230,11 +226,10 @@ final class Saving
         // This save's own new Stripe copy binds to an older local row, so no service, Auto Pay, consent, renewal or
         // payment attempt names it. Copies saved before saving detached stay attached for Stripe references.
         $detach = $reference !== $incomingId && !isset($localReferences[$incomingId]);
-        if ($identity !== null) foreach ($receipts as $property) {
-            $stored = json_decode($property->value, true);
+        if ($identity !== null) foreach ($receipts as $stored) {
             $incoming = $stored['incoming'] ?? null;
             if (!$incoming || array_key_exists($incoming, $targets) || isset($localReferences[$incoming])
-                || ($stored['removed'] ?? false) || ($stored['consent']['user_id'] ?? null) != $user->id) continue;
+                || ($stored['removed'] ?? false) || !Records::savedBy($stored, $user)) continue;
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
@@ -250,8 +245,8 @@ final class Saving
         });
         $updates = [];
         foreach ($targets as $target => $row) {
-            $latest = json_decode($user->properties()->where('key', 'ae_stripe_method_' . $target)->first()?->value ?? 'null', true);
-            $older = ($latest['customer'] ?? null) === $customer && ($latest['gateway_id'] ?? null) == $gateway->id
+            $latest = Records::read($user, Records::methodKey($target));
+            $older = Records::scoped($latest, $customer, $gateway)
                 && [($latest['consent']['accepted_at'] ?? 0), ($latest['consent']['sequence'] ?? 0)] > [$consent['accepted_at'], $consent['sequence']];
             $updates[$target] = ['older' => $older, 'data' => $older && $row
                 ? ['name' => $row->name, 'type' => $row->type, 'expiry' => $row->expiry] : $data];
@@ -282,12 +277,12 @@ final class Saving
             }
             foreach ($updates as $target => $change) {
                 if ($change['older']) continue;
-                $user->properties()->updateOrCreate(['key' => 'ae_stripe_method_' . $target], ['value' => json_encode([
+                Records::write($user, Records::methodKey($target), [
                     'customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity,
                     'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id],
-                ], JSON_THROW_ON_ERROR)]);
+                ]);
             }
-            $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($receipt + ['reference' => $reference, 'message' => $message], JSON_THROW_ON_ERROR)]);
+            Records::write($user, $key, $receipt + ['reference' => $reference, 'message' => $message]);
             // The card is saved with Auto Pay on, or neither; a finished save's retries return above and turn nothing on.
             if ($autoPay) Enrollment::enableFromPayment($user, $reference, $autoPay);
             return $message ? ['message' => $message] : true;

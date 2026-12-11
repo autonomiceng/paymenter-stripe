@@ -34,15 +34,14 @@ final class Removal
     private function removeSavedMethodCopies(BillingAgreement $agreement): bool
     {
         $gateway = Settings::gatewayQuery()->firstOrFail();
-        $journalKey = 'ae_stripe_removal_' . $agreement->external_reference;
+        $journalKey = Records::removalKey($agreement->external_reference);
         $owner = User::where('id', $agreement->user_id)->firstOrFail();
-        $previous = json_decode($owner->properties()->where('key', $journalKey)->first()?->value ?? 'null', true);
-        if (($previous['gateway_id'] ?? null) == $gateway->id && ($previous['user_id'] ?? null) == $owner->id) {
+        $previous = Records::read($owner, $journalKey);
+        if (Records::startedBy($previous, $owner, $gateway)) {
             // Confirmed detach progress remains authorized even when a different planned row was reassigned.
             ExtensionLocks::user($owner->id, fn () => $this->reconcileRemoval($owner, $gateway, $journalKey, $previous, $agreement->external_reference));
         }
-        if (($previous['gateway_id'] ?? null) == $gateway->id && ($previous['user_id'] ?? null) == $owner->id
-            && !Customers::owns($owner, $previous['customer'] ?? null)) {
+        if (Records::startedBy($previous, $owner, $gateway) && !Customers::owns($owner, $previous['customer'] ?? null)) {
             // A lost detach/progress response is resolved by a read, never by another owner's authorization.
             try {
                 foreach ($previous['copies'] as $reference => $id) {
@@ -61,8 +60,7 @@ final class Removal
             $current = BillingAgreement::withTrashed()->where('external_reference', $agreement->external_reference)->first();
             if (!$current || $current->id != $agreement->id || $current->user_id != $user->id || $current->gateway_id != $gateway->id) return null;
             return [$user, $current, Customers::id($user),
-                BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
-                $user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get()];
+                BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(), Records::receipts($user)];
         });
         if (!$snapshot) return false;
         [$user, $current, $customer, $rows, $receipts] = $snapshot;
@@ -87,11 +85,9 @@ final class Removal
                     }
                 }
                 // Hidden copies have no local row: saved before saving detached them, or their detach failed. Their receipts find them.
-                foreach ($receipts as $property) {
-                    $receipt = json_decode($property->value, true);
+                foreach ($receipts as $receipt) {
                     $incoming = $receipt['incoming'] ?? null;
-                    if (!$incoming || array_key_exists($incoming, $copies)
-                        || ($receipt['consent']['user_id'] ?? null) != $user->id) continue;
+                    if (!$incoming || array_key_exists($incoming, $copies) || !Records::savedBy($receipt, $user)) continue;
                     $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
                     if (isset($known['identity']) && $known['identity'] !== $identity) continue;
                     $remote = $this->saving->readSavedMethod($incoming);
@@ -100,7 +96,7 @@ final class Removal
                 }
             }
             // Resume receipt-only copies even after a previous detach lost its response or became a 404.
-            if (($previous['customer'] ?? null) === $customer && ($previous['gateway_id'] ?? null) == $gateway->id) {
+            if (Records::scoped($previous, $customer, $gateway)) {
                 foreach ($previous['copies'] as $reference => $id) {
                     if (array_key_exists($reference, $copies)) continue;
                     $remote = $this->saving->readSavedMethod($reference);
@@ -128,10 +124,10 @@ final class Removal
                 $references = array_fill_keys(array_keys($copies), null);
                 foreach ($matched as $match) $references[$match->external_reference] = $match->id;
                 if (Index::savedMethodCopiesInUse($user, $references)) return false;
-                $old = json_decode($user->properties()->where('key', $journalKey)->first()?->value ?? 'null', true);
+                $old = Records::read($user, $journalKey);
                 $journal = ['user_id' => $user->id, 'gateway_id' => $gateway->id, 'customer' => $customer,
                     'identity' => $identity, 'copies' => [], 'detached' => []];
-                if (($old['customer'] ?? null) === $customer && ($old['gateway_id'] ?? null) == $gateway->id) {
+                if (Records::scoped($old, $customer, $gateway)) {
                     $journal['copies'] = $old['copies'];
                     $journal['detached'] = $old['detached'];
                 }
@@ -140,10 +136,10 @@ final class Removal
                     foreach ($matched as $match) if ($match->external_reference === $reference) $journal['copies'][$reference] = $match->id;
                     // A removal in progress cannot be undone by a delayed or differently sourced save.
                     $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
-                    $user->properties()->updateOrCreate(['key' => 'ae_stripe_method_' . $reference], ['value' => json_encode(
-                        array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]), JSON_THROW_ON_ERROR)]);
+                    Records::write($user, Records::methodKey($reference),
+                        array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]));
                 }
-                $user->properties()->updateOrCreate(['key' => $journalKey], ['value' => json_encode($journal, JSON_THROW_ON_ERROR)]);
+                Records::write($user, $journalKey, $journal);
                 return $journal;
             });
             if (!$journal) return false;
@@ -160,8 +156,8 @@ final class Removal
                     $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
                     unset($index['removing']);
                     $index['removed'] = true;
-                    $user->properties()->updateOrCreate(['key' => 'ae_stripe_method_' . $reference], ['value' => json_encode($index, JSON_THROW_ON_ERROR)]);
-                    $user->properties()->updateOrCreate(['key' => $journalKey], ['value' => json_encode($journal, JSON_THROW_ON_ERROR)]);
+                    Records::write($user, Records::methodKey($reference), $index);
+                    Records::write($user, $journalKey, $journal);
                 });
             }
         } catch (ConnectionException | RequestException $e) {
@@ -204,15 +200,14 @@ final class Removal
             // Leave core its normal clicked-row deletion only when final validation succeeds.
             if (($reference !== $clicked || !$valid) && !$row->trashed()) $row->delete();
         }
-        foreach ($user->properties()->where('key', 'like', 'ae_stripe_saved_%')->get() as $property) {
-            $receipt = json_decode($property->value, true);
-            if (($receipt['consent']['user_id'] ?? null) != $user->id
+        foreach (Records::receipts($user) as $receiptKey => $receipt) {
+            if (!Records::savedBy($receipt, $user)
                 || (!isset($journal['detached'][$receipt['incoming'] ?? '']) && !isset($journal['detached'][$receipt['reference'] ?? '']))) continue;
             $receipt['removed'] = true;
-            $user->properties()->updateOrCreate(['key' => $property->key], ['value' => json_encode($receipt, JSON_THROW_ON_ERROR)]);
+            Records::write($user, $receiptKey, $receipt);
         }
         $journal['complete'] = count($journal['copies']) === count($journal['detached']);
-        $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($journal, JSON_THROW_ON_ERROR)]);
+        Records::write($user, $key, $journal);
         return $valid && $journal['complete'];
     }
 }
