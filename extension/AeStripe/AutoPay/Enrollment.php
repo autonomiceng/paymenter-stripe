@@ -21,8 +21,8 @@ final class Enrollment
      * "Auto Pay is on" email. The same card already on is the same enrollment: services are linked again, the record
      * stays and no second email goes out. Every On stops old renewal work. The caller holds the user row lock.
      */
-    public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, string $version = Account::AUTO_PAY_CONSENT,
-        array $extra = [], bool $cardChange = false): int
+    public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, array $extra = [],
+        bool $cardChange = false): int
     {
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('id', $agreementId)
@@ -33,7 +33,7 @@ final class Enrollment
         Account::rememberAutoPayCard($user, (int) $agreement->id);
         $generation = Account::nextAutoPayGeneration($user);
         if ((Account::autoPayDefault($user)['agreement_id'] ?? null) !== (int) $agreement->id) {
-            $record = ['version' => $version, 'user_id' => (int) $user->id,
+            $record = ['version' => Account::AUTO_PAY_CONSENT, 'user_id' => (int) $user->id,
                 'accepted_at' => $acceptedAt ?? time(), 'agreement_id' => (int) $agreement->id] + $extra;
             Account::storeAutoPayDefault($user, $record);
             if ($cardChange) self::queueAutoPayCardMail($user, $agreement, $generation);
@@ -59,16 +59,15 @@ final class Enrollment
      */
     public static function enableFromPayment(User $user, string $card, object $metadata): void
     {
-        $version = $metadata->ae_stripe_auto_pay ?? null;
         $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
         $gateway = Settings::gatewayQuery()->first();
-        if (!$gateway || !in_array($version, Account::AUTO_PAY_CONSENTS, true) || !preg_match('/\A\d+\z/', $generation)
-            || !Bundled::takesPayments()
+        if (!$gateway || ($metadata->ae_stripe_auto_pay ?? null) !== Account::AUTO_PAY_CONSENT
+            || !preg_match('/\A\d+\z/', $generation) || !Bundled::takesPayments()
             || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
-        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(), $version);
+        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time());
     }
 
     /**
@@ -163,13 +162,13 @@ final class Enrollment
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }
                 if (!$current) {
-                    $services = self::enableAutoPay($user, (int) $agreement->id, time(), Account::AUTO_PAY_CONSENT,
+                    $services = self::enableAutoPay($user, (int) $agreement->id, time(),
                         ['consent_via' => 'phone', 'consent_staff' => $staffId]);
                     return ['enabled' => true, 'turned_on' => true, 'services' => $services];
                 }
                 // Keep everything the consent record already says; only the card and who changed it are new.
                 $kept = array_diff_key($current, array_flip(['version', 'user_id', 'accepted_at', 'agreement_id']));
-                $services = self::enableAutoPay($user, (int) $agreement->id, (int) $current['accepted_at'], $current['version'],
+                $services = self::enableAutoPay($user, (int) $agreement->id, (int) $current['accepted_at'],
                     ['card_set_by' => $staffId, 'card_set_at' => time()] + $kept, cardChange: true);
                 return ['enabled' => true, 'turned_on' => false, 'services' => $services];
             }));

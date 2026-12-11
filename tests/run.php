@@ -105,7 +105,7 @@ $gateway = new AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret
 $gateway->installed();
 $intent = (object) ['id' => 'pi_test', 'customer' => 'cus_owner', 'status' => 'requires_payment_method',
     'payment_method_types' => ['card', 'link'], 'confirmation_method' => 'automatic', 'client_secret' => 'pi_test_secret', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'payment_method' => 'pm_test',
-    'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1']];
+    'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent_version' => 'off_session_v3']];
 $method = (object) ['id' => 'pm_test', 'customer' => 'cus_owner', 'type' => 'card',
     'card' => (object) ['brand' => 'visa', 'last4' => '4242', 'exp_year' => 2030, 'exp_month' => 5]];
 Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
@@ -119,7 +119,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
             'payment_method' => $method->id, 'latest_attempt' => null,
             'customer' => 'cus_owner',
             'metadata' => ['user_id' => 7, 'is_billing_agreement' => '1',
-                'ae_stripe_setup_consent' => 'off_session_v1', 'ae_stripe_setup_consent_at' => '1700000000',
+                'ae_stripe_setup_consent' => 'off_session_v3', 'ae_stripe_setup_consent_at' => '1700000000',
                 'ae_stripe_setup_consent_user' => '7']],
         default => throw new RuntimeException('Unexpected HTTP request: ' . $path),
     };
@@ -311,7 +311,7 @@ $disabledSetupId = 'seti_abcdefghijklmnopqrstuvwxyz';
 $disabledSetupIntent = (object) ['id' => $disabledSetupId, 'status' => 'succeeded', 'customer' => 'cus_owner',
     'payment_method' => 'pm_disabled', 'latest_attempt' => null,
     'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1',
-        'ae_stripe_setup_consent' => 'off_session_v1', 'ae_stripe_setup_consent_at' => '1700000000',
+        'ae_stripe_setup_consent' => 'off_session_v3', 'ae_stripe_setup_consent_at' => '1700000000',
         'ae_stripe_setup_consent_user' => '7']];
 Http::$handler = function ($verb, $path) use ($disabledSetupIntent, $disabledSetupId) {
     if ($path === '/customers/cus_owner') return ['id' => 'cus_owner'];
@@ -338,7 +338,6 @@ require __DIR__ . '/webhook-continuity.php';
 require __DIR__ . '/subscription-listeners.php';
 require __DIR__ . '/adoption.php';
 require __DIR__ . '/adoption-store.php';
-require __DIR__ . '/converted-metadata.php';
 require __DIR__ . '/settings.php';
 require __DIR__ . '/views.php';
 require __DIR__ . '/amounts.php';
@@ -370,7 +369,7 @@ foreach (['pending', 'removed-replay', 'version', 'cleanup-replay', 'cleanup-rem
 foreach (['http', 'contention', 'notice-first', 'post-state', 'retry', 'recovery', 'state-customer', 'state-owner', 'state-gateway', 'state-id', 'state-expiry', 'state-receipt', 'state-service', 'state-account', 'removal-customer', 'removal-owner', 'removal-gateway', 'removal-id'] as $cleanupCase) {
     (function () use ($cleanupCase) { require __DIR__ . '/cleanup-http.php'; })();
 }
-foreach (['pending-survivor', 'removed-survivor', 'reserved-survivor', 'bound-reservation', 'bound-reservation-late', 'orphan-reservation', 'removal-partial', 'removal-owner', 'removal-gateway', 'removal-id', 'removal-missing', 'save-reserved', 'save-reserved-new', 'save-reserved-expiry', 'save-replay', 'notice-during-cleanup', 'legacy-reserved-survivor', 'removing-message'] as $checkoutCase) {
+foreach (['pending-survivor', 'removed-survivor', 'reserved-survivor', 'bound-reservation', 'bound-reservation-late', 'orphan-reservation', 'removal-partial', 'removal-owner', 'removal-gateway', 'removal-id', 'removal-missing', 'save-reserved', 'save-reserved-new', 'save-reserved-expiry', 'save-replay', 'notice-during-cleanup', 'removing-message'] as $checkoutCase) {
     (function () use ($checkoutCase) { require __DIR__ . '/checkout-followups.php'; })();
 }
 foreach (['account-during', 'reserved-account', 'repair-account', 'repair-service', 'lost-detach', 'unreconciled', 'survivor-change', 'missing-identity', 'missing-customer', 'turn-off', 'inherit-during', 're-add'] as $bindingCase) {

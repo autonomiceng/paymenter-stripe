@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
 /**
  * A request claim: the idempotency key stored before a Stripe request, so a lost answer is replayed rather than repeated,
- * and the time Stripe started keeping that key. Claims stored by earlier versions read as they were written.
+ * and the time Stripe started keeping that key.
  */
 final class Claim
 {

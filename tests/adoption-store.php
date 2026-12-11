@@ -200,17 +200,6 @@ foreach ([true, false] as $enabledBefore) {
     DB::$tables = $original;
 }
 check(!array_filter(DB::$updates, fn ($update) => $update[0] === 'extensions' && array_key_exists('enabled', $update[1])), 'Enabled state never uses raw table updates');
-// Old manifests cannot restore an enabled state they never recorded.
-$legacy = $manifest;
-unset($legacy['before']['extensions'][1]['enabled'], $legacy['after']['extensions'][1]['enabled']);
-$engine->run($plan['digest']);
-$accountHandler = Http::$handler;
-Http::$handler = fn ($verb, $path, $data) => $path === '/account' ? ['id' => 'acct_fixture'] : ['id' => basename($path)];
-check($engine->redisplay($legacy, $result['manifest']) === ['pm_10' => 'ok', 'pm_12' => 'ok'], 'Redisplay accepts manifests created before enabled state was recorded');
-$engine->rollback($legacy);
-check(DB::$tables['extensions'][0]['enabled'] === false, 'Legacy rollback preserves current enabled state');
-DB::$tables = $original;
-Http::$handler = $accountHandler;
 $store->saveOutcomes($result['manifest'], ['pm_10' => 'retry']);
 check($store->outcomes($result['manifest']) === ['pm_10' => 'retry'], 'Atomic outcome file round trip');
 rejects(fn () => $store->load('../escape'), 'Use a manifest basename from storage');

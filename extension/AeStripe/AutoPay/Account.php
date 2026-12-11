@@ -12,11 +12,8 @@ use App\Models\{BillingAgreement, Invoice, Service, User};
 /** The account's Auto Pay state and the consent a payment carries to turn it on; the only reader and writer of its records. */
 final class Account
 {
-    // Account scope: every recurring service, current and new. Older new-services-only consent does not carry over.
-    // v2 is the sentence in autoPayConsent(); new turn-ons store it. v1 records, accepted under the same scope with
-    // longer words, stay valid until the customer turns Auto Pay off.
+    // Account scope: every recurring service, current and new. The sentence is in autoPayConsent().
     public const AUTO_PAY_CONSENT = 'auto_pay_account_v2';
-    public const AUTO_PAY_CONSENTS = ['auto_pay_account_v1', self::AUTO_PAY_CONSENT];
     public const AUTO_PAY_PROPERTY = 'ae_stripe_auto_pay_default';
     public const AUTO_PAY_CARD = 'ae_stripe_auto_pay_card';
     // Counts every Off and every new turn-on. A consent given before the count moved is older than the customer's
@@ -112,7 +109,7 @@ final class Account
     /** A consent record in our words, accepted by $userId, naming a card: the account record or a service's pending copy. */
     public static function consentRecord($record, $userId): bool
     {
-        return is_array($record) && in_array($record['version'] ?? null, self::AUTO_PAY_CONSENTS, true)
+        return is_array($record) && ($record['version'] ?? null) === self::AUTO_PAY_CONSENT
             && ($record['user_id'] ?? null) == $userId && !empty($record['accepted_at']) && is_int($record['agreement_id'] ?? null);
     }
 

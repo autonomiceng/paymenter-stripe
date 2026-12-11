@@ -124,7 +124,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($defau
         'card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 5, 'exp_year' => 2030, 'fingerprint' => 'fingerprint' . $id[1]], 'allow_redisplay' => 'always'];
     $answer = $defaultStripe($verb, $path, $data, $request);
     if ($verb === 'get' && preg_match('#^/payment_intents/pi_(80[12])$#', $path, $id)) {
-        $answer->metadata->ae_stripe_consent = '1';
+        [$answer->metadata->ae_stripe_consent, $answer->metadata->ae_stripe_consent_version] = ['1', 'off_session_v3'];
         $answer->metadata->ae_stripe_consent_at = (string) time();
         $answer->payment_method = 'pm_' . $id[1];
         $answer->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];

@@ -53,9 +53,8 @@ and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is 
 With **Link at checkout** set to the small button, Link shows only its mark, so the main button stays
 the obvious action. On the invoice it sits below Pay. Account setup offers two choices under one
 consent line: the Link wallet first, then "or add a card" and the card fields with Save card.
-Stripe's card terms are hidden because the form's own consent line covers saving. An unfinished
-account SetupIntent from an earlier release that offers other methods is cancelled and replaced when
-the form opens. The Payment Element does not list saved methods again: Paymenter's invoice page lists them beside it.
+Stripe's card terms are hidden because the form's own consent line covers saving.
+The Payment Element does not list saved methods again: Paymenter's invoice page lists them beside it.
 It and the Link button name the business from Paymenter's **Company Name** setting; when that
 is empty, Stripe uses the Stripe account's name.
 The **Save this card for next time** checkbox (it also covers Link) starts unchecked; checking it sets

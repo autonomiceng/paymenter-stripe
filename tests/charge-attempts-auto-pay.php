@@ -162,7 +162,7 @@ foreach (['reservation', 'confirmation'] as $stage) {
             $changeCard = function () use ($change) {
                 if ($change === 'off') unset(User::$row->props->values['ae_stripe_auto_pay_default']);
                 else User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                    'version' => 'auto_pay_account_v1', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
+                    'version' => 'auto_pay_account_v2', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
                 ]);
             };
             // Another tab commits before the reservation lock, or after it commits but before confirmation.
@@ -223,7 +223,7 @@ foreach (['card-off', 'card-switched', 'amount', 'declined', 'recovery-card', 'r
             $change = function () use ($invoice, $refusal) {
                 if (in_array($refusal, ['amount', 'recovery-amount'], true)) $invoice->total = 25;
                 elseif ($refusal === 'card-switched') User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                    'version' => 'auto_pay_account_v1', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
+                    'version' => 'auto_pay_account_v2', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
                 ]);
                 else unset(User::$row->props->values['ae_stripe_auto_pay_default']);
             };

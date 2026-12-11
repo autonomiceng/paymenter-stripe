@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Http;
 Gateway::$enabled = true;
 $oldHandler = Http::$handler;
 $optIntent = (object) ['id' => 'pi_options', 'confirmation_method' => 'manual', 'status' => 'requires_confirmation', 'customer' => 'cus_owner',
-    'payment_method' => 'pm_options', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1']];
+    'payment_method' => 'pm_options', 'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3']];
 $optIntent->setup_future_usage = 'off_session'; // Legacy top-level consent is insufficient.
 $optIntent->payment_method_options = (object) [
     'card' => (object) ['setup_future_usage' => 'off_session'],

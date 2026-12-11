@@ -94,21 +94,12 @@ final class Adoption
         });
     }
 
-    private function manifestSnapshot(array $plan, bool $allowRetiredBundled = false): array
-    {
-        $current = $this->store->snapshot($allowRetiredBundled);
-        $bundled = $plan['after']['bundled'];
-        // Older manifests did not include enabled state. Preserve it during restore.
-        if (!array_key_exists('enabled', $plan['after']['extensions'][$bundled])) unset($current['extensions'][$bundled]['enabled']);
-        return $current;
-    }
-
     public function rollback(array $plan): void
     {
         $this->store->selectSource((int) $plan['before']['bundled']);
         $identity = $this->preflight();
         $this->store->transaction(function () use ($plan, $identity) {
-            $current = $this->manifestSnapshot($plan, allowRetiredBundled: true);
+            $current = $this->store->snapshot(allowRetiredBundled: true);
             $expected = $plan['after'];
             // Native retirement is the sole allowed difference in the recorded scope.
             $bundled = $expected['bundled'];
@@ -125,7 +116,7 @@ final class Adoption
         $this->store->selectSource((int) $plan['before']['bundled']);
         if ($this->preflight() !== $plan['identity']) throw new AdoptionRefusal('Stripe identity changed');
         $this->store->transaction(function () use ($plan) {
-            if ($this->manifestSnapshot($plan) !== $plan['after']) throw new AdoptionRefusal('Redisplay drift; review ownership first');
+            if ($this->store->snapshot() !== $plan['after']) throw new AdoptionRefusal('Redisplay drift; review ownership first');
         });
         $outcomes = $this->store->outcomes($name);
         $key = $this->store->configuration()[1]['secret'];
@@ -138,7 +129,7 @@ final class Adoption
             try {
                 $this->store->transaction(function () use ($plan, $row, $key, $method) {
                     $this->store->lockUser((int) $row['user_id']);
-                    if ($this->manifestSnapshot($plan) !== $plan['after']) throw new AdoptionRefusal('Redisplay drift; review ownership first');
+                    if ($this->store->snapshot() !== $plan['after']) throw new AdoptionRefusal('Redisplay drift; review ownership first');
                 });
                 $this->store->stripe($key, 'post', '/payment_methods/' . $method, ['allow_redisplay' => 'always'],
                     'redisplay_' . hash('sha256', $plan['digest'] . ':' . $method));

@@ -12,7 +12,6 @@ use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Http\Client\RequestException;
 use App\Exceptions\DisplayException;
 
 /** Adding a payment method from the account page: Stripe setup, saving consent and the saved result. */
@@ -90,18 +89,15 @@ final class Setup
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',
-            'version' => 'sometimes|string|in:' . implode(',', Saving::SAVE_CONSENTS),
         ]);
-        abort_unless($request->boolean('consent'), 422);
-        $version = $request->input('version') ?? 'off_session_v1';
-        abort_unless(in_array($version, Saving::SAVE_CONSENTS, true), 422);
+        abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         $user = User::findOrFail(Auth::id());
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
             && Customers::owns($user, $intent), 403);
         if ($intent->status === 'requires_action') {
-            abort_unless(in_array($intent->metadata->ae_stripe_setup_consent ?? null, Saving::SAVE_CONSENTS, true)
+            abort_unless(($intent->metadata->ae_stripe_setup_consent ?? null) === Saving::SAVE_CONSENT
                 && !empty($intent->metadata->ae_stripe_setup_consent_at)
                 && ($intent->metadata->ae_stripe_setup_consent_user ?? null) == Auth::id(), 409);
             return response()->json(['ok' => true]);
@@ -109,7 +105,7 @@ final class Setup
         abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation']), 409);
         // Record the versioned terms and authenticated acceptance before confirmation.
         $this->client->request('post', '/setup_intents/' . $intent->id, ['metadata' => [
-            'ae_stripe_setup_consent' => $version,
+            'ae_stripe_setup_consent' => Saving::SAVE_CONSENT,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),
         ]]);
@@ -144,22 +140,6 @@ final class Setup
                 && ($intent->metadata->is_billing_agreement ?? null) === '1'
                 && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
             abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
-            if (isset($data['allowed_payment_method_types'], $intent->payment_method_types)
-                && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types, $data['allowed_payment_method_types'])) {
-                // An unfinished intent from an earlier release offers other methods. Replace it with the current set.
-                try {
-                    $canceled = $this->client->request('post', '/setup_intents/' . $intent->id . '/cancel');
-                } catch (RequestException $error) {
-                    if ($error->response->json('error.code') !== 'setup_intent_unexpected_state') throw $error;
-                    // Another request may have completed or canceled this intent after our lookup.
-                    $canceled = $this->client->request('get', '/setup_intents/' . $intent->id);
-                    if (!in_array($canceled->status, ['succeeded', 'canceled'], true)) throw $error;
-                }
-                abort_unless(($canceled->id ?? null) === $intent->id
-                    && in_array($canceled->status, ['succeeded', 'canceled'], true), 409);
-                $attempt = $reserve($attempt['key']);
-                continue;
-            }
             return $intent;
         }
         // Commit the retry key before HTTP. An ambiguous response must never create a second intent.

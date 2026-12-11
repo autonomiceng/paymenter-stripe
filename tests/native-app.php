@@ -336,7 +336,7 @@ function nativeSetupIntent(string $name, string $method = 'pm_new'): object
 {
     return (object) ['id' => 'seti_' . str_pad($name, 24, '0'), 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => $method,
         'latest_attempt' => null, 'metadata' => (object) ['user_id' => '7', 'ae_stripe_gateway' => '1', 'is_billing_agreement' => '1',
-            'ae_stripe_setup_consent' => 'off_session_v1', 'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1700000000']];
+            'ae_stripe_setup_consent' => 'off_session_v3', 'ae_stripe_setup_consent_user' => '7', 'ae_stripe_setup_consent_at' => '1700000000']];
 }
 /** Stripe fixture for the setup and the given methods: posts update redisplay, detach clears the customer. */
 function nativeMethodHandler(array &$methods, ?object $setup = null): Closure

@@ -415,9 +415,6 @@ check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account
 check(invoke($gateway, 'autoPayOffered', $user) === false, 'The pay dialog offers no Auto Pay box while it is on');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check(count($mails()) === $mailCount + 1, 'Turning Auto Pay off sends no email');
-$user->props->values['ae_stripe_auto_pay_default'] = json_encode(['version' => 'auto_pay_account_v1', 'user_id' => 7,
-    'accepted_at' => 1794071700, 'agreement_id' => 94]);
-check(($gateway->autoPayDefault($user)['agreement_id'] ?? null) === 94, 'A record accepted under the v1 words stays valid');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 $payer->decline = 'Your bank declined this card. Try a different card, or contact your bank.';
 $declined = new Invoice($user); $declined->id = 52;
@@ -435,7 +432,7 @@ check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && i
     === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => ''], 'The pay dialog records Auto Pay consent only when ticked');
 $paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status, 'customer' => 'cus_owner',
     'payment_method' => 'pm_turn_on', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-    'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
+    'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
 // Stripe's copy of the card the customer entered, the one this account already saved as pm_turn_on.
 $oldHandler = Http::$handler;

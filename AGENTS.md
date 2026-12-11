@@ -54,7 +54,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Request claims: `Stripe/Claim.php` makes the key, stores the claim and says while Stripe keeps the key (`live`).
 - Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
-- Notice classes live in `Notices/`; the `AeStripe.php` autoloader keeps the old name of a moved queued job class.
+- Notice classes live in `Notices/`.
 - Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`,
   except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.

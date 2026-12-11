@@ -60,8 +60,7 @@ It explains that Auto Pay can charge when the customer is away and saving does
 not enable it. The authenticated CSRF-protected setup-consent endpoint checks the
 SetupIntent's user, customer, purpose and unfinished status, then records
 `off_session_v3`, authenticated user ID and server acceptance time in Stripe metadata.
-Legacy forms without a version retain `off_session_v1`; a v1 authentication resume
-keeps its original metadata. Every consent version saves only a payment method. None can
+A form without that version is refused. The consent saves only a payment method. It cannot
 enroll services through a webhook or redirect. Existing agreements stay unchanged.
 The line appears before the Stripe controls, so the customer reads it before
 choosing. Choosing Link or Save card is the agreement: the form records consent
@@ -144,11 +143,10 @@ At 25 hours, recovery resumes so abandoned claims do not block forever.
 Pay and Add payment method enumerate all customer-list pages outside database locks,
 matching owner metadata and the new claim's `ae_stripe_customer_claim` marker. A unique
 match is bound; a complete listing with no match permits a fresh claim. An empty search
-result is never used. Legacy claims without a marker match the unique owner-metadata
-customer other than the previous binding. Claim and binding ownership are rechecked
+result is never used. Claim and binding ownership are rechecked
 under the same user scope before replacement or finalization. Lookup failures preserve
 the claim for retry. Multiple matches require reconciliation of that property's customer
-binding: the system cannot infer which of several legacy customers owns the lost response.
+binding: the system cannot infer which of several matching customers owns the lost response.
 
 Customer setup failures stop checkout with a plain retry message. A rejected Customer
 Session request logs only the invoice ID and HTTP status; checkout still accepts a
@@ -364,7 +362,6 @@ still needs the sandbox checks below.
 An existing Stripe customer is replaced only when Stripe returns `deleted: true`
 or HTTP 404 with `resource_missing`. Other lookup failures stop the operation and
 preserve `stripe_id`. During authentication, consent changes still return 409.
-Include an unfinished intent from the earlier release in the sandbox consent checks.
 
 Confirmed and processing payments retain a display label in the extension-owned
 `ae_stripe_transaction_methods` table, keyed by native invoice transaction ID.

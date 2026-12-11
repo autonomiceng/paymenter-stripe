@@ -68,7 +68,7 @@
         "tests/charge-attempts-receipts.php", "tests/charge-attempts-stripe.php", "tests/charge-attempts-payments-cancellation.php",
         "tests/charge-attempts-payments-checkout.php", "tests/charge-attempts-payments-settlement.php", "tests/charge-attempts-payments-charges.php",
         "tests/checkout-followups.php", "tests/checkout-owner.php", "tests/ci-coverage.php",
-        "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/converted-metadata.php", "tests/domains-boundary.php", "tests/failures.php",
+        "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/domains-boundary.php", "tests/failures.php",
         "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/payment-regressions.php", "tests/receipt-claim.php",

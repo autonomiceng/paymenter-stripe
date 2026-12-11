@@ -40,7 +40,7 @@ foreach (['service-during', 'service-reserved', 'invoice-reserved', 'repair-serv
                     $entered = true;
                     $service->update(['billing_agreement_id' => $new->id]);
                     foreach (['ae_stripe_auto_pay_default', 'ae_stripe_auto_pay_card'] as $key) $user->properties()->create(['key' => $key, 'value' => json_encode([
-                        'user_id' => $user->id, 'agreement_id' => $new->id, 'accepted_at' => 1700000000, 'version' => 'auto_pay_account_v1',
+                        'user_id' => $user->id, 'agreement_id' => $new->id, 'accepted_at' => 1700000000, 'version' => 'auto_pay_account_v2',
                     ])]);
                 }
                 $remote['customer'] = null;

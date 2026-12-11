@@ -32,36 +32,31 @@ check($gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']))[
     'Add card without recorded consent returns to the payment methods page refused');
 $agreementIntent->status = 'requires_payment_method';
 Auth::$id = 99;
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 403');
+rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 403');
 Auth::$id = 7;
 $agreementIntent->customer = 'cus_other';
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 403');
+rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 403');
 $agreementIntent->customer = 'cus_owner';
-$gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true]));
-check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v1'
+$gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']));
+check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v3'
     && $agreementIntent->metadata->ae_stripe_setup_consent_user === '7'
     && preg_match('/^[0-9]+$/D', $agreementIntent->metadata->ae_stripe_setup_consent_at) === 1, 'Consent records terms, authenticated user and server timestamp');
 $agreementIntent->status = 'requires_action';
 $before = count(Http::$calls);
 $recordedMetadata = clone $agreementIntent->metadata;
-check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true]))['data']['ok'] === true
+check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']))['data']['ok'] === true
     && count(Http::$calls) === $before + 1 && end(Http::$calls)[0] === 'get'
     && $agreementIntent->metadata == $recordedMetadata, 'Setup authentication retry preserves recorded consent without metadata writes');
 foreach (['ae_stripe_setup_consent' => 'unknown', 'ae_stripe_setup_consent_at' => '', 'ae_stripe_setup_consent_user' => '99'] as $key => $invalid) {
     $saved = $agreementIntent->metadata->$key;
     $agreementIntent->metadata->$key = $invalid;
-    rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 409');
+    rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
     $agreementIntent->metadata->$key = $saved;
 }
-// A new form accepts v2; a v1 authentication resume never rewrites the old terms.
-check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v2']))['data']['ok'] === true
-    && $agreementIntent->metadata == $recordedMetadata, 'Legacy authentication resumes without acquiring new consent scope');
 $agreementIntent->status = 'requires_payment_method';
 rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'unknown'])), 'HTTP 422');
 $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']));
 check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v3', 'New setup forms record the v3 version of the Add card dialog');
-$gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v2']));
-check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v2', 'A form opened before the upgrade still records its v2 version');
 $agreementIntent->status = 'succeeded';
 $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
 $gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']));
@@ -77,8 +72,8 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
 }
 $agreementIntent->metadata->ae_stripe_setup_consent_user = '99';
 check(invoke($gateway, 'setupBillingAgreement', $agreementIntent) === false, 'Consent recorded for another user cannot persist');
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 409');
+rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
 Gateway::$enabled = false;
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true])), 'HTTP 409');
+rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
 Http::$handler = $previousHandler;
 ExtensionHelper::$agreements = $consentAgreements;

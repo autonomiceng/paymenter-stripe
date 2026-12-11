@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 
 use App\Models\{Audit, Credit, Invoice};
-use Illuminate\Support\Facades\{Auth, Schema};
+use Illuminate\Support\Facades\Auth;
 
 /** Refunds and disputes recorded on a receipt as staff see them: history, cash summary, review decisions and their resolution. */
 final class Reversals
@@ -256,7 +256,7 @@ final class Reversals
         // before bills has none, and staff resolve it as before.
         $billed = $row->state === 'lost' && ($stored?->state !== 'lost' || isset($stored->bill_invoice_id));
         $cleared = in_array($row->state, ['won', 'cleared'], true) || $billed || $safe || $row->state === 'failed' && !$failedReview;
-        $resolution = !$cleared && ($locked || Schema::hasTable('audits')) && Reviews::reversalResolved($invoice, $reviewKey);
+        $resolution = !$cleared && Reviews::reversalResolved($invoice, $reviewKey);
         return ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
             'review_status' => $cleared ? 'cleared' : ($resolution ? 'resolved' : 'needs_review')];
     }

@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 $invoke = fn ($method, ...$args) => invoke($gateway, $method, ...$args);
 $intent = json_decode(json_encode(['id' => 'pi_followup', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
     'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
-    'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_at' => '1794071700']]));
+    'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']]));
 $notice = fn ($token, $changes = []) => DB::table('ae_stripe_card_notices')->insertGetId($changes + ['token' => $token, 'user_id' => $user->id,
     'invoice_id' => $invoice->id, 'intent_id' => $intent->id, 'created_at' => now()->timestamp, 'state' => 'pending']);
 $stored = fn ($id) => ($row = DB::table('ae_stripe_card_notices')->find($id)) ? (array) $row : null;
