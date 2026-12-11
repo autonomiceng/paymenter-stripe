@@ -19,8 +19,8 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
   PaymentIntent status means.
 - `Payments/`: checkout, charges and payment attempts. `Attempt::step` decides whether an invoice may take a
   confirmation; `Settlement` is the only code that adds native payments, fees, credit or `invoice_transactions` rows.
-- `Receipts/`: the receipt ledger, money going back (`Returns`: return and refund sending, plus the refund and
-  dispute events it already records; add only sending there) and the refunds and disputes staff review (`Reversals`).
+- `Receipts/`: the receipt ledger, money going back (`Returns`: sending returns and their state), the refunds and
+  disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Subscriptions/`: Stripe subscriptions of services and their invoices.

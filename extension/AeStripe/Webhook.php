@@ -11,7 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Schedules;
 use Paymenter\Extensions\Gateways\AeStripe\Subscriptions\Invoices;
@@ -48,7 +48,7 @@ final class Webhook
         'charge.dispute.closed' => ['dispute', false],
     ];
 
-    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
+    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents, private Schedules $schedules, private Invoices $invoices) {}
 
     public function webhook(Request $request)
     {
@@ -122,10 +122,10 @@ final class Webhook
                 $this->intents->recordIntentPayment($object, 'failed');
                 break;
             case 'refund':
-                if (!$this->returns->advanceReturnOnRefund($object)) $this->returns->recordReceiptReversalEvent($object, 'refund');
+                if (!$this->returns->advanceReturnOnRefund($object)) $this->observations->recordReceiptReversalEvent($object, 'refund');
                 break;
             case 'dispute':
-                $this->returns->recordReceiptReversalEvent($object, 'dispute');
+                $this->observations->recordReceiptReversalEvent($object, 'dispute');
                 break;
             case 'chargeFee':
                 if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);
