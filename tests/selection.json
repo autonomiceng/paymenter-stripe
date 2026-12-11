@@ -86,7 +86,8 @@
         "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php", "tests/card-dedupe.php",
         "tests/checkout-locks.php", "tests/gateway-settings.php", "tests/native-app.php", "tests/native-auto-pay-consent.php",
         "tests/native-cleanup-bindings.php", "tests/native-pending-polish.php", "tests/native-receipt-returns.php",
-        "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-returns.php",
+        "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-return-guards.php",
+        "tests/receipt-return-recovery.php",
         "tests/receipt-reversals.php", "tests/reversal-review.php", "tests/settlement-regressions.php", "tests/subscription-cancellations.php"
       ],
       "offline": [],

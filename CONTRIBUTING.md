@@ -7,7 +7,8 @@ the Domains renewal fake implements that commit's published contract, never a co
 Suites listed in `tests/native-suites.php` run on a pristine Paymenter 1.6.1 release
 with its Composer dependencies and in-memory SQLite. Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
-(`--receipt-returns` is a shortcut for that suite).
+The `--receipt-returns` shortcut runs both `receipt-return-guards` and
+`receipt-return-recovery` in separate processes.
 
 ```sh
 php -n tests/run.php

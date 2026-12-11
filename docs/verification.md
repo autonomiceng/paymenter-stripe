@@ -34,8 +34,9 @@ verifies migration, upgrade, unique key, foreign key and rollback on SQLite.
 `tests/native-receipt-returns.php` covers independent allocation rows beyond the old aggregate
 TEXT limit, due-work indexing, native closed-invoice event suppression and cash/credit
 classification. The matrix also runs every suite in `tests/native-suites.php`; the receipt return and reversal suites use real Paymenter models, listeners and invoice transactions.
-Run them with `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=receipt-returns php tests/run.php`
-and `PAY_NATIVE_SUITE=receipt-reversals` against the same release.
+Run both receipt return suites with `PAYMENTER_TEST_APP=/path/to/pristine-release php tests/run.php --receipt-returns`,
+or select `PAY_NATIVE_SUITE=receipt-return-guards` or `PAY_NATIVE_SUITE=receipt-return-recovery` individually.
+Run `PAY_NATIVE_SUITE=receipt-reversals` against the same release.
 These tests use disposable in-memory SQLite, never the installed application database.
 
 `tests/native-auto-pay-consent.php` verifies that the minimal `{"enabled":false}` request clears
