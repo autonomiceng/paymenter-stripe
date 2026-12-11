@@ -20,6 +20,9 @@ final class Commands
 {
     public const RETURN_HOLD = 'A payment return on this invoice is still open. Open a ticket before you pay again.';
     private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
+    private const AMOUNT_CHANGED = 'The amount due changed. Refresh the invoice before paying.';
+    private const AUTO_PAY_CARD_CHANGED = 'The Auto Pay card changed. Refresh Payment methods before paying.';
+    private const METHOD_REMOVED = 'This payment method was removed. Choose another payment method.';
 
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
@@ -135,10 +138,10 @@ final class Commands
             }
             if (isset($data['accepted_amount']) && ($data['accepted_amount'] !== $amount
                 || strtolower($data['accepted_currency']) !== strtolower($current->currency_code))) {
-                throw new DisplayException('The amount due changed. Refresh the invoice before paying.');
+                throw new DisplayException(self::AMOUNT_CHANGED);
             }
             if (isset($data['auto_pay_agreement']) && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== $data['auto_pay_agreement']) {
-                throw new DisplayException('The Auto Pay card changed. Refresh Payment methods before paying.');
+                throw new DisplayException(self::AUTO_PAY_CARD_CHANGED);
             }
             $customerPay = $elements || array_key_exists('renewal_start', $data) && !$data['renewal_start'];
             // A schedule with no debit takes only its own due retry, which sends no renewal_start, or the customer's payment.
@@ -177,9 +180,9 @@ final class Commands
             if (!Attempt::same($stored, $command)) return; // Already ended.
             if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
-                $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? 'The amount due changed. Refresh the invoice before paying.'
+                $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? self::AMOUNT_CHANGED
                     : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
-                        ? 'The Auto Pay card changed. Refresh Payment methods before paying.' : Rules::NOT_COMPLETED);
+                        ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
             }
             $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
         });
@@ -218,7 +221,7 @@ final class Commands
             $params['metadata'] += $data['metadata'] ?? [];
         } else {
             $card = BillingAgreement::where('id', $data['agreement_id'])->first()?->external_reference;
-            if (!$card) throw new DisplayException('This payment method was removed. Choose another payment method.');
+            if (!$card) throw new DisplayException(self::METHOD_REMOVED);
             $params += ['confirmation_method' => 'manual', 'payment_method' => $card];
             if (isset($data['auto_pay_consent'])) $params['metadata'] += $data['auto_pay_consent'];
             $command = ['agreement_id' => $data['agreement_id'], 'card' => $card, 'needs_auto_pay' => isset($data['auto_pay_agreement'])] + $command;
@@ -318,13 +321,13 @@ final class Commands
             if (!$authority && !$replay) Attempt::moveSchedule($current, 'stopped');
         }
         if ($stored->needs_auto_pay
-            && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= 'The Auto Pay card changed. Refresh Payment methods before paying.';
+            && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= self::AUTO_PAY_CARD_CHANGED;
         if (!$elements && $revoked === null) {
             $card = $stored->card;
             $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();
             $index = $active ? Index::savedMethodIndex($user, $card, $intent->customer, $active->gateway) : [];
             if (!$active || $active->user_id != $user->id || ($active->gateway->extension ?? null) !== 'AeStripe' || $active->external_reference !== $card
-                || ($intent->payment_method ?? null) !== $card || !empty($index['removing']) || !empty($index['removed'])) $revoked = 'This payment method was removed. Choose another payment method.';
+                || ($intent->payment_method ?? null) !== $card || !empty($index['removing']) || !empty($index['removed'])) $revoked = self::METHOD_REMOVED;
             elseif (($method->customer ?? null) !== $intent->customer) $revoked = 'This payment method is no longer saved. Choose another payment method.';
         }
         return $revoked;
@@ -338,12 +341,12 @@ final class Commands
         if ($held) Rules::paymentPending(self::RETURN_HOLD);
         // Currency before any replay: equal minor units in another currency are another debit.
         $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
-        if ($replay) return $changed ? new DisplayException('The amount due changed. Refresh the invoice before paying.') : $stored;
+        if ($replay) return $changed ? new DisplayException(self::AMOUNT_CHANGED) : $stored;
         if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
         if ($changed || $intent->amount !== $amount
             || $expectedAmount !== null && $amount !== $expectedAmount
             || $expectedCurrency !== null && strtolower($expectedCurrency) !== strtolower($current->currency_code)) {
-            return new DisplayException('The amount due changed. Refresh the invoice before paying.');
+            return new DisplayException(self::AMOUNT_CHANGED);
         }
         if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
         if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements

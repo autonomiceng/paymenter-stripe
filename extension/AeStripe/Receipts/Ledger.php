@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 final class Ledger
 {
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
+    private const NEEDS_LOCK = 'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.';
 
     public static function receiptHeaders()
     {
@@ -107,8 +108,7 @@ final class Ledger
 
     public static function receiptGroups(Invoice $invoice, bool $locked): iterable
     {
-        abort_if($locked && DB::transactionLevel() === 0, 409,
-            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        abort_if($locked && DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
         $headers = self::receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id');
         foreach (($locked ? $headers->lockForUpdate() : $headers)->get() as $header) {
             $entries = self::receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key');
@@ -119,8 +119,7 @@ final class Ledger
     /** Verified local posting facts. Pass locked: true only with the caller's invoice lock held. */
     public static function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
     {
-        abort_if($locked && DB::transactionLevel() === 0, 409,
-            'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.');
+        abort_if($locked && DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
         $native = !ExtensionLocks::holdsUser($invoice->user_id);
         $transactions = self::receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
         if ($locked) $invoice->setRelation('transactions', collect($transactions));

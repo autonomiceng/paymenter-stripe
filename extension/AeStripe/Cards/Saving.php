@@ -24,6 +24,8 @@ final class Saving
      * versions stay accepted so a form opened before an upgrade still saves.
      */
     public const ADDED = 'Payment method added.';
+    private const REMOVED = 'This payment method was removed. Add a new payment method.';
+    private const EXPIRY_UPDATED = 'This card is already saved. We updated its expiry to %s/%s.';
     public const SAVE_CONSENT = 'off_session_v3';
     public const SAVE_CONSENTS = ['off_session_v1', 'off_session_v2', self::SAVE_CONSENT];
 
@@ -103,7 +105,7 @@ final class Saving
                 User::where('id', $user->id)->firstOrFail();
                 return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
             });
-            if (!$active) throw new DisplayException('This payment method was removed. Add a new payment method.');
+            if (!$active) throw new DisplayException(self::REMOVED);
             if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
             return $receipt['message'] ? ['message' => $receipt['message']] : true;
         }
@@ -114,13 +116,12 @@ final class Saving
             if (Records::reservedFor($legacy, $customer, $gateway)) {
                 $retained = null;
                 foreach ($rows as $row) if ($row->external_reference === ($legacy['kept'] ?? null)) $retained = $row;
-                if (!$retained) throw new DisplayException('This payment method was removed. Add a new payment method.');
+                if (!$retained) throw new DisplayException(self::REMOVED);
                 $remote = $this->client->request('get', '/payment_methods/' . $retained->external_reference);
                 if (($remote->customer ?? null) === $customer && ($identity = Details::savedMethodIdentity($method)) !== null
                     && Details::savedMethodIdentity($remote) === $identity) {
                     if (Index::savedMethodUnavailable($user, $retained->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
-                    return ['message' => 'This card is already saved. We updated its expiry to '
-                        . substr($retained->expiry, 5, 2) . '/' . substr($retained->expiry, 0, 4) . '.'];
+                    return ['message' => sprintf(self::EXPIRY_UPDATED, substr($retained->expiry, 5, 2), substr($retained->expiry, 0, 4))];
                 }
             }
         }
@@ -165,11 +166,11 @@ final class Saving
                 $row->update(['value' => Records::encode($receipt)]);
             }
             if (($receipt['incoming'] ?? null) !== $incomingId) throw new DisplayException('This saved payment method changed. Add it again.');
-            if ($receipt['removed'] ?? false) throw new DisplayException('This payment method was removed. Add a new payment method.');
+            if ($receipt['removed'] ?? false) throw new DisplayException(self::REMOVED);
             return $receipt['consent'];
         });
         if (Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removed'] ?? false) {
-            throw new DisplayException('This payment method was removed. Add a new payment method.');
+            throw new DisplayException(self::REMOVED);
         }
         if (isset(Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
             throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
@@ -226,9 +227,9 @@ final class Saving
             if ($row && ($row->user_id != $user->id || $row->gateway_id != $gateway->id)) {
                 throw new DisplayException('This payment method can\'t be used on this account. Add a new payment method.');
             }
-            if ($row?->trashed()) throw new DisplayException('This payment method was removed. Add a new payment method.');
+            if ($row?->trashed()) throw new DisplayException(self::REMOVED);
             if (Index::savedMethodIndex($user, $reference, $customer, $gateway)['removed'] ?? false) {
-                throw new DisplayException('This payment method was removed. Add a new payment method.');
+                throw new DisplayException(self::REMOVED);
             }
         }
         $current = [];
@@ -299,7 +300,7 @@ final class Saving
         $reference = $kept?->external_reference ?? $incomingId;
         $data = $updates[$reference]['data'];
         $message = $kept !== null ? (($method->type ?? null) === 'card'
-            ? 'This card is already saved. We updated its expiry to ' . substr($data['expiry'], 5, 2) . '/' . substr($data['expiry'], 0, 4) . '.'
+            ? sprintf(self::EXPIRY_UPDATED, substr($data['expiry'], 5, 2), substr($data['expiry'], 0, 4))
             : 'This Link account is already saved. We updated it.') : null;
         $this->checkSave($user, $gateway, $customer, $incomingId, $rows, array_keys($updates));
         $agreement = $kept;
