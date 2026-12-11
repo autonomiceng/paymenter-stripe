@@ -18,7 +18,11 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 $install = !in_array($argv[1] ?? null, ['worker', 'case'], true);
 require __DIR__ . '/mariadb-app.php';
 $count = 0;
-function check($value, $label) { global $count; if (!$value) throw new RuntimeException($label); ++$count; }
+function check($value, $label) {
+    global $count;
+    if (!$value) { $at = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1)[0]; throw new RuntimeException($label . ' at ' . str_replace(dirname(__DIR__) . '/', '', $at['file']) . ':' . $at['line']); }
+    ++$count;
+}
 /** Customer $id, with Stripe customer cus_$id, owning a pending invoice of the total. */
 function customerInvoice(int $userId, int $invoiceId, float $total = 20): Invoice
 {
