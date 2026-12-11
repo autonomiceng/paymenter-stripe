@@ -173,14 +173,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
             \Livewire\store($component)->set('aeStripeNoticeDelay', $memo['aeStripeNoticeDelay'] ?? false);
         });
         app(\Livewire\EventBus::class)->on('render', function ($component) {
-            return function ($html, $replaceHtml) use ($component) {
-                if ($interval = $this->savedNotices->savedNoticePollInterval($component)) {
-                    // Skip non-element prefixes and respect quoted '>' inside the actual root tag.
-                    $root = '/\A(?:\s|<!--.*?-->|<\?.*?\?>|<!DOCTYPE[^>]*>)*<[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>/s';
-                    $patched = preg_replace_callback($root, fn ($match) => $match[0] . '<span hidden data-ae-stripe-notice-poll wire:key="ae-stripe-notice-poll-' . $interval . '" wire:poll.' . $interval . 's="$refresh"></span>', $html, 1);
-                    if (is_string($patched)) $replaceHtml($patched);
-                }
-            };
+            return fn ($html, $replaceHtml) => $this->savedNotices->addNoticePoll($component, $html, $replaceHtml);
         });
         app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) {
             $this->settings->hideInternalSettings($component);
@@ -336,7 +329,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function withReceiptScope(int $ownerId, callable $callback): mixed
     {
-        return $this->returns->withReceiptScope($ownerId, $callback);
+        return Ledger::withReceiptScope($ownerId, $callback);
     }
 
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
@@ -351,12 +344,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function receiptLedger(Invoice $invoice): array
     {
-        return $this->returns->receiptLedger($invoice);
+        return Ledger::receiptLedger($invoice);
     }
 
     public function receiptLedgerProjection(Invoice $invoice): array
     {
-        return $this->returns->receiptLedgerProjection($invoice);
+        return Ledger::receiptLedgerProjection($invoice);
     }
 
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
@@ -366,7 +359,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
     {
-        return $this->returns->lostDisputes($afterAt, $afterKey, $limit);
+        return Ledger::lostDisputes($afterAt, $afterKey, $limit);
     }
 
     public function accountDisputes(User $user): array
@@ -376,7 +369,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
     {
-        return $this->returns->receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
+        return Ledger::receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
     }
 
     public function invoiceReversalHistory(Invoice $invoice): array
@@ -449,9 +442,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->cancellation->invoicePaymentOpen($invoice);
     }
 
-    public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
+    public function cancelInvoicePayments($invoice): bool
     {
-        return $this->cancellation->cancelInvoicePayments($invoice, $forCredit, $expectedAttemptKey, $scan, $automated);
+        return $this->cancellation->cancelInvoicePayments($invoice);
     }
 
     public function webhook(Request $request)

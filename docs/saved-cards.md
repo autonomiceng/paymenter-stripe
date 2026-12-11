@@ -138,7 +138,7 @@ The original tab explains delayed saving once and reduces its notice poll to onc
 Failed notices stop polling but can deliver a later webhook success on an explicit refresh.
 Recovery reads up to 200 pending rows whose `retry_at` is due and whose user exists, the longest due first; retention
 reads up to 200 rows older than the retention period, including those of deleted users, while preserving receipts.
-Young and future-due rows are never read, so they need no owner lock or write. Exact row identity and values are
+Recovery never reads a row whose `retry_at` is still ahead, and retention never reads a row younger than the retention period. Exact row identity and values are
 rechecked under the owner lock before any change. Migration `2026_12_11_000005` copied notices kept in
 `ae_stripe_notice_*` user properties by earlier versions into the table and removed the old pass positions. A
 property it could not read, or one written without a token before Nov 8, stays where it was and is never sent.

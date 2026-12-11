@@ -44,7 +44,10 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - HTTP edges answer a refusal with 409 and its message: JSON for fetch calls (`Payments/Checkout.php`), a redirect with
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
-- Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`); audit is history.
+- Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
+- Audit: history, except nine events the code reads back to decide, only through `Payments/Reviews.php`:
+  `ae_stripe_attempt_review`, `_attempt_resolved`, `_payment_review`, `_subscription_review`, `_payment_refused`,
+  `_access_refused`, `_receipt_return`, `_receipt_reversal` and `_reversal_resolved`.
 - Attempts: an invoice's `ae_stripe_attempts` row may hold a debit, a renewal schedule or both, and a null debit `state`
   does not mean no schedule; `Attempt::find` reads the debit, `Attempt::schedule` the schedule, and only
   `Payments/Attempt.php` touches the table.
@@ -72,9 +75,9 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
 - `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
-  scope by name, the outbox or attempts table or a gateway row lookup outside the owners, a log message without the `AeStripe `
-  prefix, and a log or report call given a caught request exception or a context key named for an intent, payment
-  method, customer or card.
+  scope by name, the outbox or attempts table, an Auto Pay record, an audit `new_values->` query or a gateway row
+  lookup outside the owners, a log message without the `AeStripe ` prefix, and a log or report call given a caught
+  request exception or a context key named for an intent, payment method, customer or card.
 
 ## Small changes
 Each test command runs alone; native commands also need `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline

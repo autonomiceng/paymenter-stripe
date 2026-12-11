@@ -162,12 +162,16 @@ function warnings(): array
 $count = 0;
 function check($value, $label) {
     global $count;
-    if (!$value) throw new RuntimeException($label);
+    if (!$value) { $at = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1)[0]; throw new RuntimeException($label . ' at ' . str_replace(dirname(__DIR__) . '/', '', $at['file']) . ':' . $at['line']); }
     ++$count;
 }
 /** A strict comparison whose failure prints the expected and actual values. */
 function same($label, $expected, $actual) {
-    if ($expected !== $actual) throw new RuntimeException($label . "\nexpected: " . var_export($expected, true) . "\nactual: " . var_export($actual, true));
+    if ($expected !== $actual) {
+        $at = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1)[0];
+        throw new RuntimeException($label . ' at ' . str_replace(dirname(__DIR__) . '/', '', $at['file']) . ':' . $at['line']
+            . "\nexpected: " . var_export($expected, true) . "\nactual: " . var_export($actual, true));
+    }
     check(true, $label);
 }
 /** Expect an exception message; native aborts compare as "HTTP <status>". */

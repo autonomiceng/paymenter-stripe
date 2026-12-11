@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, InvoiceTransaction};
+use App\Models\{Audit, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
@@ -28,8 +28,7 @@ final class Reviews
         PaymentLock::withPaymentLock($invoice, function ($user, $current) {
             $attempt = Attempt::find($user, $current);
             if ($attempt?->state !== 'hold') return;
-            $audit = Audit::where('auditable_type', $current->getMorphClass())->where('auditable_id', $current->id)
-                ->where('event', 'ae_stripe_attempt_review')->where('new_values->attempt_key', $attempt->key)->first();
+            $audit = self::audit($current, 'ae_stripe_attempt_review', ['attempt_key' => $attempt->key]);
             $audit ??= Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'reason' => $attempt->reason,
@@ -85,11 +84,29 @@ final class Reviews
 
     // Writers hold the owner lock before their first read. A plain read sees their records without locking
     // the shared index gap where neighbouring invoices insert their audits.
-    public static function invoiceAuditExists($invoice, string $event, array $values): bool
+    public static function invoiceAuditExists($invoice, string $event, array $values): bool { return (bool) self::audit($invoice, $event, $values); }
+
+    /** The first audit row of $owner (an invoice or the gateway) for $event whose new values hold every field of $values. */
+    private static function audit($owner, string $event, array $values)
     {
-        $query = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)->where('event', $event);
+        $query = Audit::where('auditable_type', $owner->getMorphClass())->where('auditable_id', $owner->id)->where('event', $event);
         foreach ($values as $field => $value) $query = $query->where('new_values->' . $field, $value);
-        return (bool) $query->first();
+        return $query->first();
+    }
+
+    // Audit rows the code reads back to decide (AGENTS.md lists them). These three keep one notice per refusal or return.
+    public static function paymentRefusal($invoice, string $noticeKey) { return self::audit($invoice, 'ae_stripe_payment_refused', ['notice_key' => $noticeKey]); }
+    public static function accessRefusal($gateway, string $fingerprint) { return self::audit($gateway, 'ae_stripe_access_refused', ['key_fingerprint' => $fingerprint]); }
+    public static function receiptReturnRecorded($invoice, array $outcome): bool { return self::invoiceAuditExists($invoice, 'ae_stripe_receipt_return', $outcome); }
+    // A reversal review stays open until staff resolve this exact evidence. Locked callers hold the owner lock every resolution writer holds.
+    public static function reversalResolved($invoice, string $reviewKey): bool { return self::invoiceAuditExists($invoice, 'ae_stripe_reversal_resolved', ['review_key' => $reviewKey]); }
+    // Fee recovery expects no fee for a payment under a payment or subscription review: staff settle its funds.
+    public static function subscriptionReviewed($stripeInvoiceId): bool { return (bool) Audit::where('event', 'ae_stripe_subscription_review')->where('new_values->stripe_invoice_id', $stripeInvoiceId)->first(); }
+    public static function paymentReviewed(string $paymentId, $invoiceId = null): bool
+    {
+        $reviews = Audit::where('event', 'ae_stripe_payment_review')->where('new_values->payment_intent_id', $paymentId);
+        if ($invoiceId !== null) $reviews->where('auditable_type', (new Invoice)->getMorphClass())->where('auditable_id', $invoiceId);
+        return (bool) $reviews->first();
     }
 
     /** The staff notices for a payment review, also queued by the upgrade for alerts stored before the outbox. */

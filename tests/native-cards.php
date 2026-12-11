@@ -142,7 +142,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $failure = null;
     try { Livewire::withQueryParams(['saved_notice' => $token])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]); }
     catch (Throwable $e) { $failure = $e; }
-    $assert(Paymenter\Extensions\Gateways\AeStripe\RenderFailure::$hits === 1, 'The extension notice injection actually received the PCRE null result.');
+    $assert(Paymenter\Extensions\Gateways\AeStripe\Cards\RenderFailure::$hits === 1, 'The extension notice injection actually received the PCRE null result.');
     $assert(!$failure && is_string($rendered) && str_contains($rendered, 'wire:id') && str_contains($rendered, 'showPayModal'), 'A failed notice injection preserves the unpaid invoice and checkout controls.');
     $assert(!$requests && $invoice->fresh()->status === 'pending' && $stored($key)['state'] === 'pending', 'Render failure neither charges nor consumes the saved-card confirmation.');
 } elseif ($case === 'final-browser') {

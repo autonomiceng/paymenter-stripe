@@ -24,11 +24,11 @@ final class Inheritance
             User::where('id', $ownerId)->firstOrFail();
             $current = Service::where('id', $service->id)->lockForUpdate()->firstOrFail();
             if ($current->user_id != $ownerId) throw new \Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException('Service ownership changed. Refresh and try again.');
-            $property = $service->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
-            if (!$property) return;
-            $pending = json_decode($property->value, true);
+            $value = Account::pendingAutoPay($service);
+            if ($value === null) return;
+            $pending = json_decode($value, true);
             if ($service->isDirty('billing_agreement_id') || ($pending['user_id'] ?? null) == $ownerId) {
-                if (!$service->properties()->where('id', $property->id)->where('value', $property->value)->delete()) {
+                if (!Account::clearPendingAutoPayIf($service, $value)) {
                     throw new \Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException('Auto Pay setup changed. Refresh and try again.');
                 }
             }
@@ -44,7 +44,7 @@ final class Inheritance
         $owner = User::where('id', $service->user_id)->firstOrFail();
         if (!$record = Account::autoPayDefault($owner)) return;
         $value = json_encode($record, JSON_THROW_ON_ERROR);
-        $service->properties()->updateOrCreate(['key' => Account::AUTO_PAY_PENDING], ['value' => $value]);
+        Account::setPendingAutoPay($service, $value);
         DB::afterCommit(fn () => $this->finishAutoPayInheritance((int) $owner->id, (int) $service->id, $value));
     }
 
@@ -52,10 +52,10 @@ final class Inheritance
     public function retryAutoPayInheritance(): void
     {
         try { $this->savedNotices->pruneSavedMethodNotices(); } catch (\Throwable $e) { $this->savedNotices->noticeWarning('AeStripe notice cleanup will retry'); }
-        Service::whereHas('properties', fn ($query) => $query->where('key', Account::AUTO_PAY_PENDING))
+        Account::servicesPendingAutoPay()
             ->chunkById(100, function ($services) {
                 foreach ($services as $service) {
-                    $value = $service->properties()->where('key', Account::AUTO_PAY_PENDING)->first()?->value;
+                    $value = Account::pendingAutoPay($service);
                     $this->finishAutoPayInheritance((int) $service->user_id, (int) $service->id, $value);
                 }
             });
@@ -69,23 +69,22 @@ final class Inheritance
                 $user = User::where('id', $ownerId)->first();
                 $service = Service::where('id', $serviceId)->lockForUpdate()->first();
                 if (!$service || $service->user_id != $ownerId) return;
-                $property = $service->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
-                if (!$property || $property->value !== $value) return;
-                $pending = json_decode($property->value, true);
+                if (Account::pendingAutoPay($service) !== $value) return;
+                $pending = json_decode($value, true);
                 $record = $user ? Account::autoPayDefault($user) : null;
                 // Cleanup can move this acceptance to a verified same-card survivor without renewing consent.
                 $expected = is_array($pending) && $record ? array_replace(array_diff_key($pending, ['retry' => true]), ['agreement_id' => $record['agreement_id']]) : null;
                 if (!$record || $expected !== $record || ($pending['user_id'] ?? null) != $ownerId
                     || $service->billing_agreement_id || $service->subscription_id || ($service->plan?->type ?? null) !== 'recurring'
                     || $service->status === Service::STATUS_CANCELLED) {
-                    $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                    Account::clearPendingAutoPay($service);
                     return;
                 }
                 if (($pending['retry']['state'] ?? null) === 'stopped' || !Bundled::takesPayments()) return;
                 $agreement = BillingAgreement::where('id', $record['agreement_id'])->where('user_id', $user->id)->lockForUpdate()->firstOrFail();
                 Index::assertSavedMethodBindable($user, $agreement);
                 $service->update(['billing_agreement_id' => $agreement->id]);
-                $service->properties()->where('key', Account::AUTO_PAY_PENDING)->delete();
+                Account::clearPendingAutoPay($service);
             }));
         } catch (\Throwable $e) {
             if ($e instanceof \Paymenter\Extensions\Gateways\AeStripe\SavedMethodBusyException) return;
@@ -95,12 +94,11 @@ final class Inheritance
                 ExtensionLocks::user($ownerId, function () use ($ownerId, $serviceId, $value) {
                     User::where('id', $ownerId)->first();
                     $service = Service::where('id', $serviceId)->where('user_id', $ownerId)->lockForUpdate()->first();
-                    $property = $service?->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
-                    if (!$property || $property->value !== $value) return;
-                    $pending = json_decode($property->value, true);
+                    if (!$service || Account::pendingAutoPay($service) !== $value) return;
+                    $pending = json_decode($value, true);
                     $count = ($pending['retry']['attempts'] ?? 0) + 1;
                     $pending['retry'] = ['attempts' => $count, 'state' => $count >= 10 ? 'stopped' : 'pending'];
-                    $property->update(['value' => json_encode($pending, JSON_THROW_ON_ERROR)]);
+                    Account::setPendingAutoPay($service, json_encode($pending, JSON_THROW_ON_ERROR));
                     if ($count === 10) Log::error('AeStripe Auto Pay binding stopped after 10 tries', ['service_id' => $serviceId]);
                 });
             } catch (\Throwable $storageError) {
@@ -119,11 +117,10 @@ final class Inheritance
         }
         $states = [];
         foreach ($services as $service) {
-            $property = $service->properties()->where('key', Account::AUTO_PAY_PENDING)->first();
-            if ($service->user_id != Auth::id() || $service->billing_agreement_id || !$property) continue;
-            $pending = json_decode($property->value, true);
-            if (!is_array($pending) || !in_array($pending['version'] ?? null, Account::AUTO_PAY_CONSENTS, true) || empty($pending['accepted_at'])
-                || ($pending['user_id'] ?? null) != Auth::id() || !is_int($pending['agreement_id'] ?? null)
+            $value = Account::pendingAutoPay($service);
+            if ($service->user_id != Auth::id() || $service->billing_agreement_id || $value === null) continue;
+            $pending = json_decode($value, true);
+            if (!Account::consentRecord($pending, Auth::id())
                 || $service->subscription_id || $service->status === Service::STATUS_CANCELLED || ($service->plan?->type ?? null) !== 'recurring') continue;
             $state = ($pending['retry']['state'] ?? null) === 'stopped' ? 'stopped'
                 : (!Bundled::takesPayments() ? 'paused' : 'pending');

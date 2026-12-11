@@ -52,21 +52,16 @@ final class Cancellation
     }
 
     /** Retire the provider form before a caller applies credit. Unknown funds keep credit waiting. */
-    public function cancelInvoicePayments($invoice, bool $forCredit = false, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
+    public function cancelInvoicePayments($invoice, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
     {
         if (DB::transactionLevel() > 0 && !ExtensionLocks::holdsUser($invoice->user_id)) {
-            if ($forCredit) abort_unless($invoice->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
             // The native caller may hold the invoice. Defer all owner work, for the same attempt only.
             $key = $expectedAttemptKey ?? Attempt::find($invoice->user, $invoice)?->key;
             if ($key !== null) DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $key, scan: $scan, automated: $automated));
             return false;
         }
 
-        $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($forCredit, $expectedAttemptKey, $scan, $automated) {
-            if ($forCredit) {
-                abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
-                if ($current->status !== 'pending') return false;
-            }
+        $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($expectedAttemptKey, $scan, $automated) {
             $attempt = Attempt::find($user, $current);
             if ($expectedAttemptKey !== null && $attempt?->key !== $expectedAttemptKey) return false;
             if ($attempt && (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)
@@ -109,9 +104,7 @@ final class Cancellation
         $outcome = $this->intents->observeIntent($invoice, $fact);
         if ($refusal && in_array($outcome, [Outcome::Action, Outcome::Pending, Outcome::Declined], true)) throw $refusal;
         if ($outcome !== Outcome::Released) return false;
-        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact, $forCredit) {
-            if ($forCredit) abort_unless($current->user_id == \Illuminate\Support\Facades\Auth::id(), 403);
-            if ($forCredit && $current->status !== 'pending') return false;
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact) {
             $stored = Attempt::find($user, $current);
             if ($stored?->key !== $attempt->key || !Rules::verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
             $this->refusals->endCanceledAttempt($user, $current, $stored);

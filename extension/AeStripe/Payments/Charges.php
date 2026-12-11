@@ -27,7 +27,6 @@ class Charges
     {
         $collect = Bundled::gatewayEnabled();
         Outbox::retryPaymentNotices();
-        $this->commands->paymentStripeUnavailable = false;
         foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
             try {
@@ -53,9 +52,8 @@ class Charges
                     $renewing = true;
                 }
                 $this->recoverChargeAttempt($invoice, $attempt, $scan, $renewing ? $scan['schedule']->authority[DomainsRenewal::CONTEXT] ?? null : null);
-                if ($this->commands->paymentStripeUnavailable) break;
             } catch (PaymentPendingException $e) {
-                if ($this->commands->paymentStripeUnavailable) break; // One outage does not make the worker wait on every customer.
+                if ($e->stripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and sends its own notice.
@@ -181,7 +179,7 @@ class Charges
             if ($acceptedAmount === null) Rules::paymentPending(); // Domains owns first dispatch.
             $renewalStart = false;
         }
-        $this->commands->paymentRetryReserved = false;
+        $reserved = false;
         $customer = Customers::id($invoice->user);
         if (!$customer) {
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
@@ -198,9 +196,10 @@ class Charges
             if ($autoPayConsent) $data['auto_pay_consent'] = $autoPayConsent;
             if (!Bundled::gatewayEnabled()) {
                 $this->commands->reserveCommand($invoice, $data, paused: true);
+                $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
             }
-            [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data);
+            [$command, $intent, $outcome] = $this->commands->checkoutIntent($invoice, $data, reserved: $reserved);
             // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
             // present turns the bank step into an action the pay page finishes, where off session it would be a decline.
             $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
@@ -216,7 +215,7 @@ class Charges
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.
             // Afterwards even a lost DB connection may follow a landed Stripe confirm.
-            if (!$this->commands->paymentRetryReserved) throw $e;
+            if (!$reserved) throw $e;
             report($e);
             if (app()->runningInConsole()) return true;
             Rules::paymentPending(Rules::CHECKING);

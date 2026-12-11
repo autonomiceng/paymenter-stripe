@@ -57,8 +57,7 @@ final class Refusals
     private function queueRefusalNotice($invoice, string $reason, string $eventKey): void
     {
         $key = hash('sha256', $eventKey . ':' . $reason);
-        $audit = Audit::where('auditable_type', $invoice->getMorphClass())->where('auditable_id', $invoice->id)
-            ->where('event', 'ae_stripe_payment_refused')->where('new_values->notice_key', $key)->first();
+        $audit = Reviews::paymentRefusal($invoice, $key);
         $audit ??= Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
             'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => $key, 'notice_source' => $eventKey]]);
         Outbox::queuePaymentNotices($audit, [['user_id' => $invoice->user_id, 'title' => 'Payment not completed',
@@ -73,8 +72,7 @@ final class Refusals
                 ExtensionLocks::transaction('gateway', function () use ($id) {
                     $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
                     $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));
-                    $audit = Audit::where('auditable_type', $gateway->getMorphClass())->where('auditable_id', $gateway->id)
-                        ->where('event', 'ae_stripe_access_refused')->where('new_values->key_fingerprint', $fingerprint)->first();
+                    $audit = Reviews::accessRefusal($gateway, $fingerprint);
                     $audit ??= Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
                         'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
                     Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('gateway', [
