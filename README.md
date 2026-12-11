@@ -37,6 +37,15 @@ Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload i
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 
+A database whose AE Stripe tables were created by a version before commit
+`90266e57` (10 December 2026) cannot be upgraded in place. That commit folded
+later column changes into the migrations that create the receipt tables, and
+those run only when a table is missing. An older receipt table keeps a required
+`currency` column that this version no longer writes, and one that skipped the
+earlier column migrations also lacks `currency_code`, `cash_status` or
+`failure_reason`. No migration converts either shape. Install on a site where
+AE Stripe was never installed, or remove its old tables and migration records first.
+
 While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
 action can record verified refunds of other gateways locally but cannot send
 refunds through any gateway. Send those refunds in the provider's dashboard,
