@@ -5,8 +5,8 @@ cleanup](#copies-removal-and-cleanup) says how copies are matched.
 
 Explicit setup consent permits `allow_redisplay=always` on the retained card. A
 private user property records the duplicate and retained references before detach,
-so an interrupted cleanup can resume an already detached duplicate. The latest confirmed
-save is recorded for the retained card, so an older unfinished save cannot undo it.
+so an interrupted cleanup can resume an already detached duplicate. Each saved copy
+points to its latest confirmed save, so an older unfinished save cannot undo it.
 Removing the retained agreement still prevents reuse. The setup redirect returns one native notification:
 “This card is already saved. We updated its expiry to MM/YYYY.” (for Link: “This Link account is already saved. We updated it.”)
 
@@ -50,6 +50,20 @@ properties: their keys and shape will change. Neither method calls Stripe.
 
 ## Copies, removal and cleanup
 
+The native agreement is the selectable payment method. A bundled Stripe import can be listed and bound
+before it has a verified copy. The gateway cannot mark it missing until a save verifies it.
+
+`ae_stripe_card_saves` holds one acceptance per user, source intent and incoming reference. It records
+the terms and time before the remote refresh, then the retained reference and replay result when the
+agreement commits. A pending save has no retained reference. Its incoming copy is still checked on
+later saves and removal. Receipts survive removal and user deletion.
+
+`ae_stripe_card_methods` holds the current identity, save link, availability and revision per user and
+provider reference. Only the recorded customer and gateway may use that evidence. Removing an old
+missing agreement after a customer change carries no identity or save link into the new scope.
+A new verification or availability change replaces the revision. For saves accepted in the same
+second, the later receipt id wins independently on each copy.
+
 Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
 Stripe customer and AE Stripe gateway, skipping one that is being removed; a card without a fingerprint matches nothing. Link saves match the full
 Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Other
@@ -61,9 +75,10 @@ agreement names, is detached with a send key frozen by its receipt; older copies
 answers retries from its receipt before any method read. A lost detach leaves the copy attached, and removal
 detaches it. Card matching uses the provider fingerprint for every brand. Each copy has
 its own newer-consent check. A shared native cache lock
-serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner transactions. Cleanup verifies provider
-identity outside locks, then rechecks the exact customer, agreement set, local details, receipt state and
-current service/account bindings before reserving its plan and after provider writes. A stale plan is retryable;
+serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner
+transactions. Cleanup verifies provider identity, then rechecks the exact customer, agreement set, local
+details, method revisions, AE user properties and current service/account bindings before reserving its
+plan and after provider writes. A stale plan is retryable;
 its committed duplicate receipt permits recovery after an interrupted detach. Consent source receipts
 retain acceptance time and prevent a retried save from replacing a later expiry. The theme groups verified
 identities for display and keeps the original selected agreement IDs. Offline fakes do not prove distributed
@@ -92,8 +107,9 @@ Checkout first saves and duplicate saves retain the same success notice shape as
 sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is a row of
 `ae_stripe_card_notices`, one per user and token, scoped to that user and invoice. The matching native invoice
 component claims it by moving the row from `ready` to `shown` under the user lock; requests with stale sessions cannot
-deliver it twice. A consumed marker on the save receipt prevents repeated confirmation from restoring it. Requests without the token, other invoices/users
-and non-invoice components leave it untouched. A failed delivery transaction can retry. Notice state is independent
+deliver it twice. The notice can precede its save. Its user, intent and incoming reference identify
+the exact receipt to mark consumed on delivery or expiry, preventing repeated confirmation from restoring it.
+Requests without the token, other invoices/users and non-invoice components leave it untouched. A failed delivery transaction can retry. Notice state is independent
 of cleanup snapshots and the payment-attempt recovery namespace.
 
 Account card selection, the Auto Pay switch and the native service/invoice

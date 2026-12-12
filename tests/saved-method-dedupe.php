@@ -26,10 +26,11 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         if (($case = getenv('PAY_DEDUPE_CASE')) && $case !== $type . '-' . $entry) continue;
         $heldLocks = [];
         $user->props->values = [];
+        clearCardRecords($user);
         $methods = $type === 'card' ? ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)]
             : ['pm_old' => $link('pm_old'), 'pm_new' => $link('pm_new', 'SAVED@example.com')];
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', $type)];
-        $tables = DB::$tables;
+        $tables = tablesExceptCardRecords();
         $setup = (object) ['id' => 'seti_dedupe_new', 'status' => 'succeeded', 'customer' => 'cus_owner',
             'payment_method' => 'pm_new', 'metadata' => (object) ['user_id' => '7',
                 'is_billing_agreement' => '1', 'ae_stripe_gateway' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
@@ -57,7 +58,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         $result = $save();
         check(count(ExtensionHelper::$agreements) === 1 && isset(ExtensionHelper::$agreements['pm_old']), "$entry $type reuses the agreement");
         if ($entry === 'setup') check(str_contains($result['message'], $type === 'card' ? 'expiry to 06/2030' : 'Link account is already saved'), 'Duplicate notices describe the update');
-        check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && DB::$tables === $tables,
+        check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && tablesExceptCardRecords() === $tables,
             'A repeat save leaves one attached payment method, the saved one, and never changes Auto Pay');
         if ($type === 'card') check(ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-06-30', 'The saved expiry is refreshed');
         $lost = '/payment_methods/pm_new'; // A finished save answers from its receipt, with no read of its detached copy.
@@ -68,6 +69,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     if (!getenv('PAY_DEDUPE_PR69_CASE') || getenv('PAY_DEDUPE_PR69_CASE') === 'brands') {
         foreach (['setup', 'checkout'] as $entry) {
             $user->props->values = [];
+            clearCardRecords($user);
             seedAutoPay($user, 19);
             $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
             foreach ($methods as $remote) $remote->card->brand = 'eftpos_au';
@@ -84,6 +86,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     if (!getenv('PAY_DEDUPE_PR69_CASE') || getenv('PAY_DEDUPE_PR69_CASE') === 'aliases') {
         foreach (['setup', 'checkout'] as $entry) {
             $user->props->values = [];
+            clearCardRecords($user);
             $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new')];
             ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card')];
             $setup->id = 'seti_alias_first_' . $entry;
@@ -106,17 +109,19 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             $save();
             check($methods[$subscriptionMethod]->card->exp_month === 6, "$entry refreshes the receipt-only method a Stripe subscription can still charge");
             check(count(ExtensionHelper::$agreements) === 1 && ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-06-30', 'Alias refresh retains one local agreement');
-            $latest = json_decode($user->props->values['ae_stripe_method_pm_new'], true);
-            check($latest['consent']['accepted_at'] === 1794071800, 'The receipt-only copy records its refreshed consent');
+            $latest = fn () => DB::table('ae_stripe_card_methods')->where('reference', $subscriptionMethod)->first()->save_id;
+            check(DB::table('ae_stripe_card_saves')->where('id', $latest())->first()->accepted_at === 1794071800,
+                'The receipt-only copy records its refreshed consent');
             $methods['pm_new']->card->exp_month = 7;
-            $user->props->values['ae_stripe_method_pm_new'] = json_encode(array_replace($latest, ['consent' => ['accepted_at' => 1794071900, 'sequence' => 99]]));
+            $newer = seedCardSave($user, 'pm_new', ['accepted_at' => 1794071900, 'kept' => 'pm_old']);
+            seedCardMethod($user, 'pm_new', 'cus_owner', 2, ['save_id' => $newer]);
             $methods['pm_later'] = $card('pm_later', 8);
             $setup->id = 'seti_alias_order_' . $entry;
             $intent->id = 'pi_alias_order_' . $entry;
             $setup->payment_method = $intent->payment_method = 'pm_later';
             $setup->metadata->ae_stripe_setup_consent_at = $intent->metadata->ae_stripe_consent_at = '1794071850';
             $save();
-            check($methods['pm_new']->card->exp_month === 7 && json_decode($user->props->values['ae_stripe_method_pm_new'], true)['consent']['accepted_at'] === 1794071900,
+            check($methods['pm_new']->card->exp_month === 7 && $latest() === $newer,
                 'Receipt-only copies preserve their own newer consent and expiry');
         }
         // Restore the shared source fixture for the remaining lifecycle checks.
@@ -124,7 +129,9 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         $setup->metadata->ae_stripe_setup_consent_at = $intent->metadata->ae_stripe_consent_at = '1794071700';
     }
     foreach (['foreign user', 'foreign gateway', 'removed'] as $conflict) {
-        $user->props->values = ['ae_stripe_saved_alias_fixture' => json_encode(['incoming' => 'pm_alias', 'reference' => 'pm_old', 'consent' => ['user_id' => 7]])];
+        $user->props->values = [];
+        clearCardRecords($user);
+        seedCardSave($user, 'pm_alias', ['kept' => 'pm_old']);
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6), 'pm_alias' => $card('pm_alias')];
         $alias = $row(21, 'pm_alias', 'card');
         if ($conflict === 'foreign user') $alias['user_id'] = 99;
@@ -141,6 +148,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     }
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'remove') {
         $user->props->values = [];
+        clearCardRecords($user);
         seedAutoPay($user, 19);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card'), 'pm_new' => $row(20, 'pm_new', 'card')];
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new')];
@@ -165,6 +173,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     }
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'notice') {
         $user->props->values = [];
+        clearCardRecords($user);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card')];
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
         $setup->id = 'seti_notice_shape';
@@ -179,6 +188,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         check(($checkoutNotice) === $setupNotice,
             'Pay-with-Save and Add card flash the same success notice array');
         $user->props->values = [];
+        clearCardRecords($user);
         ExtensionHelper::$agreements = [];
         $methods['pm_new'] = $card('pm_new', 6);
         $setup->id = 'seti_new_method_notice';
@@ -189,6 +199,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     // Masked display labels and billing contact emails cannot identify a Link account.
     foreach (['different account', 'missing account'] as $case) {
         $user->props->values = [];
+        clearCardRecords($user);
         $methods = ['pm_old' => $link('pm_old', 'somebody@example.com'), 'pm_new' => $link('pm_new', 'saved@example.com')];
         if ($case === 'missing account') { unset($methods['pm_new']->link->email); $methods['pm_new']->billing_details = (object) ['email' => 'somebody@example.com']; }
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'link')];
@@ -197,6 +208,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         check(count(ExtensionHelper::$agreements) === 2 && isset(ExtensionHelper::$agreements['pm_new']), 'Distinct or unknown Link accounts are never merged: ' . $case);
     }
     $user->props->values = [];
+    clearCardRecords($user);
     seedAutoPay($user, 19);
     $choice = autoPayRow($user);
     $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
@@ -213,20 +225,24 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     }
     if (!getenv('PAY_DEDUPE_RECHECK')) {
         // Each copy protects its own newer consent; the newest visible row cannot decide for the older copy.
-        $user->props->values = ['ae_stripe_method_pm_old' => json_encode(['customer' => 'cus_owner', 'gateway_id' => 2,
-            'consent' => ['accepted_at' => 1794071800, 'sequence' => 1]])];
+        $user->props->values = [];
+        clearCardRecords($user);
+        $setup->id = 'seti_per_copy_consent';
+        seedCardSave($user, 'pm_new', ['source' => $setup->id, 'consent_version' => $setup->metadata->ae_stripe_setup_consent]);
+        $later = seedCardSave($user, 'pm_old', ['kept' => 'pm_old']);
+        seedCardMethod($user, 'pm_old', 'cus_owner', 2, ['save_id' => $later]);
         $methods = ['pm_old' => $card('pm_old', 7), 'pm_new' => $card('pm_new', 6)];
         ExtensionHelper::$agreements = ['pm_old' => array_replace($row(19, 'pm_old', 'card'), ['expiry' => '2030-07-31']),
             'pm_new' => $row(20, 'pm_new', 'card')];
-        $setup->id = 'seti_per_copy_consent';
         $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
         check($methods['pm_old']->card->exp_month === 7 && ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-07-31',
-            'An older save never rolls back the hidden copy with newer consent');
+            'Retrying the earlier save preserves the copy saved later in the same second');
         check($methods['pm_new']->card->exp_month === 6 && ExtensionHelper::$agreements['pm_new']['expiry'] === '2030-06-30',
             'A hidden copy with newer consent does not prevent another matching copy from refreshing');
     }
     if (!getenv('PAY_DEDUPE_RECHECK') || getenv('PAY_DEDUPE_RECHECK') === 'double-return') {
         $user->props->values = [];
+        clearCardRecords($user);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card')];
         $setup->id = 'seti_double_return';
         \Illuminate\Support\Facades\Cache::$locks['ae-stripe-save-method-7'] = true;
@@ -251,6 +267,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     }
     if (!getenv('PAY_DEDUPE_RECHECK') || getenv('PAY_DEDUPE_RECHECK') === 'remove') {
         $user->props->values = [];
+        clearCardRecords($user);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card')];
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
         $setup->id = 'seti_remove_alias';

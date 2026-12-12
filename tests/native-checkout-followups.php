@@ -47,8 +47,8 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
                 $service = Service::firstOrFail();
                 $assert($service->billing_agreement_id === $old->id && !$pending($service), 'Checkout links the account card despite the busy cache lock.');
             } else {
-                $user->properties()->create(['key' => invoke($gateway, 'methodKey', $old->external_reference), 'value' => json_encode([
-                    'customer' => $methods[$old->external_reference]['customer'], 'gateway_id' => $native->id, 'removing' => true])]);
+                seedCardMethod($user, $old->external_reference, $methods[$old->external_reference]['customer'], $native->id,
+                    ['removing' => $old->external_reference]);
                 $service = DB::transaction(fn () => $create());
                 $assert($pending($service) && !$service->fresh()->billing_agreement_id, 'An order commits while the account card is being removed.');
             }

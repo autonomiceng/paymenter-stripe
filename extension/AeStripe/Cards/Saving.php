@@ -94,14 +94,14 @@ final class Saving
         $source = $consent['source'] ?? $incomingId;
         $reserved = ExtensionLocks::user($user->id, fn () => $this->reserveSave($user, $gateway, $incomingId, $source, $consent));
         if (!$reserved) return false;
-        [$customer, $rows, $save] = $reserved;
+        [$customer, $rows, $save, $incomingReferences] = $reserved;
         if ($save->kept !== null) return $save->message === null ? true : ['message' => $save->message];
 
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
         if (!Details::methodCustomerMatches($user, $method)) return false;
         $identity = Details::savedMethodIdentity($method);
         [$matches, $kept] = $this->saveCandidates($user, $gateway, $customer, $incomingId, $rows, $method, $identity);
-        $targets = $this->saveTargets($user, $gateway, $customer, $incomingId, $rows, $matches, $identity);
+        $targets = $this->saveTargets($user, $gateway, $customer, $incomingId, $rows, $incomingReferences, $matches, $identity);
         $updates = $this->refreshSavedCopies($user, $gateway, $customer, $save, $method, $targets);
         try {
             $saved = ExtensionLocks::user($user->id, fn () => $this->bindSave($user, $gateway, $customer, $rows, $save,
@@ -130,11 +130,11 @@ final class Saving
         if ($save->kept !== null) {
             foreach ($rows as $row) if ($row->external_reference === $save->kept) {
                 if (Index::savedMethodUnavailable($user, $save->kept, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
-                return [$customer, $rows, $save];
+                return [$customer, $rows, $save, []];
             }
             throw new DisplayException(self::REMOVED);
         }
-        return [$customer, $rows, $save];
+        return [$customer, $rows, $save, Saves::incoming($user)];
     }
 
     /** The user's rows that hold this card, newest first, and the one the save keeps; then checks them under the user lock. */
@@ -207,13 +207,13 @@ final class Saving
     }
 
     /** Every Stripe copy the save updates: its own, the matched rows' and hidden ones only a receipt names; checked under the user lock. */
-    private function saveTargets($user, $gateway, $customer, string $incomingId, $rows, array $matches, ?string $identity): array
+    private function saveTargets($user, $gateway, $customer, string $incomingId, $rows, array $incomingReferences, array $matches, ?string $identity): array
     {
         $targets = [$incomingId => null];
         foreach ($matches as $match) $targets[$match->external_reference] = $match;
         $localReferences = [];
         foreach ($rows as $row) $localReferences[$row->external_reference] = true;
-        if ($identity !== null) foreach (Saves::incoming($user) as $incoming) {
+        if ($identity !== null) foreach ($incomingReferences as $incoming) {
             if (array_key_exists($incoming, $targets) || isset($localReferences[$incoming])) continue;
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
@@ -236,7 +236,8 @@ final class Saving
         foreach ($targets as $target => $row) {
             $id = $methods[$target]->save_id ?? null;
             $older = isset($times[$id]) && [$times[$id], $id] > [$save->accepted_at, $save->id];
-            if (!$older) $updates[$target] = $row;
+            // Recheck ownership of every target at bind, even when a later save protects its expiry.
+            $updates[$target] = compact('row', 'older');
             $update = ['allow_redisplay' => 'always'];
             if (!$older && $target !== $save->incoming && ($method->type ?? null) === 'card') {
                 $update['card'] = ['exp_month' => $method->card->exp_month, 'exp_year' => $method->card->exp_year];
@@ -253,14 +254,15 @@ final class Saving
     {
         $reference = $kept?->external_reference ?? $save->incoming;
         $data = Details::getPaymentDetails($method);
-        $expiry = $kept && !isset($updates[$reference]) ? $kept->expiry : $data['expiry'];
+        $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];
         $message = $kept !== null ? (($method->type ?? null) === 'card'
             ? sprintf(self::EXPIRY_UPDATED, substr($expiry, 5, 2), substr($expiry, 0, 4))
             : 'This Link account is already saved. We updated it.') : null;
         $this->checkSave($user, $gateway, $customer, $save->incoming, $rows, array_keys($updates));
         if (!$kept) ExtensionHelper::makeBillingAgreement($user, 'AeStripe', $data['name'], $reference, $data['type'], $data['expiry']);
-        foreach ($updates as $target => $row) {
-            $row?->update($data);
+        foreach ($updates as $target => $change) {
+            if ($change['older']) continue;
+            $change['row']?->update($data);
             Index::replace($user, $target, $customer, $gateway, $identity, $save->id);
         }
         Saves::finish($user, $save, $reference, $message);

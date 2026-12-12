@@ -191,6 +191,7 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
     [$table, $row] = $write;
     if ($table === 'properties') $trace('insert', gapOf([$row['key'], $row['model_id'], $row['model_type']]), $row['key']);
     if ($table === 'ae_stripe_attempts') $trace('insert', 'attempts', 'attempt:' . $row['invoice_id']); // No request reads this table with a lock.
+    if ($table === 'ae_stripe_card_saves') $trace('insert', 'saves', 'save:' . $row['user_id']);
     if ($table === 'ae_stripe_card_notices') $trace('insert', 'notices', 'notice:' . $row['user_id']); // Nor this one.
     if ($table === 'ae_stripe_auto_pay') $trace('insert', 'auto pay', 'ae_stripe_auto_pay_' . $row['user_id']); // Nor this one.
     if ($table === 'audits') $trace('insert', 'audits:' . gapCount($GLOBALS['gapAudits'], [$row['auditable_type'], (int) $row['auditable_id']], true), 'audit');
@@ -438,7 +439,7 @@ $save = fn (int $userId) => traced(function () use ($gateway, $methods, $userId)
 $indexNow();
 $firstTrace = $save(13);
 $secondTrace = $save(14);
-check($insertedKey($firstTrace, 'ae_stripe_saved_') && $insertedKey($secondTrace, 'ae_stripe_saved_')
+check($insertedKey($firstTrace, 'save:13') && $insertedKey($secondTrace, 'save:14')
     && App\Models\BillingAgreement::where('external_reference', 'pm_save_13')->where('user_id', 13)->exists()
     && App\Models\BillingAgreement::where('external_reference', 'pm_save_14')->where('user_id', 14)->exists(), 'Each first-time customer stores its save receipt and card');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two first-time customers saving a card at once never deadlock on their save receipts');

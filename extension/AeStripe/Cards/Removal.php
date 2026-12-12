@@ -70,7 +70,8 @@ final class Removal
             $found = $this->removalCopies($user, $gateway, $customer, $current, $rows, $incomingReferences, $previous);
             if (!$found) return false;
             [$method, $identity, $copies, $matched] = $found;
-            $journal = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $copies, $matched, $current->external_reference, $journalKey, $identity));
+            $journal = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $copies, $matched,
+                $current->external_reference, $journalKey, $identity));
             if (!$journal) return false;
             if (!$this->detachRemovalCopies($user, $gateway, $customer, $current->external_reference, $copies, $journalKey, $journal)) return false;
         } catch (ConnectionException | RequestException $e) {
@@ -104,8 +105,10 @@ final class Removal
         $copies = [$current->external_reference => $method];
         $matched = [$current];
         if ($identity !== null) {
+            $local = [$current->external_reference => true];
             foreach ($rows as $row) {
                 if ($row->external_reference === $current->external_reference) continue;
+                $local[$row->external_reference] = true;
                 $remote = $this->saving->readSavedMethod($row->external_reference);
                 if (($remote->id ?? null) === $row->external_reference && in_array($remote->customer ?? null, [null, $customer], true)
                     && Details::savedMethodIdentity($remote) === $identity) {
@@ -115,7 +118,7 @@ final class Removal
             }
             // Hidden copies have no local row: their detach failed. Their receipts find them.
             foreach ($incomingReferences as $incoming) {
-                if (array_key_exists($incoming, $copies)) continue;
+                if (isset($local[$incoming])) continue;
                 $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
                 if (isset($known['identity']) && $known['identity'] !== $identity) continue;
                 $remote = $this->saving->readSavedMethod($incoming);

@@ -10,6 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, DeduplicateCardsCommand};
 global $count;
 $case = $cleanupCase ?? getenv('PAY_CLEANUP_CASE');
 $user = User::$row = new User(new Properties('cus_owner'));
+clearCardRecords($user);
 Invoice::$row = new Invoice($user);
 DB::$tables['ae_stripe_auto_pay'] = [];
 Gateway::$rows = null;
@@ -96,7 +97,7 @@ if ($case === 'http') {
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null, 'A reserved detached cleanup finishes safely on retry');
 } elseif ($case === 'retry') {
     $methods['pm_alias'] = $card('pm_alias');
-    $user->props->values['ae_stripe_saved_pending'] = json_encode(['incoming' => 'pm_alias', 'consent' => ['user_id' => 7]]);
+    seedCardSave($user, 'pm_alias');
     $handler = Http::$handler;
     $failed = $reserved = false;
     Http::$handler = function ($verb, $path, $data) use ($handler, &$failed, &$reserved, $user) {
@@ -144,7 +145,7 @@ if ($case === 'http') {
     $change = substr($case, 8);
     $service = App\Models\Service::$row = new App\Models\Service;
     $service->subscription_id = null; $service->billing_agreement_id = 19;
-    $user->props->values['ae_stripe_saved_pending'] = json_encode(['incoming' => 'pm_new', 'consent' => ['user_id' => 7]]);
+    $saveId = seedCardSave($user, 'pm_new');
     $handler = Http::$handler;
     $changed = false;
     Http::$handler = function ($verb, $path, $data) use ($handler, &$changed, $change, $user) {
@@ -166,7 +167,7 @@ if ($case === 'http') {
         'Already detached owned copies are reconciled and their services unlinked');
     check($change === 'customer' ? ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null : ExtensionHelper::$agreements['pm_new']['deleted_at'] === null,
         'Reconciliation removes the original owned clicked row but preserves reassigned/replaced rows');
-    check(json_decode($user->props->values['ae_stripe_saved_pending'], true)['removed'] ?? false, 'Pending receipts cannot replay detached references');
+    check(DB::table('ae_stripe_card_saves')->where('id', $saveId)->first()->retired, 'Pending receipts cannot replay detached references');
     $journal = json_decode($user->props->values['ae_stripe_removal_pm_new'] ?? 'null', true);
     check(is_array($journal) && count($journal['detached'] ?? []) === 2, 'Durable removal progress records both detached copies');
 } elseif ($case === 'notice-first') {
@@ -178,6 +179,7 @@ if ($case === 'http') {
     ExtensionHelper::$agreements = []; $user->props->values = []; Session::$flashes = Session::$values = [];
     $expected = $gateway->setupAgreement(new Request(['setup_intent' => 'seti_first']));
     ExtensionHelper::$agreements = []; $user->props->values = []; Session::$flashes = Session::$values = [];
+    clearCardRecords($user);
     $intent = (object) ['id' => 'pi_first', 'customer' => 'cus_owner', 'payment_method' => 'pm_new',
         'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'],
         'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']]];

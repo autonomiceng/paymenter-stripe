@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 global $count;
 $case = $checkoutCase ?? getenv('PAY_CHECKOUT_CASE');
 $user = User::$row = new User(new Properties('cus_owner'));
+clearCardRecords($user);
 Gateway::$rows = null; Gateway::$bundled = Gateway::$bundledEnabled = Gateway::$deleted = false;
 Gateway::$enabled = Gateway::$present = true;
 BillingAgreement::$snapshot = null;
@@ -37,10 +38,10 @@ $reserve = function ($kept = 'pm_old') use ($user) {
     $user->props->values['ae_stripe_duplicate_pm_new'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => $kept]);
 };
 $index = function ($state, $customer = 'cus_owner', $gateway = 2) use ($user) {
-    $user->props->values['ae_stripe_method_pm_old'] = json_encode(['customer' => $customer, 'gateway_id' => $gateway] + $state);
+    seedCardMethod($user, 'pm_old', $customer, $gateway, $state);
 };
 if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'], true)) {
-    $index($case === 'removed-survivor' ? ['removed' => true] : ['removing' => 'ae_stripe_removal_pm_old']);
+    $index($case === 'removed-survivor' ? ['removed' => true] : ['removing' => 'pm_old']);
     if ($case === 'reserved-survivor') $reserve();
     foreach ([false, true] as $apply) {
         $result = $gateway->deduplicateCards($apply, fn ($line) => null);
@@ -85,7 +86,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $service = Service::$row = new Service;
     $service->subscription_id = null; $service->billing_agreement_id = 19;
     seedAutoPay($user, 19, false);
-    $user->props->values['ae_stripe_saved_fixture'] = json_encode(['incoming' => 'pm_old', 'consent' => ['user_id' => 7]]);
+    $saveId = seedCardSave($user, 'pm_old');
     $fail = true;
     $remove = fn () => $gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_new']));
     check(!$remove() && $methods['pm_old']->customer === null, 'Partial customer-requested removal retains its failed outcome');
@@ -105,7 +106,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
             'Refused retry reconciles proven detached owned copies without modifying a changed row: ' . $changed);
     }
     check(autoPayRow($user)['card_id'] === null, 'Removal recovery clears the detached account card');
-    check(json_decode($user->props->values['ae_stripe_saved_fixture'], true)['removed'] ?? false, 'Removal recovery retires the detached receipt');
+    check(DB::table('ae_stripe_card_saves')->where('id', $saveId)->first()->retired, 'Removal recovery retires the detached receipt');
 } elseif (in_array($case, ['save-reserved', 'save-reserved-new', 'save-reserved-expiry', 'save-replay'], true)) {
     if ($case === 'save-replay') {
         invoke($gateway, 'persistAgreement', $user, $methods['pm_new'], ['source' => 'seti_replay', 'user_id' => 7]);
@@ -121,8 +122,8 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     if ($case === 'save-reserved-new') unset(ExtensionHelper::$agreements['pm_old']);
     foreach (['seti_fresh' => 'pm_added', 'pi_fresh' => 'pm_paid'] as $source => $copy) {
         $result = invoke($gateway, 'persistAgreement', $user, $methods[$copy], ['source' => $source, 'user_id' => 7, 'accepted_at' => time()]);
-        $receipt = json_decode($user->props->values['ae_stripe_saved_' . hash('sha256', $source . ':' . $copy)], true);
-        check(($receipt['reference'] ?? null) !== 'pm_new', 'Fresh Add card and payment saves never select a cleanup-reserved agreement');
+        $receipt = DB::table('ae_stripe_card_saves')->where('source', $source)->where('incoming', $copy)->first();
+        check($receipt->kept && $receipt->kept !== 'pm_new', 'Fresh Add card and payment saves never select a cleanup-reserved agreement');
         check(isset($user->props->values['ae_stripe_duplicate_pm_new']), 'Fresh save preserves recovery evidence');
         check($result === true || is_array($result), 'A bindable matching or fresh card is saved');
     }
@@ -131,7 +132,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
         check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $methods['pm_new']->customer === null, 'Fresh saves preserve same-card cleanup recovery after an expiry update');
     }
 } elseif ($case === 'removing-message') {
-    $index(['removing' => 'ae_stripe_removal_pm_old']);
+    $index(['removing' => 'pm_old']);
     try { invoke($gateway, 'persistAgreement', $user, $methods['pm_old'], ['source' => 'seti_pending', 'user_id' => 7]); throw new RuntimeException('Expected pending removal refusal'); }
     catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { check(true, 'Saving a card with a pending removal refuses with a retry'); }
 } else throw new RuntimeException('Unknown checkout follow-up case');
