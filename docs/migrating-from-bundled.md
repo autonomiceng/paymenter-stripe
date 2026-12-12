@@ -38,7 +38,10 @@ saved cards: their services cannot renew until the cards move, so the banner off
   **Transactions**, with **Gateway** left empty. If either step fails, the move stands: the banner shows **Move
   again**, which repeats both steps safely.
 
-After the move, refund earlier payments in the Stripe Dashboard only; do not also record those refunds by hand.
+After the move, send refunds for earlier payments in the Stripe Dashboard. AE Stripe records them on the invoice, so do
+not also record them by hand, with two exceptions: a payment you recorded yourself with Gateway left empty, whose refund
+you record on the invoice once Stripe shows it completed; and a "Stripe refund not recorded" notice, whose steps you
+follow.
 Keep Stripe Gateway's files installed: undo brings its row back.
 
 ## Undo

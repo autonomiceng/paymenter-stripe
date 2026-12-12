@@ -66,9 +66,7 @@ customer's separate [Auto Pay](auto-pay.md) consent does that.
 Checkout redisplay is off. Where a method is redisplayed, only methods Stripe permits appear. This fork sets
 `allow_redisplay=always` after explicit checkout consent or account setup. Legacy
 methods with unspecified consent may remain hidden: customers should reauthorize
-in **Account > Payment methods**. The optional [migration redisplay step](migrating-from-bundled.md)
-covers only adopted bundled methods with attested explicit setup consent; it does
-not infer consent for other legacy imports.
+in **Account > Payment methods**.
 Removal in the Payment Element is disabled because native agreements may still
 reference a method. Remove methods through Paymenter's account interface.
 

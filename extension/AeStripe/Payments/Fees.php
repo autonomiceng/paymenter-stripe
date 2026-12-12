@@ -53,7 +53,8 @@ final class Fees
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         abort_unless(($intent->id ?? null) === $paymentId, 409);
         if (Reviews::paymentReviewed($paymentId, $intent->metadata->invoice_id ?? null)) return false;
-        return isset($intent->metadata->invoice_id) && Bundled::ownsWebhookObject($intent, 'charge.succeeded');
+        // Only a payment this gateway created is ever settled here.
+        return isset($intent->metadata->invoice_id, $intent->metadata->ae_stripe_gateway);
     }
 
     public function recordChargeFee($charge): bool
