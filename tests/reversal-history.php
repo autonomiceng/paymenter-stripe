@@ -28,3 +28,27 @@ check(($byRefund['re_credit']['status'] ?? null) === 'credited'
     && ($byRefund['re_full']['amount_minor'] ?? null) === 2000
     && count(array_filter($history, fn ($row) => $row['status'] === 'credited' && $row['id'] === null)) === 1,
     'Reversal history shows completed account credit with an optional refund ID, alongside partial, full and failed refunds');
+
+// A staff request can wait for Stripe before it has a refund ID.
+$staffKey = 'staff:8632a3ad-e093-463e-9003-90fead15f8a6';
+$intent = $binding['payment_intent_id'];
+$staffRow = &DB::$tables['ae_stripe_receipt_entries'][$intent . ':' . $staffKey];
+$staffRow = ['payment_intent_id' => $intent, 'kind' => 'allocation', 'allocation_key' => $staffKey, 'amount_minor' => 300,
+    'updated_at' => 3000, 'provider_created_at' => null, 'refund_id' => null, 'cash_status' => null, 'credit_id' => null];
+$returnKey = invoke($gateway, 'returnKey', $intent, $staffKey, 300);
+foreach (['reserved' => 'pending', 'pending' => 'pending', 'review' => 'review'] as $state => $display) {
+    $staffRow['state'] = $state;
+    $rows = $gateway->invoiceReversalHistory($invoice);
+    $last = end($rows);
+    check(count($rows) === count($history) + 1 && $last['entry_key'] === 'return:' . $returnKey && $last['id'] === null
+        && $last['recorded_at'] === 3000 && $last['status'] === $display && !$last['cash_confirmed'],
+        'An unconfirmed staff refund appears once without a provider ID or cash deduction');
+}
+$staffRow['refund_id'] = 're_staff';
+$staffRow['state'] = 'refunded';
+$staffRow['cash_status'] = 'confirmed';
+$rows = $gateway->invoiceReversalHistory($invoice);
+$last = end($rows);
+check(count($rows) === count($history) + 1 && $last['entry_key'] === 'refund:re_staff' && $last['cash_confirmed'],
+    'Confirmation replaces the waiting row with one canonical cash refund');
+unset($staffRow);

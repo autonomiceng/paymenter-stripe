@@ -37,8 +37,13 @@ final class Reversals
             $observation = $kind !== EntryKind::Allocation;
             if (!$observation) $kind = EntryKind::Refund;
             $id = Ledger::stripeId($row);
-            if (!$id && $row->state !== 'credited') continue;
-            $key = $id ? $kind->value . ':' . $id : 'credit:' . Ledger::returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor);
+            $status = $row->state;
+            if ($id) $key = $kind->value . ':' . $id;
+            elseif ($status === 'credited') $key = 'credit:' . $row->return_key;
+            elseif (!$observation && Ledger::isStaffReturn($row->allocation_key) && in_array($status, ['reserved', 'pending', 'review'], true)) {
+                $key = 'return:' . $row->return_key;
+                if ($status === 'reserved') $status = 'pending';
+            } else continue;
             $existing = $result[$key] ?? null;
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
@@ -46,13 +51,14 @@ final class Reversals
                 continue;
             }
             $created = $row->provider_created_at ?? $existing['provider_created_at'] ?? null;
-            $result[$key] = ['kind' => $kind->value, 'id' => $id, 'status' => $row->state, 'entry_key' => $key,
+            $result[$key] = ['kind' => $kind->value, 'id' => $id, 'status' => $status, 'entry_key' => $key,
                 'payment_intent_id' => $row->payment_intent_id, 'received_minor' => (int) $row->received_minor,
                 'amount_minor' => (int) $row->amount_minor, 'currency' => $row->currency,
                 'amount' => Money::fromMinorUnits((int) $row->amount_minor, $row->currency),
                 'provider_created_at' => $created === null ? null : (int) $created,
                 'recorded_at' => (int) $row->updated_at,
                 'cash_confirmed' => isset($plans[$row->payment_intent_id]['confirmed_refunds'][$key])];
+            if ($status === 'credited') $result[$key]['return_key'] = $row->return_key;
         }
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);
@@ -137,7 +143,7 @@ final class Reversals
     public static function failedRefundWords($current, array $receipt, int $amountMinor): array
     {
         $amount = Money::display($amountMinor, $receipt['currency'], $current);
-        $steps = ' The customer may not have their money. Check the refund in Stripe first. If it still failed, retry it there or add account credit. Then mark it resolved.';
+        $steps = ' The customer may not have their money. Compare Stripe with Transactions, account credit and the invoice Audit Log. Ask billing staff to resolve any shortfall, then mark it resolved.';
         return ['Refund of ' . $amount . ' failed after its return was cancelled.' . $steps,
             $amount . ' refund failed on invoice ' . Staff::invoiceLabel($current) . '.' . $steps];
     }
