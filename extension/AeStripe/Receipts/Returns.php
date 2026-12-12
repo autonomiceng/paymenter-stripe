@@ -19,6 +19,8 @@ use Illuminate\Http\Client\{ConnectionException, RequestException};
 /** Money going back from a receipt: each return reserved, sent, checked and recorded. */
 final class Returns
 {
+    private const UNVERIFIED = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
+    private const UNKNOWN = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
     private bool $receiptStripeUnavailable = false;
 
     public function __construct(private Client $client) {}
@@ -65,7 +67,7 @@ final class Returns
             }
             abort_unless(BundledGateway::recordsPayments(), 409, 'AE Stripe is disabled. Restore it and refresh the invoice before requesting a refund.');
             abort_unless(Customers::owns($user, $receipt['customer']), 409, Ledger::DISAGREE);
-            abort_if($fact['refund_refusal'] !== null, 409, $fact['refund_refusal'] ?? '');
+            if ($fact['refund_refusal'] !== null) abort(409, $fact['refund_refusal']);
             if ($minor > $fact['refundable_minor']) {
                 $limit = Money::display($fact['refundable_minor'], $receipt['currency'], $current);
                 abort(422, "The refund exceeds the available amount. Enter $limit or less.");
@@ -218,7 +220,7 @@ final class Returns
                 if (in_array($a['state'], ['credited', 'void'], true)
                     || $a['state'] === 'refunded' && (!$refundEvent || $this->receiptStripeUnavailable)) return;
                 $a['state'] = 'review';
-                $a['reason'] = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
+                $a['reason'] = self::UNVERIFIED;
                 $this->writeReceipt($user, $id, $receipt, $key);
                 $this->queueReceiptReturn($user, $current, $receipt, $key);
             });
@@ -277,13 +279,17 @@ final class Returns
             || $hold || !$found && $a['refund_id'] !== null)) {
             $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
             $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
+            if ($a['state'] === 'void' && Ledger::isStaffReturn($key)) {
+                $conflict = $openDispute || !empty($charge->disputed) ? 'dispute' : 'other refund';
+                $a['reason'] = "No refund was sent for this request. Check the $conflict in Stripe against Transactions and the invoice Audit Log before moving money.";
+            }
         } elseif (!$found && $a['sent_at'] === null) {
             // Commit a send reservation only after reads prove a refund can run; the next pass decides again.
             $a['sent_at'] = time();
             $this->writeReceipt($user, $id, $receipt, $key);
             return true;
         } elseif (!$found && !Claim::live($a['sent_at'])) {
-            $a['state'] = 'review'; $a['reason'] = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
+            $a['state'] = 'review'; $a['reason'] = self::UNKNOWN;
         } elseif (!$found) {
             // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
             abort_unless(DB::transactionLevel() === 1, 409);
@@ -399,8 +405,8 @@ final class Returns
             'old_values' => [], 'new_values' => $outcome + $a]);
         $kind = 'ae_stripe_receipt_return:' . $a['state'];
         $source = $a['refund_id'] ?? $a['key'];
+        $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
         if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') {
-            $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
             $notice = ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
                 'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
                 'credited' => ['title' => 'Refund added as credit', 'body' => 'We could not refund your payment method, so ' . $amount . ' is now account credit.'],
@@ -414,9 +420,18 @@ final class Returns
         }
         if ($a['state'] === 'review' || $needsAction) {
             $identity = ['kind' => $kind . ':detail:' . hash('sha256', $a['reason'] ?? ''), 'source' => $source];
-            Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
-                'title' => 'Payment return needs review', 'url' => Staff::adminInvoiceUrl($current),
-                'body' => 'Invoice ' . Staff::invoiceLabel($current) . ': ' . $a['reason']]));
-        }
+            $title = 'Payment return needs review';
+            // Detailed Stripe evidence belongs in the invoice audit, never in a bell.
+            $body = $needsAction || in_array($a['reason'], [self::UNVERIFIED, self::UNKNOWN], true) ? $a['reason'] : Ledger::REVIEW_REFUND;
+        } elseif (Ledger::isStaffReturn($key) && in_array($a['state'], ['credited', 'void'], true)) {
+            $identity = ['kind' => $kind, 'source' => $a['key']];
+            $title = $a['state'] === 'credited' ? 'Refund added as account credit' : 'Refund stopped';
+            $body = $a['state'] === 'credited'
+                ? "The refund failed, so the customer received $amount in account credit. Do not send another refund or credit."
+                : $a['reason'];
+        } else return;
+        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
+            'title' => $title, 'url' => Staff::adminInvoiceUrl($current),
+            'body' => 'Invoice ' . Staff::invoiceLabel($current) . '. ' . $body]));
     }
 }

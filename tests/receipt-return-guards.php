@@ -81,12 +81,48 @@ if (!$guardCase) {
     $s->dispute->status = 'won';
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
     check($facts()['refundable_minor'] === 800, 'Winning the dispute restores the unreturned amount');
+    // An outside refund stands alone here. No pending allocation or general hold explains the refusal.
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $payment = $i->transactions()->sole();
     $outside = $s->refunds['outside'] = (object) ['id' => 're_outside', 'payment_intent' => $payment->transaction_id,
         'currency' => 'usd', 'amount' => 200, 'status' => 'failed', 'metadata' => (object) []];
     $gateway->webhook(eventRequest($outside, type: 'refund.failed'));
-    rejects(fn () => $refund($next, 100), 'HTTP 409');
-    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'] && count($s->posts) === 1,
+    rejects(fn () => $gateway->refundPayment($i, $payment->id, $next, 100, 'Unused service'), 'HTTP 409');
+    $blocked = $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
+    check(!$blocked['hold'] && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && !$s->posts,
         'A failed outside refund still prevents a new staff refund');
+
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $payment = $i->transactions()->sole();
+    $s->status = 'pending';
+    $reserve = fn ($rollback) => $gateway->withReceiptScope($i->user_id, function () use ($gateway, $i, $payment, $key, $rollback, $s) {
+        $i->user()->lockForUpdate()->firstOrFail();
+        $current = Invoice::whereKey($i->id)->lockForUpdate()->firstOrFail();
+        $current->items()->orderBy('id')->lockForUpdate()->get();
+        $result = $gateway->refundPayment($current, $payment->id, $key, 500, 'Unused service');
+        check($result['state'] === 'reserved' && !$s->posts, 'The caller still owns the commit before a refund can be sent');
+        if ($rollback) throw new RuntimeException('Caller rolled back');
+    });
+    rejects(fn () => $reserve(true), 'Caller rolled back');
+    check(!$returns() && !audits() && !$s->posts, 'Rollback discards the refund, staff decision and send');
+    $reserve(false);
+    $pending = $status($i, $key);
+    $blocked = $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
+    check($pending['state'] === 'pending' && count($s->posts) === 1 && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'],
+        'Commit sends once and a pending partial refund blocks another request');
+    $failed = current($s->refunds);
+    $failed->status = 'failed';
+    $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
+    $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
+    $staffNotices = array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === $staff->id));
+    check($status($i, $key)['state'] === 'credited' && credits()['7:usd'] === 5.0 && count($s->posts) === 1
+        && count($staffNotices) === 1 && str_contains($staffNotices[0]['body'], '$5.00')
+        && !str_contains($staffNotices[0]['body'], $payment->transaction_id) && !str_contains($staffNotices[0]['body'], $failed->id)
+        && $staffNotices[0]['url'] === invoke($gateway, 'adminInvoiceUrl', $i),
+        'Definitive failure credits once and alerts authorized staff once with the amount and invoice link only');
+    check(count(array_filter(notices(), fn ($notice) => $notice['user_id'] === $owner->id)) === 2
+        && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_return_mail:credited:customer')->where('recipient_id', $owner->id)->count() === 1,
+        'The customer receives pending and credited notices with one completion email');
     auth()->login($owner);
     $staffRole->update(['permissions' => $permissions]);
 }
