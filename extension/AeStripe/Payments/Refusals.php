@@ -38,7 +38,7 @@ final class Refusals
     /** Ends a row whose cancel Stripe confirmed with no funds. A send retired for lost authority tells the customer why. */
     public function endCanceledAttempt($user, $invoice, object $attempt, ?string $notice = null): void
     {
-        $notice ??= $attempt->state === 'retiring' ? $attempt->reason : null;
+        $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
         if ($notice !== null && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
         $this->endAttempt($user, $invoice, unfunded: $notice === null);
     }

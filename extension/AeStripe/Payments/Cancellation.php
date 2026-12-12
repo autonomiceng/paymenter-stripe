@@ -70,13 +70,13 @@ final class Cancellation
             // paused Pay too: creation never confirms, so it cannot have charged.
             if (!$attempt?->intent_id) {
                 // A retiring row that never reached Stripe still tells the customer its stored reason.
-                if ($attempt?->state === 'retiring' && $attempt->reason !== null) $this->refusals->endCanceledAttempt($user, $current, $attempt);
+                if ($attempt?->state === AttemptState::Retiring && $attempt->reason !== null) $this->refusals->endCanceledAttempt($user, $current, $attempt);
                 else $this->refusals->endAttempt($user, $current, unfunded: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
             // A held row stays held, and funds on the way are only read: neither is marked retiring. An observed quote
             // or card change is rechecked before its cancel is sent.
-            if (!in_array($attempt->state, ['hold', 'funds'], true)
+            if (!in_array($attempt->state, [AttemptState::Hold, AttemptState::Funds], true)
                 && ($current->status !== 'pending' || empty($scan['retire']) || !$this->shouldRetireObservedAttempt($current, $attempt))) Attempt::retire($current);
             return $attempt;
         });
@@ -127,7 +127,7 @@ final class Cancellation
             $attempt = Attempt::find($user, $current);
             if ($closing !== null && (!Attempt::same($attempt, $closing)
                 || !Rules::paymentMatchesAttempt($intent, $user, $current, $attempt)
-                || $staffRelease && $attempt->state !== 'hold')) {
+                || $staffRelease && $attempt->state !== AttemptState::Hold)) {
                 Rules::paymentPending('The held payment could not be verified. Check it again.');
             }
             if ($revoked !== null && (!Attempt::same($attempt, $revoked)
@@ -136,20 +136,20 @@ final class Cancellation
             if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             if ($attempt?->intent_id !== $intent->id) Rules::paymentPending(Rules::CHANGED);
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
-            if ($attempt->state !== 'hold') Attempt::retire($current, $reason);
+            if ($attempt->state !== AttemptState::Hold) Attempt::retire($current, $reason);
         });
         return $this->client->request('post', '/payment_intents/' . $intent->id . '/cancel', [], 'action_' . bin2hex(random_bytes(16)));
     }
 
     public function shouldRetireScannedAttempt($invoice, ?object $attempt): bool
     {
-        return $invoice->status !== 'pending' || $attempt?->state === 'retiring' || $this->shouldRetireObservedAttempt($invoice, $attempt)
+        return $invoice->status !== 'pending' || $attempt?->state === AttemptState::Retiring || $this->shouldRetireObservedAttempt($invoice, $attempt)
             || $attempt && $attempt->agreement_id === null && Ledger::paymentBalance($invoice) < $attempt->amount_minor;
     }
 
     private function shouldRetireObservedAttempt($invoice, ?object $attempt): bool
     {
-        if ($attempt?->state !== 'action' || $attempt->agreement_id === null
+        if ($attempt?->state !== AttemptState::Action || $attempt->agreement_id === null
             || Attempt::automatic($attempt, Attempt::schedule($invoice->user, $invoice))) return false;
         if ((int) $attempt->amount_minor !== Ledger::paymentBalance($invoice)
             || strtolower($attempt->request['create']['currency']) !== strtolower($invoice->currency_code)) return true;
@@ -165,7 +165,7 @@ final class Cancellation
         $release = !$intentId && $accountedEvidence === '';
         $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($release, $evidence) {
             $attempt = Attempt::find($user, $current);
-            if ($attempt?->state !== 'hold') throw new DisplayException('This payment does not need staff review.');
+            if ($attempt?->state !== AttemptState::Hold) throw new DisplayException('This payment does not need staff review.');
             if ($release) {
                 if (strlen(trim($evidence)) < 12) throw new DisplayException('Provide proof from the original Stripe account.');
                 Reviews::requireNoFundsToRelease($current, $attempt);
@@ -186,7 +186,7 @@ final class Cancellation
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
             $attempt = Attempt::find($user, $current);
             if (!Attempt::same($attempt, $held) || $attempt->intent_id !== $heldIntent
-                || $attempt->state !== 'hold') throw new DisplayException('The held payment changed. Check it again.');
+                || $attempt->state !== AttemptState::Hold) throw new DisplayException('The held payment changed. Check it again.');
             if ($accountedEvidence !== '') {
                 if ($attempt->intent_id !== $intent->id || !in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');

@@ -97,7 +97,7 @@ final class Commands
             if ($resume !== null) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
-            if ($attempt->step !== null && $attempt->state !== 'retiring') Rules::paymentPending(Rules::CHECKING_EARLIER);
+            if ($attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }
@@ -127,7 +127,7 @@ final class Commands
                 return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
             }
             if ($request->payer === Payer::Renewal && $renewal) Rules::paymentPending();
-            if ($attempt?->state === 'hold') Rules::paymentReconcileMessage();
+            if ($attempt?->state === AttemptState::Hold) Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
             if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
@@ -262,7 +262,7 @@ final class Commands
                     if ($refusal->unknown) throw $e;
                     $result = $this->client->request('get', '/payment_intents/' . $intentId);
                 }
-            } elseif ($send instanceof DisplayException && $command->state === 'sent') {
+            } elseif ($send instanceof DisplayException && $command->state === AttemptState::Sent) {
                 // A revoked claimed send: its verified cancel ends the command and sends this reason.
                 $result = $this->cancellation->sendPaymentCancellation($invoice, $intent, $command, scan: $scan, automated: true, reason: $send->getMessage());
             } elseif ($send instanceof DisplayException) {
@@ -310,7 +310,7 @@ final class Commands
      */
     private function revokedConfirm($user, $current, object $stored, ?object $renewal, bool $renewing, $intent, $method): ?string
     {
-        [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === 'sent'];
+        [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === AttemptState::Sent];
         if ($renewing) {
             $authority = $renewal->state === RenewalState::Active ? Renewals::renewalAuthority($user, $current, $renewal) : false;
             if ($authority === null) Rules::paymentPending();
@@ -333,7 +333,7 @@ final class Commands
     /** A changed balance, account or form refuses the send; a claimed send replays; otherwise this caller claims the Confirm. */
     private function claimConfirm($user, $current, object $stored, int $step, $intent, array $params, ?int $expectedAmount, ?string $expectedCurrency): object
     {
-        [$elements, $replay] = [$stored->agreement_id === null, $stored->state === 'sent'];
+        [$elements, $replay] = [$stored->agreement_id === null, $stored->state === AttemptState::Sent];
         $amount = Ledger::paymentBalance($current, $held);
         if ($held) Rules::paymentPending(self::RETURN_HOLD);
         // Currency before any replay: equal minor units in another currency are another debit.

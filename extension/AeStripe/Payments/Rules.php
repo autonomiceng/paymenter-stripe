@@ -109,8 +109,8 @@ final class Rules
     public static function canCancelAttemptAutomatically(object $stored, ?array $scan): bool
     {
         if ($scan !== null && !Attempt::same($stored, $scan['attempt'])) return false;
-        if ($stored->state === 'retiring') return true;
+        if ($stored->state === AttemptState::Retiring) return true;
         return ($scan === null || $stored->state === $scan['attempt']->state)
-            && ($stored->state !== 'sent' || $stored->sent_at < time() - self::SEND_ANSWER_SECONDS);
+            && ($stored->state !== AttemptState::Sent || $stored->sent_at < time() - self::SEND_ANSWER_SECONDS);
     }
 }

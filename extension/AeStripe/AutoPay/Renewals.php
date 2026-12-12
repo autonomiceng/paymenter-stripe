@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{AttemptState, PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
@@ -47,7 +47,7 @@ final class Renewals
     public static function requireDomainsRenewalAttempt(?object $attempt, ?object $renewal, ?string $key): void
     {
         if ($key !== null && ($attempt?->key !== $key || empty($renewal->authority[DomainsRenewal::CONTEXT])
-            || $attempt->state === 'retiring')) Rules::paymentPending();
+            || $attempt->state === AttemptState::Retiring)) Rules::paymentPending();
     }
 
     /** Retained Domains invoices have exactly one line without a native service reference. */
