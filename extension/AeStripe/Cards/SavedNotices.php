@@ -25,10 +25,9 @@ final class SavedNotices
         if ($existing !== null) return $existing;
         // Stable replacement for a reused token; another intent never overwrites its destination.
         while ((clone $notices)->where('token', $token)->exists()) $token = substr(hash('sha256', $token . ':' . $intent->id . ':' . $invoice->id), 0, 32);
-        $receiptKey = Records::receiptKey($intent->id, $intent->payment_method);
-        if (Records::read($user, $receiptKey)['notice_consumed'] ?? false) return null;
+        if (Saves::find($user, $intent->id, $intent->payment_method)?->notice_consumed) return null;
         DB::table(self::TABLE)->insert(['user_id' => $user->id, 'token' => $token, 'invoice_id' => $invoice->id, 'intent_id' => $intent->id,
-            'receipt_key' => $receiptKey, 'state' => CardNoticeState::Pending->value, 'created_at' => time()]);
+            'incoming' => $intent->payment_method, 'state' => CardNoticeState::Pending->value, 'created_at' => time()]);
         return $token;
     }
 
@@ -101,7 +100,7 @@ final class SavedNotices
                 // The claim: only the request that moves the row from ready shows it. A failure rolls the claim back.
                 if (!DB::table(self::TABLE)->where('id', $notice->id)->where('state', CardNoticeState::Ready->value)->update(['state' => CardNoticeState::Shown->value])) return;
                 $component->notify($notice->message, 'success');
-                $this->consumeReceipt($user, $notice->receipt_key);
+                Saves::consumeNotice($user, $notice);
             });
             $done = true;
         }
@@ -118,12 +117,6 @@ final class SavedNotices
             if ($next === null) $row->delete();
             elseif ($next) $row->update($next);
         });
-    }
-
-    /** Mark the card's save receipt so a replayed save cannot queue its notice again. */
-    private function consumeReceipt($user, ?string $key): void
-    {
-        if ($user && $key && is_array($receipt = Records::read($user, $key))) Records::write($user, $key, array_replace($receipt, ['notice_consumed' => true]));
     }
 
     public function noticeWarning(string $message, array $context = []): void
@@ -151,7 +144,7 @@ final class SavedNotices
     {
         // A notice whose user is gone is dropped too; payment and saving receipts remain intact.
         foreach (DB::table(self::TABLE)->where('created_at', '<', time() - self::RETENTION)->orderBy('id')->limit(200)->get() as $notice) {
-            try { $this->changeSavedNotice($notice, function ($user) use ($notice) { $this->consumeReceipt($user, $notice->receipt_key); return null; }); }
+            try { $this->changeSavedNotice($notice, function ($user) use ($notice) { Saves::consumeNotice($user, $notice); return null; }); }
             catch (\Throwable $e) { $this->savedNoticeAccessWarning('retention storage unavailable', $notice, 'local'); }
         }
     }

@@ -180,7 +180,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     $orphan = User::create(['email' => 'orphan@example.com', 'password' => 'synthetic']);
     for ($i = 0; $i < 210; ++$i) $notice(str_pad(dechex($i), 32, '0', STR_PAD_LEFT), ['user_id' => $orphan->id]);
     $expired = $notice(str_repeat('e', 32), ['user_id' => $orphan->id, 'state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
-    $receipt = $orphan->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => '{"notice_consumed":false}']);
+    $receipt = seedCardSave($orphan, $intent->payment_method, ['source' => $intent->id]);
     $orphan->delete();
     $assert(DB::table('ae_stripe_card_notices')->where('user_id', $orphan->id)->count() === 211, 'Native user deletion leaves orphan notice rows.');
     $liveExpired = $notice($token, ['state' => 'ready', 'created_at' => now()->subDays(31)->timestamp]);
@@ -192,7 +192,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     }
     $assert($stored($expired) === null, 'Expired orphan notices are eventually retired with fresh scheduler caches.');
     $assert(DB::table('ae_stripe_card_notices')->where('user_id', $orphan->id)->count() === 210
-        && $receipt->fresh() && $stored($liveRecent) !== null, 'Retention preserves recent orphans, saving receipts and live reservations.');
+        && DB::table('ae_stripe_card_saves')->find($receipt) && $stored($liveRecent) !== null, 'Retention preserves recent orphans, saving receipts and live reservations.');
     Http::assertNothingSent();
     $invoke('retrySavedMethodNotices');
     $assert($stored($liveRecent)['state'] === 'ready', 'Orphans cannot consume the live recovery batch.');

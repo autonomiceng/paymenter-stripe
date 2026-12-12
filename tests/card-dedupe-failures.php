@@ -35,26 +35,51 @@ $start = count($GLOBALS['stripeCalls']);
 check($gateway->cancelBillingAgreement($clicked()) === false, 'Cancellation refuses a method belonging to another customer');
 check(count($calls($start)) === 1 && $calls($start)[0][0] === 'get', 'Cancellation never detaches a method belonging to another customer');
 
-resetSavedMethods();
-nativeAgreement(19, 'pm_cancel');
-nativeAgreement(20, 'pm_live');
-$otherBefore = agreements()['pm_live'];
-seedAutoPay($owner, 19);
-$GLOBALS['stripeHandler'] = function ($verb, $path) {
-    check(!holdsLock('ae_stripe_locks'), 'A missing clicked method is read outside the owner lock');
-    if ($verb === 'get' && $path === '/payment_methods/pm_cancel') throw new StripeFixtureError(404, ['error' => ['code' => 'resource_missing']]);
-    throw new RuntimeException('A missing clicked method cannot authorize reading or detaching other methods');
-};
-check($gateway->cancelBillingAgreement($clicked()) && autoPayRow($owner)['card_id'] === null,
-    'A missing clicked method proceeds locally and clears its Auto Pay choice');
-check(agreements()['pm_live'] === $otherBefore, 'A missing clicked method leaves other agreements alone');
+foreach (['customer', 'gateway'] as $changed) {
+    resetSavedMethods();
+    nativeAgreement(19, 'pm_cancel');
+    $methods = ['pm_cancel' => nativeCard('pm_cancel')];
+    $setup = nativeSetupIntent('replacement', 'pm_cancel');
+    $GLOBALS['stripeHandler'] = nativeMethodHandler($methods, $setup);
+    setupReturn($gateway, $setup);
+    $original = DB::table('ae_stripe_card_saves')->where('source', $setup->id)->first();
+    $copy = fn () => DB::table('ae_stripe_card_methods')->where('user_id', $owner->id)->where('reference', 'pm_cancel');
+    check($original && $copy()->value('save_id') === $original->id && $copy()->value('identity') !== null,
+        'The original scope has a verified save before replacement');
+    $customer = $changed === 'customer' ? 'cus_other' : 'cus_owner';
+    $oldGateway = clone $nativeGateway;
+    if ($changed === 'customer') $owner->properties()->where('key', 'stripe_id')->update(['value' => $customer]);
+    else {
+        $oldGateway->id = $nativeGateway->id + 1;
+        $copy()->update(['gateway_id' => $oldGateway->id]);
+    }
+
+    nativeAgreement(20, 'pm_live');
+    $otherBefore = agreements()['pm_live'];
+    seedAutoPay($owner, 19);
+    $GLOBALS['stripeHandler'] = function ($verb, $path) {
+        check(!holdsLock('ae_stripe_locks'), 'A missing clicked method is read outside the owner lock');
+        if ($verb === 'get' && $path === '/payment_methods/pm_cancel') throw new StripeFixtureError(404, ['error' => ['code' => 'resource_missing']]);
+        throw new RuntimeException('A missing clicked method cannot authorize reading or detaching other methods');
+    };
+    check($gateway->cancelBillingAgreement($clicked()) && autoPayRow($owner)['card_id'] === null,
+        'A missing clicked method proceeds locally and clears its Auto Pay choice');
+    check(agreements()['pm_live'] === $otherBefore, 'A missing clicked method leaves other agreements alone');
+    $removed = $copy()->first();
+    check($removed->customer === $customer && $removed->gateway_id === $nativeGateway->id && $removed->removed
+        && $removed->identity === null && $removed->save_id === null, "Fresh removal inherits no identity or save from the previous $changed");
+    $original->retired = 1;
+    check(DB::table('ae_stripe_card_saves')->find($original->id) == $original, 'Removal retires the original save without erasing acceptance');
+    $owner->properties()->where('key', 'stripe_id')->update(['value' => 'cus_owner']);
+    check(invoke($gateway, 'savedMethodIndex', $owner, 'pm_cancel', 'cus_owner', $oldGateway) === [], "Switching back cannot recover the old $changed method");
+}
 
 // A dead row must not stop removal of a live card, even if its saved details look identical.
 foreach (['row', 'receipt'] as $source) foreach (['missing', 'server', 'connection', 'unconfirmed 404'] as $failure) {
     resetSavedMethods();
     nativeAgreement(19, 'pm_cancel');
     if ($source === 'row') nativeAgreement(20, 'pm_dead');
-    else $owner->properties()->create(['key' => 'ae_stripe_saved_fixture', 'value' => json_encode(['incoming' => 'pm_dead', 'reference' => 'pm_cancel', 'consent' => ['user_id' => 7]])]);
+    else seedCardSave($owner, 'pm_dead', ['kept' => 'pm_cancel']);
     $deadBefore = agreements()['pm_dead'] ?? null;
     $detached = [];
     $ownerLocks = [];

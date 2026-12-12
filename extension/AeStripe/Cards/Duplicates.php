@@ -39,17 +39,19 @@ final class Duplicates
         foreach ($rows as $row) $state[(string) $row->id] = [$row->external_reference, $row->user_id, $row->gateway_id,
             $row->name, $row->type, (string) $row->expiry, (string) $row->created_at, (string) $row->updated_at];
         ksort($state);
+        $versions = array_column(Index::methods($user, array_column($state, 0), $customer, $gateway), 'version', 'reference');
+        ksort($versions);
         $properties = [];
         foreach ($user->properties()->where('key', 'like', 'ae_stripe_%')->get() as $property) $properties[$property->key] = $property->value;
         ksort($properties);
         $autoPay = Account::row($user);
-        return compact('customer', 'rows', 'state', 'properties', 'autoPay');
+        return compact('customer', 'rows', 'state', 'versions', 'properties', 'autoPay');
     }
 
     private function cleanupUnchanged($user, $gateway, array $snapshot, bool $bindings = false): void
     {
         $current = $this->cleanupSnapshot($user, $gateway);
-        foreach (['customer', 'state', 'properties'] as $key) {
+        foreach (['customer', 'state', 'versions', 'properties'] as $key) {
             if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         }
         // Auto Pay choices made meanwhile (on, off) only move bindings.
@@ -178,11 +180,7 @@ final class Duplicates
         ExtensionLocks::user($user->id, function () use ($user, $gateway, $reserved, $incoming, $kept, $method, $report) {
             $this->cleanupUnchanged($user, $gateway, $reserved, bindings: true);
             $this->reconcileDuplicateBindings($user, $incoming, $kept);
-            foreach (Records::receipts($user) as $key => $receipt) {
-                if (($receipt['reference'] ?? null) !== $method->id || !Records::savedBy($receipt, $user)) continue;
-                $receipt['reference'] = $kept->external_reference;
-                Records::write($user, $key, $receipt);
-            }
+            Saves::redirect($user, $method->id, $kept->external_reference);
             $incoming->delete();
             $report('Removed duplicate saved card #' . $incoming->id . '.');
         });

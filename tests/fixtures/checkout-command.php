@@ -94,3 +94,23 @@ function submitElements($gateway, $invoice, array $input = [])
         'confirmation_token' => 'ctoken_test', 'save' => false,
     ]));
 }
+
+function clearCardRecords($user): void
+{
+    foreach (['ae_stripe_card_methods', 'ae_stripe_card_saves'] as $table) {
+        \Illuminate\Support\Facades\DB::table($table)->where('user_id', $user->id)->delete();
+    }
+}
+
+function seedCardSave($user, string $incoming, array $columns = []): int
+{
+    return \Illuminate\Support\Facades\DB::table('ae_stripe_card_saves')->insertGetId($columns + [
+        'user_id' => $user->id, 'source' => $incoming, 'incoming' => $incoming, 'accepted_at' => 1794071700,
+    ]);
+}
+
+function seedCardMethod($user, string $reference, string $customer, int $gateway, array $columns): void
+{
+    \Illuminate\Support\Facades\DB::table('ae_stripe_card_methods')->updateOrInsert(['user_id' => $user->id, 'reference' => $reference],
+        $columns + ['customer' => $customer, 'gateway_id' => $gateway, 'version' => bin2hex(random_bytes(16))]);
+}

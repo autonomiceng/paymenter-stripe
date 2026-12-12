@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 global $count;
 $case = $bindingCase ?? getenv('PAY_BINDING_CASE');
 $user = User::$row = new User(new Properties('cus_owner'));
+clearCardRecords($user);
 Invoice::$row = new Invoice($user);
 Gateway::$rows = null; Gateway::$enabled = Gateway::$present = true;
 Gateway::$deleted = Gateway::$bundled = Gateway::$bundledEnabled = false;

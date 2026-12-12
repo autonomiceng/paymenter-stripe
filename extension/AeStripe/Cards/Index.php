@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Models\User;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\{Cache, DB};
 
 /** The saved-method lock and index: whether a saved method can be bound while it changes. */
 final class Index
@@ -23,22 +23,53 @@ final class Index
         return Cache::lock('ae-stripe-save-method-' . $userId, 600);
     }
 
+    private static function scoped($user, $customer, $gateway)
+    {
+        return DB::table('ae_stripe_card_methods')->where('user_id', $user->id)->where('customer', $customer)->where('gateway_id', $gateway->id);
+    }
+
     public static function savedMethodIndex($user, string $reference, $customer, $gateway): array
     {
-        return Records::index(Records::value($user, Records::methodKey($reference)), $customer, $gateway);
+        return (array) self::scoped($user, $customer, $gateway)->where('reference', $reference)->first();
+    }
+
+    public static function methods($user, array $references, $customer, $gateway): array
+    {
+        return array_column([...self::scoped($user, $customer, $gateway)->whereIn('reference', $references)->get()], null, 'reference');
+    }
+
+    /** Replace the entire copy under the user lock. A removal keeps only evidence from this same scope. */
+    public static function replace($user, string $reference, $customer, $gateway, ?string $identity, ?int $saveId, ?string $removing = null): void
+    {
+        $prior = $removing === null ? [] : self::savedMethodIndex($user, $reference, $customer, $gateway);
+        DB::table('ae_stripe_card_methods')->updateOrInsert(['user_id' => $user->id, 'reference' => $reference], [
+            'customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'save_id' => $prior['save_id'] ?? $saveId,
+            'missing' => $prior['missing'] ?? false, 'removed' => $prior['removed'] ?? false, 'removing' => $removing,
+            'version' => bin2hex(random_bytes(16)),
+        ]);
+    }
+
+    public static function removed($user, string $reference, $customer, $gateway, string $clicked): void
+    {
+        self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('removing', $clicked)
+            ->update(['removing' => null, 'removed' => true, 'version' => bin2hex(random_bytes(16))]);
     }
 
     /** Saved-card state for other extensions, keyed by agreement id; docs/saved-cards.md names the contract. No Stripe calls. */
     public static function savedCards(User $user, iterable $agreements): array
     {
         $gateway = Settings::gatewayQuery()->first();
-        $customer = Customers::id($user);
+        if (!$gateway) return [];
+        $references = [];
+        foreach ($agreements as $row) {
+            if ($row->user_id == $user->id && $row->gateway_id == $gateway->id && !$row->trashed()) $references[$row->id] = $row->external_reference;
+        }
+        $methods = self::methods($user, array_values($references), Customers::id($user), $gateway);
         $cards = [];
-        foreach ($agreements as $agreement) {
-            if (!$gateway || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id || $agreement->trashed()) continue;
-            $value = Records::value($user, Records::methodKey($agreement->external_reference));
-            $index = $customer ? Records::index($value, $customer, $gateway) : [];
-            $cards[$agreement->id] = ['identity' => $index['identity'] ?? null, 'usable' => self::saved($index), 'version' => hash('sha256', (string) $value)];
+        foreach ($references as $id => $reference) {
+            $method = $methods[$reference] ?? null;
+            $cards[$id] = ['identity' => $method?->identity, 'usable' => !$method?->missing && !$method?->removed && !isset($method->removing),
+                'version' => $method?->version ?? '0'];
         }
         return $cards;
     }
@@ -46,22 +77,12 @@ final class Index
     /** Marks a saved card missing at Stripe while its record still has this version; a later verified save clears it. */
     public static function markSavedCardMissing(User $user, string $reference, string $version): bool
     {
-        $value = Records::value($user, Records::methodKey($reference));
         $gateway = Settings::gatewayQuery()->first();
         $customer = Customers::id($user);
-        if ($value === null || !$gateway || !$customer || !hash_equals(hash('sha256', $value), $version)) return false;
-        $index = Records::index($value, $customer, $gateway);
-        if (!$index || !self::saved($index)) return false;
-        // A concurrent write changes the value and wins.
-        $record = Records::decode($value);
-        $record['missing'] = true;
-        return $user->properties()->where('key', Records::methodKey($reference))->where('value', $value)
-            ->update(['value' => Records::encode($record)]) === 1;
-    }
-
-    private static function saved(array $index): bool
-    {
-        return !($index['removed'] ?? false) && !isset($index['removing']) && !($index['missing'] ?? false);
+        if (!$gateway || !$customer) return false;
+        return self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('version', $version)
+            ->whereNotNull('save_id')->where('missing', false)->whereNull('removing')->where('removed', false)
+            ->update(['missing' => true, 'version' => bin2hex(random_bytes(16))]) === 1;
     }
 
     public static function withSavedMethodBindingLock(int $userId, callable $change)

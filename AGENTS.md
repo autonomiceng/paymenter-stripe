@@ -23,7 +23,8 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), the refunds and
   disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, notices (`CardNoticeState`)
-  and the method a service pays with.
+  and the method a service pays with. Only `Cards/Saves.php` stores save receipts and only `Cards/Index.php`
+  stores verified copies and their availability.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Notices/`: who gets a payment notice and the outbox that delivers it (`OutboxState`).
 - `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).

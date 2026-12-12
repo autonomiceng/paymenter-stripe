@@ -480,14 +480,14 @@ $cases = [
         'a' => fn ($gateway) => invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']),
         'b' => fn ($gateway) => invoke($gateway, 'persistSavedMethod', User::find(8), (object) ['id' => 'pm_8'], ['source' => 'seti_8']),
         'check' => fn () => App\Models\BillingAgreement::orderBy('user_id')->get()->map(fn ($row) => [$row->user_id, $row->external_reference])->all()
-            === [[7, 'pm_7'], [8, 'pm_8']] && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 2],
+            === [[7, 'pm_7'], [8, 'pm_8']] && DB::table('ae_stripe_card_saves')->count() === 2],
     // An earlier completed read must not hide a save committed while the second request waits for the owner.
     'saved-cards-duplicate' => ['seed' => fn () => customerInvoice(7, 823), 'waits' => true, 'pause' => '/^insert into `billing_agreements`/',
         'a' => fn ($gateway) => invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']), 'b' => function ($gateway) {
             DB::transaction(fn () => App\Models\BillingAgreement::count());
             return invoke($gateway, 'persistSavedMethod', User::find(7), (object) ['id' => 'pm_7'], ['source' => 'seti_7']);
         }, 'check' => fn () => App\Models\BillingAgreement::count() === 1 && App\Models\BillingAgreement::first()->external_reference === 'pm_7'
-            && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->count() === 1],
+            && DB::table('ae_stripe_card_saves')->count() === 1],
     // Two customers submit Pay on invoices with no stored attempt; each reserves its own attempt row.
     'pay-pay' => ['seed' => function () { customerInvoice(7, 301); customerInvoice(8, 302); }, 'pause' => '/^insert into `ae_stripe_attempts`/',
         'a' => function ($gateway) { return invoke($gateway, 'checkoutIntent', Invoice::find(301), new PaymentRequest(Payer::Form, acceptedAmount: 2000, acceptedCurrency: 'usd'))->intent->id; },
@@ -685,7 +685,7 @@ foreach (['owner', 'gateway', 'deleted', 'same'] as $conflict) {
             return $results['a']['ok'] === ($conflict === 'same' ? 'saved' : 'refused')
                 && App\Models\BillingAgreement::withTrashed()->count() === 1
                 && ($conflict === 'same' || $row->name === 'Original name' && $row->type === 'original')
-                && DB::table('properties')->where('key', 'like', 'ae_stripe_saved_%')->where('value', 'like', '%"reference"%')->count()
+                && DB::table('ae_stripe_card_saves')->whereNotNull('kept')->count()
                     === ($conflict === 'same' ? 1 : 0);
         },
     ];
@@ -1176,7 +1176,7 @@ function workerLine(array $worker, ?callable $stop = null): ?string
 function resetFixtureTables(): void
 {
     $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
-        'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
+        'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
         ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
     DB::statement('set foreign_key_checks = 0');

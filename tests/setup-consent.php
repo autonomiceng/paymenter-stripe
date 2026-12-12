@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\{Auth, Http};
 Gateway::$enabled = true;
 $consentAgreements = ExtensionHelper::$agreements;
 ExtensionHelper::$agreements = [];
+clearCardRecords($user);
 $previousHandler = Http::$handler;
 $agreementIntent = (object) ['id' => 'seti_consent', 'status' => 'requires_payment_method',
     'customer' => 'cus_owner', 'payment_method' => 'pm_consent',
@@ -76,4 +77,5 @@ rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent',
 Gateway::$enabled = false;
 check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']))['status'] === 409, 'Setup consent is refused while the gateway is off');
 Http::$handler = $previousHandler;
+clearCardRecords($user);
 ExtensionHelper::$agreements = $consentAgreements;

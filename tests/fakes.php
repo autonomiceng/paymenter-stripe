@@ -313,7 +313,7 @@ namespace App\Models {
             $this->external_reference = $attributes['external_reference'] ?? 'pm_test';
             $this->id = $attributes['id'] ?? 4;
         }
-        public function __get($key) { if ($key === 'gateway') return (object) ['extension' => 'AeStripe']; return $this->attributes[$key] ?? null; }
+        public function __get($key) { if ($key === 'gateway') return (object) ['extension' => 'AeStripe', 'id' => $this->gateway_id]; return $this->attributes[$key] ?? null; }
         public function trashed() { return $this->deleted_at !== null; }
         public function services() { return Service::whereIn('billing_agreement_id', [$this->id]); }
         public function delete() { $this->update(['deleted_at' => '2026-10-23 12:00:00']); }
@@ -581,6 +581,10 @@ namespace Illuminate\Support\Facades {
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
         public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts', 'ae_stripe_renewals' => new \AttemptQuery($name),
+            'ae_stripe_card_saves' => new \KeyedQuery($name, 'id', ['retired' => false, 'notice_consumed' => false,
+                'kept' => null, 'message' => null, 'consent_version' => null]),
+            'ae_stripe_card_methods' => new \KeyedQuery($name, ['user_id', 'reference'], ['identity' => null, 'save_id' => null,
+                'missing' => false, 'removing' => null, 'removed' => false]),
             'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
             'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),
@@ -847,6 +851,7 @@ namespace Illuminate\Database\Migrations {
 }
 namespace Illuminate\Database\Schema {
     class Blueprint {
+        public ?string $collation = null;
         public static $primary = [];
         public function __construct(private ?string $table = null) {}
         public function __call($method, $args) {
@@ -946,39 +951,64 @@ namespace {
         public function exists() { return (bool) $this->get(); }
         public function insert($row) {
             $id = max([0, ...array_keys(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'] ?? [])]) + 1;
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$id] = ['id' => $id] + $row + ['receipt_key' => null, 'message' => null, 'attempts' => 0, 'backoff' => 0, 'retry_at' => 0];
+            \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$id] = ['id' => $id] + $row + ['incoming' => null, 'message' => null, 'attempts' => 0, 'backoff' => 0, 'retry_at' => 0];
         }
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id]); }
     }
-    /** A table keyed by one column, with equality filters and writes; $defaults fill an insert. */
+    function tablesExceptCardRecords(): array {
+        return array_diff_key(\Illuminate\Support\Facades\DB::$tables, array_flip(['ae_stripe_card_methods', 'ae_stripe_card_saves']));
+    }
+    /** Fake keyed tables use plain arrays so DB::transaction can restore the pre-write snapshot. */
     class KeyedQuery {
         private array $filters = [];
-        public function __construct(private string $table, private string $key, private array $defaults) {}
-        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        private bool $distinct = false;
+        public function __construct(private string $table, private string|array $key, private array $defaults) {}
+        private function key(array $row) {
+            if (is_string($this->key)) return $row[$this->key];
+            return serialize(array_map(fn ($column) => $row[$column], $this->key));
+        }
+        public function where($key, $value) { $this->filters[] = fn ($row) => $row[$key] == $value; return $this; }
+        public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key], $values, true); return $this; }
+        public function whereNull($key) { $this->filters[] = fn ($row) => $row[$key] === null; return $this; }
+        public function whereNotNull($key) { $this->filters[] = fn ($row) => $row[$key] !== null; return $this; }
         public function lockForUpdate() { return $this; }
         public function get() {
-            return array_values(array_map(fn ($row) => (object) $row, array_filter(\Illuminate\Support\Facades\DB::$tables[$this->table] ?? [],
-                fn ($row) => array_intersect_key($row, $this->filters) == $this->filters)));
+            $rows = \Illuminate\Support\Facades\DB::$tables[$this->table] ?? [];
+            foreach ($this->filters as $filter) $rows = array_filter($rows, $filter);
+            return array_values(array_map(fn ($row) => (object) $row, $rows));
+        }
+        public function distinct() { $this->distinct = true; return $this; }
+        public function pluck($column, $key = null) {
+            $values = array_column($this->get(), $column, $key);
+            return new \App\Models\PluckedIds($this->distinct ? array_values(array_unique($values)) : $values);
+        }
+        public function insertGetId(array $row) {
+            $id = max([0, ...array_keys(\Illuminate\Support\Facades\DB::$tables[$this->table] ?? [])]) + 1;
+            $this->insertOrIgnore(['id' => $id] + $row);
+            return $id;
         }
         public function first() { return $this->get()[0] ?? null; }
         public function select($key) { return array_column(array_map(fn ($row) => (array) $row, $this->get()), $key); }
         public function insertOrIgnore(array $row) {
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
-            if (isset($rows[$row[$this->key]])) return 0;
-            $rows[$row[$this->key]] = $row + $this->defaults;
+            if (isset($rows[$this->key($row)])) return 0;
+            $rows[$this->key($row)] = $row + $this->defaults;
             return 1;
         }
         public function upsert(array $row, array $unique, array $update) {
-            if (!$this->insertOrIgnore($row)) $this->where($this->key, $row[$this->key])->update(array_intersect_key($row, array_flip($update)));
+            if (!$this->insertOrIgnore($row)) {
+                foreach ($unique as $key) $this->where($key, $row[$key]);
+                $this->update(array_intersect_key($row, array_flip($update)));
+            }
         }
         public function updateOrInsert(array $match, array $values) {
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
-            $rows[$match[$this->key]] = array_replace($rows[$match[$this->key]] ?? $match + $this->defaults, $values);
+            $rows[$this->key($match)] = array_replace($rows[$this->key($match)] ?? $match + $this->defaults, $values);
             return true;
         }
-        public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}] = array_replace((array) $row, $values); return count($rows); }
-        public function delete() { $rows = $this->get(); foreach ($rows as $row) unset(\Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}]); return count($rows); }
+        public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$this->key((array) $row)] = array_replace((array) $row, $values); return count($rows); }
+        public function delete() { $rows = $this->get(); foreach ($rows as $row) unset(\Illuminate\Support\Facades\DB::$tables[$this->table][$this->key((array) $row)]); return count($rows); }
     }
     class AttemptQuery extends KeyedQuery {
         public static $beforeRenewalWrite = null;

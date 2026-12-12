@@ -371,10 +371,10 @@ check($result['enabled'] === true && ($payer->autoPayDefault($user)['agreement_i
     'A busy saved-card lock does not delay Auto Pay');
 // The card starts removal between the charge and settlement: the payment is recorded and Auto Pay stays off.
 $payer->during = function () use ($user, $gatewayId) {
-    $user->props->values['ae_stripe_method_pm_turn_on'] = json_encode(['customer' => 'cus_owner', 'gateway_id' => $gatewayId, 'removing' => true]);
+    seedCardMethod($user, 'pm_turn_on', 'cus_owner', $gatewayId, ['removing' => 'pm_turn_on']);
 };
 $result = $turnOn(62);
-unset($user->props->values['ae_stripe_method_pm_turn_on']);
+DB::table('ae_stripe_card_methods')->where('user_id', $user->id)->where('reference', 'pm_turn_on')->delete();
 check($result['enabled'] === false && $result['invoices'] === [['id' => 62, 'status' => 'paid']] && $payer->autoPayDefault($user) === null
     && $existing->billing_agreement_id === 55 && array_filter(ExtensionHelper::$payments, fn ($row, $key) => str_starts_with($key, '62:')
         && $row['status'] === 'succeeded', ARRAY_FILTER_USE_BOTH), 'A card being removed at settlement leaves the payment recorded and Auto Pay off');

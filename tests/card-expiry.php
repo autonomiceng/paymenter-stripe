@@ -28,11 +28,12 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             [$month, $year, $expiry] = $case === 'year' ? [5, 2031, '2031-05-31'] : [6, 2030, '2030-06-30'];
             $setup->id = 'seti_expiry_' . str_replace(' ', '_', $case);
             User::$row->props->values = [];
+            clearCardRecords(User::$row);
             ExtensionHelper::$agreements = ['pm_old' => ['id' => 19, 'external_reference' => 'pm_old',
                 'user_id' => 7, 'gateway_id' => 2, 'name' => 'Visa **** 4242', 'type' => 'visa',
                 'expiry' => '2030-05-31', 'deleted_at' => null]];
             DB::$tables['services'] = [['id' => 41, 'billing_agreement_id' => 19, 'auto_pay' => true]];
-            $tables = DB::$tables;
+            $tables = tablesExceptCardRecords();
             $methods = ['pm_old' => $card('pm_old', 5, 2030), 'pm_new' => $card('pm_new', $month, $year)];
             $failure = $case;
             Http::$handler = function ($verb, $path, $data) use ($setup, &$methods, &$failure) {
@@ -81,7 +82,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
                 'The retained card stays attached and its new Stripe copy is detached');
             check(str_contains($result['message'], 'This card is already saved. We updated its expiry to'), 'Expiry updates show the customer one notice');
-            check(DB::$tables === $tables, 'Expiry updates leave service preferences and charge history unchanged');
+            check(tablesExceptCardRecords() === $tables, 'Expiry updates leave service preferences and charge history unchanged');
             $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
             check(count(ExtensionHelper::$agreements) === 1 && ExtensionHelper::$agreements['pm_old']['expiry'] === $expiry,
                 'A repeated setup return preserves the updated agreement');

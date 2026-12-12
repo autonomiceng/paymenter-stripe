@@ -73,7 +73,7 @@ if ($case === 'followup-staff-race') {
     $armed = $case !== 'followup-webhook-discard-log';
     $refusalLogs = 0;
     if ($case === 'followup-webhook-discard-log') {
-        $user->properties()->create(['key' => 'ae_stripe_saved_' . hash('sha256', $intent->id . ':' . $intent->payment_method), 'value' => json_encode(['incoming' => $intent->payment_method, 'removed' => true])]);
+        seedCardSave($user, $intent->payment_method, ['source' => $intent->id, 'retired' => true]);
         Log::listen(function ($event) use (&$refusalLogs) { if ($event->message === 'AeStripe saved method refused') { ++$refusalLogs; throw new RuntimeException('Synthetic logging failure'); } });
     }
     DB::listen(function ($query) use (&$armed) {
@@ -95,7 +95,7 @@ if ($case === 'followup-staff-race') {
         $select = str_starts_with($query->sql, 'select');
         $fail = match ($case) {
             'followup-queue-local-budget' => $select && str_contains($query->sql, '"invoices"'),
-            'followup-queue-save-budget' => $select && in_array('ae_stripe_saved_%', $query->bindings, true),
+            'followup-queue-save-budget' => $select && str_contains($query->sql, '"ae_stripe_card_saves"'),
             'followup-queue-notice-budget' => str_starts_with($query->sql, 'update "ae_stripe_card_notices"') && str_contains($query->sql, '"state" in'),
             default => false,
         };
@@ -211,13 +211,13 @@ if ($case === 'followup-staff-race') {
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Later recovery completes the committed setup once.');
 } elseif ($case === 'followup-retention') {
-    $receipt = $user->properties()->create(['key' => 'ae_stripe_saved_retained', 'value' => json_encode(['payment' => 'pi_retained', 'notice_consumed' => false])]);
+    $receipt = seedCardSave($user, $intent->payment_method, ['source' => $intent->id]);
     foreach (['pending', 'ready', 'shown'] as $index => $state) {
-        $notice(str_repeat((string) ($index + 1), 32), ['state' => $state, 'created_at' => now()->subDays(31)->timestamp, 'message' => 'Saved.', 'receipt_key' => $receipt->key]);
+        $notice(str_repeat((string) ($index + 1), 32), ['state' => $state, 'created_at' => now()->subDays(31)->timestamp, 'message' => 'Saved.', 'incoming' => $intent->payment_method]);
     }
     $live = $notice($token, ['created_at' => now()->subDays(29)->timestamp]);
     $invoke('pruneSavedMethodNotices');
-    $assert($receipt->fresh() !== null && json_decode($receipt->fresh()->value, true)['notice_consumed'] === true, 'Pruning preserves payment/consent receipts and prevents replay revival.');
+    $assert((bool) DB::table('ae_stripe_card_saves')->where('id', $receipt)->value('notice_consumed'), 'Pruning preserves payment/consent receipts and prevents replay revival.');
     $assert(DB::table('ae_stripe_card_notices')->count() === 1 && $stored($live) !== null, 'Retention removes abandoned pending and ready notices while preserving recoverable work.');
 } elseif (in_array($case, ['followup-contention', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure'], true) || str_starts_with($case, 'followup-ineligible')) {
     $setDefault(); $service = $createWaiting();

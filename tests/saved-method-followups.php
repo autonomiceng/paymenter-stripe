@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 global $count;
 
 $user = User::$row = new User(new Properties('cus_owner'));
+clearCardRecords($user);
 Invoice::$row = new Invoice($user);
 Gateway::$rows = null;
 Gateway::$enabled = Gateway::$present = true;
@@ -100,9 +101,8 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         $id = 'pm_unrelated_' . $i;
         $methods[$id] = $card($id);
         $methods[$id]->card->fingerprint = 'fp_' . $i;
-        $user->props->values['ae_stripe_saved_' . $i] = json_encode(['incoming' => $id, 'reference' => 'pm_old', 'consent' => ['user_id' => 7]]);
-        $user->props->values['ae_stripe_method_' . $id] = json_encode(['customer' => 'cus_owner', 'gateway_id' => 2,
-            'identity' => hash('sha256', 'card:fp_' . $i)]);
+        $saveId = seedCardSave($user, $id, ['kept' => 'pm_old']);
+        seedCardMethod($user, $id, 'cus_owner', 2, ['save_id' => $saveId, 'identity' => hash('sha256', 'card:fp_' . $i)]);
     }
     $before = count(Http::$calls);
     $save('pm_alias', 'seti_fresh');
@@ -110,7 +110,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         'Verified unrelated receipt-only methods add no Stripe reads or writes');
     $unknown = 'pm_unknown';
     $methods[$unknown] = $card($unknown);
-    $user->props->values['ae_stripe_saved_unknown'] = json_encode(['incoming' => $unknown, 'consent' => ['user_id' => 7]]);
+    seedCardSave($user, $unknown);
     $methods['pm_fresh'] = $card('pm_fresh'); // pm_alias was detached by its own save.
     $before = count(Http::$calls);
     invoke($gateway, 'persistAgreement', $user, $methods['pm_fresh'], ['source' => 'seti_unknown', 'user_id' => 7, 'accepted_at' => 1794071700]);
@@ -187,19 +187,25 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
         'Link removal detaches both local and receipt-only matching account copies');
     check($methods['pm_other']->customer === 'cus_owner' && $methods['pm_unknown']->customer === 'cus_owner', 'Different or unknown Link accounts are untouched');
 } elseif ($case === 'contract') {
+    $imported = new BillingAgreement(ExtensionHelper::$agreements['pm_old']);
+    $plain = $gateway->savedCards($user, [$imported])[19];
+    check($plain['identity'] === null && $plain['usable'] && !$gateway->markSavedCardMissing($user, 'pm_old', $plain['version'])
+        && $gateway->saveAutoPayDefault(new Request(['agreement_id' => 19]))['status'] === 200,
+        'A plain imported agreement lists and binds without a verified save and refuses a missing mark');
     $save();
     ExtensionHelper::$agreements['pm_gone'] = array_replace($row(21, 'pm_gone'), ['deleted_at' => '2026-10-23 12:00:00']);
     ExtensionHelper::$agreements['pm_other'] = array_replace($row(22, 'pm_other'), ['gateway_id' => 3]);
     $agreements = BillingAgreement::withTrashed()->get();
     $cards = $gateway->savedCards($user, $agreements);
-    $identity = json_decode($user->props->values['ae_stripe_method_pm_old'], true)['identity'];
+    $identity = hash('sha256', 'card:fp_same');
     check(array_keys($cards) === [19] && $cards[19]['identity'] === $identity && $cards[19]['usable'], 'Saved cards report the verified identity of live AE Stripe agreements only');
-    check(!$gateway->markSavedCardMissing($user, 'pm_old', hash('sha256', 'stale')) && $gateway->markSavedCardMissing($user, 'pm_old', $cards[19]['version']),
+    check($gateway->markSavedCardMissing($user, 'pm_old', $cards[19]['version']),
         'A missing card is marked only with the current version');
     $missing = $gateway->savedCards($user, $agreements)[19];
     check(!$missing['usable'] && $missing['identity'] === $identity && !$gateway->markSavedCardMissing($user, 'pm_old', $missing['version']), 'A missing card keeps its identity and is not usable');
     $save('pm_alias', 'seti_fresh');
-    check($gateway->savedCards($user, $agreements)[19]['usable'], 'A later verified save makes the card usable again');
+    check(!$gateway->markSavedCardMissing($user, 'pm_old', $cards[19]['version']) && $gateway->savedCards($user, $agreements)[19]['usable'],
+        'A later verified save makes the card usable again and rejects the original missing report');
 } elseif ($case === 'version') {
     $meta = (new ReflectionClass(AeStripe::class))->getAttributes(\App\Attributes\ExtensionMeta::class)[0]->getArguments();
     check(version_compare($meta['version'], '0.1.1', '>'), 'A schema-changing update advertises a newer extension version');

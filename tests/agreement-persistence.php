@@ -56,6 +56,7 @@ $scenario = getenv('AGREEMENT_SCENARIO') ?: 'all';
 if (in_array($scenario, ['all', 'sequential'])) {
     ExtensionHelper::$agreements = [];
     $user->props->values = [];
+    clearCardRecords($user);
     $gateway->setupAgreement(new Request(['setup_intent' => $agreementSetup->id]));
     ExtensionHelper::$agreements[$agreementMethod->id]['deleted_at'] = '2026-10-23 11:18:14';
     $result = $gateway->setupAgreement(new Request(['setup_intent' => $agreementSetup->id]));
@@ -83,7 +84,7 @@ if ($scenario === 'all') {
     $serviceBefore = serialize($service);
     DB::$tables['ae_stripe_locks']['user:7'] = ['scope' => 'user:7'];
     DB::$tables['ae_stripe_receipts'] ??= [];
-    $tablesBefore = DB::$tables;
+    $tablesBefore = tablesExceptCardRecords();
     ExtensionHelper::$agreements = [];
     Gateway::$bundled = true;
     try { $gateway->webhook(eventRequest($agreementPaid)); } finally { Gateway::$bundled = false; }
@@ -98,7 +99,8 @@ if ($scenario === 'all') {
     foreach ($entries as $entry => $call) {
         foreach ([null, []] as $snapshot) {
             ExtensionHelper::$agreements = [];
-    $user->props->values = [];
+            $user->props->values = [];
+            clearCardRecords($user);
             BillingAgreement::$snapshot = $snapshot;
             $call();
             $first = ExtensionHelper::$agreements;
@@ -114,6 +116,7 @@ if ($scenario === 'all') {
     $gateway->setupConsent(new Request(['intent' => $agreementSetup->id, 'consent' => true, 'version' => 'off_session_v3']));
     $agreementPaid->status = 'requires_payment_method'; $agreementPaid->amount_received = 0; $agreementPaid->confirmation_method = 'automatic';
     $user->props->values = [];
+    clearCardRecords($user);
     $checkoutInvoice = clone $invoice; $checkoutInvoice->id = 915; Invoice::$rows[915] = $checkoutInvoice;
     $gateway->pay($checkoutInvoice, 20);
     unset(Invoice::$rows[915]);
@@ -146,7 +149,8 @@ if ($scenario === 'all') {
         $field = match ($race) { 'other user' => 'user_id', 'other gateway' => 'gateway_id', 'removed' => 'deleted_at', default => 'user_id' };
         $committed = array_replace($agreementRow, [$field => $value]);
         ExtensionHelper::$agreements = [];
-    $user->props->values = [];
+        $user->props->values = [];
+        clearCardRecords($user);
         BillingAgreement::$snapshot = [];
         BillingAgreement::$beforeInsert = function () use ($agreementMethod, $committed) {
             // Commit by a native writer between the guard and the insert.
@@ -161,7 +165,8 @@ if ($scenario === 'all') {
     BillingAgreement::$snapshot = null;
     foreach (['redirect', 'setup webhook', 'payment webhook'] as $entry) {
         ExtensionHelper::$agreements = [];
-    $user->props->values = [];
+        $user->props->values = [];
+        clearCardRecords($user);
         $unrelated = new \Illuminate\Database\UniqueConstraintViolationException('Duplicate ulid');
         BillingAgreement::$beforeInsert = fn () => throw $unrelated;
         try {
@@ -180,7 +185,7 @@ if ($scenario === 'all') {
         check(ExtensionHelper::$agreements === [], "$entry rolls back interrupted persistence");
         $entries[$entry]();
         check(count(ExtensionHelper::$agreements) === 1, "$entry recovers on retry");
-        $user->props->values = array_filter($user->props->values, fn ($key) => !str_starts_with($key, 'ae_stripe_saved_'), ARRAY_FILTER_USE_KEY);
+        clearCardRecords($user);
         $handler = Http::$handler;
         Http::$handler = function ($verb, $path, $data) use ($handler) {
             if ($verb === 'post') throw new \Illuminate\Http\Client\ConnectionException('Synthetic connection failure');
@@ -201,7 +206,7 @@ if ($scenario === 'all') {
         'intent_id' => 'pi_duplicate', 'invoice_id' => 12, 'user_id' => 7, 'customer' => 'cus_owner',
         'currency_code' => 'usd', 'received_minor' => 2000, 'closed_invoice' => false,
     ];
-    check(serialize($service) === $serviceBefore && DB::$tables === $tablesBefore,
+    check(serialize($service) === $serviceBefore && tablesExceptCardRecords() === $tablesBefore,
         'All agreement entry points preserve service assignments, Auto Pay and other tables');
     echo "PASS: agreement entry points, ownership and unique recovery\n";
 }

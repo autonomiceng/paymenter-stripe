@@ -63,8 +63,7 @@ final class Saving
     /** A finished save's answer from its receipt, with no read of its incoming copy, which may be detached. Null while unfinished. */
     public function finishedSave($user, string $source, string $incomingId)
     {
-        $receipt = Records::read($user, Records::receiptKey($source, $incomingId));
-        return isset($receipt['reference']) ? $this->persistAgreement($user, (object) ['id' => $incomingId], ['source' => $source]) : null;
+        return Saves::find($user, $source, $incomingId)?->kept ? $this->persistAgreement($user, (object) ['id' => $incomingId], ['source' => $source]) : null;
     }
 
     /** $autoPay: the paid PaymentIntent's metadata, whose Auto Pay consent turns Auto Pay on with the saved card. */
@@ -93,31 +92,20 @@ final class Saving
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $incomingId = $method->id;
         $source = $consent['source'] ?? $incomingId;
-        $key = Records::receiptKey($source, $incomingId);
-        $reserved = $this->reserveSave($user, $gateway, $incomingId, $key, $consent);
+        $reserved = ExtensionLocks::user($user->id, fn () => $this->reserveSave($user, $gateway, $incomingId, $source, $consent));
         if (!$reserved) return false;
-        [$customer, $rows, $receipt, $consent, $receipts] = $reserved;
-        if (isset($receipt['reference'])) {
-            // A finished save answers retries from its receipt, even after its incoming copy was detached. Retries never
-            // roll a later expiry or acceptance back to this source's older values.
-            $active = ExtensionLocks::user($user->id, function () use ($user, $gateway, $receipt) {
-                User::where('id', $user->id)->firstOrFail();
-                return BillingAgreement::where('external_reference', $receipt['reference'])->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-            });
-            if (!$active) throw new DisplayException(self::REMOVED);
-            if (Index::savedMethodUnavailable($user, $active->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
-            return $receipt['message'] ? ['message' => $receipt['message']] : true;
-        }
+        [$customer, $rows, $save, $incomingReferences] = $reserved;
+        if ($save->kept !== null) return $save->message === null ? true : ['message' => $save->message];
+
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
         if (!Details::methodCustomerMatches($user, $method)) return false;
         $identity = Details::savedMethodIdentity($method);
         [$matches, $kept] = $this->saveCandidates($user, $gateway, $customer, $incomingId, $rows, $method, $identity);
-        $data = Details::getPaymentDetails($method);
-        $targets = $this->saveTargets($user, $gateway, $customer, $incomingId, $rows, $receipts, $matches, $identity);
-        $updates = $this->refreshSavedCopies($user, $gateway, $customer, $incomingId, $method, $consent, $targets, $data);
+        $targets = $this->saveTargets($user, $gateway, $customer, $incomingId, $rows, $incomingReferences, $matches, $identity);
+        $updates = $this->refreshSavedCopies($user, $gateway, $customer, $save, $method, $targets);
         try {
-            $saved = ExtensionLocks::user($user->id, fn () => $this->bindSave($user, $gateway, $customer, $incomingId, $rows, $key, $receipt,
-                $consent, $method, $identity, $matches, $kept, $updates, $autoPay));
+            $saved = ExtensionLocks::user($user->id, fn () => $this->bindSave($user, $gateway, $customer, $rows, $save,
+                $method, $identity, $kept, $updates, $autoPay));
         } catch (UniqueConstraintViolationException $e) {
             // A duplicate may have been committed after this transaction's snapshot. Roll back first, then validate
             // from a fresh snapshot. Never update or acknowledge the row found only by the failed insert.
@@ -125,41 +113,28 @@ final class Saving
                 || !BillingAgreement::withTrashed()->where('external_reference', $incomingId)->first()) throw $e;
             return $this->persistSavedMethod($user, $method, $consent, $autoPay, true);
         }
-        $this->detachSaveCopy($rows, $incomingId, $kept?->external_reference ?? $incomingId, $key);
+        $this->detachSaveCopy($rows, $save, $kept?->external_reference ?? $incomingId);
         return $saved;
     }
 
-    /** Reserves the save's consent receipt once and refuses a copy being removed; null when the user has no Stripe customer. */
-    private function reserveSave($user, $gateway, string $incomingId, string $key, array $consent): ?array
+    /** Under the user lock, reserve consent before HTTP or validate a finished save for replay. */
+    private function reserveSave($user, $gateway, string $incoming, string $source, array $consent): ?array
     {
-        // Current reads include saves committed after an earlier REPEATABLE READ snapshot.
-        [$customer, $rows, $receipt, $receipts] = ExtensionLocks::user($user->id, function () use ($user, $gateway, $key) {
-            User::where('id', $user->id)->firstOrFail();
-            return [Customers::id($user),
-                BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(),
-                Records::read($user, $key), Records::receipts($user)];
-        });
-        if (!$customer) return null;
-        $consent = ExtensionLocks::user($user->id, function () use ($user, $key, $consent, $incomingId, &$receipt) {
-            User::where('id', $user->id)->firstOrFail();
-            if (!$receipt) {
-                // The receipt row's id orders saves accepted in the same second.
-                $receipt = ['incoming' => $incomingId, 'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id]];
-                $row = Records::write($user, $key, $receipt);
-                $receipt['consent']['sequence'] = $row->id;
-                $row->update(['value' => Records::encode($receipt)]);
+        User::where('id', $user->id)->firstOrFail();
+        if (!$customer = Customers::id($user)) return null;
+        $save = Saves::reserve($user, $source, $incoming, $consent);
+        $index = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
+        if ($save->retired || ($index['removed'] ?? false)) throw new DisplayException(self::REMOVED);
+        if (isset($index['removing'])) throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
+        $rows = BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get();
+        if ($save->kept !== null) {
+            foreach ($rows as $row) if ($row->external_reference === $save->kept) {
+                if (Index::savedMethodUnavailable($user, $save->kept, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+                return [$customer, $rows, $save, []];
             }
-            if (($receipt['incoming'] ?? null) !== $incomingId) throw new DisplayException('This saved payment method changed. Add it again.');
-            if ($receipt['removed'] ?? false) throw new DisplayException(self::REMOVED);
-            return $receipt['consent'];
-        });
-        if (Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removed'] ?? false) {
             throw new DisplayException(self::REMOVED);
         }
-        if (isset(Index::savedMethodIndex($user, $incomingId, $customer, $gateway)['removing'])) {
-            throw new SavedMethodRetryException('This payment method is being removed. Retry the removal, or add the card again.');
-        }
-        return [$customer, $rows, $receipt, $consent, $receipts];
+        return [$customer, $rows, $save, Saves::incoming($user)];
     }
 
     /** The user's rows that hold this card, newest first, and the one the save keeps; then checks them under the user lock. */
@@ -170,11 +145,9 @@ final class Saving
         foreach ($rows as $row) {
             if (($method->type ?? null) === 'link' && $row->type !== 'link') continue;
             // Local card types are display brands. Verify the actual Stripe identity for every brand.
-            $known = Records::read($user, Records::methodKey($row->external_reference));
-            // A fresh provider reference can replace a failed removal without reusing its uncertain copies.
-            if (Records::scoped($known, $customer, $gateway) && (isset($known['removing']) || ($known['removed'] ?? false))) continue;
-            if ($identity !== null && Records::scoped($known, $customer, $gateway)
-                && ($known['identity'] ?? null) !== null && $known['identity'] !== $identity) continue;
+            $known = Index::savedMethodIndex($user, $row->external_reference, $customer, $gateway);
+            if (isset($known['removing']) || ($known['removed'] ?? false)) continue;
+            if ($identity !== null && isset($known['identity']) && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
                 try {
                     $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
@@ -234,16 +207,14 @@ final class Saving
     }
 
     /** Every Stripe copy the save updates: its own, the matched rows' and hidden ones only a receipt names; checked under the user lock. */
-    private function saveTargets($user, $gateway, $customer, string $incomingId, $rows, array $receipts, array $matches, ?string $identity): array
+    private function saveTargets($user, $gateway, $customer, string $incomingId, $rows, array $incomingReferences, array $matches, ?string $identity): array
     {
         $targets = [$incomingId => null];
         foreach ($matches as $match) $targets[$match->external_reference] = $match;
         $localReferences = [];
         foreach ($rows as $row) $localReferences[$row->external_reference] = true;
-        if ($identity !== null) foreach ($receipts as $stored) {
-            $incoming = $stored['incoming'] ?? null;
-            if (!$incoming || array_key_exists($incoming, $targets) || isset($localReferences[$incoming])
-                || ($stored['removed'] ?? false) || !Records::savedBy($stored, $user)) continue;
+        if ($identity !== null) foreach ($incomingReferences as $incoming) {
+            if (array_key_exists($incoming, $targets) || isset($localReferences[$incoming])) continue;
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
@@ -256,18 +227,19 @@ final class Saving
         return $targets;
     }
 
-    /** Updates every target copy at Stripe without the user lock; returns each copy's change, `older` when a later save recorded it. */
-    private function refreshSavedCopies($user, $gateway, $customer, string $incomingId, $method, $consent, array $targets, array $data): array
+    /** Refresh redisplay on every attached copy. Only the newest acceptance can change each copy's expiry. */
+    private function refreshSavedCopies($user, $gateway, $customer, $save, $method, array $targets): array
     {
+        $methods = Index::methods($user, array_keys($targets), $customer, $gateway);
+        $times = Saves::acceptanceTimes($user, array_filter(array_column($methods, 'save_id')));
         $updates = [];
         foreach ($targets as $target => $row) {
-            $latest = Records::read($user, Records::methodKey($target));
-            $older = Records::scoped($latest, $customer, $gateway)
-                && [($latest['consent']['accepted_at'] ?? 0), ($latest['consent']['sequence'] ?? 0)] > [$consent['accepted_at'], $consent['sequence']];
-            $updates[$target] = ['older' => $older, 'data' => $older && $row
-                ? ['name' => $row->name, 'type' => $row->type, 'expiry' => $row->expiry] : $data];
+            $id = $methods[$target]->save_id ?? null;
+            $older = isset($times[$id]) && [$times[$id], $id] > [$save->accepted_at, $save->id];
+            // Recheck ownership of every target at bind, even when a later save protects its expiry.
+            $updates[$target] = compact('row', 'older');
             $update = ['allow_redisplay' => 'always'];
-            if (!$older && $target !== $incomingId && ($method->type ?? null) === 'card') {
+            if (!$older && $target !== $save->incoming && ($method->type ?? null) === 'card') {
                 $update['card'] = ['exp_month' => $method->card->exp_month, 'exp_year' => $method->card->exp_year];
             }
             // Every retained copy can still be used by Auto Pay, a service or a Stripe subscription.
@@ -277,41 +249,32 @@ final class Saving
         return $updates;
     }
 
-    /** Under the user lock: binds the save to its kept row or a new one, records each copy's consent and finishes the receipt. */
-    private function bindSave($user, $gateway, $customer, string $incomingId, $rows, string $key, array $receipt, $consent,
-        $method, ?string $identity, array $matches, $kept, array $updates, ?object $autoPay)
+    /** Bind verified copies and finish the save in the same user transaction as the agreement. */
+    private function bindSave($user, $gateway, $customer, $rows, $save, $method, ?string $identity, $kept, array $updates, ?object $autoPay)
     {
-        $reference = $kept?->external_reference ?? $incomingId;
-        $data = $updates[$reference]['data'];
+        $reference = $kept?->external_reference ?? $save->incoming;
+        $data = Details::getPaymentDetails($method);
+        $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];
         $message = $kept !== null ? (($method->type ?? null) === 'card'
-            ? sprintf(self::EXPIRY_UPDATED, substr($data['expiry'], 5, 2), substr($data['expiry'], 0, 4))
+            ? sprintf(self::EXPIRY_UPDATED, substr($expiry, 5, 2), substr($expiry, 0, 4))
             : 'This Link account is already saved. We updated it.') : null;
-        $this->checkSave($user, $gateway, $customer, $incomingId, $rows, array_keys($updates));
-        $agreement = $kept;
-        if (!$agreement) {
-            $agreement = ExtensionHelper::makeBillingAgreement($user, 'AeStripe', $data['name'], $incomingId, $data['type'], $data['expiry']);
-        }
-        $local = $matches ?: [$agreement];
-        foreach ($local as $row) {
-            $change = $updates[$row->external_reference];
-            if (!$change['older']) $row->update($change['data']);
-        }
+        $this->checkSave($user, $gateway, $customer, $save->incoming, $rows, array_keys($updates));
+        if (!$kept) ExtensionHelper::makeBillingAgreement($user, 'AeStripe', $data['name'], $reference, $data['type'], $data['expiry']);
         foreach ($updates as $target => $change) {
             if ($change['older']) continue;
-            Records::write($user, Records::methodKey($target), [
-                'customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity,
-                'consent' => $consent + ['accepted_at' => time(), 'user_id' => $user->id],
-            ]);
+            $change['row']?->update($data);
+            Index::replace($user, $target, $customer, $gateway, $identity, $save->id);
         }
-        Records::write($user, $key, $receipt + ['reference' => $reference, 'message' => $message]);
+        Saves::finish($user, $save, $reference, $message);
         // The card is saved with Auto Pay on, or neither; a finished save's retries return above and turn nothing on.
         if ($autoPay) Enrollment::enableFromPayment($user, $reference, $autoPay);
         return $message ? ['message' => $message] : true;
     }
 
     /** After the save commits: detaches this save's own new Stripe copy when the save bound to an older local row. */
-    private function detachSaveCopy($rows, string $incomingId, string $reference, string $key): void
+    private function detachSaveCopy($rows, $save, string $reference): void
     {
+        $incomingId = $save->incoming;
         // This save's own new Stripe copy binds to an older local row, so no service, Auto Pay, consent, renewal or
         // payment attempt names it.
         if ($reference === $incomingId) return;
@@ -319,7 +282,8 @@ final class Saving
         try {
             // The card is bound to its local row: detach this save's copy, with a send key frozen by its receipt. A failed
             // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
-            $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key . '_detach');
+            $key = sprintf('ae_stripe_saved_%s_detach', hash('sha256', $save->source . ':' . $incomingId));
+            $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key);
         } catch (ConnectionException | RequestException $e) {
             Log::warning('AeStripe saved card copy detach failed', ['error' => get_class($e)]);
         }

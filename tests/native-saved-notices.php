@@ -111,6 +111,7 @@ if (getenv('PAY_BINDING_CASE') === 'native') {
 $delivered = fn ($page) => array_values(array_filter($page->effects['dispatches'] ?? [], fn ($event) => $event['name'] === 'notify'));
 foreach (['first', 'duplicate'] as $case) {
     if (getenv('PAY_NOTICE_CASE') && getenv('PAY_NOTICE_CASE') !== $case) continue;
+    clearCardRecords($user);
     App\Models\BillingAgreement::query()->forceDelete();
     $user->properties()->where('key', 'like', 'ae_stripe_%')->delete();
     session()->flush();
@@ -120,6 +121,7 @@ foreach (['first', 'duplicate'] as $case) {
     $account = Livewire\Livewire::test(App\Livewire\Client\PaymentMethods::class);
     $assert(($delivered($account)[0]['params'][0] ?? null) == $expected, 'Add card delivers its native account notice.');
     // Start checkout from the same independent agreement/receipt/session state as Add card.
+    clearCardRecords($user);
     App\Models\BillingAgreement::query()->forceDelete();
     $user->properties()->where('key', 'like', 'ae_stripe_%')->delete();
     session()->flush();
