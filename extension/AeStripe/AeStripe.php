@@ -307,6 +307,26 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->returns->refundPayment($invoice, $transactionId, $key, $minor, $reason);
     }
 
+    public function refundToMinorUnits(string|int|float $amount, string $currency): int
+    {
+        return Stripe\Money::toMinorUnits($amount, $currency);
+    }
+
+    public function refundFromMinorUnits(int $minor, string $currency): float
+    {
+        return Stripe\Money::fromMinorUnits($minor, $currency);
+    }
+
+    public function refundCurrencyDecimals(string $currency): int
+    {
+        return Stripe\Money::currencyDecimals($currency);
+    }
+
+    public function displayRefundAmount(int $minor, string $currency, ?Invoice $invoice = null): string
+    {
+        return Stripe\Money::display($minor, $currency, $invoice);
+    }
+
     public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
     {
         return Ledger::receiptPostingFacts($invoice, $locked);

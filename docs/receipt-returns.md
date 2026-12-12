@@ -86,6 +86,16 @@ failure can become account credit. Staff receive an invoice link for credit, rev
 or a request stopped before sending. Do not pay the customer twice. A refund leaves
 the invoice paid. A separate credit note changes the bill.
 
+The gateway provides the currency rules for the refund form.
+
+- `refundCurrencyDecimals(string $currency): int` gives the decimal places allowed in the input.
+- `refundFromMinorUnits(int $minor, string $currency): float` converts `refundable_minor` to the
+  amount to prefill. Format it to the input's decimal places.
+- `refundToMinorUnits(string|int|float $amount, string $currency): int` converts the entered
+  decimal string to Stripe minor units for `refundPayment`. Validate the input precision first because conversion rounds.
+- `displayRefundAmount(int $minor, string $currency, ?Invoice $invoice = null): string` uses the
+  invoice's price style for a matching currency with a symbol, otherwise the currency code.
+
 ### Native posting facts
 
 Pass a current invoice with its invoice lock held inside a transaction and

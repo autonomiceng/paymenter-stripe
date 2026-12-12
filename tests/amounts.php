@@ -31,6 +31,19 @@ foreach (['malformed' => 'not-an-amount', 'NaN' => NAN, 'infinity' => INF, 'nega
 $priced = (object) ['currency_code' => 'USD', 'currency' => (object) ['prefix' => '$', 'suffix' => '', 'format' => '1,000.00']];
 check(invoke($gateway, 'display', 1200000, 'usd', $priced) === '$12,000.00', 'Pay amount uses the store price style');
 check(invoke($gateway, 'display', 12000, 'eur', $priced) === '120.00 EUR', 'A charge in another currency names its code');
+
+$refundInvoice = new class extends Invoice {
+    public $currency;
+};
+$refundInvoice->currency = $priced->currency;
+foreach ([['USD', '19.99', 1999, 2, '$19.99'], ['JPY', '1500', 1500, 0, '1500 JPY']]
+    as [$currency, $input, $minor, $places, $display]) {
+    same("$currency refund input precision", $places, $gateway->refundCurrencyDecimals($currency));
+    same("$currency refund submission", $minor, $gateway->refundToMinorUnits($input, $currency));
+    same("$currency refund input value", (float) $input, $gateway->refundFromMinorUnits($minor, $currency));
+    same("$currency refund display", $display, $gateway->displayRefundAmount($minor, $currency, $refundInvoice));
+}
+
 $priced->currency = (object) ['prefix' => '', 'suffix' => ' kr', 'format' => '1.000,00'];
 $priced->currency_code = 'jpy';
 check(invoke($gateway, 'display', 1234567, 'jpy', $priced) === '1.234.567 kr', 'Zero-decimal charges keep their decimals and separators');
