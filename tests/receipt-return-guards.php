@@ -74,6 +74,7 @@ if (!$guardCase) {
         && !str_contains(json_encode([$s->posts, notices(), $first, $gateway->invoiceReversalHistory($i)]), 'Duplicate service'),
         'Only the first reservation records staff and reason, with one send and no public reason');
 
+    $s->intent->latest_charge->disputed = true; // Stripe keeps this flag after closure.
     $s->dispute = (object) ['id' => 'du_staff', 'payment_intent' => $payment->transaction_id,
         'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
@@ -81,6 +82,10 @@ if (!$guardCase) {
     $s->dispute->status = 'won';
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
     check($facts()['refundable_minor'] === 800, 'Winning the dispute restores the unreturned amount');
+    $afterWin = $refund($next, 800);
+    check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800,
+        'Staff can send the remaining refund after a win while the charge still has its disputed flag');
+
     // An outside refund stands alone here. No pending allocation or general hold explains the refusal.
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $payment = $i->transactions()->sole();

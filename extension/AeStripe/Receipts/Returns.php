@@ -276,13 +276,16 @@ final class Returns
         // A matched outside refund counts as paid from its recorded state, never from the older list object.
         $read = $external ? RefundRead::Succeeded : RefundRead::classify($refund);
         if ($found) $a = $this->withFoundRefund($a, $receipt, $id, $found, $external, $read);
+        // Stripe keeps the flag after closure. Only staff refunds can rely on recorded wins or clearances.
+        $staffReturn = Ledger::isStaffReturn($key);
+        $disputeBlocks = !empty($charge->disputed) && !($staffReturn && $hasDispute && !$openDispute);
         // A recorded or linked outside refund bars our send, even after it fails.
-        if (!$external && (!is_object($charge) || !isset($charge->disputed) || $charge->disputed
+        if (!$external && (!is_object($charge) || !isset($charge->disputed) || $disputeBlocks
             || $hold || !$found && $a['refund_id'] !== null)) {
-            $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
+            $a['state'] = $canVoid && ($disputeBlocks ? $hasDispute : $hold) ? 'void' : 'review';
             $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
-            if ($a['state'] === 'void' && Ledger::isStaffReturn($key)) {
-                $conflict = $openDispute || !empty($charge->disputed) ? EntryKind::Dispute->value : 'other refund';
+            if ($a['state'] === 'void' && $staffReturn) {
+                $conflict = $openDispute ? EntryKind::Dispute->value : 'other refund';
                 $a['reason'] = "No refund was sent for this request. Check the $conflict in Stripe against Transactions and the invoice Audit Log before moving money.";
             }
         } elseif (!$found && $a['sent_at'] === null) {

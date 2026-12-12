@@ -118,6 +118,10 @@ return, any outside refund, a dispute other than won or cleared, or invalid evid
 sets the limit to zero. The command checks gateway availability separately and the
 worker still verifies the live charge before sending.
 
+If Stripe still flags the charge as disputed, a staff refund can proceed only when
+AE Stripe has recorded at least one dispute on the payment and every recorded
+dispute is won or cleared. The flag still blocks automatic refunds.
+
 A receipt whose binding cannot be proved has a null `receipt_id`, set
 `invalid` and `hold`, a `reason`, a zero refund limit and a refusal. Do not use amounts from an invalid result.
 Do not infer zero exposure from a missing entry. Every capture records its receipt
