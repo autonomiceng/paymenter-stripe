@@ -163,6 +163,20 @@ return new class extends Migration
             $table->dateTime('paid_through')->nullable();
         });
 
+        // Move/Move.php: one row per move from the bundled Stripe gateway, kept for its follow-ups and its undo.
+        Schema::create('ae_stripe_moves', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('fork_gateway_id');
+            $table->json('bundled_gateway_ids');
+            // Moved saved cards by the bundled gateway they belonged to, so undo returns each to its own row.
+            $table->json('agreement_ids');
+            $table->unsignedBigInteger('moved_by')->nullable();
+            $table->unsignedBigInteger('moved_at');
+            // Set once both follow-ups after commit succeed; until then, Move again repeats them.
+            $table->unsignedBigInteger('finished_at')->nullable();
+            $table->unsignedBigInteger('undone_at')->nullable();
+        });
+
         $this->createTransactionMethods();
     }
 
@@ -183,7 +197,7 @@ return new class extends Migration
     public function down(): void
     {
         foreach (['ae_stripe_service_holds', 'ae_stripe_auto_pay_pending', 'ae_stripe_auto_pay'] as $table) Schema::dropIfExists($table);
-        foreach (['ae_stripe_transaction_methods', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
+        foreach (['ae_stripe_transaction_methods', 'ae_stripe_moves', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
             'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
         Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));

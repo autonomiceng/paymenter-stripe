@@ -1,164 +1,66 @@
-# Migrate from bundled Stripe
+# Move from Stripe Gateway
 
-`php artisan ae-stripe:adopt-bundled` moves the bundled gateway's saved cards to this
-gateway: a dry run to review, an apply bound to that dry run's plan digest, an optional
-redisplay step and a rollback from the apply's manifest (step 3). Apply's row changes
-commit together or not at all. If apply fails, keep writers and webhook delivery paused,
-fix the cause, then run a new dry run and apply its digest.
+AE Stripe replaces Paymenter's bundled **Stripe Gateway** on the same Stripe account. Saved cards already live on
+the Stripe customer both gateways share (the `stripe_id` user property), so no card changes in Stripe: the move hands
+Paymenter's saved cards to AE Stripe, removes Stripe Gateway and turns off its Stripe webhook.
 
-Rehearse in an isolated Paymenter/Stripe test-mode copy before live use. Back up
-and verify a restore first. Stripe keeps cards on the shared customer (`stripe_id`);
-this command changes Paymenter ownership. Auto Pay stays on the same card; services
-on active duplicates move to the kept agreement.
-Use the same Stripe account and test/live mode. Subscription migration is not included.
+Two Stripe gateways cannot share an account in Paymenter 1.6: it runs every installed gateway, even a disabled one,
+and both would handle the same Stripe payments. So AE Stripe takes no payments and saves no cards while Stripe Gateway
+is installed, and a banner on every admin page says so until you move.
 
-**Never hard-delete or uninstall the bundled Stripe extension row.** In Paymenter
-1.5.9 migration `2025_09_27_182553_create_billing_agreements_table.php`,
-`billing_agreements.gateway_id` references `extensions` with `cascadeOnDelete`.
-Hard-deleting that row deletes every saved-card agreement attached to it. Keep both
-extension rows and the bundled source files. The admin **Delete** action below is a
-soft delete (`deleted_at`), which preserves the row for rollback.
+## Before you move
 
-1. Back up the database and record gateway IDs, counts and service references.
-   Pause checkout, account payment-method setup, scheduler, queue workers and
-   automated collection; drain in-flight work. Stop webhook delivery in Stripe
-   Dashboard for both endpoints during the database cutover. Laravel maintenance
-   mode alone does not pause workers or incoming webhook work. Paymenter 1.5.9
-   exposes no unified collection-pause state; `--confirm-paused` attests this checklist.
-2. Install/configure and enable the fork while checkout/collection remain paused.
-   The fork takes no payments and saves no cards while any bundled Stripe row exists,
-   even with `enabled=0`: Paymenter 1.6 still boots and lists a disabled gateway, and
-   its webhook would record the fork's payments too. Deleting bundled in step 4 turns the fork on.
-   Verify its endpoint/signing secret in a sandbox before taking the plan snapshot.
-   Keep both endpoints disabled during the database and redisplay steps.
-   Each gateway needs its configured secret, publishable and webhook signing keys.
-   Every invocation requires exactly one `GET /v1/account` with each secret key;
-   restricted keys must permit that read. The fork key also needs `POST /v1/payment_methods/{id}`
-   write access for optional redisplay and the full [Stripe API permissions](settings.md#stripe-api-permissions)
-   for normal operation. There is no bypass. Account IDs and key
-   test/live modes must match. The command never changes webhook configuration.
-3. From the Paymenter root, as its application user, review a dry run:
+1. Install AE Stripe, enter keys of the same Stripe account and mode as Stripe Gateway, and enable it.
+2. AE Stripe does not run Stripe subscriptions. On each service that renews through one, press **Cancel Subscription**
+   to cancel it in Stripe and choose a saved card under **Billing Agreement**.
 
-   ```sh
-   php artisan ae-stripe:adopt-bundled --confirm-paused
-   php artisan ae-stripe:adopt-bundled --confirm-paused --apply --plan='<digest>'
-   ```
+## Move
 
-   Retired bundled rows are ignored only when they have no live agreements, service
-   references or Stripe subscriptions. Historical transactions do not block adoption.
-   If several bundled candidates remain, the command lists their IDs and requires
-   `--source-gateway=ID` on both dry run and apply. For example, select source #62
-   with `--source-gateway=62`; keep retired #28 and its history. Rollback and
-   redisplay use the source ID in the manifest, without a selector.
+Staff whose role has **Update Gateways** press **Move to AE Stripe** on the banner, read the summary and press
+**Move now**. From the Paymenter root, `php artisan ae-stripe:move` does the same after asking (`--yes` skips the question).
+Move takes from every Stripe Gateway row that is installed, and from any removed with **Delete** that still holds
+saved cards: their services cannot renew until the cards move, so the banner offers Move for them too.
 
-   The first command prints counts, agreement IDs, changed service IDs, canonical duplicate IDs,
-   inactive states and a SHA-256 plan digest. It performs no database writes or Stripe
-   writes. Copy that digest into the second command. Any drift in the reviewed scope
-   refuses apply: rerun the dry run and review again. All agreements on both gateways,
-   including soft-deleted rows, referenced services, agreement properties and gateway
-   settings are locked and checked in one transaction. Apply refuses if either
-   gateway is already soft-deleted. Apply turns off bundled Stripe in the same
-   transaction as ownership changes. Its original enabled state is recorded for
-   rollback; changes to that state require a new dry run. Gateway name changes
-   are outside the ownership plan; gateway identity/removal and settings are checked.
+- First it checks, and changes nothing if any check fails: AE Stripe is enabled, no service renews through a Stripe
+  subscription, no Stripe card reference is saved twice, no payment on an installed Stripe Gateway row is still
+  processing, and the API key of each installed Stripe Gateway row is in AE Stripe's mode and on its Stripe account.
+  Removed rows take no payments and are not checked; no saved card is read. Each refusal names the cause and the fix;
+  then press **Move to AE Stripe** or run the command again.
+- Then, in one transaction, every saved card of those rows (removed cards too) moves to AE Stripe and each installed
+  row is removed as its **Delete** button does. Payments stay as history. Services and Auto Pay keep the same card.
+  Cards saved on AE Stripe's Stripe account keep renewing. A card saved on another account could not be charged
+  before the move either: at its next renewal, its customer is asked to choose another card.
+- Last, it turns off the Stripe webhook at Stripe Gateway's address (`/extensions/stripe/webhook`) and checks Stripe
+  for successful payments started in the 3 days before the move that this store has not recorded. Nothing ties such a
+  payment to an invoice here, so AE Stripe never records one, then or when Stripe sends it later: each gets one review
+  on the invoice it names, saying what to check in Stripe and, if it is real, to record it on the invoice with no
+  gateway and its Stripe payment ID as its Transaction ID. In stock Paymenter that is **New invoice transaction** under
+  **Transactions**, with **Gateway** left empty. If either step fails, the move stands: the banner shows **Move
+  again**, which repeats both steps safely.
 
-   All bundled agreements move to the fork. Duplicate user/method pairs retain the
-   oldest active ID referenced by services, otherwise the oldest active ID (or oldest
-   referenced/remaining ID if all are deleted). Other active duplicates become
-   soft-deleted with a deterministic `2000-01-01 00:00:00` audit marker; their
-   rows, external references and properties remain. Active service
-   references consolidate on the canonical ID. References to previously deleted
-   agreements stay inactive on their original IDs, preserving removed Auto Pay.
-   Cross-user duplicates and non-`pm_` references require manual review and refuse.
-   The upstream schema makes external references unique; reconciliation also handles
-   imported/customized databases that permit duplicates. No extension/agreement is deleted.
+After the move, refund earlier payments in the Stripe Dashboard only; do not also record those refunds by hand.
+Keep Stripe Gateway's files installed: undo brings its row back.
 
-   Apply writes a private JSON rollback manifest before any database update to
-   `storage/app/ae-stripe-adoption/<manifest>.json`, synchronizing file and directory
-   entries before commit. Keep this directory on durable local storage, backed up and
-   accessible only to the application user. It contains row snapshots; do not publish
-   it. A per-directory lock excludes simultaneous command runs. If interrupted, keep
-   collection paused and inspect the manifest against the database; do not blindly
-   reapply. A manifest from a failed transaction cannot pass the after-state check.
-   Optionally enable one-time redisplay while still paused, before endpoint delivery or other fork activity:
+## Undo
 
-   ```sh
-   php artisan ae-stripe:adopt-bundled --confirm-paused --redisplay='<manifest>.json' --confirm-setup-consent
-   ```
+Press **Undo the move** on the banner, or run `php artisan ae-stripe:move --undo`. Each saved card goes back to the
+Stripe Gateway it came from; a row the move removed comes back, while a row removed before the move stays removed.
+Payments stay as they are. When a row comes back and Stripe has a webhook at Stripe Gateway's address, Undo first
+turns it back on: until Stripe confirms that, nothing is undone and you can press Undo again. If a row comes back and
+Stripe has no webhook there, Undo goes ahead and says how to add one. Undo is not available while AE Stripe has a payment or renewal in progress,
+and not at all once AE Stripe has recorded a payment or saved a card. Then keep AE Stripe active and keep the current
+database: restoring an earlier backup would lose later records while Stripe keeps the charges.
 
-   Paymenter v1.5.9 `extensions/Gateways/Stripe/Stripe.php::setupBillingAgreement()`
-   creates these agreements from explicit customer SetupIntent setup,
-   which is the consent basis for redisplay. Attest that the imported active agreements
-   came from that flow and your customer-facing terms cover later presentation; do not
-   attest for unknown imports or inferred consent. This step sets `allow_redisplay=always`
-   only for originally active adopted methods, including consolidated duplicates.
-   Deleted methods are excluded. It makes no Stripe reads beyond the two account reads.
-   Attempts are spaced at least 250 ms apart; a private `.redisplay` outcome file records
-   `ok` or `retry` per method. Rerun the same command to retry failures, with successful
-   methods skipped. The setter is idempotent if interrupted before recording success.
-   A failure returns a nonzero status without undoing ownership: off-session charging
-   still works. Redisplay requires the exact manifest after-state; rollback permits
-   only the bundled retirement exception described below. Changing
-   gateway settings, creating an agreement, or renewing a referenced service blocks
-   both commands for that manifest; neither offers a continuation override.
-4. Make the rollback decision before allowing new activity. Apply has already turned
-   off bundled Stripe. After adoption and optional redisplay, use **Delete** on the
-   bundled **Stripe** gateway in
-   Paymenter's admin gateway list. This soft-deletes its row: bundled disappears
-   from checkout and its webhook route stops booting. Do not hard-delete the row
-   or uninstall its source files. Ensure the fork gateway is **enabled before enabling its endpoint**.
-   A disabled fork answers signed events with 503; Stripe retries them. In **Stripe
-   Dashboard**, keep the old endpoint disabled and enable only the fork endpoint.
-   Do not edit signing keys/settings after the plan snapshot. Finish or expire old
-   checkout sessions. Never actively deliver to both endpoints; preserve both rows.
-   Record the delivery-stop interval, list all Stripe events created during it and
-   reconcile/resend required events to the enabled fork endpoint. Do not assume
-   disabled endpoints receive a backlog. Check each invoice/transaction before resend.
-5. Verify saved setup, opt-in/out payments, counts, service references, event retries,
-   missed-event reconciliation, saved-card redisplay and Auto Pay, then resume
-   collection. These checks can change scoped rows and close exact manifest rollback.
+## Retiring a Stripe Gateway
 
-For rollback, pause/drain the same writers and disable fork webhook delivery first.
-Finish or expire fork checkout sessions; keep both endpoints stopped during restore:
+Move refuses while an installed Stripe Gateway row's key is on another Stripe account or mode, or Stripe refuses it.
+First check which Stripe account and mode the store takes payments on. If that row is still in use, leave its keys
+alone: changing them breaks its renewals. Add AE Stripe again with keys from the row's account instead. If the row is
+retired, first settle its outstanding payments and refunds and turn off its webhook in that account's Stripe
+Dashboard, then delete the row under **Gateways**. Press **Move to AE Stripe** again: the row's saved cards still move.
 
-```sh
-php artisan ae-stripe:adopt-bundled --confirm-paused --rollback='<manifest>.json'
-```
+## Imported stores
 
-This restores the bundled gateway row (`deleted_at` back to null), its exact original
-enabled state, original gateway ownership, duplicate deleted states and service
-references in one locked transaction, only if all scoped rows/settings still match
-its recorded after-state, except for the bundled row's retirement `deleted_at`.
-Any other drift (including renewal updates to a referenced service)
-refuses rollback. There is no override or reviewed-continuation mode: use a
-separately reviewed recovery/backup procedure instead, accounting for settled payments. It never reverses
-Stripe redisplay, charges, invoices or webhook changes. Verify the restored bundled gateway is active; the fork hides at checkout while bundled is active. Enable only the bundled
-webhook endpoint after restore, then reconcile/resend missed events manually before resuming. Preserve both extension rows.
-
-The bundled webhook does not check `enabled`. Paymenter boots even disabled gateways,
-so setting `enabled=0` leaves the old route processing events. Admin **Delete** stops
-that route from booting on subsequent requests. Native payment helpers deduplicate identical
-PaymentIntent IDs per invoice, but two handlers can overwrite transaction ownership or
-repeat subscription effects. Late failure/processing events at the old handler can
-regress a successful transaction. Stopping old delivery is essential.
-
-When a non-deleted bundled row exists (even `enabled=0`), the fork leaves legacy subscription listeners to it, avoiding
-duplicate update/cancel calls. With that row soft-deleted or absent the fork registers listeners;
-price/expiry sync requires the fork to be enabled, while existing subscriptions can still be cancelled when disabled.
-Cancel or migrate fork subscriptions before deleting the fork gateway, because a deleted gateway is not booted.
-Existing Stripe subscriptions need dedicated sandbox billing and
-cancellation tests before delivery changes. No subscription converter is provided.
-
-The extension uses its `boot()` hook and Laravel Console Application's starting
-callback to register `ae-stripe:adopt-bundled`, following the local Paymenter
-1.5.9 source lifecycle. No tinker or core application changes are required. Native
-command discovery is unverified; test it in the installed sandbox before release.
-
-The fork marks its PaymentIntents, SetupIntents and subscription schedules/phases
-with `ae_stripe_gateway=1`. While a non-deleted bundled Stripe row exists (even
-`enabled=0`), the fork acknowledges unmarked intent and subscription events without
-effects and logs only the event type and local invoice ID. After bundled Stripe is
-soft-deleted or absent, the fork accepts
-unmarked events so in-flight bundled payments can settle after cutover. Fee updates
-require a transaction already owned by the fork; they never change bundled transactions.
-Keep the old endpoint stopped: these guards cannot stop the bundled handler itself.
+Paymenter saves each Stripe card reference once. An import or a manual edit can save one twice, and Move refuses
+until they are merged: for each reference keep the oldest row a service uses, point the other services at it, remove
+the rest, and restore the unique index on `billing_agreements.external_reference`.

@@ -63,7 +63,7 @@
         "tests/charge-attempts-payments-checkout.php", "tests/charge-attempts-payments-settlement.php", "tests/charge-attempts-payments-charges.php",
         "tests/checkout-followups.php", "tests/checkout-owner.php", "tests/ci-coverage.php",
         "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/domains-boundary.php", "tests/failures.php",
-        "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/gateway-lifecycle.php", "tests/handlers.php", "tests/intent-read.php",
+        "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
         "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
@@ -77,7 +77,8 @@
     {
       "area": "native suites",
       "paths": [
-        "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php", "tests/card-dedupe.php",
+        "tests/bundled-move.php", "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php",
+        "tests/card-dedupe.php",
         "tests/checkout-locks.php", "tests/gateway-settings.php", "tests/native-app.php", "tests/native-auto-pay-consent.php",
         "tests/native-cleanup-bindings.php", "tests/native-pending-polish.php", "tests/native-receipt-returns.php",
         "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-return-guards.php",

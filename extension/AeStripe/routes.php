@@ -24,3 +24,11 @@ Route::get('/extensions/ae-stripe/payment-return', [AeStripe::class, 'finishPaym
 Route::post('/extensions/ae-stripe/auto-pay-default', [AeStripe::class, 'saveAutoPayDefault'])
     ->middleware(['web', 'auth'])
     ->name('extensions.gateways.ae-stripe.auto-pay-default');
+
+Route::post('/extensions/ae-stripe/move', [AeStripe::class, 'pressMove'])
+    ->middleware(['web', 'auth'])
+    ->name('extensions.gateways.ae-stripe.move');
+
+Route::post('/extensions/ae-stripe/move/undo', [AeStripe::class, 'pressUndoMove'])
+    ->middleware(['web', 'auth'])
+    ->name('extensions.gateways.ae-stripe.move-undo');

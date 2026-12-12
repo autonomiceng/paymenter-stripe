@@ -36,11 +36,11 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |
 | Customers | `/customers/{id}` | `/customers` |
-| PaymentIntents | `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}` |
+| PaymentIntents | `/payment_intents`, `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}` |
 | Payment methods | `/payment_methods/{id}` | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
 | Refunds | `/refunds` | `/refunds` |
 | SetupIntents | `/setup_intents/{id}` | `/setup_intents`, `/setup_intents/{id}`, `/setup_intents/{id}/cancel` |
-| Webhook endpoints | `/webhook_endpoints` | `/webhook_endpoints`, `DELETE /webhook_endpoints/{id}` |
+| Webhook endpoints | `/webhook_endpoints` | `/webhook_endpoints`, `/webhook_endpoints/{id}`, `DELETE /webhook_endpoints/{id}` |
 
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).

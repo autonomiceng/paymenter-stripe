@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Adoption;
 
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\{Auth, Log};
-use Paymenter\Extensions\Gateways\AeStripe\GatewayLifecycle;
+use Paymenter\Extensions\Gateways\AeStripe\Move\{Move, Plan};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 /** Whether this gateway or core's bundled Stripe gateway owns payments. */
@@ -51,15 +51,17 @@ final class Bundled
         return false;
     }
 
+    /** The admin banner: Move while a source is left; after a move, its result, Move again and Undo while they apply. */
     public static function gatewayWarning()
     {
         $panel = Filament::getCurrentPanel();
         $user = Auth::user();
         if (!$panel || $panel->getId() !== 'admin' || !$user || !$user->canAccessPanel($panel) || !self::recordsPayments()) return '';
-        $gateways = [];
-        foreach (\App\Models\Gateway::where('extension', 'Stripe')->get() as $bundled) {
-            $gateways[] = ['id' => $bundled->id, 'hasReferences' => GatewayLifecycle::hasReferences($bundled)];
-        }
-        return $gateways ? view('gateways.ae-stripe::gateway-warning', compact('gateways')) : '';
+        $plan = Plan::read();
+        $move = $plan ? null : Move::last();
+        $undo = $move && !Move::undoRefusal($move);
+        if (!$plan && (!$move || $move->undone_at !== null || !$undo && $move->finished_at !== null)) return '';
+        return view('gateways.ae-stripe::gateway-warning', ['plan' => $plan, 'summary' => $move ? Move::summary($move) : [],
+            'finished' => $move?->finished_at !== null, 'undo' => $undo, 'canMove' => $user->hasPermission('admin.gateways.update')]);
     }
 }

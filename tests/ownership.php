@@ -41,11 +41,11 @@ check(ExtensionHelper::$applications === $before + 1, 'Marked intent still settl
 unset($owned->metadata->ae_stripe_gateway);
 $owned->id = 'pi_bundled';
 Gateway::$bundledDeleted = true;
-$gateway->webhook(eventRequest($owned));
 $before = ExtensionHelper::$applications;
 $gateway->webhook(eventRequest($owned));
-check(isset(ExtensionHelper::$payments['12:pi_bundled']) && ExtensionHelper::$applications === $before,
-    'Sole owner records an in-flight bundled intent exactly once');
+$gateway->webhook(eventRequest($owned));
+check(!isset(ExtensionHelper::$payments['12:pi_bundled']) && ExtensionHelper::$applications === $before && count(array_filter(\App\Models\Audit::$rows,
+    fn ($row) => ($row['new_values']['payment_intent_id'] ?? null) === 'pi_bundled')) === 1, 'Sole owner lists an in-flight bundled payment for staff once and records nothing');
 Gateway::$bundledDeleted = false;
 Gateway::$bundled = false;
 check(invoke($gateway, 'ownsWebhookObject', $owned, 'payment_intent.succeeded'), 'Missing bundled row permits in-flight intent');

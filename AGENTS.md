@@ -26,6 +26,7 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
 - `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
   bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
+- `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
 - `Contracts/`: interfaces that other extensions implement.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the

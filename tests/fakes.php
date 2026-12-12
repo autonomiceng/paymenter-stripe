@@ -34,6 +34,9 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
 namespace Paymenter\Extensions\Gateways\AeStripe\Adoption {
     function time(): int { return \fakeStripeClock(); }
 }
+namespace Paymenter\Extensions\Gateways\AeStripe\Move {
+    function time(): int { return \fakeStripeClock(); }
+}
 namespace Illuminate\Console {
     class Command {
         const SUCCESS = 0, FAILURE = 1;

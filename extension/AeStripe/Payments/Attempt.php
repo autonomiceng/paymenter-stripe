@@ -53,6 +53,12 @@ final class Attempt
         return self::view($user, $invoice, 'state', array_keys(self::NONE), 'request');
     }
 
+    /** Whether any invoice has a debit or a renewal schedule: this gateway has started taking payments. */
+    public static function any(): bool
+    {
+        return DB::table(self::TABLE)->exists();
+    }
+
     /** Whether the stored row is still the command a caller read: the same key at the same Confirm step. */
     public static function same(?object $row, ?object $command): bool
     {
