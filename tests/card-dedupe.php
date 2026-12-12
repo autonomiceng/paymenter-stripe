@@ -35,11 +35,11 @@ $methods['pm_new']->allow_redisplay = 'always';
 resetSavedMethods();
 nativeAgreement(19, 'pm_old');
 nativeAgreement(20, 'pm_new');
-$before = serialize([agreements(), ownerProperties(), $methods]);
+$before = serialize([savedMethodState(), $methods]);
 $start = count($GLOBALS['stripeCalls']);
 [$code, $output] = dedupeCommand(false);
 check($code === 0 && str_contains(implode(' ', $output), '#20 duplicates #19'), 'Cleanup dry run lists duplicate agreement IDs');
-check(serialize([agreements(), ownerProperties(), $methods]) === $before
+check(serialize([savedMethodState(), $methods]) === $before
     && !array_filter($calls($start), fn ($call) => $call[0] !== 'get'), 'Cleanup defaults to read-only dry run');
 check($GLOBALS['stripeCalls'][$start][3]['Authorization'] === 'Bearer installed-secret', 'Cleanup uses the installed gateway credentials');
 check(dedupeCommand(true)[0] === 0 && agreements()['pm_new']['deleted_at'] !== null

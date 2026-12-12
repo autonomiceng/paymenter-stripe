@@ -39,33 +39,32 @@ final class Duplicates
         foreach ($rows as $row) $state[(string) $row->id] = [$row->external_reference, $row->user_id, $row->gateway_id,
             $row->name, $row->type, (string) $row->expiry, (string) $row->created_at, (string) $row->updated_at];
         ksort($state);
-        $versions = array_column(Index::methods($user, array_column($state, 0), $customer, $gateway), 'version', 'reference');
+        $references = array_column($state, 0);
+        $versions = array_column(Index::methods($user, $references, $customer, $gateway), 'version', 'reference');
         ksort($versions);
-        $properties = [];
-        foreach ($user->properties()->where('key', 'like', 'ae_stripe_%')->get() as $property) $properties[$property->key] = $property->value;
-        ksort($properties);
+        $reservations = Index::reservations($user, $references);
         $autoPay = Account::row($user);
-        return compact('customer', 'rows', 'state', 'versions', 'properties', 'autoPay');
+        return compact('customer', 'rows', 'state', 'versions', 'reservations', 'autoPay');
     }
 
     private function cleanupUnchanged($user, $gateway, array $snapshot, bool $bindings = false): void
     {
         $current = $this->cleanupSnapshot($user, $gateway);
-        foreach (['customer', 'state', 'versions', 'properties'] as $key) {
+        foreach (['customer', 'state', 'versions', 'reservations'] as $key) {
             if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         }
         // Auto Pay choices made meanwhile (on, off) only move bindings.
         if (!$bindings && $current['autoPay'] != $snapshot['autoPay']) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
     }
 
-    private function duplicateIsBound($user, $incoming, ?callable $report): bool
+    private function duplicateIsBound($user, $incoming, array $snapshot, ?callable $report): bool
     {
         $service = $incoming->services()->first();
         $bound = $service || Account::autoPayCard($user) == $incoming->id;
         if (!$bound) return false;
-        $reservation = Records::read($user, Records::reservationKey($incoming->external_reference));
-        if (Customers::owns($user, $reservation['customer'] ?? null)
-            && ($reservation['gateway'] ?? null) == $incoming->gateway_id) throw new DisplayException('Reserved saved card is still bound. Review its cleanup plan.');
+        if (Index::reservedFor($snapshot['reservations'][$incoming->external_reference] ?? null, $snapshot['customer'], $incoming->gateway_id)) {
+            throw new DisplayException('Reserved saved card is still bound. Review its cleanup plan.');
+        }
         if ($service) {
             Log::info('AeStripe duplicate card kept: agreement is bound to a service', ['agreement_id' => $incoming->id]);
             if ($report) $report('Saved card #' . $incoming->id . ' kept: the duplicate is linked to a service.');
@@ -79,26 +78,26 @@ final class Duplicates
     // No transaction may surround this provider verification, including detached receipt retries.
     private function cleanupCandidate($user, $gateway, $incoming, array $snapshot, bool $apply, callable $report): ?array
     {
+        $reservation = $snapshot['reservations'][$incoming->external_reference] ?? null;
         $method = $this->client->request('get', '/payment_methods/' . $incoming->external_reference);
         if (($method->id ?? null) !== $incoming->external_reference || !($identity = $this->cardIdentity($method))) {
-            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)]) || ($method->customer ?? null) === null) {
+            if ($reservation || ($method->customer ?? null) === null) {
                 throw new DisplayException(self::RESERVED_UNRECONCILED);
             }
             return null;
         }
         if (($method->customer ?? null) !== null && $method->customer !== $snapshot['customer']) {
-            if (isset($snapshot['properties'][Records::reservationKey($method->id)])) throw new DisplayException(self::RESERVED_UNRECONCILED);
+            if ($reservation) throw new DisplayException(self::RESERVED_UNRECONCILED);
             return null;
         }
-        $receipt = Records::decode($snapshot['properties'][Records::reservationKey($method->id)] ?? null);
-        if (Records::reservedFor($receipt, $snapshot['customer'], $gateway)) {
-            $candidates = array_filter($snapshot['rows'], fn ($row) => $row->external_reference === ($receipt['kept'] ?? null));
+        if (Index::reservedFor($reservation, $snapshot['customer'], $gateway->id)) {
+            $candidates = array_filter($snapshot['rows'], fn ($row) => $row->external_reference === $reservation['kept']);
             if (!$candidates) {
                 if (($method->customer ?? null) !== $snapshot['customer']) throw new DisplayException(self::DETACHED_UNRECONCILED);
                 if (!$apply) throw new SavedMethodRetryException('Unused saved card reservation needs cancellation. Run cleanup with --apply.');
-                ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $method) {
+                ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $reservation) {
                     $this->cleanupUnchanged($user, $gateway, $snapshot);
-                    $user->properties()->where('key', Records::reservationKey($method->id))->delete();
+                    Index::cancelReservation($reservation);
                 });
                 $report('Cancelled unused reservation for saved card #' . $incoming->id . '; its original method is still attached.');
                 return null;
@@ -111,7 +110,7 @@ final class Duplicates
         foreach ($candidates as $kept) {
             if ($kept->id >= $incoming->id) continue;
             if (Index::savedMethodUnavailable($user, $kept->external_reference, $snapshot['customer'], $gateway)) {
-                if ($receipt) throw new DisplayException('Reserved survivor is not available. Review its cleanup plan.');
+                if ($reservation) throw new DisplayException('Reserved survivor is not available. Review its cleanup plan.');
                 continue;
             }
             try {
@@ -124,7 +123,7 @@ final class Duplicates
             if (($remote->id ?? null) === $kept->external_reference && ($remote->customer ?? null) === $snapshot['customer']
                 && $this->cardIdentity($remote) === $identity) return [$method, $kept, $remote];
         }
-        if (($method->customer ?? null) === null || $receipt) throw new DisplayException(self::RESERVED_UNRECONCILED);
+        if (($method->customer ?? null) === null || $reservation) throw new DisplayException(self::RESERVED_UNRECONCILED);
         return null;
     }
 
@@ -136,7 +135,7 @@ final class Duplicates
         foreach ($snapshot['rows'] as $current) if ($current->id == $row->id && $current->external_reference === $row->external_reference) $incoming = $current;
         if (!$incoming) return;
         if (!$snapshot['customer']) {
-            if (isset($snapshot['properties'][Records::reservationKey($incoming->external_reference)])) throw new DisplayException(self::RESERVED_UNRECONCILED);
+            if (isset($snapshot['reservations'][$incoming->external_reference])) throw new DisplayException(self::RESERVED_UNRECONCILED);
             return;
         }
         $candidate = $this->cleanupCandidate($user, $gateway, $incoming, $snapshot, $apply, $report);
@@ -145,7 +144,7 @@ final class Duplicates
         $detached = ($method->customer ?? null) === null;
         $bound = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
-            return !$detached && $this->duplicateIsBound($user, $incoming, $report);
+            return !$detached && $this->duplicateIsBound($user, $incoming, $snapshot, $report);
         });
         if ($bound) return;
         $report('Saved card #' . $incoming->id . ' duplicates #' . $kept->id . ' (customer #' . $user->id . ').');
@@ -162,10 +161,8 @@ final class Duplicates
             || $this->cardIdentity($remote) !== $this->cardIdentity($method)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         $reserved = ExtensionLocks::user($user->id, function () use ($user, $gateway, $snapshot, $incoming, $method, $kept, $report, $detached) {
             $this->cleanupUnchanged($user, $gateway, $snapshot);
-            if (!$detached && $this->duplicateIsBound($user, $incoming, $report)) return null;
-            Records::write($user, Records::reservationKey($method->id), [
-                'customer' => $snapshot['customer'], 'gateway' => $gateway->id, 'kept' => $kept->external_reference,
-            ]);
+            if (!$detached && $this->duplicateIsBound($user, $incoming, $snapshot, $report)) return null;
+            Index::reserve($user, $method->id, $snapshot['customer'], $gateway, $kept->external_reference);
             return $this->cleanupSnapshot($user, $gateway);
         });
         if (!$reserved) return;

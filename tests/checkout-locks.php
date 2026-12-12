@@ -191,6 +191,8 @@ DB::connection()->beforeExecuting(function ($sql, $bindings) use (&$transaction)
     [$table, $row] = $write;
     if ($table === 'properties') $trace('insert', gapOf([$row['key'], $row['model_id'], $row['model_type']]), $row['key']);
     if ($table === 'ae_stripe_attempts') $trace('insert', 'attempts', 'attempt:' . $row['invoice_id']); // No request reads this table with a lock.
+    if ($table === 'ae_stripe_card_removals') $trace('insert', 'removals', 'removal:' . $row['user_id']);
+    if ($table === 'ae_stripe_card_reservations') $trace('insert', 'reservations', 'reservation:' . $row['user_id']);
     if ($table === 'ae_stripe_card_saves') $trace('insert', 'saves', 'save:' . $row['user_id']);
     if ($table === 'ae_stripe_card_notices') $trace('insert', 'notices', 'notice:' . $row['user_id']); // Nor this one.
     if ($table === 'ae_stripe_auto_pay') $trace('insert', 'auto pay', 'ae_stripe_auto_pay_' . $row['user_id']); // Nor this one.
@@ -391,9 +393,9 @@ $GLOBALS['stripeHandler'] = nativeMethodHandler($methods);
 $indexNow();
 $firstTrace = traced(fn () => check(invoke($gateway, 'removeSavedMethodCopies', $removing[11]) === true, 'The first removal finishes'));
 $secondTrace = traced(fn () => check(invoke($gateway, 'removeSavedMethodCopies', $removing[12]) === true, 'The second removal finishes'));
-check($insertedKey($firstTrace, 'ae_stripe_removal_pm_remove_11') && $insertedKey($secondTrace, 'ae_stripe_removal_pm_remove_12'), 'Each removal inserts its journal');
+check($insertedKey($firstTrace, 'removal:11') && $insertedKey($secondTrace, 'removal:12'), 'Each removal inserts its journal');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two customers removing a saved card at once never deadlock on the removal journal');
-// Card cleanup reserves a duplicate for a customer with no Auto Pay card. The reservation inserts a property, so it
+// Card cleanup reserves a duplicate for a customer with no Auto Pay card. The reservation insert
 // must hold no missing-row gap lock, which the Auto Pay card check would otherwise take.
 foreach (['pm_keep_11' => 611, 'pm_dup_11' => 612] as $reference => $id) {
     nativeAgreement($id, $reference, ['user_id' => 11]);
@@ -402,7 +404,7 @@ foreach (['pm_keep_11' => 611, 'pm_dup_11' => 612] as $reference => $id) {
 }
 $indexNow();
 $cleanupTrace = traced(fn () => invoke($gateway, 'cleanupCard', App\Models\BillingAgreement::findOrFail(612), $nativeGateway, true, fn () => null));
-check($insertedKey($cleanupTrace, 'ae_stripe_duplicate_pm_dup_11') && App\Models\BillingAgreement::find(612) === null, 'Cleanup reserves and removes the duplicate card');
+check($insertedKey($cleanupTrace, 'reservation:11') && App\Models\BillingAgreement::find(612) === null, 'Cleanup reserves and removes the duplicate card');
 check(!gapWaits($cleanupTrace), 'The duplicate card reservation takes no missing-row gap lock before inserting');
 // Two customers turn Auto Pay on at once, each with a renewal retry waiting on an open invoice. Stopping the retries
 // must not lock the range of every customer's renewal schedules.

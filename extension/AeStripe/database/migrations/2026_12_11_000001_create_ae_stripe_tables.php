@@ -136,6 +136,32 @@ return new class extends Migration
             $table->char('version', 32);
         });
 
+        // Cards/Index.php: the verified survivor of a duplicate, independent of its method record.
+        Schema::create('ae_stripe_card_reservations', function (Blueprint $table) {
+            $table->collation = 'utf8mb4_bin';
+            $table->unsignedBigInteger('user_id');
+            $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
+            $table->string('reference');
+            $table->primary(['user_id', 'reference'], 'ae_stripe_reservation');
+            $table->unsignedBigInteger('gateway_id');
+            $table->string('customer');
+            $table->string('kept');
+        });
+
+        // Cards/Removal.php: original authorization and confirmed outcome for each member of a removal.
+        Schema::create('ae_stripe_card_removals', function (Blueprint $table) {
+            $table->collation = 'utf8mb4_bin';
+            $table->unsignedBigInteger('user_id');
+            $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
+            $table->string('clicked');
+            $table->string('reference');
+            $table->primary(['user_id', 'clicked', 'reference'], 'ae_stripe_removal');
+            $table->unsignedBigInteger('gateway_id');
+            $table->string('customer');
+            $table->unsignedBigInteger('agreement_id')->nullable();
+            $table->boolean('detached')->default(false);
+        });
+
         // Cards/SavedNotices.php: the notice that a card saved while paying is ready, one per user and paying tab.
         Schema::create('ae_stripe_card_notices', function (Blueprint $table) {
             $table->collation = 'utf8mb4_bin';
@@ -250,6 +276,7 @@ return new class extends Migration
     {
         foreach (['ae_stripe_service_holds', 'ae_stripe_auto_pay_pending', 'ae_stripe_auto_pay'] as $table) Schema::dropIfExists($table);
         foreach (['ae_stripe_transaction_methods', 'ae_stripe_moves', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
+            'ae_stripe_card_removals', 'ae_stripe_card_reservations',
             'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_payment_reviews', 'ae_stripe_renewals', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
         Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));

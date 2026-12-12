@@ -35,7 +35,7 @@ Http::$handler = function ($verb, $path, $data) use (&$methods, &$writes, &$fail
     throw new RuntimeException('Unexpected follow-up provider request');
 };
 $reserve = function ($kept = 'pm_old') use ($user) {
-    $user->props->values['ae_stripe_duplicate_pm_new'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => $kept]);
+    seedReservation($user, 'pm_new', 'cus_owner', 2, $kept);
 };
 $index = function ($state, $customer = 'cus_owner', $gateway = 2) use ($user) {
     seedCardMethod($user, 'pm_old', $customer, $gateway, $state);
@@ -79,7 +79,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $lines = [];
     check($gateway->deduplicateCards(false, fn ($line) => null) > 0, 'Dry run reports a reservation whose survivor was removed');
     check($gateway->deduplicateCards(true, function ($line) use (&$lines) { $lines[] = $line; }) === 0, 'Apply cancels an unused reservation when its original card is still attached');
-    check(!isset($user->props->values['ae_stripe_duplicate_pm_new']) && !$writes && $methods['pm_new']->customer === 'cus_owner', 'Cancelling an attached plan leaves the original usable without provider writes');
+    check(!DB::table('ae_stripe_card_reservations')->where('reference', 'pm_new')->first() && !$writes && $methods['pm_new']->customer === 'cus_owner', 'Cancelling an attached plan leaves the original usable without provider writes');
     $response = $gateway->saveAutoPayDefault(new Illuminate\Http\Request(['agreement_id' => 20]));
     check($response['status'] === 200, 'A cancelled unused cleanup plan no longer blocks card selection');
 } elseif (str_starts_with($case, 'removal-')) {
@@ -124,7 +124,7 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
         $result = invoke($gateway, 'persistAgreement', $user, $methods[$copy], ['source' => $source, 'user_id' => 7, 'accepted_at' => time()]);
         $receipt = DB::table('ae_stripe_card_saves')->where('source', $source)->where('incoming', $copy)->first();
         check($receipt->kept && $receipt->kept !== 'pm_new', 'Fresh Add card and payment saves never select a cleanup-reserved agreement');
-        check(isset($user->props->values['ae_stripe_duplicate_pm_new']), 'Fresh save preserves recovery evidence');
+        check(DB::table('ae_stripe_card_reservations')->where('reference', 'pm_new')->first(), 'Fresh save preserves recovery evidence');
         check($result === true || is_array($result), 'A bindable matching or fresh card is saved');
     }
     if ($case === 'save-reserved-expiry') {

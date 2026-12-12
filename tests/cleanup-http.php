@@ -40,10 +40,11 @@ Http::$handler = function ($verb, $path, $data) use (&$methods, &$reads, &$write
     }
     throw new RuntimeException('Unexpected cleanup fixture request: ' . $path);
 };
+$members = fn () => DB::table('ae_stripe_card_removals')->where('user_id', $user->id)->where('clicked', 'pm_new');
 if ($case === 'http') {
-    $before = serialize([ExtensionHelper::$agreements, $user->props->values, $methods]);
+    $before = serialize([ExtensionHelper::$agreements, $user->props->values, DB::$tables, $methods]);
     check($gateway->deduplicateCards(false, fn ($line) => null) === 0 && $reads > 0 && !$writes, 'Dry run verifies outside locks and sends no writes');
-    check(serialize([ExtensionHelper::$agreements, $user->props->values, $methods]) === $before, 'Dry run leaves all state unchanged');
+    check(serialize([ExtensionHelper::$agreements, $user->props->values, DB::$tables, $methods]) === $before, 'Dry run leaves all state unchanged');
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $writes === 2, 'Apply refreshes redisplay and detaches outside locks');
     check(ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null && $methods['pm_new']->customer === null, 'Apply removes the verified duplicate');
 } elseif ($case === 'contention') {
@@ -74,7 +75,7 @@ if ($case === 'http') {
                 case 'gateway': ExtensionHelper::$agreements['pm_old']['gateway_id'] = 9; break;
                 case 'id': ExtensionHelper::$agreements['pm_new']['id'] = 99; break;
                 case 'expiry': ExtensionHelper::$agreements['pm_old']['expiry'] = '2035-05-31'; break;
-                case 'receipt': $user->props->values['ae_stripe_duplicate_pm_new'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => 'pm_foreign']); break;
+                case 'receipt': seedReservation($user, 'pm_new', 'cus_owner', 2, 'pm_foreign'); break;
                 case 'service': DB::$tables['services'] = [['id' => 41, 'billing_agreement_id' => 20]]; break;
                 case 'account': seedAutoPay($user, 20, false); break;
             }
@@ -85,14 +86,16 @@ if ($case === 'http') {
         'Cleanup refuses changed exact state before any provider write: ' . $change);
 } elseif ($case === 'post-state') {
     $handler = Http::$handler;
+    seedCardMethod($user, 'pm_new', 'cus_owner', 2, []);
+    $copy = fn () => DB::table('ae_stripe_card_methods')->where('reference', 'pm_new');
     $changed = false;
-    Http::$handler = function ($verb, $path, $data) use ($handler, &$changed, $user) {
+    Http::$handler = function ($verb, $path, $data) use ($handler, &$changed, $copy) {
         $result = $handler($verb, $path, $data);
-        if (!$changed && $verb === 'post') { $changed = true; $user->props->values['ae_stripe_save_sequence'] = '17'; }
+        if (!$changed && $verb === 'post') { $changed = true; $copy()->update(['version' => str_repeat('a', 32)]); }
         return $result;
     };
     check($gateway->deduplicateCards(true, fn ($line) => null) > 0 && $changed, 'A change during provider writes refuses final local cleanup');
-    check(ExtensionHelper::$agreements['pm_new']['deleted_at'] === null && $user->props->values['ae_stripe_save_sequence'] === '17', 'Final cleanup preserves changed local state');
+    check(ExtensionHelper::$agreements['pm_new']['deleted_at'] === null && $copy()->first()->version === str_repeat('a', 32), 'Final cleanup preserves changed local state');
     Http::$handler = $handler;
     check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null, 'A reserved detached cleanup finishes safely on retry');
 } elseif ($case === 'retry') {
@@ -100,10 +103,10 @@ if ($case === 'http') {
     seedCardSave($user, 'pm_alias');
     $handler = Http::$handler;
     $failed = $reserved = false;
-    Http::$handler = function ($verb, $path, $data) use ($handler, &$failed, &$reserved, $user) {
+    Http::$handler = function ($verb, $path, $data) use ($handler, &$failed, &$reserved, $members) {
         if (!$reserved && $verb === 'post') {
             $reserved = true;
-            check(isset($user->props->values['ae_stripe_removal_pm_new']), 'Removal records the plan durably before any detach');
+            check(count($members()->get()) === 3, 'Removal records the plan durably before any detach');
         }
         if ($path === '/payment_methods/pm_new/detach' && !$failed) {
             $failed = true;
@@ -120,8 +123,7 @@ if ($case === 'http') {
         return $handler($verb, $path, $data);
     };
     check($remove(), 'A partial removal resumes receipt-only copies even if they now return 404');
-    $journal = json_decode($user->props->values['ae_stripe_removal_pm_new'], true);
-    check($journal['complete'] && count($journal['detached']) === 3, 'The resumed journal accounts for every copy');
+    check(count($members()->get()) === 3 && count($members()->where('detached', true)->get()) === 3, 'The resumed journal accounts for every copy');
 } elseif ($case === 'recovery') {
     $handler = Http::$handler;
     Http::$handler = function ($verb, $path, $data) use ($handler, $user) {
@@ -129,13 +131,13 @@ if ($case === 'http') {
         if ($path === '/payment_methods/pm_old/detach') $user->props->customer = 'cus_other';
         return $result;
     };
-    Properties::$beforeWrite = function ($key) use (&$methods) {
-        if ($key['key'] === 'ae_stripe_removal_pm_new' && $methods['pm_old']->customer === null) throw new RuntimeException('Synthetic progress commit failure');
+    KeyedQuery::$beforeUpdate = function ($table, $values) {
+        if ($table === 'ae_stripe_card_removals' && $values['detached']) throw new RuntimeException('Synthetic progress commit failure');
     };
     $remove = fn () => $gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_new']));
     try { $remove(); throw new RuntimeException('Expected interrupted progress commit'); }
     catch (RuntimeException $e) { check($e->getMessage() === 'Synthetic progress commit failure', 'Removal records the provider outcome in a separate durable phase'); }
-    Properties::$beforeWrite = null;
+    KeyedQuery::$beforeUpdate = null;
     $start = count(Http::$calls);
     check(!$remove(), 'Customer reassignment cannot authorize finishing provider detaches');
     check(ExtensionHelper::$agreements['pm_old']['deleted_at'] !== null && ExtensionHelper::$agreements['pm_new']['deleted_at'] === null,
@@ -168,8 +170,7 @@ if ($case === 'http') {
     check($change === 'customer' ? ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null : ExtensionHelper::$agreements['pm_new']['deleted_at'] === null,
         'Reconciliation removes the original owned clicked row but preserves reassigned/replaced rows');
     check(DB::table('ae_stripe_card_saves')->where('id', $saveId)->first()->retired, 'Pending receipts cannot replay detached references');
-    $journal = json_decode($user->props->values['ae_stripe_removal_pm_new'] ?? 'null', true);
-    check(is_array($journal) && count($journal['detached'] ?? []) === 2, 'Durable removal progress records both detached copies');
+    check(count($members()->where('detached', true)->get()) === 2, 'Durable removal progress records both detached copies');
 } elseif ($case === 'notice-first') {
     $setup = (object) ['id' => 'seti_first', 'status' => 'succeeded', 'customer' => 'cus_owner', 'payment_method' => 'pm_new',
         'metadata' => (object) ['user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',

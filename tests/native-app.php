@@ -364,11 +364,11 @@ function dedupeCommand(bool $apply): array
     $code = $command->run(new Symfony\Component\Console\Input\ArrayInput($apply ? ['--apply' => true] : []), $output);
     return [$code, array_values(array_filter(explode("\n", $output->fetch()), 'strlen'))];
 }
-/** The owner's properties other than the Stripe customer, as key => value. */
-function ownerProperties(): array
+function savedMethodState(): array
 {
-    return App\Models\Property::where('model_type', App\Models\User::class)->where('model_id', 7)->where('key', '!=', 'stripe_id')
-        ->orderBy('id')->pluck('value', 'key')->all();
+    return [agreements(), tableRows('properties', ['id']), tableRows('ae_stripe_card_saves', ['id']),
+        tableRows('ae_stripe_card_methods', ['user_id', 'reference']), tableRows('ae_stripe_card_reservations', ['user_id', 'reference']),
+        tableRows('ae_stripe_card_removals', ['user_id', 'clicked', 'reference'])];
 }
 /** Clear saved methods, services, Auto Pay and the owner's properties other than the Stripe customer. */
 function resetSavedMethods(): void

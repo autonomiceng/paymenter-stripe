@@ -101,10 +101,35 @@ final class Index
         if (self::savedMethodUnavailable($user, $agreement->external_reference, $customer, $gateway)) throw new SavedMethodRetryException(self::BINDING_RETRY);
     }
 
+    public static function reservations($user, array $references): array
+    {
+        $rows = DB::table('ae_stripe_card_reservations')->where('user_id', $user->id)->whereIn('reference', $references)->get();
+        $reservations = [];
+        foreach ($rows as $row) $reservations[$row->reference] = (array) $row;
+        ksort($reservations);
+        return $reservations;
+    }
+
+    public static function reservedFor(?array $reservation, $customer, int $gatewayId): bool
+    {
+        return $reservation && $reservation['customer'] === $customer && $reservation['gateway_id'] == $gatewayId;
+    }
+
+    public static function reserve($user, string $reference, string $customer, $gateway, string $kept): void
+    {
+        DB::table('ae_stripe_card_reservations')->updateOrInsert(['user_id' => $user->id, 'reference' => $reference],
+            ['customer' => $customer, 'gateway_id' => $gateway->id, 'kept' => $kept]);
+    }
+
+    public static function cancelReservation(array $reservation): void
+    {
+        DB::table('ae_stripe_card_reservations')->where($reservation)->delete();
+    }
+
     public static function savedMethodUnavailable($user, string $reference, $customer, $gateway): bool
     {
-        $reservation = Records::read($user, Records::reservationKey($reference));
+        $reservation = self::reservations($user, [$reference])[$reference] ?? null;
         $index = self::savedMethodIndex($user, $reference, $customer, $gateway);
-        return Records::reservedFor($reservation, $customer, $gateway) || ($index['removed'] ?? false) || isset($index['removing']);
+        return self::reservedFor($reservation, $customer, $gateway->id) || ($index['removed'] ?? false) || isset($index['removing']);
     }
 }

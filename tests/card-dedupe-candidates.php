@@ -12,9 +12,7 @@ foreach (['setup', 'cleanup', 'server failure', 'receipt'] as $case) {
     $methods = ['pm_kept' => nativeCard('pm_kept'), 'pm_new' => nativeCard('pm_new')];
     if ($case === 'cleanup') nativeAgreement(21, 'pm_new');
     if ($case === 'receipt') {
-        $owner->properties()->create(['key' => 'ae_stripe_duplicate_pm_new', 'value' => json_encode([
-            'customer' => 'cus_owner', 'gateway' => $nativeGateway->id, 'kept' => 'pm_missing',
-        ])]);
+        seedReservation($owner, 'pm_new', 'cus_owner', $nativeGateway->id, 'pm_missing');
     }
     $methodHandler = nativeMethodHandler($methods, $setup);
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($case, $methodHandler) {

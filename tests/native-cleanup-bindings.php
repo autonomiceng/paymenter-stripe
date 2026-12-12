@@ -14,7 +14,7 @@ foreach (['service-during', 'service-reserved', 'invoice-reserved', 'repair-serv
     if (getenv('PAY_BINDING_NATIVE_CASE') && getenv('PAY_BINDING_NATIVE_CASE') !== $scenario) continue;
     $service->update(['billing_agreement_id' => null]);
     BillingAgreement::query()->forceDelete();
-    $user->properties()->where('key', 'like', 'ae_stripe_%')->delete();
+    clearCardRecords($user);
     $old = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_old']);
     $new = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_new']);
     $methods = ['pm_old' => $method('pm_old'), 'pm_new' => $method('pm_new')];
@@ -62,7 +62,7 @@ foreach (['service-during', 'service-reserved', 'invoice-reserved', 'repair-serv
         $page->set('selectedMethod', $old->ulid)->call('updateBillingAgreement');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Binding the surviving card succeeds after cleanup releases its lock.');
     } else {
-        $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_new', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_old'])]);
+        seedReservation($user, 'pm_new', 'cus_fixture', $native->id, 'pm_old');
         if ($scenario === 'service-reserved') { $attempt(); if ($bindingError) throw $bindingError; }
         else {
             $invoicePage = Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()])->set('selectedMethod', $new->ulid)->set('setAsDefault', true);

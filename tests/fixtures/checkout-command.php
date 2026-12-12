@@ -97,9 +97,16 @@ function submitElements($gateway, $invoice, array $input = [])
 
 function clearCardRecords($user): void
 {
-    foreach (['ae_stripe_card_methods', 'ae_stripe_card_saves'] as $table) {
+    foreach (['ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves'] as $table) {
         \Illuminate\Support\Facades\DB::table($table)->where('user_id', $user->id)->delete();
     }
+}
+
+function seedReservation($user, string $reference, string $customer, int $gateway, string $kept): void
+{
+    \Illuminate\Support\Facades\DB::table('ae_stripe_card_reservations')->insert([
+        'user_id' => $user->id, 'reference' => $reference, 'customer' => $customer, 'gateway_id' => $gateway, 'kept' => $kept,
+    ]);
 }
 
 function seedCardSave($user, string $incoming, array $columns = []): int
