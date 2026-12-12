@@ -29,7 +29,7 @@ final class NativeMoneyGuard
     private const USER = 'A customer with Stripe payments cannot be deleted. Their payment history must stay.';
     private const CURRENCY = 'Stripe payments use this currency, so it cannot be deleted. Stop using it for new invoices instead.';
     public const STALE = 'The invoice status changed while you were editing. Refresh the page and try again.';
-    private const REFUND = "Use the payment's AE Stripe Refund action if available. Otherwise, ask billing staff to review the payment.";
+    private const REFUND = 'Use Refund on the AE Stripe payment if available. Otherwise, ask billing staff to review the payment.';
     private const TRANSACTION = 'AE Stripe payments cannot be changed here. ' . self::REFUND . ' Use a credit note only to change the bill.';
 
     private static ?\Closure $settlementFactory = null;

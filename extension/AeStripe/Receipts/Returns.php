@@ -21,6 +21,8 @@ final class Returns
 {
     private const UNVERIFIED = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
     private const UNKNOWN = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
+    private const ACTION = 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.';
+
     private bool $receiptStripeUnavailable = false;
 
     public function __construct(private Client $client) {}
@@ -29,7 +31,7 @@ final class Returns
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !Ledger::isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
-        abort_if(Ledger::isStaffReturn($allocationKey), 409, 'This request is reserved for staff refunds. Reopen the payment and use Refund.');
+        abort_if(Ledger::isStaffReturn($allocationKey), 409, 'Only staff can make this refund request. Ask billing staff to review the payment.');
         $this->withReturnLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey, $amountMinor) {
             $receipt = Ledger::readReceipt($user, $paymentIntentId) ?? Ledger::refuseMissingReceipt();
             abort_unless($receipt['invoice_id'] === (int) $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
@@ -50,7 +52,7 @@ final class Returns
         $reason = trim($reason);
         abort_unless(preg_match('/^[^\p{C}\p{Zl}\p{Zp}]{5,500}$/uD', $reason) && preg_match('/\S/u', $reason), 422,
             'The refund reason is missing or invalid. Enter 5 to 500 characters on one line.');
-        abort_unless($minor > 0, 422, 'The refund amount must be positive. Enter an amount greater than zero.');
+        abort_unless($minor > 0, 422, 'Enter a refund amount greater than zero.');
 
         $id = $this->withReturnLock($invoice, function ($user, $current) use ($actor, $transactionId, $key, $minor, $reason) {
             abort_unless($current->status === 'paid', 409, 'Only paid invoices qualify for a refund. Refresh the invoice and check its status.');
@@ -84,7 +86,7 @@ final class Returns
     private function withReturnLock(Invoice $invoice, callable $reserve): mixed
     {
         if (DB::transactionLevel() === 0) return PaymentLock::withPaymentLock($invoice, $reserve);
-        abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409, 'This payment is not locked for a refund. Ask billing staff to review the invoice.');
+        abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409, 'This refund cannot start during the current invoice update. Ask billing staff to review the payment.');
         // The caller already holds the native prefix. Refresh the invoice by its exact key.
         $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
         abort_unless($current->user_id === $invoice->user_id, 403, Ledger::DISAGREE);
@@ -280,7 +282,7 @@ final class Returns
             $a['state'] = $canVoid && (!empty($charge->disputed) ? $hasDispute : $hold) ? 'void' : 'review';
             $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
             if ($a['state'] === 'void' && Ledger::isStaffReturn($key)) {
-                $conflict = $openDispute || !empty($charge->disputed) ? 'dispute' : 'other refund';
+                $conflict = $openDispute || !empty($charge->disputed) ? EntryKind::Dispute->value : 'other refund';
                 $a['reason'] = "No refund was sent for this request. Check the $conflict in Stripe against Transactions and the invoice Audit Log before moving money.";
             }
         } elseif (!$found && $a['sent_at'] === null) {
@@ -311,7 +313,7 @@ final class Returns
                 unset($a['reason']);
             } else {
                 $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
-                    : ($read === RefundRead::NeedsAction ? 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.' : 'Stripe is processing the refund. We will check it automatically.');
+                    : ($read === RefundRead::NeedsAction ? self::ACTION : 'Stripe is processing the refund. We will check it automatically.');
             }
         }
         $this->recordReturnPass($user, $current, $receipt, $id, $key, $found, $read);
@@ -422,7 +424,7 @@ final class Returns
             $identity = ['kind' => $kind . ':detail:' . hash('sha256', $a['reason'] ?? ''), 'source' => $source];
             $title = 'Payment return needs review';
             // Detailed Stripe evidence belongs in the invoice audit, never in a bell.
-            $body = $needsAction || in_array($a['reason'], [self::UNVERIFIED, self::UNKNOWN], true) ? $a['reason'] : Ledger::REVIEW_REFUND;
+            $body = in_array($a['reason'], [self::UNVERIFIED, self::UNKNOWN, self::ACTION], true) ? $a['reason'] : Ledger::REVIEW_REFUND;
         } elseif (Ledger::isStaffReturn($key) && in_array($a['state'], ['credited', 'void'], true)) {
             $identity = ['kind' => $kind, 'source' => $a['key']];
             $title = $a['state'] === 'credited' ? 'Refund added as account credit' : 'Refund stopped';

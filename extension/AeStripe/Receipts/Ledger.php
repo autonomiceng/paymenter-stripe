@@ -149,12 +149,10 @@ final class Ledger
             $invalid = $invalid || $plan['invalid'];
             $hold = $hold || $plan['hold'];
         }
-        foreach ($receipts as $id => $receipt) {
-            $limit = max(0, ($receipt['gross'] ?? 0) - ($receipt['worst'] ?? 0));
-            $refusal = $invalid ? self::DISAGREE : ($receipt['refund_refusal'] ?? ($limit > 0 ? null
-                : 'This payment has already been returned. Check Transactions for refunds and account credit.'));
-            $receipts[$id]['refund_refusal'] = $refusal;
-            $receipts[$id]['refundable_minor'] = $refusal ? 0 : $limit;
+        // One bad binding or native posting invalidates the invoice's funding proof.
+        if ($invalid) foreach (array_keys($receipts) as $id) {
+            $receipts[$id]['refundable_minor'] = 0;
+            $receipts[$id]['refund_refusal'] = self::DISAGREE;
         }
         return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
     }
@@ -319,11 +317,14 @@ final class Ledger
         $cash = $gross - $remaining;
         $actual = $cash + $credit;
         $worst = min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations);
+        $hold = $hold || (bool) $pendingCash || (bool) $pendingAllocations;
+        if ($hold) $refusal ??= self::REVIEW_REFUND;
+        if ($worst >= $gross) $refusal ??= 'This payment has already been returned. Check Transactions for refunds and account credit.';
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
-            'refund_refusal' => $refusal,
+            'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
             'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
-            'hold' => $hold || (bool) $pendingCash || (bool) $pendingAllocations, 'invalid' => $invalid];
+            'hold' => $hold, 'invalid' => $invalid];
     }
 
     /** A missing movement differs from a conflicting identity. */
