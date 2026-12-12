@@ -75,7 +75,7 @@ class Charges
         $stored = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
         if (!Attempt::same($stored, $resumed->command) || $stored->intent_id !== $resumed->intent->id) return;
         // Only the customer can authenticate or return from it; each scan's read recovers a missed webhook.
-        if ($stored->state === 'action' || $resumed->outcome === Outcome::Action) return;
+        if ($stored->state === AttemptState::Action || $resumed->outcome === Outcome::Action) return;
         if ($stored->agreement_id === null) {
             // An interrupted Elements send releases by verified cancel after the same cutoff as native retirement.
             $this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $stored->key, scan: $scan, automated: true);
@@ -126,14 +126,14 @@ class Charges
         $domains = Renewals::retainedRenewalInvoice($invoice) ? DomainsRenewal::context($invoice) : null;
         $before = $scan['attempt'];
         if (Renewals::retryDue($scan['schedule'])
-            && $before?->state !== 'funds' && $before?->step === null && $before?->agreement_id === null
+            && $before?->state !== AttemptState::Funds && $before?->step === null && $before?->agreement_id === null
             && !$this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $before?->key, scan: $scan)) return null;
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains, $before) {
             $attempt = Attempt::find($user, $current);
             if ($attempt?->key !== $before?->key) return null;
             $renewal = Attempt::schedule($user, $current);
             if (!$renewal || $renewal->state === RenewalState::Active) return null;
-            if (in_array($attempt?->state, ['funds', 'hold'], true)) return $attempt;
+            if (in_array($attempt?->state, [AttemptState::Funds, AttemptState::Hold], true)) return $attempt;
             if ($renewal->state === RenewalState::Stopped) return null;
             $frozen = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
             if ($renewal->retries >= Renewals::RENEWAL_RETRIES

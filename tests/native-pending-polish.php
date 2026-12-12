@@ -2,14 +2,13 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // The native editor, observer and Livewire hydration need the existing in-memory application fixture.
 use App\Models\{Role, Service, User};
-use Illuminate\Support\Facades\{Cache, DB};
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\PendingRow;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 $setDefault();
-$lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+$service = $createWaiting();
 $assert($pending($service), 'Fixture has pending setup.');
 if (str_starts_with($case, 'polish-staff')) {
     $service->update(['expires_at' => now()->addWeek()]);
@@ -32,7 +31,7 @@ if (str_starts_with($case, 'polish-staff')) {
     }
     if ($case === 'polish-staff-delayed') {
         invoke($gateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === $old->id, 'Callback can finish before the delayed staff click.');
+        $assert($service->fresh()->billing_agreement_id === $old->id, 'The scheduler can finish before the delayed staff click.');
     }
     if ($case === 'polish-staff-subscription') {
         $fired = false;
@@ -51,7 +50,7 @@ if (str_starts_with($case, 'polish-staff')) {
     $page->call('mountAction', 'aeStripeAutoPayOff', [], ['schemaComponent' => 'form.billing_agreement_id'])->call('callMountedAction');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === null, 'Staff None action cancels pending setup immediately.');
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
-    $assert($service->fresh()->billing_agreement_id === null, 'Repeated callbacks cannot restore staff opt-out.');
+    $assert($service->fresh()->billing_agreement_id === null, 'Repeated passes cannot restore staff opt-out.');
     $service->update(['expires_at' => now()->addDay()]);
     $assert($service->fresh()->billing_agreement_id === null, 'Updating a service after staff opt-out leaves it unlinked.');
     Illuminate\Support\Facades\Artisan::call('app:cron-job');
@@ -63,12 +62,9 @@ if (str_starts_with($case, 'polish-staff')) {
     $assert(!$pending($service), 'Actual ownership transition cancels old pending setup immediately.');
     $service->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null, 'Ownership round trip cannot restore old pending consent.');
-    $lock->get();
-    try {
-        invoke($gateway, 'applyNewServiceAutoPay', $service->fresh());
-        $service->update(['quantity' => 2]);
-        $assert($pending($service), 'A fresh pending request after transfer survives unchanged-owner edits.');
-    } finally { $lock->release(); }
+    $whilePaused(fn () => invoke($gateway, 'applyNewServiceAutoPay', $service->fresh()));
+    $service->update(['quantity' => 2]);
+    $assert($pending($service), 'A fresh pending request after transfer survives unchanged-owner edits.');
     invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id, 'Fresh authorized work after transfer can complete.');
 } elseif ($case === 'polish-owner-callback') {
@@ -83,14 +79,17 @@ if (str_starts_with($case, 'polish-staff')) {
         invoke($gateway, 'applyNewServiceAutoPay', $service->fresh());
     });
     $assert(invoke($gateway, 'pendingAutoPay', $service) == $newRow && $service->fresh()->billing_agreement_id === null, 'Old after-commit callback cannot bind or delete the new owner pending request.');
+} elseif ($case === 'polish-generation') {
+    seedAutoPay($user, $old->id, columns: ['consent_generation' => 1]);
+    invoke($gateway, 'retryAutoPayInheritance');
+    $assert(!$pending($service) && !$service->fresh()->billing_agreement_id, 'New consent for the same card cannot revive an older request.');
 } elseif (str_starts_with($case, 'polish-paused-')) {
-    DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 9]);
     $beforePause = invoke($gateway, 'pendingAutoPay', $service);
     $bundled = null;
     if (str_contains($case, 'disabled')) $native->update(['enabled' => false]);
     else $bundled = App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
-    $assert($beforePause->attempts === 9 && invoke($gateway, 'pendingAutoPay', $service) == $beforePause, 'Operational pause preserves the exact near-cap retry budget.');
+    $assert(invoke($gateway, 'pendingAutoPay', $service) == $beforePause, 'A pause preserves the original request.');
     $invalidate = preg_match('/-(off|removed|subscription|owner)$/', $case, $match) ? $match[1] : null;
     if ($invalidate === 'off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
     elseif ($invalidate === 'removed') $old->delete();
@@ -101,35 +100,23 @@ if (str_starts_with($case, 'polish-staff')) {
         $assert(!$pending($service), 'Revocation and invalid eligibility are cancelled even during operational pause.');
     }
     if ($bundled) $bundled->delete(); else $native->update(['enabled' => true]);
-    if (str_ends_with($case, '-failure')) {
-        $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
-        invoke($gateway, 'retryAutoPayInheritance');
-        $retry = invoke($gateway, 'pendingAutoPay', $service);
-        $assert($retry->attempts === 10 && $retry->stopped(), 'First genuine failure after resume consumes exactly the remaining attempt.');
-        $reservation->delete(); invoke($gateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === null, 'A stopped request is not automatically revived.');
-        $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => true, 'agreement_id' => $old->id, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
-        $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Explicit account On replaces stopped work.');
-        echo "PASS: $checks pending polish checks ($case, $theme)\n"; return;
-    }
     invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === ($invalidate ? null : $old->id), 'Resume revalidates and completes pending setup.');
-} elseif ($case === 'polish-exhausted') {
-    $stoppedLogs = 0; Illuminate\Support\Facades\Log::listen(function ($event) use (&$stoppedLogs) { if ($event->message === 'AeStripe Auto Pay binding stopped after 10 tries') ++$stoppedLogs; });
-    $reservation = $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
-    for ($i = 1; $i <= 10; ++$i) {
-        invoke($gateway, 'retryAutoPayInheritance');
-        $retry = invoke($gateway, 'pendingAutoPay', $service);
-        $assert($retry->attempts === $i && $retry->stopped() === ($i === 10), 'Genuine failure has the exact ninth/tenth boundary.');
-    }
-    $reservation->delete();
-    for ($i = 0; $i < 15; ++$i) invoke($gateway, 'retryAutoPayInheritance');
-    $assert($service->fresh()->billing_agreement_id === null, 'Exhausted setup stops automatic retries after the lock clears.');
-    $assert($stoppedLogs === 1, 'Only exhaustion logs once; repeated retries do not log forever.');
-    $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]);
-    $assert((bool) array_filter($delivered($page), fn ($e) => str_contains($e['params'][0]['message'] ?? '', 'could not')), 'Exhausted setup explains manual selection or invoice payment.');
-    $page->set('selectedMethod', $old->ulid)->call('updateBillingAgreement');
-    $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Explicit selection can replace exhausted setup.');
+} elseif ($case === 'polish-storage') {
+    $healthy = $createWaiting();
+    $warnings = 0;
+    Illuminate\Support\Facades\Log::listen(function ($event) use (&$warnings, $service) {
+        if ($event->level !== 'warning' || ($event->context['service_id'] ?? null) !== $service->id) return;
+        ++$warnings;
+        throw new RuntimeException('Synthetic log outage');
+    });
+    DB::statement("CREATE TRIGGER fail_link BEFORE UPDATE OF billing_agreement_id ON services WHEN OLD.id = {$service->id} BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    invoke($gateway, 'retryAutoPayInheritance');
+    $assert($warnings === 1 && $pending($service) && !$service->fresh()->billing_agreement_id, 'A failed link warns and rolls back pending cancellation.');
+    $assert($healthy->fresh()->billing_agreement_id === $old->id, 'A warning failure does not block the next service.');
+    DB::statement('DROP TRIGGER fail_link');
+    invoke($gateway, 'retryAutoPayInheritance');
+    $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'The next pass completes the link.');
 } elseif (str_starts_with($case, 'polish-select-')) {
     $selected = App\Models\BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Selected card', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_selected']);
     if ($case === 'polish-select-service') {
@@ -163,7 +150,7 @@ if (str_starts_with($case, 'polish-staff')) {
 } elseif (str_starts_with($case, 'polish-poll')) {
     $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
     if ($case === 'polish-poll-many') {
-        $lock->get(); try { $second = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+        $second = $createWaiting();
         $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Second service', 'reference_type' => Service::class, 'reference_id' => $second->id]);
         $assert($pending($second), 'Both invoice services have pending setup.');
     }
@@ -171,21 +158,16 @@ if (str_starts_with($case, 'polish-staff')) {
         if ($case === 'polish-poll-many') {
             foreach ([$service, $second] as $fixture) {
                 $fixture->refresh()->update(['billing_agreement_id' => null]);
-                $lock->get();
-                try { invoke($gateway, 'applyNewServiceAutoPay', $fixture->fresh()); } finally { $lock->release(); }
+                $whilePaused(fn () => invoke($gateway, 'applyNewServiceAutoPay', $fixture->fresh()));
                 $assert($pending($fixture), 'Each page scenario starts with both independent pending services.');
             }
         }
         $page = Livewire::test($class, $parameters);
         $assert(count($delivered($page)) === 1, 'First page load explains pending setup.');
         if ($case === 'polish-poll-many' && $class === App\Livewire\Invoices\Show::class) {
-            DB::table('ae_stripe_auto_pay_pending')->where('service_id', $second->id)->update(['attempts' => 10]);
+            $second->refresh()->update(['billing_agreement_id' => $old->id]);
             $page->call('$refresh');
-            $assert(count($delivered($page)) === 1 && str_contains($delivered($page)[0]['params'][0]['message'], 'could not'), 'Only the second service changing to stopped takes precedence.');
-            $page->call('$refresh'); $assert(!$delivered($page), 'Stopped aggregate state is explained once.');
-            DB::table('ae_stripe_auto_pay_pending')->where('service_id', $second->id)->update(['attempts' => 0]);
-            $page->call('$refresh'); $assert(count($delivered($page)) === 1, 'Changing only the second service back to pending updates the invoice.');
-            $page->call('$refresh');
+            $assert(count($delivered($page)) === 1, 'Changing only the second service updates the invoice warning.');
         }
         $page->call('$refresh');
         $assert(!$delivered($page), 'Identical polling does not repeat pending setup warning.');
@@ -198,8 +180,7 @@ if (str_starts_with($case, 'polish-staff')) {
         invoke($gateway, 'retryAutoPayInheritance'); $page->call('$refresh');
         $assert(!$delivered($page), 'Completed setup has no pending warning.');
         $service->refresh()->update(['billing_agreement_id' => null]);
-        $lock->get();
-        try { invoke($gateway, 'applyNewServiceAutoPay', $service->fresh()); } finally { $lock->release(); }
+        $whilePaused(fn () => invoke($gateway, 'applyNewServiceAutoPay', $service->fresh()));
         $assert($pending($service), 'Fixture has new pending work after completion.');
         $page->call('$refresh');
         $assert(count($delivered($page)) === 1, 'Later pending work on the same page explains its new state.');

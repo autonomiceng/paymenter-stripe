@@ -37,8 +37,7 @@ Http::fake(function ($request) use (&$requests, &$error, &$methodError, $intent,
 $token = str_repeat('b', 32);
 if (str_starts_with($case, 'final-')) { require __DIR__ . '/native-cards.php'; return; }
 if ($case === 'followup-staff-race') {
-    $setDefault(); $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-    try { $service = DB::transaction(fn () => $create(['expires_at' => now()->addWeek()])); } finally { $lock->release(); }
+    $setDefault(); $service = $createWaiting(['expires_at' => now()->addWeek()]);
     $role = App\Models\Role::create(['name' => 'Staff', 'permissions' => ['*']]);
     $user->update(['role_id' => $role->id]); $user->unsetRelation('role');
     Filament\Facades\Filament::setCurrentPanel(Filament\Facades\Filament::getPanel('admin'));
@@ -181,7 +180,7 @@ if ($case === 'followup-staff-race') {
 } elseif (str_starts_with($case, 'followup-after-commit')) {
     $setDefault(); $armed = false; $armedOnce = false;
     $failure = substr($case, strlen('followup-after-commit-'));
-    if (in_array($failure, ['state', 'log'], true)) $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
+    $injected = $logFailed = false;
     $cart = App\Models\Cart::create(['user_id' => $user->id, 'currency_code' => 'USD']);
     $cart->items()->create(['product_id' => $product->id, 'plan_id' => $plan->id, 'quantity' => 1, 'checkout_config' => [], 'config_options' => []]);
     request()->cookies->set('cart', $cart->ulid); Illuminate\Support\Once::flush();
@@ -189,20 +188,26 @@ if ($case === 'followup-staff-race') {
     Illuminate\Support\Facades\Event::listen(Illuminate\Database\Events\TransactionCommitting::class, function () use (&$armed, &$armedOnce) {
         if (!$armedOnce && DB::transactionLevel() === 1 && App\Models\Order::exists()) $armed = $armedOnce = true;
     });
-    DB::listen(function ($query) use (&$armed, $failure) {
-        if (!$armed) return;
+    DB::listen(function ($query) use (&$armed, &$injected, $failure, $user) {
+        if (!$armed || $injected || !Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::holdsUser($user->id)) return;
         $gatewayFault = str_starts_with($query->sql, 'select') && str_contains($query->sql, 'extensions') && in_array($failure === 'bundled' ? 'Stripe' : 'AeStripe', $query->bindings, true);
-        $stateFault = str_starts_with($query->sql, 'update "properties"') && str_contains($query->sql, '"value"');
-        if (($failure === 'gateway' || $failure === 'bundled') ? $gatewayFault : $stateFault) throw new RuntimeException('Synthetic after-commit ' . $failure . ' outage');
+        $stateFault = str_starts_with($query->sql, 'update "services"') && str_contains($query->sql, '"billing_agreement_id"');
+        if (in_array($failure, ['gateway', 'bundled'], true) ? !$gatewayFault : !$stateFault) return;
+        $injected = true;
+        throw new RuntimeException('Synthetic after-commit ' . $failure . ' outage');
     });
-    if ($failure === 'log') Log::listen(function () use (&$armed) { if ($armed) throw new RuntimeException('Synthetic log outage'); });
+    if ($failure === 'log') Log::listen(function ($event) use (&$injected, &$logFailed) {
+        if (!$injected || $logFailed || $event->level !== 'warning') return;
+        $logFailed = true;
+        throw new RuntimeException('Synthetic log outage');
+    });
     try { $page->call('checkout'); } catch (Throwable $e) { $assert(false, 'A committed checkout must contain all callback recovery failures.'); }
     $armed = false; $service = Service::firstOrFail();
+    $assert($injected && ($failure !== 'log' || $logFailed), 'The after-commit attempt reaches the selected failure.');
     $assert(App\Models\Order::count() === 1 && $pending($service) && $cart->items()->count() === 0, 'Committed order clears its cart and retains pending setup after callback outage.');
     Illuminate\Support\Once::flush();
     Livewire::withCookies(['cart' => $cart->ulid])->test(App\Livewire\Cart::class)->set('tos', true)->call('checkout');
     $assert(App\Models\Order::count() === 1, 'Resubmission of the cleared cart cannot duplicate an order.');
-    $user->properties()->where('key', 'ae_stripe_duplicate_pm_old')->delete();
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Later recovery completes the committed setup once.');
 } elseif ($case === 'followup-retention') {
@@ -214,17 +219,15 @@ if ($case === 'followup-staff-race') {
     $invoke('pruneSavedMethodNotices');
     $assert($receipt->fresh() !== null && json_decode($receipt->fresh()->value, true)['notice_consumed'] === true, 'Pruning preserves payment/consent receipts and prevents replay revival.');
     $assert(DB::table('ae_stripe_card_notices')->count() === 1 && $stored($live) !== null, 'Retention removes abandoned pending and ready notices while preserving recoverable work.');
-} elseif (in_array($case, ['followup-contention', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure'], true) || str_starts_with($case, 'followup-stopped')) {
-    $setDefault(); $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-    try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+} elseif (in_array($case, ['followup-contention', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure'], true) || str_starts_with($case, 'followup-ineligible')) {
+    $setDefault(); $service = $createWaiting();
     $assert($pending($service), 'Fixture has pending work.');
     if ($case === 'followup-contention') {
-        $lock->get(); try { for ($i = 0; $i < 15; ++$i) invoke($gateway, 'retryAutoPayInheritance'); } finally { $lock->release(); }
-        invoke($gateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === $old->id, 'Ordinary cache contention cannot exhaust valid setup.');
-    } elseif (str_starts_with($case, 'followup-stopped')) {
-        DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 10]);
-        $change = substr($case, strlen('followup-stopped-'));
+        $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
+        try { invoke($gateway, 'retryAutoPayInheritance'); } finally { $lock->release(); }
+        $assert($service->fresh()->billing_agreement_id === $old->id, 'The scheduler can link while the cache lock is busy.');
+    } elseif (str_starts_with($case, 'followup-ineligible')) {
+        $change = substr($case, strlen('followup-ineligible-'));
         if ($change === 'off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
         elseif ($change === 'removed') $old->delete();
         elseif ($change === 'cancelled') $service->update(['status' => Service::STATUS_CANCELLED]);
@@ -233,11 +236,11 @@ if ($case === 'followup-staff-race') {
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
         invoke($gateway, 'retryAutoPayInheritance');
         foreach ([App\Livewire\Services\Show::class => ['service' => $service->fresh()], App\Livewire\Invoices\Show::class => ['invoice' => $invoice->fresh()]] as $class => $parameters) {
-            $assert(!$delivered(Livewire::test($class, $parameters)), 'Ineligible stopped work does not advertise unusable manual selection.');
+            $assert(!$delivered(Livewire::test($class, $parameters)), 'Ineligible services show no setup warning.');
         }
-        $assert(!$pending($service), 'Stopped work is revalidated and retired after subscription assignment.');
+        $assert(!$pending($service), 'A request is retired when the service no longer qualifies.');
     } elseif ($case === 'followup-malformed') {
-        $lock->get(); try { $healthy = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+        $healthy = $createWaiting();
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
         $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Healthy service', 'reference_type' => Service::class, 'reference_id' => $healthy->id]);
         // A typed row cannot be malformed; the one invalid row it can hold names another owner.

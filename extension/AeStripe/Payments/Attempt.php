@@ -18,15 +18,15 @@ final class Attempt
     private const RENEWALS = 'ae_stripe_renewals';
 
     /**
-     * The invoice's stored debit, or null. state: prepared (reserved, no Confirm sent), sent (a Confirm waits for its
-     * answer), action (the customer must authenticate), funds (on the way), retiring (its cancel is owed) or hold (staff
-     * must check it, with reason). step counts the Confirms claimed; request holds the frozen Create and Confirm bodies.
-     * A debit with no agreement_id is a payment form's.
+     * The invoice's stored debit, or null. The step counts claimed Confirms and the request holds the frozen
+     * Create and Confirm bodies. A debit with no agreement_id is a payment form's.
      */
     public static function find($user, $invoice): ?object
     {
         $row = DB::table(self::TABLE)->where('invoice_id', $invoice->id)->where('user_id', $user->id)->first();
-        if ($row) $row->request = json_decode($row->request, true, flags: JSON_THROW_ON_ERROR);
+        if (!$row) return null;
+        $row->state = AttemptState::from($row->state);
+        $row->request = json_decode($row->request, true, flags: JSON_THROW_ON_ERROR);
         return $row;
     }
 
@@ -108,7 +108,7 @@ final class Attempt
     {
         $previous = DB::table(self::TABLE)->where('invoice_id', $invoice->id)->where('user_id', $user->id);
         if ($previous->exists()) $previous->delete();
-        DB::table(self::TABLE)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id, 'state' => 'prepared',
+        DB::table(self::TABLE)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id, 'state' => AttemptState::Prepared->value,
             'created_at' => time(), 'request' => json_encode(['create' => $debit['request']], JSON_THROW_ON_ERROR)] + $debit);
         return self::find($user, $invoice);
     }
@@ -131,7 +131,8 @@ final class Attempt
     {
         $row = self::find($user, $invoice);
         if (!self::same($row, $command) || ($row->intent_id ?? $intent) !== $intent) return false;
-        self::move($invoice, ['intent_id' => $intent] + ($row->state === 'hold' ? ['state' => $row->sent_at ? 'sent' : 'prepared', 'reason' => null] : []));
+        self::move($invoice, ['intent_id' => $intent] + ($row->state === AttemptState::Hold ? [
+            'state' => ($row->sent_at ? AttemptState::Sent : AttemptState::Prepared)->value, 'reason' => null] : []));
         return true;
     }
 
@@ -153,29 +154,29 @@ final class Attempt
     {
         if (!$row || $fact->lost || $row->intent_id !== $fact->id) return null;
         $form = $row->agreement_id === null;
-        if ($owner === null) return !$form && $row->state === 'action' && $row->step === 1 && $fact->read === IntentRead::NeedsConfirmation ? 2 : null;
+        if ($owner === null) return !$form && $row->state === AttemptState::Action && $row->step === 1 && $fact->read === IntentRead::NeedsConfirmation ? 2 : null;
         if ($row->key !== $owner) return null;
-        return $row->state === 'prepared' && ($token || !$form) || $row->state === 'sent' && !$form && $recovering ? $row->step ?? 1 : null;
+        return $row->state === AttemptState::Prepared && ($token || !$form) || $row->state === AttemptState::Sent && !$form && $recovering ? $row->step ?? 1 : null;
     }
 
     /** Claims the Confirm at $step with its frozen body and returns the row: the send now waits for its answer. */
     public static function claim($user, $invoice, int $step, array $confirm): object
     {
         $request = ['confirm' => $confirm] + self::find($user, $invoice)->request;
-        self::move($invoice, ['state' => 'sent', 'step' => $step, 'sent_at' => time(), 'request' => json_encode($request, JSON_THROW_ON_ERROR)]);
+        self::move($invoice, ['state' => AttemptState::Sent->value, 'step' => $step, 'sent_at' => time(), 'request' => json_encode($request, JSON_THROW_ON_ERROR)]);
         return self::find($user, $invoice);
     }
 
     /** The row's cancel is owed: no Confirm and no Domains renewal can use it. $reason: the refusal to tell once it ends. */
     public static function retire($invoice, ?string $reason = null): void
     {
-        self::move($invoice, ['state' => 'retiring'] + ($reason === null ? [] : ['reason' => $reason]));
+        self::move($invoice, ['state' => AttemptState::Retiring->value] + ($reason === null ? [] : ['reason' => $reason]));
     }
 
     /** Staff must check the row. A hold is its one state: funds on the way and a retirement end with it. */
     public static function hold($invoice, string $reason): void
     {
-        self::move($invoice, ['state' => 'hold', 'reason' => $reason]);
+        self::move($invoice, ['state' => AttemptState::Hold->value, 'reason' => $reason]);
     }
 
     /**
@@ -211,7 +212,7 @@ final class Attempt
     /** Whether a Confirm still waiting for its answer uses one of the customer's saved-card copies ($copies: card => agreement id). */
     public static function sending($user, array $copies): bool
     {
-        foreach (DB::table(self::TABLE)->where('user_id', $user->id)->where('state', 'sent')->get() as $row) {
+        foreach (DB::table(self::TABLE)->where('user_id', $user->id)->where('state', AttemptState::Sent->value)->get() as $row) {
             if ($row->card !== null && array_key_exists($row->card, $copies) || $row->agreement_id && in_array($row->agreement_id, $copies)) return true;
         }
         return false;
@@ -244,14 +245,14 @@ final class Attempt
         $outcome = self::rule($fact);
         $row = self::find($user, $invoice);
         if (!$row || $fact->id === null || $row->intent_id !== $fact->id) return $outcome;
-        if ($row->state === 'hold') return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
+        if ($row->state === AttemptState::Hold) return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
         if ($outcome === Outcome::Hold) self::hold($invoice, match (true) {
             $fact->intent === null && $fact->lost => self::MISSING,
             $fact->lost => self::LOST,
             default => 'Stripe received part of this payment. Check the funds before replacing it.',
         });
-        elseif ($outcome === Outcome::Funds && $row->state !== 'funds') self::move($invoice, ['state' => 'funds', 'reason' => null]);
-        elseif ($outcome === Outcome::Action && $row->state === 'sent') self::move($invoice, ['state' => 'action']);
+        elseif ($outcome === Outcome::Funds && $row->state !== AttemptState::Funds) self::move($invoice, ['state' => AttemptState::Funds->value, 'reason' => null]);
+        elseif ($outcome === Outcome::Action && $row->state === AttemptState::Sent) self::move($invoice, ['state' => AttemptState::Action->value]);
         return $outcome;
     }
 }

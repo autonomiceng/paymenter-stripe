@@ -9,20 +9,20 @@ $app = getenv('PAYMENTER_TEST_APP');
 if (!$app || !is_file($app . '/vendor/autoload.php')) throw new RuntimeException('Native CI requires provisioned Paymenter dependencies (PAYMENTER_TEST_APP).');
 if (getenv('PAY_NOTICE_THEME') && !is_file(getenv('PAY_NOTICE_THEME') . '/views/invoices/show.blade.php')) throw new RuntimeException('The selected private integration theme is unavailable.');
 putenv('PAY_NATIVE_PINNED_APP=' . $app);
-$cases = ['transaction', 'checkout', 'subscription', 'pending-retry', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
-    'polish-owner', 'polish-owner-callback', 'polish-exhausted', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
+$cases = ['transaction', 'checkout', 'subscription', 'pending-removing', 'pending-reserved', 'pending-survivor', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
+    'polish-owner', 'polish-owner-callback', 'polish-generation', 'polish-storage', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
     'polish-select-service', 'polish-select-invoice', 'polish-select-account', 'polish-deferred', 'polish-deferred-first', 'polish-deferred-before',
     'polish-deferred-recovery', 'polish-token', 'polish-token-collision', 'polish-prune', 'polish-refused',
     'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage', 'followup-queue-terminal', 'followup-queue-terminal-log-failure', 'followup-queue-local-budget', 'followup-queue-save-budget', 'followup-queue-notice-budget', 'followup-queue-save-outage', 'followup-queue-state-race', 'followup-queue-malformed',
     'followup-after-commit-gateway', 'followup-after-commit-bundled', 'followup-after-commit-state', 'followup-after-commit-log',
-    'followup-retention', 'followup-contention', 'followup-stopped', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure',
+    'followup-retention', 'followup-contention', 'followup-ineligible', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure',
     'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard', 'followup-webhook-discard-log', 'followup-webhook-save-failure'];
 // Eligibility is checked before either pause, so each change runs once, with the gateway disabled.
-foreach (['', '-off', '-removed', '-subscription', '-owner', '-failure'] as $suffix) $cases[] = 'polish-paused-disabled' . $suffix;
+foreach (['', '-off', '-removed', '-subscription', '-owner'] as $suffix) $cases[] = 'polish-paused-disabled' . $suffix;
 $cases[] = 'polish-paused-bundled';
 foreach (['', '-noconsent', '-nocard'] as $suffix) $cases[] = 'paused-create-disabled' . $suffix;
 $cases[] = 'paused-create-bundled';
-foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup-stopped-' . $state;
+foreach (['off', 'removed', 'cancelled', 'plan'] as $state) $cases[] = 'followup-ineligible-' . $state;
 // Cards/AfterPayment.php gives 401 the warning and stop of 403 and 429 those of 503, and every other 4xx one
 // warning without a stop, so one status stands for each group.
 foreach (['403', '503', 'connection'] as $error) $cases[] = 'followup-queue-outage-' . $error;

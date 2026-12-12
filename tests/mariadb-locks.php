@@ -14,6 +14,7 @@
 use App\Models\{Invoice, User};
 use Illuminate\Support\Facades\{DB, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\EntryKind;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 $install = !in_array($argv[1] ?? null, ['worker', 'case'], true);
 require __DIR__ . '/mariadb-app.php';
@@ -215,7 +216,7 @@ $cases = [
                 if ($path === '/refunds/re_561') check(DB::transactionLevel() === 0, 'Reversal observations run outside every transaction');
                 return $handler($verb, $path, $data, $request);
             };
-            return invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded';
+            return invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund) ?? 'recorded';
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
         'check' => fn () => DB::table('ae_stripe_receipt_entries')->where('allocation_key', 'stripe:refund:re_561')->value('state') === 'refunded'
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1
@@ -372,7 +373,7 @@ $cases = [
     }, 'waits' => true, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         $GLOBALS['pauses'] = []; $down = true;
         App\Models\Notification::created(function () use (&$down) { if ($down) throw new RuntimeException('Delivery failed'); });
-        invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund');
+        invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund);
         check(DB::table('notifications')->count() === 0 && noticeCount('ae_stripe_receipt_reversal', false) === 1, 'Notice rollback retains the committed reversal and pending notice');
         dueNotices();
         $down = false;
@@ -381,7 +382,7 @@ $cases = [
         return 'retried';
     }, 'b' => function ($gateway) {
         invoke($gateway, 'retryPaymentNotices');
-        invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund');
+        invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund);
         return 'retried';
     }, 'check' => fn () => DB::table('ae_stripe_receipt_entries')->count() === 1 && DB::table('notifications')->count() === 2
         && noticeCount('ae_stripe_receipt_reversal', true) === 1],
@@ -390,8 +391,8 @@ $cases = [
         invoiceStaff();
         settle($gateway, 561); settle($gateway, 562);
     }, 'pause' => '/^insert into `notifications`/',
-    'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
-    'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_562', 'payment_intent' => 'pi_562'], 'refund') ?? 'recorded',
+    'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund) ?? 'recorded',
+    'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_562', 'payment_intent' => 'pi_562'], EntryKind::Refund) ?? 'recorded',
     'check' => fn () => DB::table('ae_stripe_receipt_entries')->count() === 2 && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 2
         && DB::table('notifications')->count() === 4], 'staff-attempt-review' => ['seed' => function () {
         customerInvoice(7, 571); customerInvoice(8, 572);
@@ -562,8 +563,8 @@ $cases = [
             && DB::table('invoice_transactions')->pluck('id')->all() === [2] && DB::table('ae_stripe_transaction_methods')->pluck('invoice_transaction_id')->all() === [2]],
     // A refund event is delivered twice at once: B waits for the customer, then finds the refund already recorded.
     'reversal-duplicate' => ['seed' => function () use ($gateway) { customerInvoice(7, 561); settle($gateway, 561); }, 'waits' => true, 'pause' => '/^insert into `audits`/',
-        'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
-        'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], 'refund') ?? 'recorded',
+        'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund) ?? 'recorded',
+        'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund) ?? 'recorded',
         'check' => fn () => DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_561')->orderBy('allocation_key')
                 ->get(['allocation_key', 'state'])->map(fn ($row) => [$row->allocation_key, $row->state])->all() === [['stripe:refund:re_561', 'refunded']]
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1 && $rows(561) === [[20.0, 'succeeded', false]]],

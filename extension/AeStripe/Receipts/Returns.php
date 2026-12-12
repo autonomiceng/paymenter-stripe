@@ -68,7 +68,7 @@ final class Returns
             } catch (\Throwable $e) {
                 report($e);
                 // Unusable native bindings cannot send money; keep them off the due queue.
-                Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'allocation')
+                Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', EntryKind::Allocation->value)
                     ->where('allocation_key', $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
                     'reason' => 'Automatic checks for this return stopped. Check the error log. Compare the invoice and its customer with Stripe and restore them if they changed. Do not send another refund or credit until it is fixed.']);
             }
@@ -80,7 +80,7 @@ final class Returns
     public function advanceReturnOnRefund($refund): bool
     {
         $row = null;
-        foreach (Ledger::receiptRows()->where('payment_intent_id', $refund->payment_intent ?? '')->where('kind', 'allocation')->get() as $own) {
+        foreach (Ledger::receiptRows()->where('payment_intent_id', $refund->payment_intent ?? '')->where('kind', EntryKind::Allocation->value)->get() as $own) {
             if (Ledger::returnKey($own->payment_intent_id, $own->allocation_key, (int) $own->amount_minor) === ($refund->metadata->ae_stripe_return ?? null)) {
                 $row = Ledger::receiptRow($own);
             }
@@ -130,7 +130,7 @@ final class Returns
         $snapshot = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
             $receipt = Ledger::readReceipt($user, $id);
             abort_unless(($receipt['invoice_id'] ?? null) === $current->id, 409);
-            Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', 'allocation')->where('allocation_key', $key)
+            Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key)
                 ->whereNotNull('due_at')->update(['due_at' => time()]);
             return $receipt;
         });
@@ -150,7 +150,7 @@ final class Returns
                 $released = false;
                 foreach ($otherRefunds as $r) if (count(array_filter($receipt['allocations'], fn ($o) => $o['key'] === ($r->metadata->ae_stripe_return ?? null)
                     && $o['amount_minor'] === ($r->amount ?? null))) !== 1) {
-                    $released = Observations::recordReceiptReversal($this, $user, $current, $credit, $receipt, $r, 'refund', $r->payment_intent ?? null) || $released;
+                    $released = Observations::recordReceiptReversal($this, $user, $current, $credit, $receipt, $r, EntryKind::Refund, $r->payment_intent ?? null) || $released;
                 }
                 if ($released) Settlement::release($current);
             }, withCredit: true);
@@ -210,9 +210,10 @@ final class Returns
         $reversals = Ledger::receiptObservations($id);
         $hasDispute = $hold = $openDispute = false;
         foreach ($reversals as $row) {
-            $hasDispute = $hasDispute || $row->kind === 'dispute';
-            $hold = $hold || $row->kind === 'refund' || !in_array($row->state, ['won', 'cleared'], true);
-            $openDispute = $openDispute || $row->kind === 'dispute' && !in_array($row->state, ['won', 'cleared'], true);
+            $kind = EntryKind::from($row->kind);
+            $hasDispute = $hasDispute || $kind === EntryKind::Dispute;
+            $hold = $hold || $kind === EntryKind::Refund || !in_array($row->state, ['won', 'cleared'], true);
+            $openDispute = $openDispute || $kind === EntryKind::Dispute && !in_array($row->state, ['won', 'cleared'], true);
         }
         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
         $charge = $checked['intent']->latest_charge ?? null;
@@ -245,7 +246,7 @@ final class Returns
         } else {
             $a['state'] = match (true) {
                 $read->failed() => 'credited',
-                $read === RefundRead::Succeeded => $external || $a['cash_status'] === 'confirmed' ? 'refunded' : 'review',
+                $read === RefundRead::Succeeded => $external || CashStatus::tryFrom($a['cash_status'] ?? '') === CashStatus::Confirmed ? 'refunded' : 'review',
                 default => 'pending',
             };
             if ($found !== $external && ($found->failure_reason ?? '') === 'charge_for_pending_refund_disputed') $a['state'] = 'review';
@@ -273,8 +274,8 @@ final class Returns
         $a['refund_id'] = $found->id;
         $a['provider_created_at'] ??= Ledger::providerCreatedAt($found);
         // A failure is final: no later read counts this refund's cash again.
-        if ($read->failed()) $a['cash_status'] = 'failed';
-        elseif ($read === RefundRead::Succeeded && ($a['cash_status'] ?? null) !== 'failed') $a['cash_status'] = 'confirmed';
+        if ($read->failed()) $a['cash_status'] = CashStatus::Failed->value;
+        elseif ($read === RefundRead::Succeeded && CashStatus::tryFrom($a['cash_status'] ?? '') !== CashStatus::Failed) $a['cash_status'] = CashStatus::Confirmed->value;
         return $a;
     }
 
@@ -304,7 +305,7 @@ final class Returns
     private function externalReceiptReturn(array $receipt, array $a, object $charge, ?object $own, array $others, $reversals): ?object
     {
         $refund = count($others) === 1 ? $others[0] : null;
-        $recorded = array_values(array_filter([...$reversals], fn ($row) => $row->kind === 'refund'));
+        $recorded = array_values(array_filter([...$reversals], fn ($row) => EntryKind::from($row->kind) === EntryKind::Refund));
         return $refund && !empty($refund->id) && empty($refund->metadata->ae_stripe_return)
             && count($recorded) === 1 && $recorded[0]->refund_id === $refund->id && $recorded[0]->state === 'refunded'
             && ($refund->payment_intent ?? null) === $receipt['payment_intent_id'] && strtolower($refund->currency ?? '') === $receipt['currency']
@@ -342,7 +343,7 @@ final class Returns
         $outcome = ['payment_intent_id' => $id, 'allocation' => $key, 'state' => $a['state'],
             'reason' => $a['reason'] ?? '', 'staff_only' => (int) $this->receiptStripeUnavailable];
         // Even a void return with no recipients has a recorded outcome.
-        $entry = Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', 'allocation')->where('allocation_key', $key);
+        $entry = Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key);
         $noticeKey = hash('sha256', json_encode($outcome, JSON_THROW_ON_ERROR));
         if ((ExtensionLocks::currentRead($entry)->first()->notice_key ?? null) === $noticeKey) return;
         $entry->update(['notice_key' => $noticeKey]);

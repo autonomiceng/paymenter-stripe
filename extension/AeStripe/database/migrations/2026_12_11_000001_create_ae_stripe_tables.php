@@ -3,6 +3,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\OutboxState;
 
 // Every table of this gateway except the payment fees, whose migration marks the install. Each comment names the owner.
 return new class extends Migration
@@ -109,7 +110,6 @@ return new class extends Migration
             $table->string('intent_id');
             // The card's save receipt, marked when the notice is shown or dropped so a replayed save cannot queue it again.
             $table->string('receipt_key', 80)->nullable();
-            // pending: saving not yet confirmed; failed: retries used up; ready: the message waits for the page; shown.
             $table->string('state', 16);
             $table->text('message')->nullable();
             $table->unsignedTinyInteger('attempts')->default(0);
@@ -121,13 +121,14 @@ return new class extends Migration
         });
 
         // Notices/Outbox.php: one payment notice per event and recipient, delivered after commit.
+        if (!enum_exists(OutboxState::class)) require_once __DIR__ . '/../../Notices/OutboxState.php';
         Schema::create('ae_stripe_outbox', function (Blueprint $table) {
             $table->id();
             $table->string('kind', 120);
             $table->string('source', 255);
             $table->unsignedBigInteger('recipient_id');
             $table->json('payload');
-            $table->string('state', 16)->default('pending');
+            $table->string('state', 16)->default(OutboxState::Pending->value);
             $table->unsignedInteger('attempts')->default(0);
             $table->unsignedBigInteger('next_at');
             $table->unsignedBigInteger('sent_at')->nullable();
@@ -166,8 +167,6 @@ return new class extends Migration
             $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
             // The consent it inherits, by that consent's choice count.
             $table->unsignedInteger('consent_generation');
-            // Failed binding tries; it stops at Inheritance::MAX_TRIES.
-            $table->unsignedTinyInteger('attempts')->default(0);
         });
 
         // Receipts/Disputes.php: a service suspended while its customer's disputes hold it.

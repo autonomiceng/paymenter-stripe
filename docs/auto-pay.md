@@ -77,12 +77,8 @@ acceptance time and the choice count it was given at. On links every recurring, 
 the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.
 Stripe subscriptions keep their own billing either way.
 Native Service Created records pending inheritance with each new recurring service
-without a selected agreement or subscription. Binding runs after the order commits. A busy card lock leaves
-the order intact; the once-per-minute scheduler retries durable pending work with current ownership and consent checks.
-The invoice and service show pending setup and manual-payment guidance. A service ordered while AE Stripe is paused
-or bundled Stripe is active records the same pending work. Its invoice and service say setup is paused and will
-retry when card payments resume. The first scheduler pass after AE Stripe takes card payments again links it once,
-after the same checks, and charges nothing. Turning Auto Pay off, clearing a service
+without a selected agreement or subscription. Binding runs after the order commits. If payments are paused or
+the card is unavailable, [setup waits](#pending-setup-for-new-services). Turning Auto Pay off, clearing a service
 selection or choosing another card cancels old pending work. Service Updated never reapplies account consent.
 Linking charges nothing: native renewal charges happen when an invoice is issued, so open
 invoices stay for the customer to pay. On and Off both stop a renewal retry waiting on an
@@ -202,26 +198,25 @@ The shared Stripe scheduler advances eligible retries.
 ## Pending setup for new services
 
 Service Created records the new service in `ae_stripe_auto_pay_pending` with the order, naming the account consent
-by its choice count. The after-commit attempt uses the shared card lock before opening its own user/service transaction.
-A busy lock never fails the order. Pending work survives a lost callback and the once-per-minute scheduler retries it.
+by its choice count. The after-commit callback and the minute scheduler each check under the user lock in a fresh
+transaction. They wait while payments are paused or the card is reserved for cleanup or marked for removal.
+Cleanup can move the same consent to a verified replacement copy. A missed or failed callback leaves work for the scheduler.
 The service and its invoice show a warning explaining pending setup, automatic retry and manual invoice payment.
 Every attempt rechecks current account consent, service ownership, subscription state, plan and card eligibility.
 Revocation, removal, reassignment, explicit service opt-out or a newer selection cancels old work; it cannot re-enable Auto Pay.
 Stripe subscriptions retain their own billing method and reject local-only service card changes. Invoice defaults skip
 subscription services while ordinary invoice payment continues.
 
-Pending Auto Pay retains valid work while AE Stripe is paused or bundled Stripe is active. Ten genuine failed
-binding attempts (excluding ordinary shared-lock contention) stop automatic setup and explain manual service selection or invoice payment. Explicit
-account Off, customer clear, staff opt-out, a changed service selection and each ownership transfer cancel
+Explicit account Off, customer clear, staff opt-out, a changed service selection and each ownership transfer cancel
 pending work immediately. The native staff Billing Agreement field offers Turn off Auto Pay because an
 already empty field cannot record a deliberate None selection separately from an unrelated save.
-Pending warnings appear once per page and state, including a pause or exhausted retries.
+Pending warnings appear once per page and state, including a pause.
 
 Owner/selection changes revoke old pending setup before the service SQL. An enclosing native
 transaction rolls both changes back together. An autocommit interruption after SQL cannot revive
 old consent on an ownership round trip; an autocommit write that fails after revocation conservatively
 requires fresh setup. Staff opt-out rechecks the current gateway under the owner/service locks.
-Cancellation locks user, service and pending property in that order. A missed conditional
+Cancellation locks user, service and pending row in that order. A missed conditional
 deletion refuses the ownership write and asks for a refresh instead of retaining old work.
 
 ## Stripe Link

@@ -584,7 +584,7 @@ namespace Illuminate\Support\Facades {
             'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
             'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),
-            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]) }; }
+            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', []) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;

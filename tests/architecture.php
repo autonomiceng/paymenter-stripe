@@ -36,6 +36,13 @@ $owners = [
     // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.
     'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
 ];
+$storedLiterals = [];
+foreach (['Payments/AttemptState', 'Receipts/EntryKind', 'Receipts/CashStatus', 'Cards/CardNoticeState', 'Notices/OutboxState'] as $enum) {
+    $class = 'Paymenter\\Extensions\\Gateways\\AeStripe\\' . str_replace('/', '\\', $enum);
+    foreach ($class::cases() as $case) $storedLiterals[$case->value][] = $enum . '.php';
+}
+// Skip pending, failed and sent because native invoice, transaction, mail and Stripe statuses share those words.
+unset($storedLiterals['pending'], $storedLiterals['failed'], $storedLiterals['sent']);
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
     $path = substr($file->getPathname(), strlen($extension) + 1);
@@ -56,6 +63,18 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
     if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
         || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
         $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
+    // Result keys and the native refund action use the same words.
+    $stored = preg_replace([
+        '/\$\w+\[\s*[\x27"]hold[\x27"]\s*\]/',
+        '/[\x27"](?:hold|allocation|dispute)[\x27"]\s*=>/',
+        '/getName\(\)\s*===\s*[\x27"]refund[\x27"]/',
+    ], '', $code);
+    foreach ($storedLiterals as $value => $files) {
+        if (in_array($path, $files, true)) continue;
+        $literal = '[\x27"]' . preg_quote($value, '/') . '[\x27"]';
+        if (preg_match('/' . $literal . '/', $stored))
+            $misplaced[] = $path . ' uses literal ' . $value . ' outside ' . implode(', ', $files);
+    }
     foreach ($owners as $what => [$allowed, $pattern]) {
         $owned = array_filter($allowed, fn ($owner) => str_ends_with($owner, '/') ? str_starts_with($path, $owner) : $path === $owner);
         if (!$owned && preg_match($pattern, $code)) $misplaced[] = $path . ' uses ' . $what . ' outside ' . implode(', ', $allowed);

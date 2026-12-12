@@ -6,8 +6,7 @@ use App\Models\{Invoice, Service, User};
 use Illuminate\Support\Facades\{Cache, DB, Http, Log};
 use Livewire\Livewire;
 if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
-    $setDefault(); $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
-    try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
+    $setDefault(); $service = $createWaiting();
     $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
     $fired = false; $order = [];
     DB::listen(function ($query) use (&$fired, &$order, $case, $service) {
@@ -15,7 +14,7 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
         if (str_starts_with($query->sql, 'select * from "services"')) $order[] = 'service';
         if ($fired || !str_starts_with($query->sql, 'select * from "ae_stripe_auto_pay_pending"')) return;
         $order[] = 'pending'; $fired = true;
-        if ($case === 'final-transfer-race') DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 1]);
+        if ($case === 'final-transfer-race') DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['consent_generation' => 1]);
     });
     $refused = false;
     try { $service->update(['user_id' => $otherUser->id]); } catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { $refused = true; }

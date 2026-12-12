@@ -33,7 +33,7 @@ final class Reviews
     {
         PaymentLock::withPaymentLock($invoice, function ($user, $current) {
             $attempt = Attempt::find($user, $current);
-            if ($attempt?->state !== 'hold') return;
+            if ($attempt?->state !== AttemptState::Hold) return;
             $identity = ['kind' => 'ae_stripe_attempt_review', 'source' => $attempt->key];
             if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_attempt_review', 'auditable_type' => $current->getMorphClass(),
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [

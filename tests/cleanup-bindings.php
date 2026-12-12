@@ -85,12 +85,10 @@ if (in_array($case, ['account-during', 'reserved-account'], true)) {
     $service->subscription_id = null; $service->plan->type = 'recurring';
     $bind = function () use ($gateway, $service) {
         invoke($gateway, 'applyNewServiceAutoPay', $service);
-        check(invoke($gateway, 'pendingAutoPay', $service) !== null, 'Service inheritance retains pending work during lock contention');
-        check($service->billing_agreement_id === null, 'Contended inheritance does not choose a card');
+        check(invoke($gateway, 'pendingAutoPay', $service) === null && $service->billing_agreement_id === 19,
+            'A new service takes the account card immediately while cleanup holds the cache lock');
     };
-    check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $entered, 'Cleanup can finish while new-service inheritance is refused');
-    invoke($gateway, 'finishAutoPayInheritance', 7, $service->id, invoke($gateway, 'pendingAutoPay', $service));
-    check($service->billing_agreement_id === 19, 'Retry inherits the exact existing account choice after cleanup');
+    check($gateway->deduplicateCards(true, fn ($line) => null) === 0 && $entered, 'Cleanup can finish after new-service inheritance');
 } elseif ($case === 'turn-off') {
     seedAutoPay($user, 19, columns: ['consented_at' => 1700000000]);
     $bind = fn () => $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
