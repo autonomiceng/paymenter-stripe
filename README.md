@@ -23,12 +23,9 @@ AE Stripe does not run Stripe subscriptions: renewals are charged to saved cards
 sandbox checks are pending. Complete them before accepting live payments.
 
 - [Installation](docs/install.md) and reproducible native ZIP packaging.
-  Update the Stripe webhook URL before resuming delivery.
-  The command recommends updating the existing endpoint to `/extensions/ae-stripe/webhook`.
 - [Settings and consent](docs/settings.md), including legacy redisplay limits.
-- [Migration from bundled Stripe](docs/migrating-from-bundled.md): preserve the
-  old extension row, adopt agreements with a reviewed dry-run command, and move
-  webhook delivery safely.
+- [Move from Stripe Gateway](docs/migrating-from-bundled.md): one action hands the bundled gateway's saved cards
+  to AE Stripe, removes it and turns off its webhook, with undo until AE Stripe takes its first payment.
 - [Offline tests and sandbox verification](docs/verification.md).
 
 Run `DOMAINS_SRC=/path/to/paymenter-domains php -n tests/run.php`; the checkout must contain the commit in

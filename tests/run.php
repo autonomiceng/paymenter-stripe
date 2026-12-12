@@ -131,7 +131,7 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
         'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
-        'adoption-store' => ['gateway-lifecycle', 'adoption', 'adoption-store'],
+        'adoption-store' => ['adoption', 'adoption-store'],
         'ci-coverage' => ['native-ci-selection'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
@@ -185,11 +185,6 @@ if (in_array('--webhook-continuity', $argv, true)) {
     return;
 }
 
-if (in_array('--gateway-lifecycle', $argv, true)) {
-    require __DIR__ . '/gateway-lifecycle.php';
-    echo "PASS: $count gateway lifecycle assertions\n";
-    return;
-}
 if (in_array('--auto-pay-consent', $argv, true)) {
     require __DIR__ . '/auto-pay-consent.php';
     echo "PASS: $count Auto Pay consent assertions\n";
@@ -209,7 +204,8 @@ check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listen
     && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
     'Boot listens only for invoice cancellation and new-service defaults');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
-    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default'], 'Distinct routes are still registered');
+    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default',
+    '/extensions/ae-stripe/move', '/extensions/ae-stripe/move/undo'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
 check(count(\Illuminate\Console\Application::$callbacks) === 2, 'Commands registered once per extension boot including bundled-present path');
@@ -324,7 +320,6 @@ check($response['status'] === 409 && $response['data']['message'] === Paymenter\
     'Disabled setup consent says payments are paused and makes no HTTP requests');
 Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
-require __DIR__ . '/gateway-lifecycle.php';
 require __DIR__ . '/webhook-continuity.php';
 require __DIR__ . '/adoption.php';
 require __DIR__ . '/adoption-store.php';

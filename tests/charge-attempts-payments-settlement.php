@@ -19,7 +19,7 @@ $run('no-redebit', function ($invoice, $stripe) use ($gateway) {
 });
 
 $run('upgrade-processing', function ($invoice, $stripe) use ($gateway) {
-    $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920]];
+    $stripe->intents['pi_old'] = (object) ['id' => 'pi_old', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 0, 'metadata' => (object) ['invoice_id' => 920, 'ae_stripe_gateway' => '1']];
     ExtensionHelper::$payments['920:pi_old'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->intents['pi_old']->status = 'requires_payment_method'; $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();

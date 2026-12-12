@@ -71,7 +71,7 @@ $reset = function () use ($owner) {
     try {
         $invoice = nativeInvoice(431, 20, 'USD');
         $intent = (object) ['id' => 'pi_deadlock_victim', 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
-            'currency' => 'usd', 'customer' => 'cus_owner', 'metadata' => (object) ['invoice_id' => '431']];
+            'currency' => 'usd', 'customer' => 'cus_owner', 'metadata' => (object) ['invoice_id' => '431', 'ae_stripe_gateway' => '1']];
         seedCheckoutCommand($invoice, ['key' => 'checkout_victim', 'intent_id' => $intent->id]);
         $before = $applications;
         $victims = 1;

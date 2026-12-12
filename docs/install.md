@@ -18,12 +18,9 @@ before accepting live payments; see [verification](verification.md).
 6. Verify `/extensions/ae-stripe/webhook` is reachable over HTTPS. Subscribe
    to the events automatically registered by the gateway; do not reuse the
    bundled endpoint's signing secret for a newly created Stripe endpoint.
-7. Follow [migration](migrating-from-bundled.md) before switching existing users.
-   AE Stripe takes no payments and saves no cards while bundled Stripe is installed,
-   even disabled, because Paymenter still runs a disabled gateway. After adoption
-   apply and optional redisplay, use **Delete** on bundled **Stripe** in Paymenter's
-   admin gateway list (soft delete). Bundled disappears from checkout and its
-   webhook route stops booting; adoption rollback restores the bundled row.
+7. AE Stripe takes no payments and saves no cards while bundled Stripe is installed, even disabled, because
+   Paymenter still runs a disabled gateway. Press **Move to AE Stripe** on the admin banner to switch existing
+   users: see [Move from Stripe Gateway](migrating-from-bundled.md).
 
 Both extensions can be installed together: class, routes, views and payment
 records use distinct gateway identities. Create exactly one gateway row per extension;

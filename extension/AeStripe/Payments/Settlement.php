@@ -71,6 +71,14 @@ final class Settlement
     /** The guards every outcome of an intent passes before its row is written. True: nothing more is written for it. */
     private static function refused($user, $invoice, $intent, string $status, callable $returns): bool
     {
+        // Nothing here ties a payment this gateway did not start to an invoice: never recorded, a new success is listed for staff once.
+        if (!isset($intent->metadata->ae_stripe_gateway)) {
+            if ($status === 'succeeded' && !PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $intent->id), 'succeeded')) {
+                Reviews::recordPaymentReview($invoice, $intent, sprintf(Reviews::UNRECORDED, $intent->id, Money::display((int) $intent->amount_received,
+                    (string) $intent->currency, $invoice), date('Y-m-d', (int) ($intent->created ?? 0))), Reviews::CHECK_UNRECORDED);
+            }
+            return true;
+        }
         if ($status === 'processing' && PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'failed')) return true;
         Attempt::bindNamedIntent($user, $invoice, $intent);
         // A delayed snapshot of a retired command must not reopen the invoice's payment slot.

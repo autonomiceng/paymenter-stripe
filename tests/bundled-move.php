@@ -1,0 +1,218 @@
+<?php
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
+// Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
+// Moving from core's bundled Stripe gateway, end to end: before the move, the banner and the refusals; a move of two sources
+// with no payments that undo reverses; then the move again, whose scan fails part way and is retried: it records no payment
+// Stripe Gateway missed and lists each for staff once, however often it is seen. Then a renewal settles through AE Stripe, a
+// card from an old account declines at renewal, and Undo is no longer available.
+use App\Exceptions\DisplayException;
+use App\Models\{BillingAgreement, Gateway};
+use Filament\Facades\Filament;
+use Filament\Support\Facades\FilamentView;
+use Filament\View\PanelsRenderHook;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\{Artisan, DB, Schema};
+use Paymenter\Extensions\Gateways\AeStripe\Move\Move;
+use Paymenter\Extensions\Gateways\AeStripe\MoveCommand;
+
+nativeSharedCache();
+// A real install discovers core's listener that marks a funded invoice paid.
+foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {
+    app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
+}
+app('router')->getRoutes()->refreshNameLookups();
+$credentials = ['stripe_secret_key' => 'rk_test_fixture', 'stripe_publishable_key' => 'pk_test_fixture', 'stripe_webhook_secret' => 'whsec_test'];
+$nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'value' => json_encode(['account' => 'acct_fixture', 'mode' => 'test',
+    'endpoint' => 'we_ae', 'delivery' => 'endpoint', 'credentials' => $credentials, 'previous' => []]), 'encrypted' => true]);
+// Stripe Gateway with a saved card a service renews from, a removed card, a paid payment and one still processing.
+$bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$bundled->settings()->create(['key' => 'stripe_secret_key', 'value' => 'sk_live_bundled', 'encrypted' => true]);
+$card = nativeAgreement(1, 'pm_card', ['gateway_id' => $bundled->id]);
+nativeAgreement(2, 'pm_removed', ['gateway_id' => $bundled->id, 'deleted_at' => '2026-11-01 12:00:00']);
+$service = nativeService();
+$service->update(['billing_agreement_id' => $card->id, 'expires_at' => now()->addDays(30)]);
+// Its keys were edited in place from an old account: this card, saved there, cannot be charged on the account it uses now.
+$staleService = nativeService();
+$staleService->update(['billing_agreement_id' => nativeAgreement(5, 'pm_stale', ['gateway_id' => $bundled->id])->id, 'expires_at' => now()->addDays(30)]);
+// A second source: a Stripe Gateway removed with Delete that still holds a saved card. A removed row is never checked.
+$retired = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$retired->settings()->create(['key' => 'stripe_secret_key', 'value' => 'sk_test_retired', 'encrypted' => true]);
+nativeAgreement(4, 'pm_old', ['gateway_id' => $retired->id]);
+$retired->delete();
+App\Helpers\ExtensionHelper::addPayment(nativeInvoice(31)->id, 'Stripe', 20, null, 'pi_past');
+App\Helpers\ExtensionHelper::addProcessingPayment(nativeInvoice(32)->id, 'Stripe', 20, null, 'pi_inflight');
+nativeInvoice(33);
+nativeInvoice(35, 20, 'USD', 'INV-35');
+$intent = fn (string $id, int $invoice, string $status, array $metadata = [], int $refunded = 0) => (object) ['id' => $id, 'status' => $status,
+    'created' => time(), 'amount' => 2000, 'amount_received' => $status === 'succeeded' ? 2000 : 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'payment_method' => 'pm_card',
+    'metadata' => (object) (['invoice_id' => (string) $invoice] + $metadata), 'latest_charge' => (object) ['id' => 'ch_' . $id, 'amount_refunded' => $refunded,
+        'payment_method_details' => (object) ['type' => 'card', 'card' => (object) ['brand' => 'visa', 'last4' => '4242']]]];
+$endpoints = [['id' => 'we_ae', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook', 'status' => 'enabled'],
+    ['id' => 'we_other', 'url' => 'https://other.example.com/extensions/stripe/webhook', 'status' => 'enabled'],
+    ['id' => 'we_bundled', 'url' => 'https://paymenter.example.com/extensions/stripe/webhook', 'status' => 'enabled']];
+// Each key's Stripe account, and whether the second page of recent payments fails. No saved card is ever read.
+$accounts = $recent = [];
+$pageTwoFails = false;
+$stripe = function ($verb, $path, $data, $request) use (&$endpoints, &$recent, &$accounts, &$pageTwoFails) {
+    if ($verb === 'get' && $path === '/account') return ['id' => $accounts[substr($request->header('Authorization')[0], strlen('Bearer '))] ?? 'acct_fixture'];
+    if ($verb === 'get' && $path === '/webhook_endpoints') return ['data' => $endpoints, 'has_more' => false];
+    if ($verb === 'post' && $path === '/webhook_endpoints/we_bundled') {
+        $endpoints[2]['status'] = $data['disabled'] === 'true' ? 'disabled' : 'enabled';
+        return $endpoints[2];
+    }
+    if ($verb === 'get' && $path === '/payment_intents') {
+        if (isset($data['starting_after'])) throw new StripeFixtureError(400, ['error' => ['type' => 'invalid_request_error']]);
+        return ['data' => $recent, 'has_more' => $pageTwoFails];
+    }
+    throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
+};
+$GLOBALS['stripeHandler'] = $stripe;
+$listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
+    [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
+$banner = fn () => (string) FilamentView::renderHook(PanelsRenderHook::CONTENT_START);
+$owners = fn () => BillingAgreement::withTrashed()->orderBy('id')->pluck('gateway_id')->all();
+$reviews = fn (int $invoice, string $id) => App\Models\Audit::where('event', 'ae_stripe_payment_review')->where('auditable_id', $invoice)
+    ->where('new_values->payment_intent_id', $id)->count();
+// What a refused move says, or 'moved'.
+$refusal = function () use ($gateway, $staff) {
+    try { $gateway->moveFromBundled($staff->id); } catch (DisplayException $e) { return $e->getMessage(); }
+    return 'moved';
+};
+$command = function (array $input) {
+    $command = new MoveCommand;
+    $command->setLaravel(app());
+    $output = new Symfony\Component\Console\Output\BufferedOutput;
+    $code = $command->run(new Symfony\Component\Console\Input\ArrayInput($input), $output);
+    return [$code, array_values(array_filter(explode("\n", $output->fetch()), 'strlen'))];
+};
+
+// Before the move Stripe Gateway takes payments and AE Stripe ignores what it does not own.
+same('Before the move only Stripe Gateway is offered', [['Stripe'], ['Stripe']], $listed());
+check($gateway->webhook(eventRequest($intent('pi_unmarked', 33, 'succeeded')))->getData(true) === ['ignored' => true],
+    'Before the move AE Stripe ignores an unmarked payment');
+Filament::setCurrentPanel(Filament::getPanel('admin'));
+auth()->login($owner);
+same('Customers see no banner', '', trim($banner()));
+auth()->login($staff);
+$bundled->update(['enabled' => false]);
+$html = $banner();
+check(str_contains($html, 'Move to AE Stripe') && str_contains($html, '3 saved cards of 1 customer') || !print($html),
+    'Staff see the Move button and the counts of both sources, even while Stripe Gateway is disabled');
+$bundled->update(['enabled' => true]);
+$bundled->delete();
+check(str_contains($html = $banner(), 'Move to AE Stripe') && str_contains($html, '3 saved cards') || !print($html),
+    'Move is still offered when only removed Stripe Gateways hold saved cards');
+$bundled->restore();
+
+// Each refusal says what to fix, and changes nothing.
+$nativeGateway->update(['enabled' => false]);
+same('A disabled AE Stripe shows no banner', '', trim($banner()));
+check(str_contains($refusal(), 'AE Stripe is not enabled'), 'Move refuses while AE Stripe is off');
+$nativeGateway->update(['enabled' => true]);
+$legacy = tap(nativeService())->update(['subscription_id' => 'sub_legacy']);
+$legacy->properties()->create(['key' => 'has_stripe_subscription', 'value' => '1']);
+check(str_contains($refusal(), 'renews 1 service through Stripe subscriptions'), 'Move refuses while a service renews through a Stripe subscription');
+$legacy->update(['subscription_id' => null]);
+check(str_contains($refusal(), 'still has 1 payment processing, for invoice 32'), 'Move refuses while a Stripe Gateway payment is still processing, and names its invoice');
+App\Helpers\ExtensionHelper::addPayment(32, 'Stripe', 20, null, 'pi_inflight'); // The bank payment finishes on Stripe Gateway.
+check(str_contains($refusal(), '#' . $bundled->id . ' uses a live key'), 'Move refuses a source in the other mode, and names it');
+$bundled->settings()->where('key', 'stripe_secret_key')->first()->update(['value' => 'sk_test_bundled']);
+// Paymenter's own schema keeps card references unique; an imported store may not.
+Schema::table('billing_agreements', fn ($table) => $table->dropUnique(['external_reference']));
+$copy = nativeAgreement(3, 'pm_card', ['gateway_id' => $bundled->id]);
+check(str_contains($refusal(), '2 saved cards share a Stripe card reference'), 'Move refuses a card reference saved twice, and counts the cards');
+$copy->forceDelete();
+// An installed Stripe Gateway proves its account with its own key.
+$accounts['sk_test_bundled'] = 'acct_other';
+check(str_contains($refusal(), 'Stripe Gateway #' . $bundled->id . ' takes payments on a different Stripe account'), 'Move refuses an installed row on another account');
+check(!$bundled->fresh()->trashed() && $owners() === [$bundled->id, $bundled->id, $retired->id, $bundled->id] && Move::last() === null
+    && !array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'), 'A refused move writes nothing, here or in Stripe');
+unset($accounts['sk_test_bundled']);
+
+// A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
+// and turns off only Stripe Gateway's webhook.
+$calls = count($GLOBALS['stripeCalls']);
+[$code, $lines] = $command(['--yes' => true]);
+same('The command moves the live cards of both sources, reading none, and leaves what moved to the banner', [0, false, []],
+    [$code, str_contains(implode(' ', $lines), 'Moved 3 saved cards'), array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => str_starts_with($call[1], '/payment_methods/'))]);
+$posts = array_values(array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'));
+same('Only the endpoint at Stripe Gateway\'s exact address is turned off', [['/webhook_endpoints/we_bundled', ['disabled' => 'true']]],
+    array_map(fn ($call) => [$call[1], $call[2]], $posts));
+check(Gateway::withTrashed()->find($bundled->id)->trashed() && $owners() === array_fill(0, 4, $nativeGateway->id), 'Every card of both sources, the removed one too, is AE Stripe\'s');
+same('After the move only AE Stripe is offered', [['AeStripe'], ['AeStripe']], $listed());
+check(str_contains($html = $banner(), 'Moved 3 saved cards') && str_contains($html, '/extensions/ae-stripe/move/undo') && !str_contains($html, 'Move again'),
+    'The banner shows what moved and offers Undo, not Move again');
+// The banner's Undo, as the router hands it the signed-in user.
+$undo = fn () => $gateway->pressUndoMove(tap(Request::create('/extensions/ae-stripe/move/undo', 'POST'), fn ($request) => $request->setUserResolver(fn () => auth()->user())));
+auth()->login($owner);
+rejects($undo, 'HTTP 403');
+auth()->login($staff);
+$undo();
+same('Staff read that the undo is done', ['Move undone', 'success'],
+    (function () { $mailbox = app(\Filament\Notifications\NotificationMailbox::class); $mailbox->flush(); $last = collect($mailbox->pull())->last();
+        return [$last['title'], $last['status']]; })());
+check(!$bundled->fresh()->trashed() && Gateway::withTrashed()->find($retired->id)->trashed() && $owners() === [$bundled->id, $bundled->id, $retired->id, $bundled->id]
+    && $endpoints[2]['status'] === 'enabled' && Move::last()->undone_at !== null, 'Undo puts each source back as it was, with its cards, and the webhook on');
+same('After undo only Stripe Gateway is offered again', [['Stripe'], ['Stripe']], $listed());
+
+// The move again, after payments Stripe Gateway missed. The scan fails on its second page and Move again finishes. Nothing ties
+// a payment Stripe Gateway took to an invoice here, so even one matching its open invoice is listed for staff and not recorded,
+// once however often it is seen. A processing, recorded or marked payment, or one naming no invoice here, is not listed.
+$recent = [$intent('pi_missed', 33, 'succeeded'), $intent('pi_inflight', 32, 'processing'), $intent('pi_past', 31, 'succeeded'),
+    $intent('pi_ae', 33, 'succeeded', ['ae_stripe_gateway' => '1']), $intent('pi_elsewhere', 999, 'succeeded'), $intent('pi_refunded', 35, 'succeeded', [], 2000)];
+$pageTwoFails = true;
+$result = $gateway->moveFromBundled($staff->id);
+check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1
+    && str_contains($html = $banner(), 'Move again') && str_contains($html, '/extensions/ae-stripe/move/undo'), 'A failed scan keeps what it listed, with Move again and Undo');
+$pageTwoFails = false;
+$calls = count($GLOBALS['stripeCalls']);
+$result = $gateway->moveFromBundled($staff->id);
+check(!$result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && Move::last()->finished_at !== null
+    && [$reviews(33, 'pi_missed'), $reviews(35, 'pi_refunded')] === [1, 1] && !isset(payments()['33:pi_missed']) && !isset(payments()['35:pi_refunded'])
+    && App\Models\Invoice::find(33)->status === 'pending', 'Move again finishes; a matching payment is listed once for staff, not recorded, and a second scan adds no review');
+$read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'))[0][2];
+same('The scan reads payments started in the 3 days before the move, nothing expanded', [Move::last()->moved_at - 259200, Move::last()->moved_at, null],
+    [$read['created']['gte'], $read['created']['lte'], $read['expand'] ?? null]);
+same('Payments Stripe Gateway recorded stay its own', [$bundled->id, $bundled->id],
+    [DB::table('invoice_transactions')->where('transaction_id', 'pi_inflight')->value('gateway_id'), DB::table('invoice_transactions')->where('transaction_id', 'pi_past')->value('gateway_id')]);
+check(str_contains($refusal(), 'Nothing to move'), 'With no source left, a finished move has nothing to repeat');
+
+// A late webhook for the listed payment changes nothing. The next renewal settles through AE Stripe, from the same card and
+// customer. The card from the old account is unknown to this one: its renewal declines through the usual path, which asks the
+// customer for another.
+$renewal = null;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$renewal) {
+    if ($verb === 'post' && $path === '/payment_intents' && $data['payment_method'] === 'pm_stale') {
+        throw new StripeFixtureError(400, ['error' => ['code' => 'resource_missing', 'type' => 'invalid_request_error', 'param' => 'payment_method']]);
+    }
+    if ($verb === 'post' && $path === '/payment_intents') return $renewal = (object) (['status' => 'requires_confirmation', 'amount_received' => 0,
+        'confirmation_method' => 'manual', 'payment_method_types' => ['card'], 'latest_charge' => null, 'currency' => 'usd', 'id' => 'pi_renewal',
+        'metadata' => (object) $data['metadata']] + $data);
+    if ($verb === 'get' && $path === '/payment_intents/pi_renewal') return $renewal;
+    if ($verb === 'get' && $path === '/payment_methods/pm_card') return nativeCard('pm_card');
+    if ($verb === 'post' && $path === '/payment_intents/pi_renewal/confirm') {
+        return $renewal = (object) (['status' => 'succeeded', 'amount_received' => 2000] + (array) $intent('pi_renewal', (int) $renewal->metadata->invoice_id, 'succeeded', (array) $renewal->metadata) + (array) $renewal);
+    }
+    throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
+};
+$gateway->webhook(eventRequest($intent('pi_missed', 33, 'succeeded')));
+same('A webhook for the listed payment records nothing and adds no second review', [1, false, 'pending'],
+    [$reviews(33, 'pi_missed'), isset(payments()['33:pi_missed']), App\Models\Invoice::find(33)->status]);
+$service->update(['expires_at' => now()->addDays(2)]);
+$staleService->update(['expires_at' => now()->addDays(2)]);
+$calls = count($GLOBALS['stripeCalls']);
+Artisan::call('app:cron-job');
+$create = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'
+    && ($call[2]['payment_method'] ?? null) === 'pm_card'))[0][2] ?? [];
+check(($create['customer'] ?? null) === 'cus_owner' && ($create['payment_method'] ?? null) === 'pm_card'
+    && (payments()[$service->invoices()->latest('invoices.id')->value('invoices.id') . ':pi_renewal']['gateway'] ?? null) === 'AeStripe',
+    'Core renewal charges the moved card through AE Stripe: ' . json_encode(array_slice($GLOBALS['stripeCalls'], $calls)));
+$stale = $staleService->invoices()->latest('invoices.id')->first();
+check($stale && $stale->status === 'pending' && in_array(route('invoices.show', $stale), array_column(array_filter(notices(),
+    fn ($notice) => $notice['title'] === 'Payment not completed'), 'url'), true) || !print(json_encode(notices())),
+    'The old account\'s card declines at renewal through AE Stripe, and its customer is asked to choose another card');
+
+// Once AE Stripe has recorded a payment, Undo is not available and says why.
+[$code, $lines] = $command(['--undo' => true]);
+same('Undo is refused once AE Stripe recorded a payment, and says why', [1, true], [$code, str_contains(implode(' ', $lines), 'AE Stripe has recorded a payment')]);
+check(Gateway::withTrashed()->find($bundled->id)->trashed() && trim($banner()) === '', 'Stripe Gateway stays removed, and the banner is gone');

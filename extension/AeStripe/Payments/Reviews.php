@@ -10,6 +10,13 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 /** Payments that wait for staff: the attempt hold, the review records and their staff notices. */
 final class Reviews
 {
+    public const REFUND_OR_CREDIT = 'Check Stripe, then choose a refund or account credit.';
+    /** A payment this gateway did not start, which only staff can tie to the invoice; recorded under its id, it is not listed again. */
+    public const UNRECORDED = 'Stripe shows a successful payment %s of %s, started %s, that names this invoice but is not recorded here';
+    public const CHECK_UNRECORDED = 'Before changing the invoice, check in Stripe that this payment was made to this store for this invoice, amount '
+        . 'and currency, and was not refunded or disputed. If it is real and not already on the invoice, record it there with no gateway and '
+        . 'that Stripe payment ID as its Transaction ID, so it is not listed again.';
+
     /** The hold and its staff review notice commit together. */
     public static function storePaymentHold($invoice, object $attempt, string $reason): void
     {
@@ -58,7 +65,7 @@ final class Reviews
         return self::invoiceAuditExists($invoice, 'ae_stripe_attempt_resolved', ['payment_intent_id' => $intentId, 'funds_accounted' => true]);
     }
 
-    public static function recordPaymentReview($invoice, $intent, string $reason): void
+    public static function recordPaymentReview($invoice, $intent, string $reason, string $resolution = self::REFUND_OR_CREDIT): void
     {
         // The caller holds the user and invoice locks. Keep one staff record and alert per invoice and PaymentIntent.
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
@@ -73,7 +80,7 @@ final class Reviews
                 'payment_intent_id' => $intent->id,
                 'amount_minor' => $intent->amount_received,
                 'currency' => $intent->currency ?? '', 'reason' => $reason,
-                'resolution' => 'Check Stripe, then choose a refund or account credit.',
+                'resolution' => $resolution,
             ],
         ]);
         Outbox::queuePaymentNotices($audit, self::paymentReviewNotices($invoice, $audit));
@@ -111,7 +118,7 @@ final class Reviews
         return Staff::staffPaymentNotices('invoice', [
             'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
             'body' => Staff::invoiceNoticeBody('payment', 'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.', 'Invoice '
-                . Staff::invoiceLabel($invoice) . ': ' . $audit->new_values['reason'] . '. Check Stripe, then choose a refund or account credit.'),
+                . Staff::invoiceLabel($invoice) . ': ' . $audit->new_values['reason'] . '. ' . $audit->new_values['resolution']),
         ]);
     }
 }

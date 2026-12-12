@@ -65,6 +65,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     private Payments\Checkout $checkout;
     private AutoPay\TurnOn $turnOn;
     private Webhook $webhook;
+    private Move\Move $move;
 
     public function __construct($config = [])
     {
@@ -93,6 +94,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
+        $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
     }
 
     public function installed()
@@ -148,6 +150,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
             $artisan->resolve(ResolveChargeCommand::class);
             $artisan->resolve(DeduplicateCardsCommand::class);
             $artisan->resolve(AdoptBundledCommand::class);
+            $artisan->resolve(MoveCommand::class);
         });
     }
 
@@ -414,6 +417,26 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function webhook(Request $request)
     {
         return $this->webhook->webhook($request);
+    }
+
+    public function moveFromBundled(?int $staffId = null): Move\Result
+    {
+        return $this->move->move($staffId);
+    }
+
+    public function undoMoveFromBundled(): Move\Result
+    {
+        return $this->move->undo();
+    }
+
+    public function pressMove(Request $request)
+    {
+        return $this->move->press($request, undo: false);
+    }
+
+    public function pressUndoMove(Request $request)
+    {
+        return $this->move->press($request, undo: true);
     }
 
 }

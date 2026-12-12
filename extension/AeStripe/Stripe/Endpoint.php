@@ -96,6 +96,12 @@ final class Endpoint
         });
     }
 
+    /** The Stripe account another gateway's secret key belongs to, for the move from the bundled gateway; Stripe's refusal is thrown. */
+    public function accountOf(string $key): ?string
+    {
+        return $this->continuityRequest($key, 'get', '/account')->id ?? null;
+    }
+
     private function continuityRequest(string $key, string $method, string $path, array $data = [], ?string $idempotencyKey = null)
     {
         return StripeRequest::send($key, $method, $path, $data, $idempotencyKey)->object();

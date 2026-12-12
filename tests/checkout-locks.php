@@ -357,7 +357,7 @@ $customer(12, 'cus_12');
 // Two payments from the wrong Stripe customer settle at once: each records a staff review alert for its invoice.
 $GLOBALS['stripeHandler'] = fn ($verb, $path) => throw new RuntimeException('Unexpected review request: ' . $verb . ' ' . $path);
 $review = fn (int $invoiceId, int $userId) => (object) ['id' => 'pi_review_' . $invoiceId, 'status' => 'succeeded', 'amount' => 2000,
-    'amount_received' => 2000, 'currency' => 'usd', 'customer' => 'cus_wrong', 'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id]];
+    'amount_received' => 2000, 'currency' => 'usd', 'customer' => 'cus_wrong', 'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id, 'ae_stripe_gateway' => '1']];
 $firstReview = $review(311, 11);
 $secondReview = $review(312, 12);
 $indexNow();
@@ -464,7 +464,7 @@ check(App\Models\Audit::where('event', 'ae_stripe_attempt_review')->where('audit
 $nativeGateway->update(['enabled' => false]); // Returns are sent after commit; this case covers only the reservation.
 $overpaid = fn (int $invoiceId, int $userId) => (object) ['id' => 'pi_over_' . $invoiceId, 'status' => 'succeeded', 'amount' => 2500,
     'amount_received' => 2500, 'currency' => 'usd', 'customer' => 'cus_' . $userId, 'latest_charge' => null,
-    'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id]];
+    'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id, 'ae_stripe_gateway' => '1']];
 $firstPayment = $overpaid(361, 11);
 $secondPayment = $overpaid(362, 12);
 $indexNow();
@@ -481,7 +481,7 @@ check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapW
 $disputed = [];
 foreach ([11 => 391, 12 => 392] as $userId => $invoiceId) {
     $disputed[$invoiceId] = (object) ['id' => 'pi_rev' . $invoiceId, 'status' => 'succeeded', 'amount' => 2000, 'amount_received' => 2000,
-        'currency' => 'usd', 'customer' => 'cus_' . $userId, 'latest_charge' => null, 'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id]];
+        'currency' => 'usd', 'customer' => 'cus_' . $userId, 'latest_charge' => null, 'metadata' => (object) ['invoice_id' => (string) $invoiceFor($invoiceId, $userId)->id, 'ae_stripe_gateway' => '1']];
     invoke($gateway, 'recordIntentPayment', $disputed[$invoiceId], 'succeeded', false);
 }
 $GLOBALS['stripeHandler'] = function ($verb, $path) use ($disputed) {
@@ -541,7 +541,7 @@ $service = nativeService([$invoice]);
 $service->update(['billing_agreement_id' => $agreement->id, 'expires_at' => $due]);
 $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_method', 'amount' => 2000, 'amount_received' => 0, 'currency' => 'usd',
     'customer' => 'cus_owner', 'confirmation_method' => 'manual', 'payment_method_types' => ['card'], 'latest_charge' => 'ch_previous381',
-    'metadata' => (object) ['invoice_id' => '381'], 'payment_method' => 'pm_renewal381'];
+    'metadata' => (object) ['invoice_id' => '381', 'ae_stripe_gateway' => '1'], 'payment_method' => 'pm_renewal381'];
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
 seedCheckoutCommand($invoice, ['key' => 'checkout_renewal381', 'intent_id' => $intent->id,
     'agreement_id' => $agreement->id, 'amount_minor' => 2000, 'card' => 'pm_renewal381']);
