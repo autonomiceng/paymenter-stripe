@@ -61,16 +61,16 @@ final class Removal
             $current = BillingAgreement::withTrashed()->where('external_reference', $agreement->external_reference)->first();
             if (!$current || $current->id != $agreement->id || $current->user_id != $user->id || $current->gateway_id != $gateway->id) return null;
             return [$user, $current, Customers::id($user),
-                BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(), Records::receipts($user)];
+                BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get(), Saves::incoming($user, includeRetired: true)];
         });
         if (!$snapshot) return false;
-        [$user, $current, $customer, $rows, $receipts] = $snapshot;
+        [$user, $current, $customer, $rows, $incomingReferences] = $snapshot;
         if (!$customer) return false;
         try {
-            $found = $this->removalCopies($user, $gateway, $customer, $current, $rows, $receipts, $previous);
+            $found = $this->removalCopies($user, $gateway, $customer, $current, $rows, $incomingReferences, $previous);
             if (!$found) return false;
             [$method, $identity, $copies, $matched] = $found;
-            $journal = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $copies, $matched, $journalKey, $identity));
+            $journal = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $copies, $matched, $current->external_reference, $journalKey, $identity));
             if (!$journal) return false;
             if (!$this->detachRemovalCopies($user, $gateway, $customer, $current->external_reference, $copies, $journalKey, $journal)) return false;
         } catch (ConnectionException | RequestException $e) {
@@ -93,7 +93,7 @@ final class Removal
     }
 
     /** The clicked method and every Stripe copy of its card, with their rows; null when one is not this customer's. */
-    private function removalCopies($user, $gateway, $customer, $current, $rows, array $receipts, $previous): ?array
+    private function removalCopies($user, $gateway, $customer, $current, $rows, array $incomingReferences, $previous): ?array
     {
         $method = $this->saving->readSavedMethod($current->external_reference);
         if (($method->customer ?? null) !== null && ($method->customer ?? null) !== $customer) return null;
@@ -114,9 +114,8 @@ final class Removal
                 }
             }
             // Hidden copies have no local row: their detach failed. Their receipts find them.
-            foreach ($receipts as $receipt) {
-                $incoming = $receipt['incoming'] ?? null;
-                if (!$incoming || array_key_exists($incoming, $copies) || !Records::savedBy($receipt, $user)) continue;
+            foreach ($incomingReferences as $incoming) {
+                if (array_key_exists($incoming, $copies)) continue;
                 $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
                 if (isset($known['identity']) && $known['identity'] !== $identity) continue;
                 $remote = $this->saving->readSavedMethod($incoming);
@@ -143,7 +142,7 @@ final class Removal
     }
 
     /** Under the user lock: the copies are still this user's and unused; marks each one removing and records the journal. */
-    private function planRemoval($user, $gateway, $customer, array $copies, array $matched, string $journalKey, ?string $identity)
+    private function planRemoval($user, $gateway, $customer, array $copies, array $matched, string $clicked, string $journalKey, ?string $identity)
     {
         User::where('id', $user->id)->firstOrFail();
         if (!Customers::owns($user, $customer)) return false;
@@ -165,13 +164,9 @@ final class Removal
             $journal['copies'] = $old['copies'];
             $journal['detached'] = $old['detached'];
         }
-        foreach ($copies as $reference => $remote) {
-            $journal['copies'][$reference] = null;
-            foreach ($matched as $match) if ($match->external_reference === $reference) $journal['copies'][$reference] = $match->id;
-            // A removal in progress cannot be undone by a delayed or differently sourced save.
-            $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
-            Records::write($user, Records::methodKey($reference),
-                array_replace($index, ['customer' => $customer, 'gateway_id' => $gateway->id, 'identity' => $identity, 'removing' => $journalKey]));
+        foreach ($references as $reference => $id) {
+            $journal['copies'][$reference] = $id;
+            Index::replace($user, $reference, $customer, $gateway, $identity, null, $clicked);
         }
         Records::write($user, $journalKey, $journal);
         return $journal;
@@ -188,12 +183,9 @@ final class Removal
             if (ExtensionLocks::user($user->id, fn () => Attempt::sending($user, $journal['copies']))) return false;
             if (($remote->customer ?? null) === $customer) $this->client->request('post', '/payment_methods/' . $reference . '/detach');
             $journal['detached'][$reference] = true;
-            ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $journalKey, $journal) {
+            ExtensionLocks::user($user->id, function () use ($user, $gateway, $customer, $reference, $clicked, $journalKey, $journal) {
                 User::where('id', $user->id)->firstOrFail();
-                $index = Index::savedMethodIndex($user, $reference, $customer, $gateway);
-                unset($index['removing']);
-                $index['removed'] = true;
-                Records::write($user, Records::methodKey($reference), $index);
+                Index::removed($user, $reference, $customer, $gateway, $clicked);
                 Records::write($user, $journalKey, $journal);
             });
         }
@@ -221,12 +213,7 @@ final class Removal
             // Leave core its normal clicked-row deletion only when final validation succeeds.
             if (($reference !== $clicked || !$valid) && !$row->trashed()) $row->delete();
         }
-        foreach (Records::receipts($user) as $receiptKey => $receipt) {
-            if (!Records::savedBy($receipt, $user)
-                || (!isset($journal['detached'][$receipt['incoming'] ?? '']) && !isset($journal['detached'][$receipt['reference'] ?? '']))) continue;
-            $receipt['removed'] = true;
-            Records::write($user, $receiptKey, $receipt);
-        }
+        Saves::retire($user, array_keys($journal['detached']));
         $journal['complete'] = count($journal['copies']) === count($journal['detached']);
         Records::write($user, $key, $journal);
         return $valid && $journal['complete'];
