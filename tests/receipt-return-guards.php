@@ -42,6 +42,55 @@ if ($guardCase !== null && !in_array($guardCase, ['local', 'send', 'send-race', 
     'gate-all', 'gate-edit-memo', 'gate-manual', 'gate-gateway', 'gate-credit', 'gate-note', 'gate-edit', 'gate-api', 'gate-ae', 'gate-current',
     'gate-outside', 'gate-closed', 'gate-paid-capture', 'gate-credit-action', 'gate-stale', 'gate-duplicate', 'gate-return-key', 'gate-checkout', 'gate-incoming',
     'gate-dispute-release', 'gate-credit-dispute', 'gate-credit-dispute-excess'], true)) throw new RuntimeException('Unknown native guard case: ' . $guardCase);
+if (!$guardCase) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $payment = $i->transactions()->sole();
+    $key = 'staff:' . Illuminate\Support\Str::uuid();
+    $next = 'staff:' . Illuminate\Support\Str::uuid();
+    $refund = fn ($key, $minor) => $gateway->refundPayment($i, $payment->id, $key, $minor, '  Duplicate service  ');
+    $facts = fn () => $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
+    auth()->login($staff);
+    rejects(fn () => $refund($key, 1200), 'HTTP 403');
+    $permissions = $staffRole->permissions;
+    $staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
+    rejects(fn () => $gateway->allocateReceiptReturn($i, $payment->transaction_id, $key, 1200), 'HTTP 409');
+    $nativeGateway->update(['enabled' => false]);
+    rejects(fn () => $refund($key, 1200), 'HTTP 409');
+    $nativeGateway->update(['enabled' => true]);
+    rejects(fn () => $gateway->refundPayment($i, $payment->id, $key, 1200, '  '), 'HTTP 422');
+    check(!$returns() && !$s->posts, 'Unauthorized, disabled or unexplained requests cannot reserve staff refunds');
+    $first = $refund($key, 1200);
+    check($first['state'] === 'refunded' && $refunded() === 12.0 && $i->fresh()->status === 'paid'
+        && $i->fresh()->remaining === 12.0 && !$i->adjustmentNotes()->exists()
+        && $facts()['refundable_minor'] === 800 && $facts()['refund_refusal'] === null,
+        'Partial refund reduces the limit and leaves the paid invoice closed with the debt unchanged');
+    check($refund($key, 1200) === $first, 'Same request returns the allocation even above the new maximum');
+    rejects(fn () => $refund($key, 500), 'HTTP 409');
+    rejects(fn () => $refund($next, 801), 'HTTP 422');
+    $requests = array_values(array_filter(audits(), fn ($row) => $row['event'] === 'ae_stripe_staff_refund'));
+    check(count($requests) === 1 && $requests[0]['user_id'] === $staff->id && $requests[0]['auditable_id'] === $i->id
+        && $requests[0]['new_values'] === ['transaction_id' => $payment->id, 'allocation' => $key, 'amount_minor' => 1200, 'reason' => 'Duplicate service']
+        && count($s->posts) === 1 && $s->posts[0][0] === $first['key'] && count($returns()) === 1
+        && !str_contains(json_encode([$s->posts, notices(), $first, $gateway->invoiceReversalHistory($i)]), 'Duplicate service'),
+        'Only the first reservation records staff and reason, with one send and no public reason');
+
+    $s->dispute = (object) ['id' => 'du_staff', 'payment_intent' => $payment->transaction_id,
+        'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'], 'An open dispute blocks even a smaller refund');
+    $s->dispute->status = 'won';
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    check($facts()['refundable_minor'] === 800, 'Winning the dispute restores the unreturned amount');
+    $outside = $s->refunds['outside'] = (object) ['id' => 're_outside', 'payment_intent' => $payment->transaction_id,
+        'currency' => 'usd', 'amount' => 200, 'status' => 'failed', 'metadata' => (object) []];
+    $gateway->webhook(eventRequest($outside, type: 'refund.failed'));
+    rejects(fn () => $refund($next, 100), 'HTTP 409');
+    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'] && count($s->posts) === 1,
+        'A failed outside refund still prevents a new staff refund');
+    auth()->login($owner);
+    $staffRole->update(['permissions' => $permissions]);
+}
+
 if (!$guardCase || in_array($guardCase, ['local', 'send', 'send-race'], true)) {
     $provider = new class([]) extends App\Classes\Extension\Gateway {
         public static int $refunds = 0;

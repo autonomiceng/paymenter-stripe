@@ -12,7 +12,8 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{Auth, DB};
+use Illuminate\Support\Str;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 
 /** Money going back from a receipt: each return reserved, sent, checked and recorded. */
@@ -26,24 +27,71 @@ final class Returns
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
     {
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentIntentId) && $allocationKey !== 'excess' && !Ledger::isReceiptObservation($allocationKey) && strlen($allocationKey) <= 180 && $allocationKey !== '' && $amountMinor > 0, 409);
-        if (DB::transactionLevel() === 0) {
-            PaymentLock::withPaymentLock($invoice, fn ($user, $current) => $this->reserveLocalReceiptReturn(
-                $user, $current, $paymentIntentId, $allocationKey, $amountMinor));
-        } else {
-            abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409);
-            // The caller already holds the native prefix. Refresh the invoice by its exact key.
-            $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            abort_unless($current->user_id === $invoice->user_id, 403);
-            $this->reserveLocalReceiptReturn($current->user, $current, $paymentIntentId, $allocationKey, $amountMinor);
-        }
+        abort_if(Ledger::isStaffReturn($allocationKey), 409, 'This request is reserved for staff refunds. Reopen the payment and use Refund.');
+        $this->withReturnLock($invoice, function ($user, $current) use ($paymentIntentId, $allocationKey, $amountMinor) {
+            $receipt = Ledger::readReceipt($user, $paymentIntentId) ?? Ledger::refuseMissingReceipt();
+            abort_unless($receipt['invoice_id'] === (int) $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
+            if (!isset($receipt['allocations'][$allocationKey])) abort_if(Ledger::invoiceFunding($current)['invalid'], 409, Ledger::DISAGREE);
+            $this->reserveLocalReceiptReturn($user, $current, $receipt, $allocationKey, $amountMinor);
+        });
         return Ledger::receiptReturnStatus($invoice, $paymentIntentId, $allocationKey);
     }
 
-    private function reserveLocalReceiptReturn(User $user, Invoice $invoice, string $id, string $key, int $amount): void
+    public function refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array
     {
-        $receipt = Ledger::readReceipt($user, $id) ?? Ledger::refuseMissingReceipt();
-        abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['currency'] === strtolower($invoice->currency_code), 409);
-        if (!isset($receipt['allocations'][$key])) abort_if(Ledger::invoiceFunding($invoice)['invalid'], 409, Ledger::DISAGREE);
+        $actor = Auth::user()?->fresh();
+        abort_unless($actor?->role_id && $actor->hasPermission('admin.invoices.view') && $actor->hasPermission('admin.invoices.update')
+            && $actor->hasPermission('admin.invoice_transactions.update'), 403,
+            'You cannot refund this payment. Ask billing staff who can view and update invoices and update payments.');
+        abort_unless(str_starts_with($key, 'staff:') && $key === strtolower($key) && Str::isUuid(substr($key, 6)), 422,
+            'This refund request is invalid. Refresh Transactions and reopen Refund.');
+        $reason = trim($reason);
+        abort_unless(preg_match('/^[^\p{C}\p{Zl}\p{Zp}]{5,500}$/uD', $reason) && preg_match('/\S/u', $reason), 422,
+            'The refund reason is missing or invalid. Enter 5 to 500 characters on one line.');
+        abort_unless($minor > 0, 422, 'The refund amount must be positive. Enter an amount greater than zero.');
+
+        $id = $this->withReturnLock($invoice, function ($user, $current) use ($actor, $transactionId, $key, $minor, $reason) {
+            abort_unless($current->status === 'paid', 409, 'Only paid invoices qualify for a refund. Refresh the invoice and check its status.');
+            $facts = Ledger::receiptPostingFacts($current, locked: true);
+            $payment = $current->transactions->firstWhere('id', $transactionId);
+            $id = $payment?->transaction_id;
+            $fact = $facts['receipts'][$id] ?? Ledger::refuseMissingReceipt();
+            abort_unless($fact['receipt_id'] === $transactionId && $payment->amount > 0 && preg_match('/^pi_[a-zA-Z0-9]+$/D', $id), 409, Ledger::DISAGREE);
+            $receipt = Ledger::readReceipt($user, $id) ?? Ledger::refuseMissingReceipt();
+            if (isset($receipt['allocations'][$key])) {
+                abort_unless($receipt['allocations'][$key]['amount_minor'] === $minor, 409,
+                    'This refund was requested for a different amount. Check the first request in Transactions and reopen Refund.');
+                return $id;
+            }
+            abort_unless(BundledGateway::recordsPayments(), 409, 'AE Stripe is disabled. Restore it and refresh the invoice before requesting a refund.');
+            abort_unless(Customers::owns($user, $receipt['customer']), 409, Ledger::DISAGREE);
+            abort_if($fact['refund_refusal'] !== null, 409, $fact['refund_refusal'] ?? '');
+            if ($minor > $fact['refundable_minor']) {
+                $limit = Money::display($fact['refundable_minor'], $receipt['currency'], $current);
+                abort(422, "The refund exceeds the available amount. Enter $limit or less.");
+            }
+            $this->reserveLocalReceiptReturn($user, $current, $receipt, $key, $minor);
+            Audit::create(['event' => 'ae_stripe_staff_refund', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+                'user_type' => $actor->getMorphClass(), 'user_id' => $actor->id, 'old_values' => [],
+                'new_values' => ['transaction_id' => $transactionId, 'allocation' => $key, 'amount_minor' => $minor, 'reason' => $reason]]);
+            return $id;
+        });
+        return Ledger::receiptReturnStatus($invoice, $id, $key);
+    }
+
+    private function withReturnLock(Invoice $invoice, callable $reserve): mixed
+    {
+        if (DB::transactionLevel() === 0) return PaymentLock::withPaymentLock($invoice, $reserve);
+        abort_unless(ExtensionLocks::holdsUser($invoice->user_id), 409, 'This payment is not locked for a refund. Ask billing staff to review the invoice.');
+        // The caller already holds the native prefix. Refresh the invoice by its exact key.
+        $current = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+        abort_unless($current->user_id === $invoice->user_id, 403, Ledger::DISAGREE);
+        return $reserve($current->user, $current);
+    }
+
+    private function reserveLocalReceiptReturn(User $user, Invoice $invoice, array $receipt, string $key, int $amount): void
+    {
+        $id = $receipt['payment_intent_id'];
         Ledger::reserveReceiptReturn($receipt, $key, $amount);
         $this->writeReceipt($user, $id, $receipt, $key);
         DB::afterCommit(fn () => $this->processReceiptReturns($invoice, $id, $key));
