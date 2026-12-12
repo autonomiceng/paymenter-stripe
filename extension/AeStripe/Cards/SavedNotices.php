@@ -28,7 +28,7 @@ final class SavedNotices
         $receiptKey = Records::receiptKey($intent->id, $intent->payment_method);
         if (Records::read($user, $receiptKey)['notice_consumed'] ?? false) return null;
         DB::table(self::TABLE)->insert(['user_id' => $user->id, 'token' => $token, 'invoice_id' => $invoice->id, 'intent_id' => $intent->id,
-            'receipt_key' => $receiptKey, 'state' => 'pending', 'created_at' => time()]);
+            'receipt_key' => $receiptKey, 'state' => CardNoticeState::Pending->value, 'created_at' => time()]);
         return $token;
     }
 
@@ -36,15 +36,15 @@ final class SavedNotices
     {
         if (empty($intent->metadata->invoice_id) || empty($intent->id)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->where('state', 'pending')->delete());
+        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->where('state', CardNoticeState::Pending->value)->delete());
     }
 
     public function completeSavedMethodNotices($intent, $saved): void
     {
         if ($saved !== true && !is_array($saved)) return;
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->whereIn('state', ['pending', 'failed'])
-            ->update(['state' => 'ready', 'message' => is_array($saved) ? $saved['message'] : Saving::ADDED]));
+        ExtensionLocks::user($invoice->user_id, fn () => $this->ofIntent($invoice, $intent)->whereIn('state', [CardNoticeState::Pending->value, CardNoticeState::Failed->value])
+            ->update(['state' => CardNoticeState::Ready->value, 'message' => is_array($saved) ? $saved['message'] : Saving::ADDED]));
     }
 
     private function ofIntent($invoice, $intent)
@@ -64,7 +64,7 @@ final class SavedNotices
     private function savedNoticePollInterval($component): int
     {
         $notice = $this->savedNoticeForPage($component)[1] ?? null;
-        if ($notice?->state !== 'pending') return 0;
+        if (CardNoticeState::tryFrom($notice->state ?? '') !== CardNoticeState::Pending) return 0;
         return $notice->backoff > 0 ? 60 : 5;
     }
 
@@ -89,16 +89,17 @@ final class SavedNotices
         }
         [$token, $notice] = $state;
         $context?->addMemo('aeStripeSavedNotice', $token);
-        $done = !$notice || $notice->state === 'shown';
-        if ($notice?->state === 'pending' && $notice->backoff > 0) {
+        $delivery = CardNoticeState::tryFrom($notice->state ?? '');
+        $done = !$notice || $delivery === CardNoticeState::Shown;
+        if ($delivery === CardNoticeState::Pending && $notice->backoff > 0) {
             if (!\Livewire\store($component)->get('aeStripeNoticeDelay', false)) $component->notify('Saving your payment method is delayed. We will keep trying.', 'warning');
             $context?->addMemo('aeStripeNoticeDelay', true);
         }
-        if ($notice?->state === 'ready') {
+        if ($delivery === CardNoticeState::Ready) {
             ExtensionLocks::user(Auth::id(), function () use ($component, $notice) {
                 $user = User::where('id', Auth::id())->firstOrFail();
                 // The claim: only the request that moves the row from ready shows it. A failure rolls the claim back.
-                if (!DB::table(self::TABLE)->where('id', $notice->id)->where('state', 'ready')->update(['state' => 'shown'])) return;
+                if (!DB::table(self::TABLE)->where('id', $notice->id)->where('state', CardNoticeState::Ready->value)->update(['state' => CardNoticeState::Shown->value])) return;
                 $component->notify($notice->message, 'success');
                 $this->consumeReceipt($user, $notice->receipt_key);
             });
@@ -133,7 +134,7 @@ final class SavedNotices
     /** Pending notices due for a retry whose user still exists, the longest due first. */
     public function dueSavedNotices()
     {
-        return DB::table(self::TABLE)->where('state', 'pending')->where('retry_at', '<=', time())->whereIn('user_id', User::select('id'))
+        return DB::table(self::TABLE)->where('state', CardNoticeState::Pending->value)->where('retry_at', '<=', time())->whereIn('user_id', User::select('id'))
             ->orderBy('retry_at')->orderBy('id')->limit(200)->get();
     }
 
@@ -158,13 +159,13 @@ final class SavedNotices
     public function deferSavedNotice($notice, ?int $delay = null, bool $consumeAttempt = false, bool $missingIntent = false): void
     {
         try { $this->changeSavedNotice($notice, function () use ($notice, $delay, $consumeAttempt, $missingIntent) {
-            if ($notice->state !== 'pending') return [];
+            if (CardNoticeState::from($notice->state) !== CardNoticeState::Pending) return [];
             // Only the intent's own missing/mismatched/non-success state consumes its budget.
             $attempts = $notice->attempts + (int) $consumeAttempt;
             $backoff = min(6, $notice->backoff + 1);
             $next = ['backoff' => $backoff, 'retry_at' => time() + ($delay ?? min(3600, 60 * 2 ** ($consumeAttempt ? min($attempts, 6) : $backoff - 1)))];
             if ($consumeAttempt) {
-                $next += ['attempts' => $attempts, 'state' => $attempts >= 20 ? 'failed' : 'pending'];
+                $next += ['attempts' => $attempts, 'state' => ($attempts >= 20 ? CardNoticeState::Failed : CardNoticeState::Pending)->value];
                 if ($attempts === 20) DB::afterCommit(fn () => $this->noticeWarning('AeStripe saved method confirmation recovery exhausted; ' . ($missingIntent ? 'check Stripe account access or missing intent' : 'intent did not succeed or match'),
                     ['invoice_id' => $notice->invoice_id]));
             }

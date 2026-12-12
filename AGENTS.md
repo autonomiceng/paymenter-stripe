@@ -17,13 +17,15 @@ Keep Domains references in `extension/AeStripe/DomainsRenewal.php`; `tests/domai
 Each folder under `extension/AeStripe/` owns one kind of decision; put new code with its owner.
 - `Stripe/`: Stripe API calls, gateway settings and reading Stripe objects. Only `IntentRead::classify` decides what a
   PaymentIntent status means.
-- `Payments/`: checkout, charges and payment attempts. `Attempt::step` decides whether an invoice may take a
-  confirmation; `Settlement` is the only code that adds native payments, fees, credit or `invoice_transactions` rows.
-- `Receipts/`: the receipt ledger, money going back (`Returns`: sending returns and their state), the refunds and
+- `Payments/`: checkout, charges and payment attempts. `AttemptState` and `RenewalState` name the stored states.
+  `Attempt::step` decides whether an invoice may take a confirmation. Only `Settlement` adds native payments,
+  fees, credit or `invoice_transactions` rows.
+- `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), the refunds and
   disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
-- `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
+- `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, notices (`CardNoticeState`)
+  and the method a service pays with.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
-- `Notices/`: who gets a payment notice and the outbox that delivers it.
+- `Notices/`: who gets a payment notice and the outbox that delivers it (`OutboxState`).
 - `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
 - `Contracts/`: interfaces that other extensions implement.
 

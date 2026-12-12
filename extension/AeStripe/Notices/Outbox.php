@@ -6,10 +6,7 @@ use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 
-/**
- * The payment notice outbox: one durable entry per recipient, delivered after commit and retried until it is sent,
- * skipped or failed. `sent_at` records when an entry was sent or skipped; no code reads it, it is kept for support.
- */
+/** One notice per recipient, delivered after commit. Support can see when a notice was sent or skipped in sent_at. */
 final class Outbox
 {
     private static function entries(array $identity)
@@ -43,7 +40,7 @@ final class Outbox
         foreach ($notices as $notice) DB::table('ae_stripe_outbox')->insertOrIgnore([
             'kind' => $identity['kind'] . (isset($notice['staff_scope']) ? ':staff' : ':customer'),
             'source' => $identity['source'], 'recipient_id' => $notice['user_id'],
-            'payload' => json_encode($notice, JSON_THROW_ON_ERROR), 'state' => 'pending', 'attempts' => 0,
+            'payload' => json_encode($notice, JSON_THROW_ON_ERROR), 'state' => OutboxState::Pending->value, 'attempts' => 0,
             'next_at' => time(), 'sent_at' => null,
         ]);
     }
@@ -59,7 +56,7 @@ final class Outbox
         try {
             DB::transaction(function () use ($id, $sendMail) {
                 $row = DB::table('ae_stripe_outbox')->where('id', $id)->lockForUpdate()->first();
-                if (!$row || $row->state !== 'pending' || $row->next_at > time()) return;
+                if (!$row || OutboxState::from($row->state) !== OutboxState::Pending || $row->next_at > time()) return;
                 $notice = json_decode($row->payload, true, flags: JSON_THROW_ON_ERROR);
                 // Account mail (Auto Pay is on) belongs to no invoice; the recipient alone decides delivery.
                 $accountMail = str_starts_with($row->kind, 'ae_stripe_auto_pay_mail:');
@@ -93,7 +90,7 @@ final class Outbox
                     } else Notification::create($notice);
                 }
                 DB::table('ae_stripe_outbox')->where('id', $id)->update([
-                    'state' => $live ? 'sent' : 'skipped', 'sent_at' => time(),
+                    'state' => ($live ? OutboxState::Sent : OutboxState::Skipped)->value, 'sent_at' => time(),
                 ]);
             });
         } catch (\Throwable $e) {
@@ -101,11 +98,11 @@ final class Outbox
             try {
                 DB::transaction(function () use ($id) {
                     $row = DB::table('ae_stripe_outbox')->where('id', $id)->lockForUpdate()->first();
-                    if (!$row || $row->state !== 'pending' || $row->next_at > time()) return;
+                    if (!$row || OutboxState::from($row->state) !== OutboxState::Pending || $row->next_at > time()) return;
                     $attempts = $row->attempts + 1;
                     $failed = $attempts >= 8;
                     DB::table('ae_stripe_outbox')->where('id', $id)->update([
-                        'attempts' => $attempts, 'state' => $failed ? 'failed' : 'pending',
+                        'attempts' => $attempts, 'state' => ($failed ? OutboxState::Failed : OutboxState::Pending)->value,
                         'next_at' => time() + min(86400, 60 * 2 ** min($attempts - 1, 11)),
                     ]);
                     if ($failed) Log::error('AeStripe notice delivery failed', ['outbox_id' => $id, 'kind' => $row->kind]);
@@ -116,7 +113,7 @@ final class Outbox
 
     public static function retryPaymentNotices(): void
     {
-        foreach (DB::table('ae_stripe_outbox')->where('state', 'pending')->where('next_at', '<=', time())
+        foreach (DB::table('ae_stripe_outbox')->where('state', OutboxState::Pending->value)->where('next_at', '<=', time())
             ->orderBy('next_at')->orderBy('id')->limit(100)->get() as $row) self::deliverPaymentNotices($row->id);
     }
 }

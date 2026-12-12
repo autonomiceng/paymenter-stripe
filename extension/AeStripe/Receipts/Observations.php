@@ -20,13 +20,13 @@ final class Observations
         . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
         . 'Open the payment in Stripe. %s';
     private const UNMATCHED_STEP = [
-        'refund' => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
-        'dispute' => 'Answer the dispute in Stripe before its evidence deadline.',
+        EntryKind::Refund->value => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
+        EntryKind::Dispute->value => 'Answer the dispute in Stripe before its evidence deadline.',
     ];
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
 
-    public function recordReceiptReversalEvent($object, string $kind): void
+    public function recordReceiptReversalEvent($object, EntryKind $kind): void
     {
         $id = $object->id ?? '';
         // The event type selects the resource; its opaque ID must be a safe path segment.
@@ -53,7 +53,7 @@ final class Observations
         }
         $invoice = $payment?->invoice ?? Invoice::findOrFail($row->invoice_id);
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
-        $latest = $this->client->request('get', ($kind === 'refund' ? '/refunds/' : '/disputes/') . $id);
+        $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
         $latestPayment = $latest->payment_intent ?? null;
         if (!$latestPayment && is_string($latest->charge ?? null)) {
             $charge = $this->client->request('get', '/charges/' . $latest->charge);
@@ -79,7 +79,7 @@ final class Observations
     }
 
     /** Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing was recorded. */
-    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, string $kind, string $id): bool
+    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, string $id): bool
     {
         $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded');
         $payment = count($payments) === 1 ? $payments[0] : null;
@@ -88,13 +88,13 @@ final class Observations
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal', 'source' => $id], Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe ' . $kind . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => sprintf(self::UNMATCHED, $kind, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind])]));
+            'title' => 'Stripe ' . $kind->value . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => sprintf(self::UNMATCHED, $kind->value, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind->value])]));
         return false;
     }
 
     /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
-    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, string $kind, $latestPayment): bool
+    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, EntryKind $kind, $latestPayment): bool
     {
         $id = $latest->id ?? ''; $paymentId = $receipt['payment_intent_id'];
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
@@ -102,34 +102,34 @@ final class Observations
             && $latest->amount > 0 && $latest->amount <= $receipt['received_minor'], 409);
         $read = RefundRead::classify($latest);
         $state = match (true) {
-            $kind === 'dispute' => DisputeRead::classify($latest)->value,
+            $kind === EntryKind::Dispute => DisputeRead::classify($latest)->value,
             $read === RefundRead::Succeeded => 'refunded', $read->failed() => 'failed', default => 'open',
         };
-        $key = 'stripe:' . $kind . ':' . $id;
-        $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind)->where('allocation_key', $key);
+        $key = 'stripe:' . $kind->value . ':' . $id;
+        $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind->value)->where('allocation_key', $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
         $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
         if ($previous) {
             abort_unless((int) $previous->amount_minor === $latest->amount, 409);
             if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
-            if ($kind === 'dispute' && $previous->state === 'open' && $state === 'inquiry') return false;
-            if ($kind === 'dispute' && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return false;
+            if ($kind === EntryKind::Dispute && $previous->state === 'open' && $state === 'inquiry') return false;
+            if ($kind === EntryKind::Dispute && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return false;
             // A succeeded refund can later fail; neither outcome can become pending again.
-            if ($kind === 'refund' && ($previous->state === 'failed'
+            if ($kind === EntryKind::Refund && ($previous->state === 'failed'
                 || $previous->state === 'refunded' && $state === 'open')) return false;
             if ($previous->state === $state) {
-                if ($kind === 'dispute' && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
+                if ($kind === EntryKind::Dispute && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
                 return false;
             }
         }
-        $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind,
+        $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind->value,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
-            'provider_created_at' => $created, 'refund_id' => $kind === 'refund' ? $id : null, 'dispute_id' => $kind === 'dispute' ? $id : null];
+            'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null];
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $amount = Money::display($latest->amount, $receipt['currency'], $current);
         // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
-        $cleared = $kind === 'dispute' && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Inquiry closed';
-        $event = $kind === 'refund' ? match ($state) {
+        $cleared = $kind === EntryKind::Dispute && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Inquiry closed';
+        $event = $kind === EntryKind::Refund ? match ($state) {
             'refunded' => 'Refund sent', 'failed' => 'Refund failed', default => 'Refund pending',
         } : match ($state) {
             'won' => 'Dispute won', 'cleared' => $cleared, 'lost' => 'Dispute lost', 'inquiry' => 'Stripe inquiry',
@@ -137,9 +137,9 @@ final class Observations
         };
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
-            : ($kind === 'dispute' && in_array($state, ['open', 'inquiry'], true) ? ' Submit evidence in Stripe before the deadline.'
+            : ($kind === EntryKind::Dispute && in_array($state, ['open', 'inquiry'], true) ? ' Submit evidence in Stripe before the deadline.'
                 : ' Compare it with Stripe and the customer\'s credit, then mark it resolved.'));
-        $bellText = ($kind === 'refund' ? match ($state) {
+        $bellText = ($kind === EntryKind::Refund ? match ($state) {
             'refunded' => $amount . ' refunded on invoice ', 'failed' => $amount . ' refund failed on invoice ',
             default => $amount . ' refund pending on invoice ',
         } : match ($state) {
@@ -152,9 +152,9 @@ final class Observations
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan = Settlement::project($current, $receipt);
-        $facts = $kind === 'dispute' ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key] ?? null) : [];
+        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key] ?? null) : [];
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
-        foreach ($receipt['allocations'] as $return => $a) if ($kind === 'refund' && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $returns->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
         }
         Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
@@ -162,7 +162,7 @@ final class Observations
             'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $facts]);
         $identity = ['kind' => 'ae_stripe_receipt_reversal:' . ($failedReview ? 'failed_review' : $state), 'source' => $id];
         Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
-            'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === 'refund' && $details['needs_review'] ? 'Refund needs review' : $event),
+            'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === EntryKind::Refund && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         return $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
     }

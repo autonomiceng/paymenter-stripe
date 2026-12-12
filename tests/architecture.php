@@ -36,7 +36,12 @@ $owners = [
     // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.
     'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
 ];
-$storedEnums = ['Payments/AttemptState'];
+// A spelling can belong to several tables. Derive the list from the enums so a new case is covered too.
+$storedLiterals = [];
+foreach (['Payments/AttemptState', 'Receipts/EntryKind', 'Receipts/CashStatus', 'Cards/CardNoticeState', 'Notices/OutboxState'] as $enum) {
+    $class = 'Paymenter\\Extensions\\Gateways\\AeStripe\\' . str_replace('/', '\\', $enum);
+    foreach ($class::cases() as $case) $storedLiterals[$case->value][] = $enum . '.php';
+}
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
     $path = substr($file->getPathname(), strlen($extension) + 1);
@@ -57,15 +62,23 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension
     if (preg_match('/catch\s*\([^)]*(?:Request|Connection)Exception[^)]*\$(\w+)\)\s*\{[^}]*?(?:report\(\s*\$\1\s*\)|Log::\w+\(\s*\$\1\b|=>\s*\$\1\s*[,\]])/', $source)
         || preg_match('/\b(?:Log::\w+|noticeWarning)\([^;]*[\x27"]\w*(?:intent|method|customer|card)(?:_id)?[\x27"]\s*=>/', $code))
         $misplaced[] = $path . ' logs a raw Stripe request exception or a context key named for a Stripe id; use ErrorRead::context()';
-    // The funding result's hold key and the mail log's status are independent of attempt state.
-    $stored = preg_replace('/\[\s*[\x27"]hold[\x27"]\s*\]|[\x27"]hold[\x27"]\s*=>|[\x27"]status[\x27"]\s*=>\s*[\x27"]sent[\x27"]/', '', $code);
-    foreach ($storedEnums as $enum) {
-        if ($path === $enum . '.php' || $path === 'Notices/Outbox.php') continue;
-        $class = 'Paymenter\\Extensions\\Gateways\\AeStripe\\' . str_replace('/', '\\', $enum);
-        foreach ($class::cases() as $case) {
-            if (preg_match('/[\x27"]' . preg_quote($case->value, '/') . '[\x27"]/', $stored))
-                $misplaced[] = $path . ' uses a literal instead of ' . $enum . '::' . $case->name;
+    // Result keys, native mail status and the native refund action use the same words.
+    $stored = preg_replace([
+        '/\$\w+\[\s*[\x27"]hold[\x27"]\s*\]/',
+        '/[\x27"](?:hold|allocation|dispute)[\x27"]\s*=>/',
+        '/[\x27"]status[\x27"]\s*=>\s*[\x27"]sent[\x27"]/',
+        '/getName\(\)\s*===\s*[\x27"]refund[\x27"]/',
+    ], '', $code);
+    foreach ($storedLiterals as $value => $files) {
+        if (in_array($path, $files, true)) continue;
+        $literal = '[\x27"]' . preg_quote($value, '/') . '[\x27"]';
+        // Pending and failed also describe native invoices, transactions, provider replies and receipt entry states.
+        if (in_array($value, ['pending', 'failed'], true) && !in_array($path, ['Notices/Outbox.php', 'Cards/SavedNotices.php'], true)) {
+            $column = str_starts_with($path, 'Receipts/') ? 'cash_status' : '(?:state|cash_status)';
+            $literal = '(?:->|[\x27"])' . $column . '\b(?:[\x27"]\s*,)?[^;,&|]*?' . $literal;
         }
+        if (preg_match('/' . $literal . '/', $stored))
+            $misplaced[] = $path . ' uses literal ' . $value . ' outside ' . implode(', ', $files);
     }
     foreach ($owners as $what => [$allowed, $pattern]) {
         $owned = array_filter($allowed, fn ($owner) => str_ends_with($owner, '/') ? str_starts_with($path, $owner) : $path === $owner);

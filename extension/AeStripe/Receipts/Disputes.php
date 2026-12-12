@@ -218,7 +218,7 @@ final class Disputes
     {
         $disputes = [];
         foreach (Ledger::receiptRows()->leftJoin('invoices as bill', 'bill.id', '=', 'bill_invoice_id')->where('ae_stripe_receipts.user_id', $userId)
-            ->where('kind', 'dispute')->whereIn('state', ['open', 'won', 'lost'])->orderBy('ae_stripe_receipts.invoice_id')->orderBy('allocation_key')
+            ->where('kind', EntryKind::Dispute->value)->whereIn('state', ['open', 'won', 'lost'])->orderBy('ae_stripe_receipts.invoice_id')->orderBy('allocation_key')
             ->get(['ae_stripe_receipts.invoice_id', 'allocation_key', 'amount_minor', 'state', 'bill_invoice_id', 'bill.status as bill_status']) as $row) {
             // A bill staff deleted no longer asks for anything, so its loss is closed.
             $closed = $row->state === 'lost'
@@ -232,14 +232,14 @@ final class Disputes
     /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
     public static function evidenceDue(Invoice $invoice, array $disputeIds): ?int
     {
-        $due = $disputeIds ? Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('kind', 'dispute')->whereIn('dispute_id', $disputeIds)->min('evidence_due_at') : null;
+        $due = $disputeIds ? Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('kind', EntryKind::Dispute->value)->whereIn('dispute_id', $disputeIds)->min('evidence_due_at') : null;
         return $due === null ? null : (int) $due;
     }
 
     /** The dispute's ledger row, by its key among the disputed invoice's receipts. */
     private static function entry(Invoice $current, string $key)
     {
-        return Ledger::receiptEntries()->where('kind', 'dispute')->where('allocation_key', $key)
+        return Ledger::receiptEntries()->where('kind', EntryKind::Dispute->value)->where('allocation_key', $key)
             ->whereIn('payment_intent_id', Ledger::receiptHeaders()->where('invoice_id', $current->id)->select('intent_id'));
     }
 

@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Observations, Returns};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 
 use App\Exceptions\DisplayException;
@@ -31,12 +31,12 @@ final class Webhook
         'setup_intent.succeeded' => ['setupSucceeded', true],
         'charge.updated' => ['chargeFee', false],
         'charge.succeeded' => ['chargeFee', false],
-        'refund.failed' => ['refund', false],
-        'refund.updated' => ['refund', false],
-        'refund.created' => ['refund', false],
-        'charge.dispute.created' => ['dispute', false],
-        'charge.dispute.updated' => ['dispute', false],
-        'charge.dispute.closed' => ['dispute', false],
+        'refund.failed' => [EntryKind::Refund->value, false],
+        'refund.updated' => [EntryKind::Refund->value, false],
+        'refund.created' => [EntryKind::Refund->value, false],
+        'charge.dispute.created' => [EntryKind::Dispute->value, false],
+        'charge.dispute.updated' => [EntryKind::Dispute->value, false],
+        'charge.dispute.closed' => [EntryKind::Dispute->value, false],
     ];
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
@@ -110,11 +110,11 @@ final class Webhook
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
                 $this->intents->recordIntentPayment($object, 'failed');
                 break;
-            case 'refund':
-                if (!$this->returns->advanceReturnOnRefund($object)) $this->observations->recordReceiptReversalEvent($object, 'refund');
+            case EntryKind::Refund->value:
+                if (!$this->returns->advanceReturnOnRefund($object)) $this->observations->recordReceiptReversalEvent($object, EntryKind::Refund);
                 break;
-            case 'dispute':
-                $this->observations->recordReceiptReversalEvent($object, 'dispute');
+            case EntryKind::Dispute->value:
+                $this->observations->recordReceiptReversalEvent($object, EntryKind::Dispute);
                 break;
             case 'chargeFee':
                 if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);

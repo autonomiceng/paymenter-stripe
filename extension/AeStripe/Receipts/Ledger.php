@@ -33,7 +33,7 @@ final class Ledger
     public static function receiptRow(object $row): object
     {
         if (isset($row->currency_code)) $row->currency = strtolower($row->currency_code);
-        if (isset($row->kind)) $row->return_key = $row->kind === 'allocation'
+        if (isset($row->kind)) $row->return_key = EntryKind::from($row->kind) === EntryKind::Allocation
             ? self::returnKey($row->payment_intent_id, $row->allocation_key, (int) $row->amount_minor) : null;
         return $row;
     }
@@ -41,7 +41,7 @@ final class Ledger
     /** The Stripe id a row records: a dispute's, or a refund observation's or matched return's refund. */
     public static function stripeId(object $row): ?string
     {
-        return $row->kind === 'dispute' ? $row->dispute_id : $row->refund_id;
+        return EntryKind::from($row->kind) === EntryKind::Dispute ? $row->dispute_id : $row->refund_id;
     }
 
     /** A return's refund idempotency key and metadata tag, fixed by its payment, allocation and immutable amount. */
@@ -81,7 +81,7 @@ final class Ledger
         abort_unless($limit > 0, 409);
         $key = DB::connection()->getDriverName() === 'sqlite'
             ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
-        return self::receiptRows()->where('kind', 'dispute')->where('state', 'lost')
+        return self::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'lost')
             ->where('updated_at', '<=', time() - 300)
             ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
                 ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
@@ -190,7 +190,7 @@ final class Ledger
         abort_unless((int) $user->id === (int) $receipt['user_id'], 409);
         $a = $receipt['allocations'][$key];
         self::receiptEntries()->upsert([
-            'payment_intent_id' => $id, 'kind' => 'allocation', 'allocation_key' => $key,
+            'payment_intent_id' => $id, 'kind' => EntryKind::Allocation->value, 'allocation_key' => $key,
             'amount_minor' => $a['amount_minor'], 'state' => $a['state'],
             'refund_id' => $a['refund_id'], 'cash_status' => $a['cash_status'] ?? null, 'credit_id' => $a['credit_id'] ?? null, 'sent_at' => $a['sent_at'],
             'provider_created_at' => $a['provider_created_at'] ?? null, 'reason' => $a['reason'] ?? null,
@@ -208,7 +208,7 @@ final class Ledger
             'customer' => $row->customer, 'currency' => strtolower($row->currency_code), 'currency_code' => $row->currency_code,
             'received_minor' => (int) $row->received_minor, 'closed_invoice' => (bool) $row->closed_invoice, 'allocations' => []];
         $entries = self::receiptEntries()->where('payment_intent_id', $row->intent_id)
-            ->where('kind', 'allocation')->orderBy('allocation_key');
+            ->where('kind', EntryKind::Allocation->value)->orderBy('allocation_key');
         foreach (($locked ? $entries->lockForUpdate() : ExtensionLocks::currentRead($entries))->get() as $entry) {
             $receipt['allocations'][$entry->allocation_key] = ['amount_minor' => (int) $entry->amount_minor,
                 'state' => $entry->state, 'refund_id' => $entry->refund_id, 'credit_id' => $entry->credit_id,
@@ -225,7 +225,7 @@ final class Ledger
         $money = fn ($amount) => Money::display((int) $amount, $receipt['currency']);
         $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
         foreach ($reversals as $row) {
-            $found[] = $row->kind . ' ' . self::stripeId($row) . ' (' . ($row->kind === 'refund' ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
+            $found[] = $row->kind . ' ' . self::stripeId($row) . ' (' . (EntryKind::from($row->kind) === EntryKind::Refund ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
         }
         return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
             . 'Checks continue automatically. Do not send another refund or credit.';
@@ -253,11 +253,11 @@ final class Ledger
         $creditAllocations = $disputeLosses = [];
         $credit = 0; $hold = $invalid = false;
         foreach ($entries as $row) {
-            $kind = $row->kind; $state = $row->state; $minor = (int) $row->amount_minor;
-            $key = $row->refund_id ? 'refund:' . $row->refund_id : $kind . ':' . $row->allocation_key;
+            $kind = EntryKind::from($row->kind); $state = $row->state; $minor = (int) $row->amount_minor;
+            $key = $row->refund_id ? EntryKind::Refund->value . ':' . $row->refund_id : $kind->value . ':' . $row->allocation_key;
             $invalid = $invalid || $minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor;
             $amounts[$key] = $minor;
-            if ($kind === 'allocation') {
+            if ($kind === EntryKind::Allocation) {
                 $credited = $state === 'credited';
                 $return = self::returnKey($id, $row->allocation_key, $minor);
                 $movements[$return] = [$credited ? -$minor : null, true];
@@ -266,14 +266,14 @@ final class Ledger
                     $credit += $minor;
                     $creditAllocations[$row->allocation_key] = ['key' => $return, 'credit_id' => $row->credit_id, 'amount_minor' => $minor];
                 }
-                if ($row->cash_status === 'confirmed') {
+                if (CashStatus::tryFrom($row->cash_status ?? '') === CashStatus::Confirmed) {
                     $invalid = $invalid || !$row->refund_id;
                     if ($row->refund_id) $confirmed[$key] = $minor;
                 }
                 if ($state !== 'void' && !$credited) $pendingAllocations[$key] = $minor;
                 // A return in review is unresolved even when its own refund's cash is confirmed.
                 $hold = $hold || $state === 'review';
-            } elseif ($kind === 'refund') {
+            } elseif ($kind === EntryKind::Refund) {
                 $invalid = $invalid || !$row->refund_id;
                 if ($state === 'refunded') $confirmed[$key] = $minor;
                 elseif ($state === 'failed') $failed[$key] = true;
@@ -331,7 +331,7 @@ final class Ledger
     /** Recorded refund and dispute observations of one receipt, current under the payment lock. */
     public static function receiptObservations(string $paymentIntentId)
     {
-        return ExtensionLocks::currentRead(self::receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', ['refund', 'dispute']))->get();
+        return ExtensionLocks::currentRead(self::receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', [EntryKind::Refund->value, EntryKind::Dispute->value]))->get();
     }
 
     public static function paymentBalance($invoice, ?bool &$held = null): int

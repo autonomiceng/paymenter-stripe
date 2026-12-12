@@ -9,6 +9,7 @@
 use App\Models\{Invoice, User};
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\{DB, Event};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\EntryKind;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
 
 // Deferred retirement belongs to the attempt observed before the core transaction committed.
@@ -487,7 +488,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use ($disputed) {
     throw new RuntimeException('Unexpected dispute request: ' . $verb . ' ' . $path);
 };
 $indexNow();
-$dispute = fn (int $invoiceId) => traced(fn () => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 'dp_rev_' . $invoiceId, 'payment_intent' => 'pi_rev' . $invoiceId], 'dispute'));
+$dispute = fn (int $invoiceId) => traced(fn () => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 'dp_rev_' . $invoiceId, 'payment_intent' => 'pi_rev' . $invoiceId], EntryKind::Dispute));
 $firstTrace = $dispute(391);
 $secondTrace = $dispute(392);
 $returns = tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
