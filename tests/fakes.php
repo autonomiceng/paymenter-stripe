@@ -581,6 +581,7 @@ namespace Illuminate\Support\Facades {
         public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts', 'ae_stripe_renewals' => new \AttemptQuery($name),
             'ae_stripe_card_saves' => new \KeyedQuery($name, 'id', ['retired' => false, 'notice_consumed' => false,
                 'kept' => null, 'message' => null, 'consent_version' => null]),
+            'ae_stripe_customer_claims', 'ae_stripe_setup_claims' => new \KeyedQuery($name, 'user_id', []),
             'ae_stripe_card_reservations' => new \KeyedQuery($name, ['user_id', 'reference'], []),
             'ae_stripe_card_removals' => new \KeyedQuery($name, ['user_id', 'clicked', 'reference'], ['detached' => false]),
             'ae_stripe_card_methods' => new \KeyedQuery($name, ['user_id', 'reference'], ['identity' => null, 'save_id' => null,

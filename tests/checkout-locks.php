@@ -661,7 +661,7 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
             $claim = ['key' => 'customer_expired_' . $case, 'previous' => null, 'created' => time() - 25 * 3600,
                 'payload' => ['email' => $owner->email, 'name' => $owner->name, 'metadata' => ['user_id' => $owner->id]]];
             $claim['payload']['metadata']['ae_stripe_customer_claim'] = $claim['key'];
-            $owner->properties()->create(['key' => 'ae_stripe_customer_create', 'value' => json_encode($claim)]);
+            seedCustomerClaim($owner, $claim);
             $posts = $pages = 0;
             $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($owner, $claim, $case, &$posts, &$pages) {
                 check(DB::transactionLevel() === 0, 'Customer recovery HTTP holds no database locks');
@@ -670,7 +670,7 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
                     if ($pages === 1) return ['data' => [['id' => 'cus_unrelated', 'metadata' => ['user_id' => 999]]], 'has_more' => true];
                     check(($data['starting_after'] ?? null) === 'cus_unrelated', 'Customer recovery reads beyond an unrelated first page');
                     if ($case === 'incomplete') throw new RuntimeException('Customer list unavailable');
-                    if ($case === 'replaced') $owner->properties()->where('key', 'ae_stripe_customer_create')->update(['value' => json_encode(array_replace($claim, ['key' => 'customer_new_owner']))]);
+                    if ($case === 'replaced') DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->update(['key' => 'customer_new_owner']);
                     $matches = $case === 'failed' ? [] : [['id' => 'cus_recovered', 'metadata' => $claim['payload']['metadata']]];
                     if ($case === 'ambiguous') $matches[] = ['id' => 'cus_duplicate', 'metadata' => $claim['payload']['metadata']];
                     return ['data' => $matches, 'has_more' => false];
@@ -686,11 +686,11 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
             catch (Throwable $e) { $error = $e; }
             if (in_array($case, ['incomplete', 'ambiguous', 'replaced'], true)) {
                 check($error !== null && $pages === 2 && !$posts && !$owner->properties()->where('key', 'stripe_id')->exists()
-                    && $owner->properties()->where('key', 'ae_stripe_customer_create')->exists(), 'Incomplete, ambiguous or superseded recovery cannot replace or bind a claim: ' . $case);
+                    && DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->exists(), 'Incomplete, ambiguous or superseded recovery cannot replace or bind a claim: ' . $case);
             } else {
                 check($error === null && $pages === 2 && $posts === ($case === 'failed' ? 1 : 0)
                     && $owner->properties()->where('key', 'stripe_id')->value('value') === $result->id
-                    && !$owner->properties()->where('key', 'ae_stripe_customer_create')->exists(), 'Expired customer claim recovers without blocking or duplicate creation: ' . $case);
+                    && !DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->exists(), 'Expired customer claim recovers without blocking or duplicate creation: ' . $case);
             }
         } catch (Throwable $e) { $failures[] = $case . ': ' . $e->getMessage(); }
     }
@@ -705,7 +705,7 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $c
         return ['id' => 'cus_corrected'];
     };
     try { invoke($gateway, 'createOrGetStripeCustomer', $owner, true); $refusal = null; } catch (Throwable $e) { $refusal = $e; }
-    $dropped = !$owner->properties()->where('key', 'ae_stripe_customer_create')->exists();
+    $dropped = !DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->exists();
     $owner->properties()->where('key', 'phone')->update(['value' => '+1 555 0100']);
     $result = invoke($gateway, 'createOrGetStripeCustomer', $owner, true);
     check($refusal instanceof App\Exceptions\DisplayException && $dropped && $sent === [['US', 'refused'], ['US', '+1 555 0100']] && $result->id === 'cus_corrected'

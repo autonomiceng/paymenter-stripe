@@ -182,14 +182,14 @@ $cases = [
     }, 'pause' => '#^POST /customers$#', 'a' => function ($gateway) {
         $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) {
             check(DB::transactionLevel() === 0, 'Customer creation runs outside every transaction');
-            $claim = json_decode(User::find(7)->properties()->where('key', 'ae_stripe_customer_create')->value('value'), true);
-            check($request->header('Idempotency-Key')[0] === $claim['key'] && $data == $claim['payload'], 'Customer payload and key are committed before send');
+            $claim = DB::table('ae_stripe_customer_claims')->where('user_id', 7)->first();
+            check($request->header('Idempotency-Key')[0] === $claim->key && $data == json_decode($claim->payload, true, flags: JSON_THROW_ON_ERROR), 'Customer payload and key are committed before send');
             return ['id' => 'cus_created'];
         };
         return invoke($gateway, 'createOrGetStripeCustomer', User::find(7), false)->id;
     }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
         'check' => fn ($results) => $results['a']['ok'] === 'cus_created' && User::find(7)->properties()->where('key', 'stripe_id')->value('value') === 'cus_created'
-            && !User::find(7)->properties()->where('key', 'ae_stripe_customer_create')->exists()
+            && !DB::table('ae_stripe_customer_claims')->where('user_id', 7)->exists()
             && DB::table('invoice_transactions')->count() === 0 && User::find(7)->first_name === 'Updated'],
     'outbox-refund-http' => ['seed' => fn () => customerInvoice(7, 601), 'waits' => true,
         'pause' => '#^POST /refunds$#', 'a' => function ($gateway) {
@@ -1176,6 +1176,7 @@ function workerLine(array $worker, ?callable $stop = null): ?string
 function resetFixtureTables(): void
 {
     $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+        'ae_stripe_customer_claims', 'ae_stripe_setup_claims',
         'ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
         ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
