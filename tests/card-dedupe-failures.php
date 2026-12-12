@@ -74,6 +74,31 @@ foreach (['customer', 'gateway'] as $changed) {
     check(invoke($gateway, 'savedMethodIndex', $owner, 'pm_cancel', 'cus_owner', $oldGateway) === [], "Switching back cannot recover the old $changed method");
 }
 
+// Cleanup commits its survivor before the detach of a plain imported duplicate loses its reply.
+resetSavedMethods();
+nativeAgreement(18, 'pm_old');
+nativeAgreement(19, 'pm_cancel');
+$methods = ['pm_old' => nativeCard('pm_old'), 'pm_cancel' => nativeCard('pm_cancel')];
+$handler = nativeMethodHandler($methods);
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($handler) {
+    $result = $handler($verb, $path, $data);
+    if (str_ends_with($path, '/detach')) throw new ConnectionException('Lost detach reply');
+    return $result;
+};
+check($gateway->deduplicateCards(true, fn () => null) === 1 && $methods['pm_cancel']->customer === null && $clicked(),
+    'Interrupted cleanup leaves the detached import for reconciliation');
+$owner->properties()->where('key', 'stripe_id')->update(['value' => 'cus_other']);
+$GLOBALS['stripeHandler'] = function ($verb, $path) {
+    if ($verb === 'get' && $path === '/payment_methods/pm_cancel') throw new StripeFixtureError(404, ['error' => ['code' => 'resource_missing']]);
+    throw new RuntimeException('The replacement customer cannot detach the import or read its survivor');
+};
+check($gateway->cancelBillingAgreement($clicked()), 'The replacement customer can remove the missing import locally');
+$reservations = DB::table('ae_stripe_card_reservations')->where('user_id', $owner->id)->where('reference', 'pm_cancel')->get();
+check($reservations->count() === 1 && $reservations->first()->customer === 'cus_owner'
+    && $reservations->first()->gateway_id === $nativeGateway->id && $reservations->first()->kept === 'pm_old',
+    'Fresh removal preserves only the original customer’s exact survivor reservation');
+$owner->properties()->where('key', 'stripe_id')->update(['value' => 'cus_owner']);
+
 // A dead row must not stop removal of a live card, even if its saved details look identical.
 foreach (['row', 'receipt'] as $source) foreach (['missing', 'server', 'connection', 'unconfirmed 404'] as $failure) {
     resetSavedMethods();
@@ -111,9 +136,7 @@ foreach (['read 404', 'read 503', 'retained read', 'finalize read', 'removed rec
         foreach (array_keys(agreements()) as $reference) $methods[$reference] = nativeCard($reference);
         if ($case === 'removed receipt') {
             $methods['pm_failed']->customer = null;
-            $owner->properties()->create(['key' => 'ae_stripe_duplicate_pm_failed', 'value' => json_encode([
-                'customer' => 'cus_owner', 'gateway' => $nativeGateway->id, 'kept' => 'pm_removed',
-            ])]);
+            seedReservation($owner, 'pm_failed', 'cus_owner', $nativeGateway->id, 'pm_removed');
         }
         $failedBefore = agreements()['pm_failed'];
         $current = null;
@@ -175,7 +198,7 @@ $skipped = $gateway->deduplicateCards(true, function ($line) use (&$lines) {
 check($skipped === 1 && agreements()['pm_failed'] === $failedBefore, 'An exception after local removal rolls back the entire agreement transaction');
 check(agreements()['pm_after']['deleted_at'] !== null && in_array('Saved card #21 skipped. Review it manually.', $lines),
     'Cleanup continues after a transaction rollback');
-check(isset(ownerProperties()['ae_stripe_duplicate_pm_failed']) && $gateway->deduplicateCards(true, fn ($line) => null) === 0
+check(DB::table('ae_stripe_card_reservations')->where('reference', 'pm_failed')->exists() && $gateway->deduplicateCards(true, fn ($line) => null) === 0
     && agreements()['pm_failed']['deleted_at'] !== null, 'The committed receipt lets a skipped detached card finish safely on retry');
 
 resetSavedMethods();

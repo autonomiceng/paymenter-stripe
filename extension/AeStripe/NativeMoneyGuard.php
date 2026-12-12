@@ -29,7 +29,8 @@ final class NativeMoneyGuard
     private const USER = 'A customer with Stripe payments cannot be deleted. Their payment history must stay.';
     private const CURRENCY = 'Stripe payments use this currency, so it cannot be deleted. Stop using it for new invoices instead.';
     public const STALE = 'The invoice status changed while you were editing. Refresh the page and try again.';
-    private const TRANSACTION = 'Stripe payments cannot be changed here, refunds included. Correct the invoice with a credit note.';
+    private const REFUND = 'Use Refund on the AE Stripe payment if available. Otherwise, ask billing staff to review the payment.';
+    private const TRANSACTION = 'AE Stripe payments cannot be changed here. ' . self::REFUND . ' Use a credit note only to change the bill.';
 
     private static ?\Closure $settlementFactory = null;
     private static ?\Closure $invoiceUpdating = null;
@@ -128,7 +129,10 @@ final class NativeMoneyGuard
         Event::listen(ActionCalling::class, function (Action $action) {
             if ($action->getName() === 'refund' && $action->getLivewire() instanceof TransactionsRelationManager
                 && !empty($action->getData()['refund_via_gateway'])) {
-                Notification::make()->title('Refund not sent')->body('Send the refund in the provider\'s dashboard, then record it here.')->danger()->send();
+                $payment = $action->getRecord();
+                $message = $payment instanceof InvoiceTransaction && self::owns($payment) ? self::REFUND
+                    : 'This action cannot send refunds. Ask billing staff to verify the refund before recording it here.';
+                Notification::make()->title('Refund not sent')->body($message)->danger()->send();
                 $action->halt(true);
             }
             if ($action instanceof DeleteBulkAction && in_array($model = $action->getModel(), [Currency::class, InvoiceTransaction::class], true)) {

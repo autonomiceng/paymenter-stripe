@@ -34,10 +34,8 @@ for ($i = 0; $i < 8; $i++) {
 }
 check(count($remoteSetups) === 1 && count($setupKeys) === 1, 'Repeated opens create one SetupIntent');
 check($setupKeys[0] !== '', 'Setup creation uses a persisted retry key');
-$property = 'ae_stripe_setup';
-$priorPayload = json_decode($setupUser->props->values[$property], true);
-$priorPayload['digest'] = 'previous-release-payload';
-$setupUser->props->values[$property] = json_encode($priorPayload);
+$setupClaim = fn () => DB::table('ae_stripe_setup_claims')->where('user_id', $setupUser->id);
+$setupClaim()->update(['digest' => hash('sha256', 'previous-release-payload')]);
 check($setupGateway->createBillingAgreement($setupUser)['data']['intent']->id === $firstSetup->id,
     'A stored intent survives changes to creation-only metadata across upgrades');
 foreach (['requires_confirmation', 'requires_action'] as $status) {
@@ -62,7 +60,7 @@ foreach (['succeeded', 'canceled'] as $status) {
     check($next->id !== $last, 'A terminal setup permits a new method after ' . $status);
 }
 // Interleave a second opener after the first has committed its creation key.
-unset($setupUser->props->values[$property]);
+$setupClaim()->delete();
 $remoteBefore = count($remoteSetups);
 $keysBefore = count($setupKeys);
 $interleavedSetup = null;
@@ -95,7 +93,7 @@ $before = count($setupKeys);
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'Setup lookup failed');
 check(count($setupKeys) === $before, 'Failed lookup cannot create a replacement setup');
 Http::$handler = $normalHandler;
-$storedBefore = $setupUser->props->values[$property];
+$storedBefore = (array) $setupClaim()->first();
 $missingSetup = new \Illuminate\Http\Client\RequestException(404, ['error' => ['code' => 'resource_missing']]);
 Http::$handler = function ($verb, $path, $data) use ($normalHandler, $missingSetup) {
     if (str_starts_with($path, '/setup_intents/')) throw $missingSetup;
@@ -108,20 +106,19 @@ try {
 } catch (\Illuminate\Http\Client\RequestException $error) {
     check($error === $missingSetup, 'Missing setup lookup requires reconciliation in its original account');
 }
-check(count($setupKeys) === $before && $setupUser->props->values[$property] === $storedBefore,
+check(count($setupKeys) === $before && (array) $setupClaim()->first() === $storedBefore,
     'A 404 lookup retains the unresolved intent without creating a replacement');
 Http::$handler = $normalHandler;
-$storedBefore = $setupUser->props->values[$property];
+$storedBefore = (array) $setupClaim()->first();
 $changedCustomer = clone $setupUser;
 $changedCustomer->props = new \App\Models\Properties('cus_changed');
-$changedCustomer->props->values[$property] = $storedBefore;
 User::$row = $changedCustomer;
 Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
     if ($path === '/customers/cus_changed') return ['id' => 'cus_changed'];
     return $normalHandler($verb, $path, $data);
 };
 rejects(fn () => $setupGateway->createBillingAgreement($changedCustomer), 'HTTP 409');
-check($changedCustomer->props->values[$property] === $storedBefore, 'Changed customer retains the unresolved setup for reconciliation');
+check((array) $setupClaim()->first() === $storedBefore, 'Changed customer retains the unresolved setup for reconciliation');
 $remoteSetups[$parallelSetup->id]->status = 'succeeded';
 $changedCustomer->props->customer = 'cus_owner';
 Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
@@ -134,24 +131,19 @@ check($replacementSetup->id !== $parallelSetup->id && $replacementSetup->custome
     'Replacing a deleted customer rotates the old terminal intent and permits account setup');
 User::$row = $setupUser;
 Http::$handler = $normalHandler;
-unset($setupUser->props->values[$property]);
+$setupClaim()->delete();
 $loseSetupResponse = true;
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'Setup response lost');
 $lostKey = end($setupKeys);
-$lostAttempt = $setupUser->props->values[$property];
-$changedAttempt = json_decode($lostAttempt, true);
-$changedAttempt['digest'] = 'different-unresolved-payload';
-$setupUser->props->values[$property] = json_encode($changedAttempt);
+$digest = $setupClaim()->first()->digest;
+$setupClaim()->update(['digest' => hash('sha256', 'different-unresolved-payload')]);
 $before = count($setupKeys);
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
 check(count($setupKeys) === $before, 'An unresolved key cannot replay changed creation parameters');
-$setupUser->props->values[$property] = $lostAttempt;
+$setupClaim()->update(['digest' => $digest]);
 $setupGateway->createBillingAgreement($setupUser);
 check($lostKey === end($setupKeys), 'Lost setup response retries with the committed key');
-$stored = json_decode($setupUser->props->values[$property], true);
-unset($stored['intent']);
-$stored['created'] = time() - 86400;
-$setupUser->props->values[$property] = json_encode($stored);
+$setupClaim()->update(['intent' => null, 'created' => time() - 86400]);
 $before = count($setupKeys);
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
 check(count($setupKeys) === $before, 'Expired unresolved creation requires reconciliation');
@@ -161,7 +153,7 @@ rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 403');
 check(count(Http::$calls) === $before, 'Foreign user cannot retrieve or create a setup');
 Auth::$id = $setupUser->id;
 // Auto Pay charges a saved card or Link later; the form offers no other method.
-unset($setupUser->props->values[$property]);
+$setupClaim()->delete();
 $createdTypes = [];
 Http::$handler = function ($verb, $path, $data) use ($normalHandler, &$createdTypes) {
     if ($verb === 'post' && $path === '/setup_intents') $createdTypes[] = $data['allowed_payment_method_types'] ?? null;
@@ -169,4 +161,5 @@ Http::$handler = function ($verb, $path, $data) use ($normalHandler, &$createdTy
 };
 $setupGateway->createBillingAgreement($setupUser);
 check($createdTypes === [['card', 'link']], 'Account setup offers only card and Link');
+$setupClaim()->delete();
 [User::$row, Gateway::$enabled, Auth::$id, Http::$handler] = $savedSetupState;

@@ -3,9 +3,11 @@
 Saving a card or Link account that is already saved reuses the saved agreement; [Copies, removal and
 cleanup](#copies-removal-and-cleanup) says how copies are matched.
 
-Explicit setup consent permits `allow_redisplay=always` on the retained card. A
-private user property records the duplicate and retained references before detach,
-so an interrupted cleanup can resume an already detached duplicate. Each saved copy
+Explicit setup consent permits `allow_redisplay=always` on the retained card.
+Before detach, cleanup reserves the verified survivor in `ae_stripe_card_reservations`
+for that user and duplicate reference. Only the recorded customer and gateway can
+resume cleanup with that survivor. Saving or removing a card leaves the reservation
+intact, including on an imported agreement with no save. Each saved copy
 points to its latest confirmed save, so an older unfinished save cannot undo it.
 Removing the retained agreement still prevents reuse. The setup redirect returns one native notification:
 “This card is already saved. We updated its expiry to MM/YYYY.” (for Link: “This Link account is already saved. We updated it.”)
@@ -34,8 +36,8 @@ has no transaction attribute for them, so a theme that wants to show the label o
 ## Contract for other extensions
 
 Other extensions and themes read saved-card state through the configured AE Stripe gateway, which implements
-`Paymenter\Extensions\Gateways\AeStripe\Contracts\SavedCardOwner`, and never through `ae_stripe_*` user
-properties: their keys and shape will change. Neither method calls Stripe.
+`Paymenter\Extensions\Gateways\AeStripe\Contracts\SavedCardOwner`. Storage is private to the gateway.
+Neither method calls Stripe.
 
 - `savedCards(User $user, iterable $agreements): array` returns one entry per agreement that belongs to the user,
   is not deleted and uses the AE Stripe gateway, keyed by agreement id: `['identity' => ?string, 'usable' => bool,
@@ -76,10 +78,10 @@ answers retries from its receipt before any method read. A lost detach leaves th
 detaches it. Card matching uses the provider fingerprint for every brand. Each copy has
 its own newer-consent check. A shared native cache lock
 serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner
-transactions. Cleanup verifies provider identity, then rechecks the exact customer, agreement set, local
-details, method revisions, AE user properties and current service/account bindings before reserving its
-plan and after provider writes. A stale plan is retryable;
-its committed duplicate receipt permits recovery after an interrupted detach. Consent source receipts
+transactions. Before reserving a survivor and again after provider writes, cleanup compares the customer,
+live agreement ids and details, scoped method revisions and each relevant reservation's customer, gateway
+and survivor. It checks service and Auto Pay bindings before detach and reconciles owned bindings again
+afterward. A stale plan is retryable. The committed reservation permits recovery after an interrupted detach. Consent source receipts
 retain acceptance time and prevent a retried save from replacing a later expiry. The theme groups verified
 identities for display and keeps the original selected agreement IDs. Offline fakes do not prove distributed
 cache behavior or real database concurrency; check those in the test-mode sandbox before release. All workers must use the same database, Redis, Memcached
@@ -97,11 +99,12 @@ different identity are skipped before Stripe reads; unknown identities are still
 removal so it can finish on retry. Confirmed detached copies are reconciled immediately even if a later copy fails:
 their owned service/account links are cleared, their local entries retired and their receipts prevented from replaying.
 
-Removal records its verified plan and per-copy detach progress in native user properties before final
-local cleanup. If the customer or an agreement changes during detach, reconciliation removes only the
-original agreements still owned by that user and gateway, unlinks their services, and preserves reassigned
-rows. Interrupted removal prevents delayed saves from restoring its references; provider failures keep
-local removal pending for retry.
+Before detach, `ae_stripe_card_removals` records one member per user, clicked reference and copy,
+including the clicked copy. Each member keeps its original customer, gateway and agreement id, if any.
+Different clicks can share a copy. Each confirmed detach commits separately, with the clicked copy last.
+A retry after a customer change can only verify uncertain outcomes by reading Stripe and reconcile confirmed
+ones locally. Reconciliation unlinks and removes only original agreements still owned by the user and gateway.
+It preserves reassigned and replacement rows. Provider failures keep removal pending for retry.
 
 Checkout first saves and duplicate saves retain the same success notice shape as Add card. Each checkout tab
 sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is a row of

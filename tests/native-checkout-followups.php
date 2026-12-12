@@ -63,7 +63,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $new = BillingAgreement::create(['user_id' => $user->id, 'gateway_id' => $native->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_new']);
     seedAutoPay($user, $new->id);
     $methods['pm_new']['customer'] = null;
-    $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_new', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_old'])]);
+    seedReservation($user, 'pm_new', 'cus_fixture', $native->id, 'pm_old');
     $service = DB::transaction(fn () => $create());
     $assert($pending($service) && !$service->fresh()->billing_agreement_id, 'The reserved card waits for reconciliation.');
     $assert($gateway->deduplicateCards(true, fn ($line) => null) === 0, 'Interrupted cleanup moves the same consent to its verified survivor.');
@@ -71,11 +71,11 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'Pending inheritance follows the verified survivor without losing the original consent.');
 } elseif ($case === 'pending-reserved') {
     $setDefault();
-    $user->properties()->create(['key' => 'ae_stripe_duplicate_pm_old', 'value' => json_encode(['customer' => 'cus_fixture', 'gateway' => $native->id, 'kept' => 'pm_other'])]);
+    seedReservation($user, 'pm_old', 'cus_fixture', $native->id, 'pm_other');
     $service = DB::transaction(fn () => $create());
     invoke($gateway, 'retryAutoPayInheritance');
     $assert($pending($service) && $service->fresh()->billing_agreement_id === null, 'A reserved card leaves inheritance pending even after the cache lock is free.');
-    $user->properties()->where('key', 'ae_stripe_duplicate_pm_old')->delete();
+    DB::table('ae_stripe_card_reservations')->where('user_id', $user->id)->where('reference', 'pm_old')->delete();
     invoke($gateway, 'retryAutoPayInheritance');
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $old->id, 'Resolved reservation lets pending inheritance finish.');
 } elseif (str_starts_with($case, 'paused-create-')) {

@@ -38,12 +38,17 @@ before configuring or enabling the gateway.
 
 While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
 action can record verified refunds of other gateways locally but cannot send
-refunds through any gateway. Send those refunds in the provider's dashboard,
-then record them locally. AE Stripe payment records cannot be created, edited,
-deleted or refunded through native actions. Record manual payments without AE Stripe;
-if assigning AE Stripe was refused, check Transactions for a payment already saved
-before trying again. Staff cannot refund AE Stripe payments in the panel yet. If a refund is made in
-the Stripe dashboard, AE Stripe stops further automatic refunds on that payment once it records the dashboard refund. A dashboard refund can overlap an automatic return sent before AE Stripe records it. Use native adjustment notes to correct or waive a bill; a cash refund does not itself waive it.
+refunds through any gateway. Native actions cannot create, edit, delete or
+refund AE Stripe payments. Record manual payments without AE Stripe. If assigning
+AE Stripe was refused, check Transactions for a payment already saved before trying again.
+
+For an AE Stripe payment, use **Refund** on the payment if your panel offers the
+[staff refund action](docs/receipt-returns.md#staff-refunds). Otherwise, ask billing
+staff to review the payment. Check Transactions, account credit and the invoice
+Audit Log before moving money. A Stripe Dashboard refund can overlap a pending or
+automatic refund. Once AE Stripe records a Dashboard refund it blocks further
+refunds on that payment, even if the Dashboard refund fails. A refund leaves the
+invoice paid and does not waive the bill. Use a separate credit note to reduce it.
 
 Keep invoices with AE Stripe payments, their customers and their currencies for
 payment history and refunds. Keep the original owner and currency on the invoice:

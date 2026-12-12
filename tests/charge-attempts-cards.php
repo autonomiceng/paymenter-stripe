@@ -31,7 +31,7 @@ $run('customer-claim-clock-independent', function () use ($gateway) {
         $created = time() - 26 * 3600;
         $claim = ['key' => 'customer_clock', 'previous' => null, 'created' => $created,
             'payload' => ['metadata' => ['user_id' => $owner->id, 'ae_stripe_customer_claim' => 'customer_clock']]];
-        $owner->props->values['ae_stripe_customer_create'] = json_encode($claim);
+        seedCustomerClaim($owner, $claim);
         $customer = (object) ['id' => 'cus_clockmatch', 'created' => $created - $offset,
             'metadata' => (object) $claim['payload']['metadata']];
         $lists = $posts = 0;
@@ -52,7 +52,7 @@ $run('customer-claim-clock-independent', function () use ($gateway) {
         };
         $found = invoke($gateway, 'createOrGetStripeCustomer', $owner, false);
         check($lists === 1 && $posts === 0 && $found->id === $customer->id && $owner->props->customer === $customer->id
-            && !isset($owner->props->values['ae_stripe_customer_create']),
+            && !DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first(),
             'Recovery finds the exact marked customer without a duplicate regardless of local clock offset');
     }
 });
@@ -63,7 +63,7 @@ $run('customer-claim-expiry', function () use ($gateway) {
     $created = time();
     $claim = ['key' => 'customer_boundary', 'previous' => null, 'created' => $created,
         'payload' => ['metadata' => ['user_id' => $owner->id, 'ae_stripe_customer_claim' => 'customer_boundary']]];
-    $owner->props->values['ae_stripe_customer_create'] = json_encode($claim);
+    seedCustomerClaim($owner, $claim);
     $posts = $lists = $reads = 0; $remote = []; $pending = null; $blocked = [];
     $attempt = function () use ($gateway, $owner) {
         try { return invoke($gateway, 'createOrGetStripeCustomer', $owner, false); }
@@ -100,12 +100,12 @@ $run('customer-claim-expiry', function () use ($gateway) {
         }
         check($first instanceof ConnectionException && $posts === 1 && $lists === 0 && $reads === 0
             && count(array_filter($blocked, fn ($result) => $result instanceof \Throwable)) === 4
-            && json_decode($owner->props->values['ae_stripe_customer_create'], true)['key'] === $claim['key'],
+            && DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first()->key === $claim['key'],
             'A 22h59 POST finishing at 24h is not duplicated or looked up before 25h: ' . json_encode(['posts' => $posts, 'lists' => $lists, 'reads' => $reads]));
         $GLOBALS['fakeCustomerTime'] = $created + 25 * 3600;
         $recovered = $attempt();
         check(!($recovered instanceof \Throwable) && $posts === 1 && $lists === 1 && count($remote) === 1
-            && $owner->props->customer === $recovered->id && !isset($owner->props->values['ae_stripe_customer_create']),
+            && $owner->props->customer === $recovered->id && !DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first(),
             'At 25h recovery binds the delayed customer without another POST or a permanent block');
     } finally { unset($GLOBALS['fakeCustomerTime']); }
 });
@@ -115,7 +115,7 @@ $run('customer-claim-recovery-gap', function () use ($gateway) {
     $owner->props = new Properties('cus_previous');
     $created = time();
     $claim = ['key' => 'customer_bound_gap', 'previous' => 'cus_previous', 'created' => $created, 'payload' => []];
-    $owner->props->values['ae_stripe_customer_create'] = json_encode($claim);
+    seedCustomerClaim($owner, $claim);
     $calls = 0; $blocked = 0;
     Http::$handler = function () use (&$calls) { ++$calls; return ['id' => 'cus_previous']; };
     try {
@@ -124,7 +124,7 @@ $run('customer-claim-recovery-gap', function () use ($gateway) {
             try { invoke($gateway, 'createOrGetStripeCustomer', $owner, false); }
             catch (\Throwable $error) { ++$blocked; }
         }
-        check($blocked === 3 && !$calls && isset($owner->props->values['ae_stripe_customer_create']),
+        check($blocked === 3 && !$calls && DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first(),
             'The recovery gap also forbids provider reads of a previous binding: calls=' . $calls);
     } finally { unset($GLOBALS['fakeCustomerTime']); }
 });
@@ -135,7 +135,7 @@ $run('customer-claim-expiry-send', function () use ($gateway) {
     $expiry = time() + 100;
     $claim = ['key' => 'customer_delayed_send', 'previous' => null, 'created' => $expiry - 23 * 3600,
         'payload' => ['metadata' => ['user_id' => $owner->id]]];
-    $owner->props->values['ae_stripe_customer_create'] = json_encode($claim);
+    seedCustomerClaim($owner, $claim);
     $reads = $posts = 0;
     $GLOBALS['fakeCustomerTime'] = function () use ($expiry, &$reads) { return ++$reads <= 2 ? $expiry - 1 : $expiry; };
     Http::$handler = function () use (&$posts) { ++$posts; return ['id' => 'cus_delayed_send']; };
@@ -143,7 +143,7 @@ $run('customer-claim-expiry-send', function () use ($gateway) {
         try { $result = invoke($gateway, 'createOrGetStripeCustomer', $owner, false); }
         catch (\Throwable $error) { $result = $error; }
         check($result instanceof \Throwable && $reads === 3 && !$posts
-            && isset($owner->props->values['ae_stripe_customer_create']) && $owner->props->customer === '',
+            && DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first() && $owner->props->customer === '',
             'A request crossing expiry after the recovery decision cannot start its old-key POST: posts=' . $posts);
     } finally { unset($GLOBALS['fakeCustomerTime']); }
 });

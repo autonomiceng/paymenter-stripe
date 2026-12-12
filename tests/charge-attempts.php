@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\{DB, Http};
     $payments = ExtensionHelper::$payments; $agreements = ExtensionHelper::$agreements;
     $audits = Audit::$rows; $notices = Notification::$rows; $enabled = Gateway::$enabled;
     $receiptTables = ['ae_stripe_auto_pay' => []] + array_intersect_key(DB::$tables, array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'ae_stripe_auto_pay']));
-    $receiptTables['ae_stripe_card_methods'] = DB::$tables['ae_stripe_card_methods'] ?? [];
-    $receiptTables['ae_stripe_card_saves'] = DB::$tables['ae_stripe_card_saves'] ?? [];
+    foreach (['ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_card_reservations', 'ae_stripe_card_removals',
+        'ae_stripe_customer_claims', 'ae_stripe_setup_claims'] as $table) $receiptTables[$table] = DB::$tables[$table] ?? [];
     $receiptTables['ae_stripe_payment_reviews'] = DB::$tables['ae_stripe_payment_reviews'] ?? [];
     $run = function ($name, $test) use ($gateway) {
         if (($only = getenv('AE_STRIPE_CHARGE_CASE')) && $only !== $name) return;

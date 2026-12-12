@@ -143,6 +143,16 @@ verifyReturn(DB::table('invoice_transactions')->where('invoice_id', 4)->count() 
     && (bool) DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->value('is_credit_transaction')
     && $cash(4) === 20.0 && Invoice::findOrFail(4)->remaining === 0.0, 'Proved failure withdraws cash refund and posts one keyed credit transfer');
 
+$paid = Invoice::findOrFail(4);
+$credited = $gateway->invoiceReversalHistory($paid);
+verifyReturn(count($credited) === 1 && $credited[0]['status'] === 'credited' && $credited[0]['id'] === $allocation['refund_id']
+    && $credited[0]['return_key'] === $allocation['key'] && !$credited[0]['cash_confirmed'],
+    'A failed refund keeps its provider identity and matches the one native credit transfer');
+$limit = fn () => $gateway->receiptPostingFacts($paid)['receipts'][$receipt['payment_intent_id']];
+verifyReturn($limit()['refundable_minor'] === 1000, 'Posted credit counts toward the refund limit even with zero refunded cash');
+DB::table('invoice_transactions')->where('transaction_id', $allocation['key'])->update(['amount' => -5]);
+verifyReturn($limit()['refundable_minor'] === 0 && $limit()['refund_refusal'], 'A mismatched credit transfer blocks further refunds');
+
 // Display reads use the real SQL builder: no locks, transactions, migrations, provider calls or writes.
 $sample = (array) DB::table('ae_stripe_receipt_entries')->first();
 $historyRow = function (string $key, array $changes = []) use ($sample) {

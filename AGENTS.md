@@ -23,8 +23,9 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), the refunds and
   disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, notices (`CardNoticeState`)
-  and the method a service pays with. Only `Cards/Saves.php` stores save receipts and only `Cards/Index.php`
-  stores verified copies and their availability.
+  and the method a service pays with. Only `Cards/Saves.php` stores save receipts.
+  `Cards/Index.php` owns verified copies, availability and survivor reservations.
+  `Cards/Removal.php` owns removal members and their confirmed detach progress.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Notices/`: who gets a payment notice and the outbox that delivers it (`OutboxState`).
 - `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
@@ -46,7 +47,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
 - Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
-- Request claims: `Stripe/Claim.php` makes the key, stores the claim and says while Stripe keeps the key (`live`).
+- Request claims: `Stripe/Claim.php` makes the key, owns customer and setup claims and checks the replay window (`live`).
 - Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
 - Notice classes live in `Notices/`.

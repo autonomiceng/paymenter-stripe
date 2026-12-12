@@ -60,6 +60,32 @@ allocation key. `excess` is reserved for automatic overpayment returns and
 `stripe:` keys for gateway observations. AE owns return status; the caller reads it
 by allocation key rather than storing a second state machine.
 
+### Staff refunds
+
+A panel can offer **Refund** on a paid invoice through the configured gateway's
+optional `refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array`.
+Check for this method separately from `ReceiptOwner`. Stock Paymenter has no such action.
+The signed-in staff member needs invoice view and update and payment update permissions.
+Pass the local succeeded AE Stripe transaction ID and a positive amount in Stripe minor units.
+The caller must authorize the invoice, prove which lines and amounts qualify, handle any
+affected services or orders and account for earlier adjustments outside this ledger.
+
+Issue a lowercase `staff:<UUID>` on the server for each decision and bind it to the
+staff member, invoice, payment and reviewed amounts. Only this method accepts that prefix.
+Keep the key across resubmissions. The same payment, key and amount return the existing
+allocation without another send. A changed amount is refused. The first reservation
+records the authenticated actor, local payment ID, allocation key, amount and trimmed
+one-line reason (5 to 500 characters) in the invoice audit event `ae_stripe_staff_refund`.
+The reason stays in that audit.
+
+The command takes the payment lock or joins the caller's transaction under
+`withReceiptScope` in the lock order below. It returns the same allocation as
+`receiptReturnStatus`. Inside a caller transaction a new refund is `reserved`.
+After commit read the status again with the original allocation key. A definite
+failure can become account credit. Staff receive an invoice link for credit, review
+or a request stopped before sending. Do not pay the customer twice. A refund leaves
+the invoice paid. A separate credit note changes the bill.
+
 ### Native posting facts
 
 Pass a current invoice with its invoice lock held inside a transaction and
@@ -77,6 +103,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 
 | Field | Meaning |
 | --- | --- |
+| `refundable_minor`, `refund_refusal` | Staff refund limit in Stripe minor units and an explanation when zero, otherwise null. |
 | `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
 | `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
@@ -86,8 +113,17 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | `actual`, `worst`, `reservation` | Total posted deduction, worst deduction including unresolved exposure, and outstanding reservation (worst less actual, floored at zero), in minor units. |
 | `invalid`, `hold`, `reason` | Evidence mismatch, unresolved exposure or invalidity, and reconciliation advice when held or invalid. |
 
-A receipt whose binding cannot be proved has only a null `receipt_id`, set
-`invalid` and `hold`, and a `reason`. Do not use amounts from an invalid result.
+The staff refund limit is the positive remainder of `gross` less `worst`. An unresolved
+return, any outside refund, a dispute other than won or cleared, or invalid evidence
+sets the limit to zero. The command checks gateway availability separately and the
+worker still verifies the live charge before sending.
+
+If Stripe still flags the charge as disputed, a staff refund can proceed only when
+AE Stripe has recorded at least one dispute on the payment and every recorded
+dispute is won or cleared. The flag still blocks automatic refunds.
+
+A receipt whose binding cannot be proved has a null `receipt_id`, set
+`invalid` and `hold`, a `reason`, a zero refund limit and a refusal. Do not use amounts from an invalid result.
 Do not infer zero exposure from a missing entry. Every capture records its receipt
 before the native payment, so a payment without one is refused. These are local
 facts, not proof of absence of further Stripe reversals. Caller entitlement,
@@ -314,7 +350,11 @@ date when present; otherwise use `recorded_at`, labelled “Recorded.” The lat
 the last ledger observation time, not Stripe's creation date.
 Owned allocations with a Stripe refund ID or completed account credit are included,
 deduplicated against observations. A credited allocation shows `credited`, with a refund ID
-only when Stripe created one; no observation replaces it.
+only when Stripe created one. Its `return_key` matches the native credit transfer even
+when the history `entry_key` identifies a Stripe refund. Before a refund ID arrives,
+a staff reservation or pending refund appears as `pending` and a review as `review`,
+with null `id` and `entry_key` of `return:<derived return key>`. The identified refund
+replaces that row. Keep the matching keys off customer displays.
 For accounting, use native `refunded_amount`. The history field `cash_confirmed`
 identifies confirmed refunds even if the allocation is under review. This history is never proof
 that Stripe has no other reversal. Keep its internal IDs off customer displays.

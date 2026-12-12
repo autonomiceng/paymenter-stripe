@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 final class Ledger
 {
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
+    public const REVIEW_REFUND = 'A refund needs review. Compare Stripe with Transactions, account credit and the invoice Audit Log. Do not send another refund or credit.';
     private const NEEDS_LOCK = 'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.';
 
     public static function receiptHeaders()
@@ -148,6 +149,11 @@ final class Ledger
             $invalid = $invalid || $plan['invalid'];
             $hold = $hold || $plan['hold'];
         }
+        // One bad binding or native posting invalidates the invoice's funding proof.
+        if ($invalid) foreach (array_keys($receipts) as $id) {
+            $receipts[$id]['refundable_minor'] = 0;
+            $receipts[$id]['refund_refusal'] = self::DISAGREE;
+        }
         return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
     }
 
@@ -252,6 +258,7 @@ final class Ledger
         $confirmed = $failed = $amounts = $pendingAllocations = $pendingCash = $disputes = $movements = [];
         $creditAllocations = $disputeLosses = [];
         $credit = 0; $hold = $invalid = false;
+        $refusal = null;
         foreach ($entries as $row) {
             $kind = EntryKind::from($row->kind); $state = $row->state; $minor = (int) $row->amount_minor;
             $key = $row->refund_id ? EntryKind::Refund->value . ':' . $row->refund_id : $kind->value . ':' . $row->allocation_key;
@@ -273,13 +280,23 @@ final class Ledger
                 if ($state !== 'void' && !$credited) $pendingAllocations[$key] = $minor;
                 // A return in review is unresolved even when its own refund's cash is confirmed.
                 $hold = $hold || $state === 'review';
+                if ($state === 'review') $refusal = self::REVIEW_REFUND;
+                elseif (in_array($state, ['reserved', 'pending'], true)) {
+                    $refusal ??= 'A refund is pending. Wait for it to finish, then refresh Transactions.';
+                }
             } elseif ($kind === EntryKind::Refund) {
+                $refusal = 'Stripe recorded a separate refund. Compare Stripe with Transactions, account credit and the invoice Audit Log before moving money.';
                 $invalid = $invalid || !$row->refund_id;
                 if ($state === 'refunded') $confirmed[$key] = $minor;
                 elseif ($state === 'failed') $failed[$key] = true;
                 else $pendingCash[$key] = $minor;
             } else {
                 $disputes[] = $row;
+                if (!in_array($state, ['won', 'cleared'], true)) {
+                    $refusal = $state === 'lost'
+                        ? 'The bank took money back. Check the dispute bill and review any affected domains before taking action.'
+                        : 'This payment is disputed. Check the dispute in Stripe and wait for the outcome.';
+                }
                 if (in_array($state, ['open', 'inquiry'], true)) $pendingCash[$key] = $minor;
             }
         }
@@ -300,10 +317,14 @@ final class Ledger
         $cash = $gross - $remaining;
         $actual = $cash + $credit;
         $worst = min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations);
+        $hold = $hold || (bool) $pendingCash || (bool) $pendingAllocations;
+        if ($hold) $refusal ??= self::REVIEW_REFUND;
+        if ($worst >= $gross) $refusal ??= 'This payment has already been returned. Check Transactions for refunds and account credit.';
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
+            'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
             'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
-            'hold' => $hold || (bool) $pendingCash || (bool) $pendingAllocations, 'invalid' => $invalid];
+            'hold' => $hold, 'invalid' => $invalid];
     }
 
     /** A missing movement differs from a conflicting identity. */
@@ -320,6 +341,11 @@ final class Ledger
     public static function providerCreatedAt(object $object): ?int
     {
         return is_int($object->created ?? null) && $object->created > 0 ? $object->created : null;
+    }
+
+    public static function isStaffReturn(string $key): bool
+    {
+        return strncasecmp($key, 'staff:', 6) === 0;
     }
 
     // Reserved ledger keys distinguish observations from money-return allocations.

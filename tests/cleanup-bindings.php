@@ -47,7 +47,7 @@ if (in_array($case, ['account-during', 'reserved-account'], true)) {
         }
     };
     if ($case === 'reserved-account') {
-        $user->props->values['ae_stripe_duplicate_pm_new'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => 'pm_old']);
+        seedReservation($user, 'pm_new', 'cus_owner', 2, 'pm_old');
         $attempt();
     } else {
         $bind = $attempt;

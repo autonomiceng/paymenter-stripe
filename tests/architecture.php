@@ -26,7 +26,9 @@ $owners = [
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
     'the renewals table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_renewals[\x27"]/'],
     'the card saves table' => [['Cards/Saves.php', 'database/'], '/[\x27"]ae_stripe_card_saves[\x27"]/'],
-    'the card methods table' => [['Cards/Index.php', 'database/'], '/[\x27"]ae_stripe_card_methods[\x27"]/'],
+    'the card methods and reservations tables' => [['Cards/Index.php', 'database/'], '/[\x27"]ae_stripe_card_(?:methods|reservations)[\x27"]/'],
+    'the removal members table' => [['Cards/Removal.php', 'database/'], '/[\x27"]ae_stripe_card_removals[\x27"]/'],
+    'a creation claim table' => [['Stripe/Claim.php', 'database/'], '/[\x27"]ae_stripe_(?:customer|setup)_claims[\x27"]/'],
     // AutoPay/Account reads and writes the Auto Pay tables; migrations own them.
     'an Auto Pay table' => [['AutoPay/Account.php', 'database/'], '/[\x27"]ae_stripe_auto_pay(?:_pending)?[\x27"]/'],
     // Receipts/Disputes reads and writes the dispute holds; migrations own the table.

@@ -94,10 +94,10 @@ Each form releases
 its Element and theme listeners when Alpine removes it. An unfinished account
 SetupIntent is reused across opens; only a confirmed `succeeded` or `canceled`
 intent permits a new attempt. A lost creation response retries the persisted key.
-An unresolved creation older than 23 hours requires reconciliation of the native
-`ae_stripe_setup` user property against Stripe before trying again. Do not clear an
-unfinished attempt to retry. SetupIntents created before this update have no stored
-retry key and cannot be recovered by the new property.
+The user's `ae_stripe_setup_claims` row stores the retry key, creation time,
+request digest and any returned intent. An unresolved creation can replay only the
+same request. At 23 hours reconcile it against Stripe before trying again.
+Keep an unfinished attempt even if the user's Stripe customer changes.
 A stored intent that cannot be retrieved, including a 404 after changing API keys,
 also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
@@ -124,7 +124,8 @@ The first confirm rechecks the balance. If the invoice changes after authenticat
 the original amount can complete and any excess is automatically returned through the receipt ledger.
 The GET payment return compares Stripe's redirect secret before any write. Missing or wrong secrets show read-only status with an invoice link; the webhook, recovery or authenticated payment form can still finish it.
 
-Customer creation commits its immutable payload and retry key before HTTP. An old-key
+Customer creation commits its immutable payload, previous binding, creation time and retry key
+to the user's `ae_stripe_customer_claims` row before HTTP. An old-key
 POST may start only while the claim is younger than 23 hours (`Claim::WINDOW_SECONDS`). The claim counts as expired for listing, binding or replacement only at
 `CUSTOMER_RECOVERY_AFTER_SECONDS` (25 hours). Stripe can keep processing after our
 client timeout: the two-hour gap allows that delayed creation to finish. Residual:
@@ -137,8 +138,8 @@ matching owner metadata and the new claim's `ae_stripe_customer_claim` marker. A
 match is bound; a complete listing with no match permits a fresh claim. An empty search
 result is never used. Claim and binding ownership are rechecked
 under the same user scope before replacement or finalization. Lookup failures preserve
-the claim for retry. Multiple matches require reconciliation of that property's customer
-binding: the system cannot infer which of several matching customers owns the lost response.
+the claim for retry. Multiple matches require staff to reconcile the claim against the user's
+Stripe customer binding. Only binding or a definite validation refusal clears the matching claim.
 
 Customer setup failures stop checkout with a plain retry message. A rejected Customer
 Session request logs only the invoice ID and HTTP status; checkout still accepts a
