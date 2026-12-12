@@ -42,19 +42,18 @@ final class Duplicates
         $properties = [];
         foreach ($user->properties()->where('key', 'like', 'ae_stripe_%')->get() as $property) $properties[$property->key] = $property->value;
         ksort($properties);
-        return compact('customer', 'rows', 'state', 'properties');
+        $autoPay = Account::row($user);
+        return compact('customer', 'rows', 'state', 'properties', 'autoPay');
     }
 
     private function cleanupUnchanged($user, $gateway, array $snapshot, bool $bindings = false): void
     {
         $current = $this->cleanupSnapshot($user, $gateway);
-        // Auto Pay choices made meanwhile (on, off) only move bindings.
-        if ($bindings) foreach ([...array_keys($current['properties']), ...array_keys($snapshot['properties'])] as $key) {
-            if (Account::autoPayChoiceKey($key)) unset($current['properties'][$key], $snapshot['properties'][$key]);
-        }
         foreach (['customer', 'state', 'properties'] as $key) {
             if ($current[$key] !== $snapshot[$key]) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
         }
+        // Auto Pay choices made meanwhile (on, off) only move bindings.
+        if (!$bindings && $current['autoPay'] != $snapshot['autoPay']) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
     }
 
     private function duplicateIsBound($user, $incoming, ?callable $report): bool
@@ -191,7 +190,7 @@ final class Duplicates
 
     private function reconcileDuplicateBindings($user, $incoming, $kept): void
     {
-        if (!Account::moveAutoPayCard($user, (int) $incoming->id, (int) $kept->id)) throw new DisplayException(self::BINDINGS_UNRECONCILED);
+        Account::moveAutoPayCard($user, (int) $incoming->id, (int) $kept->id);
         foreach ($incoming->services()->get() as $service) {
             if ($service->user_id != $user->id) throw new DisplayException(self::BINDINGS_UNRECONCILED);
             $service->update(['billing_agreement_id' => $kept->id]);

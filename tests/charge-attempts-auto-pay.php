@@ -9,12 +9,10 @@ use Illuminate\Support\Facades\DB;
 $run('accepted-sending-opt-out', function ($invoice, $stripe) use ($gateway) {
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
-    User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-        'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-    ]);
+    seedAutoPay(User::$row, 4);
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
     paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
-    unset(User::$row->props->values['ae_stripe_auto_pay_default']);
+    seedAutoPay(User::$row, null, false);
     $stripe->beforeConfirm = null;
     ageCheckoutSend($invoice); $gateway->retryChargeAttempts();
     check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled' && !checkoutCommand($invoice),
@@ -62,9 +60,7 @@ foreach (['unconfirmed', 'failed', 'canceled', 'processing', 'partial', 'unread'
     $run('one-time-after-off-'.$outcome, function ($invoice, $stripe) use ($gateway, $outcome) {
         foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
         unset($row);
-        User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-            'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-        ]);
+        seedAutoPay(User::$row, 4);
         $stripe->loseCreate = true;
         paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
         check(isset($stripe->intents['pi_test1']), 'The old creation reached Stripe before its response was lost');
@@ -100,9 +96,7 @@ foreach (['unconfirmed', 'failed', 'canceled', 'processing', 'partial', 'unread'
 $run('revoked-native-confirmation', function ($invoice, $stripe) use ($gateway) {
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
-    User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-        'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-    ]);
+    seedAutoPay(User::$row, 4);
     $stripe->status = 'requires_action';
     paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
     $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
@@ -155,15 +149,11 @@ foreach (['reservation', 'confirmation'] as $stage) {
         $run('accepted-card-'.$stage.'-'.$change, function ($invoice, $stripe) use ($gateway, $change, $stage) {
             foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
             unset($row);
-            User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-            ]);
+            seedAutoPay(User::$row, 4);
             check($gateway->autoPayDefault(User::$row)['agreement_id'] === 4, 'The endpoint initially sees the accepted card');
             $changeCard = function () use ($change) {
-                if ($change === 'off') unset(User::$row->props->values['ae_stripe_auto_pay_default']);
-                else User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                    'version' => 'auto_pay_account_v2', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
-                ]);
+                if ($change === 'off') seedAutoPay(User::$row, null, false);
+                else seedAutoPay(User::$row, 5);
             };
             // Another tab commits before the reservation lock, or after it commits but before confirmation.
             if ($stage === 'reservation') DB::$beforeUserLock = $changeCard;
@@ -181,9 +171,7 @@ foreach (['reservation', 'confirmation'] as $stage) {
 $run('accepted-auto-pay-recovery', function ($invoice, $stripe) use ($gateway) {
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
-    User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-        'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-    ]);
+    seedAutoPay(User::$row, 4);
     $stripe->beforeCreate = function () use ($invoice) {
         $attempt = checkoutCommand($invoice);
         check(!DB::$locked && $attempt['amount_minor'] === 2000 && $attempt['needs_auto_pay'] && $attempt['agreement_id'] === 4,
@@ -199,12 +187,10 @@ $run('accepted-auto-pay-recovery', function ($invoice, $stripe) use ($gateway) {
 $run('accepted-settled-recovery', function ($invoice, $stripe) use ($gateway) {
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
-    User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-        'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-    ]);
+    seedAutoPay(User::$row, 4);
     $stripe->loseConfirm = true;
     paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
-    unset(User::$row->props->values['ae_stripe_auto_pay_default']);
+    seedAutoPay(User::$row, null, false);
     $invoice->total = 25;
     $gateway->retryChargeAttempts();
     check(count($stripe->charges) === 1 && count($stripe->confirms) === 1
@@ -217,15 +203,11 @@ foreach (['card-off', 'card-switched', 'amount', 'declined', 'recovery-card', 'r
         $run('accepted-refusal-'.$refusal.'-'.$next, function ($invoice, $stripe) use ($gateway, $refusal, $next) {
             foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
             unset($row);
-            User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                'version' => $gateway::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 4,
-            ]);
+            seedAutoPay(User::$row, 4);
             $change = function () use ($invoice, $refusal) {
                 if (in_array($refusal, ['amount', 'recovery-amount'], true)) $invoice->total = 25;
-                elseif ($refusal === 'card-switched') User::$row->props->values['ae_stripe_auto_pay_default'] = json_encode([
-                    'version' => 'auto_pay_account_v2', 'user_id' => 7, 'accepted_at' => time(), 'agreement_id' => 5,
-                ]);
-                else unset(User::$row->props->values['ae_stripe_auto_pay_default']);
+                elseif ($refusal === 'card-switched') seedAutoPay(User::$row, 5);
+                else seedAutoPay(User::$row, null, false);
             };
             if (str_starts_with($refusal, 'recovery-') || $refusal === 'retired') $stripe->loseCreate = true;
             elseif (in_array($refusal, ['declined', 'decline-unread'], true)) {
@@ -236,7 +218,7 @@ foreach (['card-off', 'card-switched', 'amount', 'declined', 'recovery-card', 'r
             paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
             $stripe->beforeCreate = $stripe->beforeConfirm = null;
             if (str_starts_with($refusal, 'recovery-')) $change();
-            if ($refusal === 'declined') unset(User::$row->props->values['ae_stripe_auto_pay_default']);
+            if ($refusal === 'declined') seedAutoPay(User::$row, null, false);
             $retiring = in_array($refusal, ['retired', 'decline-unread'], true);
             if ($retiring) $invoice->total = 25;
             else $gateway->retryChargeAttempts();

@@ -170,14 +170,18 @@ class Charges
         return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
     }
 
+    private static function chargePayer(?int $acceptedAmount): Payer
+    {
+        if ($acceptedAmount !== null) return Payer::SavedCard;
+        // CronJob and the invoice page pass identical arguments through ExtensionHelper::charge, with only cron in the console.
+        return app()->runningInConsole() ? Payer::Renewal : Payer::SavedCard;
+    }
+
     /** $amount is core's; the balance locked at reservation is charged. $autoPayConsent (Account::autoPayIntentConsent) is frozen in the intent metadata. */
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
-        $payer = app()->runningInConsole() ? Payer::Renewal : Payer::SavedCard;
-        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) {
-            if ($acceptedAmount === null) Rules::paymentPending(); // Domains owns first dispatch.
-            $payer = Payer::SavedCard;
-        }
+        $payer = self::chargePayer($acceptedAmount);
+        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(); // Domains owns first dispatch.
         $reserved = false;
         $customer = Customers::id($invoice->user);
         if (!$customer) {
@@ -211,15 +215,16 @@ class Charges
             // Afterwards even a lost DB connection may follow a landed Stripe confirm.
             if (!$reserved) throw $e;
             report($e);
-            if (app()->runningInConsole()) return true;
+            if ($payer === Payer::Renewal) return true;
             Rules::paymentPending(Rules::CHECKING);
         } catch (PaymentPendingException $e) {
             // Core cron ignores the bool and emails failure for every thrown exception.
-            if (app()->runningInConsole()) return true;
+            if ($payer === Payer::Renewal) return true;
             throw $e;
         } catch (DisplayException $e) {
-            if (app()->runningInConsole() && $e instanceof PaymentRefusalNotifiedException) return false;
-            if (app()->runningInConsole() && isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
+            if ($payer !== Payer::Renewal) throw $e;
+            if ($e instanceof PaymentRefusalNotifiedException) return false;
+            if (isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
                 return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
                     && Reviews::invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.

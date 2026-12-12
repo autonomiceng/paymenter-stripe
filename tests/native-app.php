@@ -374,10 +374,10 @@ function ownerProperties(): array
     return App\Models\Property::where('model_type', App\Models\User::class)->where('model_id', 7)->where('key', '!=', 'stripe_id')
         ->orderBy('id')->pluck('value', 'key')->all();
 }
-/** Clear saved methods, services and the owner's properties other than the Stripe customer. */
+/** Clear saved methods, services, Auto Pay and the owner's properties other than the Stripe customer. */
 function resetSavedMethods(): void
 {
-    DB::table('services')->delete();
+    foreach (['ae_stripe_auto_pay_pending', 'services', 'ae_stripe_auto_pay'] as $table) DB::table($table)->delete();
     App\Models\BillingAgreement::withTrashed()->forceDelete();
     App\Models\Property::where('model_type', App\Models\User::class)->where('model_id', 7)->where('key', '!=', 'stripe_id')->delete();
 }

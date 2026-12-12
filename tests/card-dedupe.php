@@ -63,9 +63,8 @@ check(agreements()['pm_new']['deleted_at'] === null && $methods['pm_new']->custo
 
 // The account card can have no services, including duplicates saved before expiry matching changed.
 foreach (['on', 'off'] as $state) {
-    $accountProperty = $state === 'on' ? 'ae_stripe_auto_pay_default' : 'ae_stripe_auto_pay_card';
-    $accountChoice = json_encode(['version' => AeStripe::AUTO_PAY_CONSENT, 'user_id' => 7,
-        'accepted_at' => 1700000000, 'agreement_id' => 20], JSON_THROW_ON_ERROR);
+    $choose = fn () => seedAutoPay($owner, 20, $state === 'on');
+    $choose(); $accountChoice = autoPayRow($owner);
     $accountGateway = new AeStripe(['stripe_secret_key' => 'fake-secret', 'stripe_webhook_secret' => 'whsec_test']);
     foreach (['return', 'webhook', 'selected before detach', 'cleanup'] as $entry) {
         $methods = ['pm_old' => nativeCard('pm_old'), 'pm_new' => nativeCard('pm_new', month: $entry === 'cleanup' ? 5 : 6)];
@@ -73,12 +72,12 @@ foreach (['on', 'off'] as $state) {
         nativeAgreement(19, 'pm_old');
         nativeAgreement(20, 'pm_new', ['expiry' => $entry === 'cleanup' ? '2030-05-31' : '2030-06-30']);
         $tablesBefore = [$serviceRows(), tableRows('invoice_transactions', ['id'])];
-        if ($entry !== 'selected before detach') $owner->properties()->create(['key' => $accountProperty, 'value' => $accountChoice]);
+        if ($entry !== 'selected before detach') $choose();
         $selectedBetweenPhases = false;
         if ($entry === 'selected before detach') {
-            afterNextCommit(function () use ($owner, $accountProperty, $accountChoice, &$selectedBetweenPhases) {
+            afterNextCommit(function () use ($choose, &$selectedBetweenPhases) {
                 check(!holdsLock('ae_stripe_locks'), 'The account choice commits after the first duplicate transaction');
-                $owner->properties()->create(['key' => $accountProperty, 'value' => $accountChoice]);
+                $choose();
                 $selectedBetweenPhases = true;
             });
         }
@@ -96,7 +95,7 @@ foreach (['on', 'off'] as $state) {
                 "$entry keeps the newer account Auto Pay agreement attached and active");
             check($accountGateway->autoPayCard($owner) === 20
                 && ($accountGateway->autoPayDefault($owner) !== null) === ($state === 'on')
-                && ownerProperties()[$accountProperty] === $accountChoice,
+                && autoPayRow($owner) === $accountChoice,
                 "$entry preserves the exact account choice and Auto Pay still resolves");
         }
         check(count(agreements()) === 2 && [$serviceRows(), tableRows('invoice_transactions', ['id'])] === $tablesBefore,

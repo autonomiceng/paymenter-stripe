@@ -25,10 +25,8 @@ use Illuminate\Support\Facades\DB;
  */
 final class Disputes
 {
-    /** On a service the account's disputes hold; its creation time is when the hold began. */
-    public const SUSPENDED = 'ae_stripe_dispute_suspended';
-    /** Beside the mark: the service's paid-through date when the hold began, empty when it had none. */
-    public const PAID_THROUGH = 'ae_stripe_dispute_paid_through';
+    /** A row per service the account's disputes hold; only this class reads or writes it. */
+    private const HOLDS = 'ae_stripe_service_holds';
     /** True only while settle() sets the expiry of held services. */
     private static bool $settling = false;
 
@@ -73,9 +71,8 @@ final class Disputes
             if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
             if ($hold) {
                 // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
-                $service->properties()->updateOrCreate(['key' => self::PAID_THROUGH], ['value' => (string) $service->expires_at]);
+                DB::table(self::HOLDS)->updateOrInsert(['service_id' => $service->id], ['held_at' => now(), 'paid_through' => $service->expires_at]);
                 $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
-                $service->properties()->updateOrCreate(['key' => self::SUSPENDED], ['value' => '1']);
             } else {
                 // Nothing ends this one: keeping the expiry lets core terminate it by the host's setting.
                 $service->update(['status' => Service::STATUS_SUSPENDED]);
@@ -114,7 +111,7 @@ final class Disputes
         $disputes = self::accountDisputes($userId);
         $open = in_array('open', array_column($disputes, 'state'), true);
         $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
-        $held = Service::where('user_id', $userId)->whereHas('properties', fn ($q) => $q->where('key', self::SUSPENDED))->orderBy('id')->lockForUpdate()->get();
+        $held = Service::where('user_id', $userId)->whereIn('id', DB::table(self::HOLDS)->select('service_id'))->orderBy('id')->lockForUpdate()->get();
         if ($open || $bills) {
             $expiry = $open ? null : Invoice::whereIn('id', $bills)->min('due_at');
             self::$settling = true;
@@ -137,10 +134,10 @@ final class Disputes
     {
         $released = [];
         foreach (self::services($current) as $service) {
-            $paid = $service->properties()->where('key', self::PAID_THROUGH)->value('value');
-            // Marks first: the update hook keeps a held service's expiry empty.
-            if (!$service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete()) continue;
-            $service->update(['expires_at' => $paid ? Carbon::parse($paid) : null]);
+            if (!$hold = self::hold($service)) continue;
+            // The row first: the update hook keeps a held service's expiry empty.
+            self::endHold($service);
+            $service->update(['expires_at' => $hold->paidThrough]);
             $released[] = $service->label;
         }
         return $released;
@@ -177,26 +174,32 @@ final class Disputes
      */
     public static function resumed(Service $service): void
     {
-        if ($service->getOriginal('status') !== Service::STATUS_SUSPENDED) return;
-        $hold = $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->get()->keyBy('key');
-        if (!$mark = $hold[self::SUSPENDED] ?? null) return;
+        if ($service->getOriginal('status') !== Service::STATUS_SUSPENDED || !$hold = self::hold($service)) return;
         if ($service->status === Service::STATUS_SUSPENDED) {
             // Core's edit form demands an expiry. While a dispute is open the hold keeps it empty, so core cannot terminate.
             if (!self::$settling && $service->getOriginal('expires_at') === null) $service->expires_at = null;
             return;
         }
-        $paid = $hold[self::PAID_THROUGH]->value ?? '';
+        $paid = $hold->paidThrough;
         if (!$service->isDirty('expires_at')) {
             // Active again: the paid time left when the hold began, from today. Any other exit keeps its paid-through date,
             // and one with none before the hold has none again.
             $service->expires_at = match (true) {
-                $paid === '' => null,
-                $service->status === Service::STATUS_ACTIVE => now()->addSeconds(max(0, Carbon::parse($paid)->getTimestamp() - $mark->created_at->getTimestamp())),
-                default => Carbon::parse($paid),
+                $paid === null => null,
+                $service->status === Service::STATUS_ACTIVE => now()->addSeconds(max(0, $paid->getTimestamp() - $hold->heldAt->getTimestamp())),
+                default => $paid,
             };
         }
-        $service->properties()->whereIn('key', [self::SUSPENDED, self::PAID_THROUGH])->delete();
+        self::endHold($service);
     }
+
+    private static function hold(Service $service): ?HoldRow
+    {
+        $row = DB::table(self::HOLDS)->where('service_id', $service->id)->first();
+        return $row ? new HoldRow(Carbon::parse($row->held_at), $row->paid_through === null ? null : Carbon::parse($row->paid_through)) : null;
+    }
+
+    private static function endHold(Service $service): void { DB::table(self::HOLDS)->where('service_id', $service->id)->delete(); }
 
     /** A dispute bill paid, cancelled or deleted settles its customer's holds, in the same transaction. */
     public static function billClosed(Invoice $invoice, bool $gone = false): void

@@ -36,7 +36,7 @@ final class Commands
      */
     public function checkoutIntent($invoice, ?PaymentRequest $request, ?string $expectedRenewalKey = null, ?object $resume = null, ?bool &$reserved = null): CommandIntent
     {
-        $automated = $resume !== null || $request->payer === Payer::Renewal && $request->acceptedAmount === null;
+        $automated = $resume !== null || $request->payer === Payer::Renewal;
         for ($round = 0; $round < 4; ++$round) {
             $reserved = false;
             $reservation = $this->reserveCommand($invoice, $request, $expectedRenewalKey, $resume);
@@ -126,7 +126,7 @@ final class Commands
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
                 return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
             }
-            if ($request->payer === Payer::Renewal && $request->acceptedAmount === null && $renewal) Rules::paymentPending();
+            if ($request->payer === Payer::Renewal && $renewal) Rules::paymentPending();
             if ($attempt?->state === 'hold') Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
@@ -144,8 +144,6 @@ final class Commands
                 throw new DisplayException(self::AUTO_PAY_CARD_CHANGED);
             }
             $customerPay = in_array($request->payer, [Payer::Form, Payer::SavedCard], true);
-            // A schedule with no debit takes only its own due retry or the customer's payment.
-            if ($request->payer === Payer::Renewal && !$attempt && $renewal) throw new DisplayException('This renewal is waiting for its next automatic retry. Open the invoice to pay now.');
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
                 + $this->newCommand($current, $request, $request->customer ?? Customers::id($user), $amount, $customerPay);

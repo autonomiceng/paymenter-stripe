@@ -223,7 +223,7 @@ if ($case === 'followup-staff-race') {
         invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Ordinary cache contention cannot exhaust valid setup.');
     } elseif (str_starts_with($case, 'followup-stopped')) {
-        $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($record + ['retry' => ['attempts' => 10, 'state' => 'stopped']])]);
+        DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 10]);
         $change = substr($case, strlen('followup-stopped-'));
         if ($change === 'off') $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => false]));
         elseif ($change === 'removed') $old->delete();
@@ -240,15 +240,14 @@ if ($case === 'followup-staff-race') {
         $lock->get(); try { $healthy = DB::transaction(fn () => $create()); } finally { $lock->release(); }
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
         $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Healthy service', 'reference_type' => Service::class, 'reference_id' => $healthy->id]);
-        foreach (['broken', 'null', '7', 'true', '"text"', '{}'] as $bad) {
-            $service->properties()->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => $bad]);
-            try { $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]); }
-            catch (Throwable $e) { $assert(false, 'Malformed pending metadata must not break customer pages.'); }
-            $assert(!$delivered($page), 'Malformed metadata produces no misleading pending instruction.');
-            $assert(count($delivered(Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]))) === 1, 'Malformed metadata cannot hide a healthy invoice service.');
-        }
+        // A typed row cannot be malformed; the one invalid row it can hold names another owner.
+        DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['user_id' => User::create(['email' => 'other@example.com', 'password' => 'synthetic'])->id]);
+        try { $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]); }
+        catch (Throwable $e) { $assert(false, 'Invalid pending work must not break customer pages.'); }
+        $assert(!$delivered($page), 'Invalid pending work produces no misleading pending instruction.');
+        $assert(count($delivered(Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]))) === 1, 'Invalid pending work cannot hide a healthy invoice service.');
         invoke($gateway, 'retryAutoPayInheritance');
-        $assert($service->fresh()->billing_agreement_id === null && $healthy->fresh()->billing_agreement_id === $old->id, 'Malformed metadata never authorizes binding; healthy work still completes.');
+        $assert($service->fresh()->billing_agreement_id === null && $healthy->fresh()->billing_agreement_id === $old->id, 'Invalid pending work never authorizes binding; healthy work still completes.');
     } elseif ($case === 'followup-transfer-rollback') {
         $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
         try { DB::transaction(function () use ($service, $otherUser) { $service->update(['user_id' => $otherUser->id]); throw new RuntimeException('Rollback'); }); } catch (RuntimeException $e) {}

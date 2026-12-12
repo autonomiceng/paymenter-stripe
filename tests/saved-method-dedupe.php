@@ -67,8 +67,8 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     }
     if (!getenv('PAY_DEDUPE_PR69_CASE') || getenv('PAY_DEDUPE_PR69_CASE') === 'brands') {
         foreach (['setup', 'checkout'] as $entry) {
-            $user->props->values = ['ae_stripe_auto_pay_default' => json_encode(['version' => AeStripe::AUTO_PAY_CONSENT,
-                'user_id' => 7, 'accepted_at' => 1794071700, 'agreement_id' => 19])];
+            $user->props->values = [];
+            seedAutoPay($user, 19);
             $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
             foreach ($methods as $remote) $remote->card->brand = 'eftpos_au';
             ExtensionHelper::$agreements = ['pm_old' => array_replace($row(19, 'pm_old', 'eftpos_au'), ['name' => 'Card **** 4242'])];
@@ -140,7 +140,8 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         check(!array_filter(array_slice(Http::$calls, $calls), fn ($call) => $call[0] === 'post'), 'Conflicting alias references never authorize provider writes');
     }
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'remove') {
-        $user->props->values = ['ae_stripe_auto_pay_default' => json_encode(['agreement_id' => 19])];
+        $user->props->values = [];
+        seedAutoPay($user, 19);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card'), 'pm_new' => $row(20, 'pm_new', 'card')];
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new')];
         $clicked = new BillingAgreement(ExtensionHelper::$agreements['pm_new']);
@@ -160,7 +161,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             'Gateway soft-deletes the other matching local agreements and leaves the clicked row to core');
         $clicked->delete();
         check(count(BillingAgreement::where('user_id', 7)->get()) === 0, 'Core deleting the clicked row leaves no active detached copies');
-        check(!isset($user->props->values['ae_stripe_auto_pay_default']), 'Removing copies clears the older Auto Pay selection');
+        check(autoPayRow($user)['card_id'] === null && autoPayRow($user)['consented_at'] === null, 'Removing copies clears the older Auto Pay selection');
     }
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'notice') {
         $user->props->values = [];
@@ -195,13 +196,14 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
         check(count(ExtensionHelper::$agreements) === 2 && isset(ExtensionHelper::$agreements['pm_new']), 'Distinct or unknown Link accounts are never merged: ' . $case);
     }
-    $choice = json_encode(['version' => AeStripe::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1794071700, 'agreement_id' => 19]);
-    $user->props->values = ['ae_stripe_auto_pay_default' => $choice];
+    $user->props->values = [];
+    seedAutoPay($user, 19);
+    $choice = autoPayRow($user);
     $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new', 6)];
     ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card'), 'pm_new' => $row(20, 'pm_new', 'card')];
     $setup->id = 'seti_selected_older';
     $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
-    check($gateway->autoPayCard($user) === 19 && $user->props->values['ae_stripe_auto_pay_default'] === $choice
+    check($gateway->autoPayCard($user) === 19 && autoPayRow($user) === $choice
         && ExtensionHelper::$agreements['pm_old']['deleted_at'] === null && ExtensionHelper::$agreements['pm_new']['deleted_at'] === null
         && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_new']->customer === 'cus_owner',
         'An older selected Auto Pay agreement survives, still attached, while the newest duplicate is updated');

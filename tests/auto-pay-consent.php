@@ -11,6 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 $oldAgreements = ExtensionHelper::$agreements;
 $oldSnapshot = BillingAgreement::$snapshot;
 $oldProperties = $user->props->values;
+$oldAutoPay = DB::$tables['ae_stripe_auto_pay'] ?? [];
 $oldEnabled = Gateway::$enabled;
 $oldBundled = Gateway::$bundled;
 $oldBundledEnabled = Gateway::$bundledEnabled;
@@ -27,7 +28,6 @@ $gatewayId = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
 ExtensionHelper::$agreements = ['pm_default' => ['id' => 91, 'user_id' => 7, 'gateway_id' => $gatewayId,
     'external_reference' => 'pm_default', 'deleted_at' => null]];
 $choice = ['enabled' => true, 'agreement_id' => 91, 'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT];
-$property = 'ae_stripe_auto_pay_default';
 $existing = new Service;
 $existing->subscription_id = null;
 $existing->plan->type = 'recurring';
@@ -50,9 +50,9 @@ Service::$row = $existing;
 // Bundled Stripe retains ownership until adoption, including existing service links.
 $existing->billing_agreement_id = 55;
 Gateway::$bundled = true; Gateway::$bundledEnabled = true;
-$beforeProperties = $user->props->values;
+$beforeProperties = [$user->props->values, autoPayRow($user)];
 check($gateway->saveAutoPayDefault(new Request($choice))['status'] === 409, 'Turning Auto Pay on while bundled Stripe owns payments is refused');
-check($existing->billing_agreement_id === 55 && $user->props->values === $beforeProperties,
+check($existing->billing_agreement_id === 55 && [$user->props->values, autoPayRow($user)] === $beforeProperties,
     'Refused enrollment leaves existing gateway links, preferences and consent unchanged');
 $gateway->saveAutoPayDefault(new Request(['agreement_id' => 91]));
 check($gateway->autoPayCard($user) === 91 && $existing->billing_agreement_id === 55,
@@ -90,9 +90,10 @@ foreach (['user_id' => 8, 'gateway_id' => $gatewayId + 1, 'deleted_at' => '2026-
     ExtensionHelper::$agreements['pm_added'][$field] = $saved;
 }
 $gateway->saveAutoPayDefault(new Request($choice));
-$gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
-check($gateway->autoPayDefault($user)['agreement_id'] === 91 && $existing->billing_agreement_id === 91,
-    'A card preference alone cannot change existing charging consent');
+$before = autoPayRow($user);
+$response = $gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
+check($response['status'] === 409 && ($response['data']['message'] ?? '') !== '' && autoPayRow($user) === $before
+    && $existing->billing_agreement_id === 91, 'A card preference alone while Auto Pay is on is refused and saves nothing');
 unset(ExtensionHelper::$agreements['pm_selected'], ExtensionHelper::$agreements['pm_added']);
 $gateway->saveAutoPayDefault(new Request($choice));
 
@@ -131,11 +132,12 @@ $service = $newService(); Gateway::$enabled = false; $created($service);
 check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a new service'); Gateway::$enabled = true;
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
-foreach (['1', 'true', json_encode(array_replace($record, ['version' => 'off_session_v1'])), json_encode(array_replace($record, ['version' => 'auto_pay_new_services_v2'])),
-    json_encode(array_replace($record, ['user_id' => 99]))] as $legacy) {
-    $user->props->values[$property] = $legacy;
+// Consent in older words, or with its acceptance time or count missing.
+foreach ([['consent_version' => 'off_session_v1'], ['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => null],
+    ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
+    seedAutoPay($user, 91, columns: $columns);
     $service = $newService(); $created($service);
-    check($service->billing_agreement_id === null, 'Legacy or foreign account data grants no new service scope');
+    check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Consent in older words or missing a part reads as off and grants no new service scope');
 }
 $gateway->saveAutoPayDefault(new Request($choice));
 BillingAgreement::$snapshot = ExtensionHelper::$agreements;
@@ -145,7 +147,7 @@ check($service->billing_agreement_id === null, 'Current read refuses a removed c
 BillingAgreement::$snapshot = null;
 check($gateway->autoPayDefault($user) === null, 'Removed card makes the displayed default Off');
 ExtensionHelper::$agreements['pm_default']['deleted_at'] = null;
-DB::$beforeUserLock = function () use ($user, $property) { unset($user->props->values[$property]); };
+DB::$beforeUserLock = fn () => seedAutoPay($user, 91, false);
 $service = $newService(); $created($service);
 check($service->billing_agreement_id === null, 'Opt-out committed before the user lock prevents new-service enrollment');
 $current = $newService(); $current->billing_agreement_id = 55;
@@ -182,7 +184,7 @@ check(count(Http::$calls) === $beforeCalls, 'Account consent and new-service ass
 $gateway->saveAutoPayDefault(new Request($choice));
 Http::$handler = function ($verb, $path) { if ($verb === 'get') return ['id' => 'pm_default', 'customer' => null]; throw new RuntimeException('Unexpected request'); };
 check($gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_default'])) === true
-    && $current->billing_agreement_id === null && !isset($user->props->values[$property]), 'Removing the account card turns Auto Pay off');
+    && $current->billing_agreement_id === null && autoPayRow($user)['consented_at'] === null, 'Removing the account card turns Auto Pay off');
 check($gateway->autoPayCard($user) === null, 'Removing the chosen card clears its saved preference');
 Http::$handler = null;
 
@@ -292,12 +294,12 @@ ExtensionHelper::$agreements['pm_turn_on'] = ['id' => 94, 'user_id' => 7, 'gatew
 $card = BillingAgreement::where('id', 94)->firstOrFail();
 $first = new Invoice($user); $first->id = 31;
 $second = new Invoice($user); $second->id = 32;
-$before = $user->props->values;
+$before = [$user->props->values, autoPayRow($user)];
 $payer->decline = 'Your bank declined this card. Try a different card, or contact your bank.';
 $result = $payer->turnOnAutoPayAndPay($user, $card, [[$first, '20.00'], [$second, '15.00']], AeStripe::AUTO_PAY_CONSENT);
 check($result['enabled'] === false && $result['message'] === $payer->decline && $result['invoices'] === [['id' => 31, 'status' => 'pending']],
     'A declined first payment returns its reason and turns nothing on');
-check($payer->autoPayDefault($user) === null && $existing->billing_agreement_id === 55 && $user->props->values === $before
+check($payer->autoPayDefault($user) === null && $existing->billing_agreement_id === 55 && [$user->props->values, autoPayRow($user)] === $before
     && $payer->charges === [[31, '20.00', 94, false]], 'A declined first payment leaves Auto Pay, service links and the other invoices untouched');
 $payer->charges = [];
 foreach ([['auto_pay_new_services_v2', true, false], [AeStripe::AUTO_PAY_CONSENT, false, false], [AeStripe::AUTO_PAY_CONSENT, true, true]] as [$version, $enabled, $bundled]) {
@@ -512,6 +514,7 @@ $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 ExtensionHelper::$agreements = $oldAgreements;
 BillingAgreement::$snapshot = $oldSnapshot;
 $user->props->values = $oldProperties;
+DB::$tables['ae_stripe_auto_pay'] = $oldAutoPay;
 Gateway::$enabled = $oldEnabled;
 Gateway::$bundled = $oldBundled;
 Gateway::$bundledEnabled = $oldBundledEnabled;

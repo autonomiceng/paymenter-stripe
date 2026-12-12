@@ -65,16 +65,18 @@ scope requires fresh authenticated acceptance even for an existing saved card; t
 new-services-only `auto_pay_new_services_v2` record grants nothing new. Off: `{"enabled":false}`.
 To save only the card preference, post `{"agreement_id":123}` without `enabled`.
 This checks ownership and saves the choice without changing any account or service
-charging consent. On always requires the full fresh consent request above.
+charging consent. While Auto Pay is on for the account, its card is the choice: a pick of
+another card alone is refused with 409, and the full On request above changes the card.
+On always requires the full fresh consent request above.
 A 200 returns `ok`; switch requests also return `enabled` and, when on,
-`services` (how many were linked). Preserve the
+`services` (how many were linked). A 409 carries a `message` to show the customer. Preserve the
 control on errors. No default is inferred from setup completion.
 
-The property `ae_stripe_auto_pay_default` records version, user ID, server acceptance
-time and agreement ID. On links every recurring, uncancelled service of the user to the
-card, under the user lock; off unlinks every service and keeps the card choice in
-`ae_stripe_auto_pay_card`, separately from charging consent. Stripe subscriptions keep their own
-billing either way. Native Service Created records pending inheritance with each new recurring service
+The user's `ae_stripe_auto_pay` row records the card, and while Auto Pay is on, the consent version, server
+acceptance time and the choice count it was given at. On links every recurring, uncancelled service of the user to
+the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.
+Stripe subscriptions keep their own billing either way.
+Native Service Created records pending inheritance with each new recurring service
 without a selected agreement or subscription. Binding runs after the order commits. A busy card lock leaves
 the order intact; the once-per-minute scheduler retries durable pending work with current ownership and consent checks.
 The invoice and service show pending setup and manual-payment guidance. A service ordered while AE Stripe is paused
@@ -199,8 +201,8 @@ The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services
 
-Service Created persists the exact account consent in the new service's `ae_stripe_auto_pay_pending` property
-with the order. The after-commit attempt uses the shared card lock before opening its own user/service transaction.
+Service Created records the new service in `ae_stripe_auto_pay_pending` with the order, naming the account consent
+by its choice count. The after-commit attempt uses the shared card lock before opening its own user/service transaction.
 A busy lock never fails the order. Pending work survives a lost callback and the once-per-minute scheduler retries it.
 The service and its invoice show a warning explaining pending setup, automatic retry and manual invoice payment.
 Every attempt rechecks current account consent, service ownership, subscription state, plan and card eligibility.

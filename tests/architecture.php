@@ -24,9 +24,10 @@ $owners = [
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
     // Payments/Attempt.php reads and writes the attempts table; migrations own it.
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
-    // AutoPay/Account reads and writes the Auto Pay records.
-    'an Auto Pay record' => [['AutoPay/Account.php'],
-        '/\bAUTO_PAY_(?:PROPERTY|CARD|GENERATION|PENDING)\b|[\x27"]ae_stripe_auto_pay_(?:default|card|gen|pending)[\x27"]/'],
+    // AutoPay/Account reads and writes the Auto Pay tables; migrations own them.
+    'an Auto Pay table' => [['AutoPay/Account.php', 'database/'], '/[\x27"]ae_stripe_auto_pay(?:_pending)?[\x27"]/'],
+    // Receipts/Disputes reads and writes the dispute holds; migrations own the table.
+    'the service holds table' => [['Receipts/Disputes.php', 'database/'], '/[\x27"]ae_stripe_service_holds[\x27"]/'],
     // Payments/Reviews reads back the audit rows the code decides on.
     'an audit new_values query' => [['Payments/Reviews.php'], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.

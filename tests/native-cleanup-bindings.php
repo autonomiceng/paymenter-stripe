@@ -39,9 +39,7 @@ foreach (['service-during', 'service-reserved', 'invoice-reserved', 'repair-serv
                 if (!$entered && $scenario === 'repair-service') {
                     $entered = true;
                     $service->update(['billing_agreement_id' => $new->id]);
-                    foreach (['ae_stripe_auto_pay_default', 'ae_stripe_auto_pay_card'] as $key) $user->properties()->create(['key' => $key, 'value' => json_encode([
-                        'user_id' => $user->id, 'agreement_id' => $new->id, 'accepted_at' => 1700000000, 'version' => 'auto_pay_account_v2',
-                    ])]);
+                    seedAutoPay($user, $new->id, columns: ['consented_at' => 1700000000]);
                 }
                 $remote['customer'] = null;
             } elseif ($path !== '/v1/payment_methods/' . $id) continue;
@@ -58,10 +56,8 @@ foreach (['service-during', 'service-reserved', 'invoice-reserved', 'repair-serv
         $assert($result === 0 && $entered, 'Cleanup completes while the native service action is refused during detach: ' . implode(' ', $lines));
         if ($scenario === 'repair-service') {
             $assert($service->fresh()->billing_agreement_id === $old->id && $new->fresh()->trashed(), 'Native reconciliation moves a bypassed service binding to the verified survivor.');
-            foreach (['ae_stripe_auto_pay_default', 'ae_stripe_auto_pay_card'] as $key) {
-                $saved = json_decode($user->properties()->where('key', $key)->first()->value, true);
-                $assert($saved['agreement_id'] === $old->id && $saved['accepted_at'] === 1700000000, 'Native reconciliation preserves account consent and selection.');
-            }
+            $saved = autoPayRow($user);
+            $assert($saved['card_id'] === $old->id && $saved['consented_at'] === 1700000000, 'Native reconciliation preserves account consent and selection.');
         }
         $page->set('selectedMethod', $old->ulid)->call('updateBillingAgreement');
         $assert($service->fresh()->billing_agreement_id === $old->id, 'Binding the surviving card succeeds after cleanup releases its lock.');

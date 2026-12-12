@@ -1001,10 +1001,10 @@ $cases['auto-pay-settlement-core-upgrade'] = [
         return 'settled';
     }, 'check' => function ($r) use ($rows) {
         $card = App\Models\BillingAgreement::where('external_reference', 'pm_946')->value('id');
-        $record = json_decode(User::findOrFail(7)->properties()->where('key', 'ae_stripe_auto_pay_default')->value('value') ?? 'null', true);
+        $autoPay = autoPayRow(User::findOrFail(7));
         return $r['a']['ok'] === 'upgraded' && $r['b']['ok'] === 'settled'
             && App\Models\Service::firstOrFail()->product->slug === 'upgrade' && App\Models\Service::firstOrFail()->billing_agreement_id === $card
-            && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($record['agreement_id'] ?? null) === $card
+            && $rows(946) === [[20.0, 'succeeded', false]] && Invoice::findOrFail(946)->status === 'paid' && ($autoPay['card_id'] ?? null) === $card && ($autoPay['consented_at'] ?? null) !== null
             && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_auto_pay_mail:on:customer')->where('recipient_id', 7)->count() === 1;
     },
 ];
@@ -1220,7 +1220,7 @@ function workerLine(array $worker, ?callable $stop = null): ?string
 function resetFixtureTables(): void
 {
     $tables = ['ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
-        'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
+        'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
         ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
     DB::statement('set foreign_key_checks = 0');

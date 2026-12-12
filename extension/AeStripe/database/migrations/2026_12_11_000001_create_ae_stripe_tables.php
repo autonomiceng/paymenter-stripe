@@ -124,6 +124,45 @@ return new class extends Migration
             $table->string('scope', 80)->primary();
         });
 
+        // AutoPay/Account.php: a customer's Auto Pay. The card is their choice and, while consent is recorded, the card
+        // Auto Pay charges. The consent columns are all set while Auto Pay is on for the account and all null while off.
+        Schema::create('ae_stripe_auto_pay', function (Blueprint $table) {
+            $table->unsignedBigInteger('user_id')->primary();
+            $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
+            // The choice count: every Off and every turn-on moves it, so a consent given before then cannot turn Auto Pay on.
+            $table->unsignedInteger('generation')->default(0);
+            $table->unsignedBigInteger('card_id')->nullable();
+            $table->string('consent_version', 40)->nullable();
+            $table->unsignedBigInteger('consented_at')->nullable();
+            // The count when this consent was recorded. A turn-on with the same card moves the count, not the consent.
+            $table->unsignedInteger('consent_generation')->nullable();
+            // The staff member who took the consent on a phone call, and the last one who moved it to another card.
+            $table->unsignedBigInteger('consent_staff_id')->nullable();
+            $table->unsignedBigInteger('card_set_by')->nullable();
+            $table->unsignedBigInteger('card_set_at')->nullable();
+        });
+
+        // AutoPay/Account.php: a new service that takes the account's Auto Pay card once it can bind.
+        Schema::create('ae_stripe_auto_pay_pending', function (Blueprint $table) {
+            $table->unsignedBigInteger('service_id')->primary();
+            $table->foreign('service_id')->references('id')->on('services')->cascadeOnDelete();
+            $table->unsignedBigInteger('user_id');
+            $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
+            // The consent it inherits, by that consent's choice count.
+            $table->unsignedInteger('consent_generation');
+            // Failed binding tries; it stops at Inheritance::MAX_TRIES.
+            $table->unsignedTinyInteger('attempts')->default(0);
+        });
+
+        // Receipts/Disputes.php: a service suspended while its customer's disputes hold it.
+        Schema::create('ae_stripe_service_holds', function (Blueprint $table) {
+            $table->unsignedBigInteger('service_id')->primary();
+            $table->foreign('service_id')->references('id')->on('services')->cascadeOnDelete();
+            $table->dateTime('held_at');
+            // The service's paid-through date when the hold began; null when it had none.
+            $table->dateTime('paid_through')->nullable();
+        });
+
         $this->createTransactionMethods();
     }
 
@@ -143,6 +182,7 @@ return new class extends Migration
 
     public function down(): void
     {
+        foreach (['ae_stripe_service_holds', 'ae_stripe_auto_pay_pending', 'ae_stripe_auto_pay'] as $table) Schema::dropIfExists($table);
         foreach (['ae_stripe_transaction_methods', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
             'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));

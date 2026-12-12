@@ -8,18 +8,20 @@ use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
+use Illuminate\Support\Facades\DB;
 
-/** The account's Auto Pay state and the consent a payment carries to turn it on; the only reader and writer of its records. */
+/**
+ * The account's Auto Pay state and the consent a payment carries to turn it on; the only reader and writer of the
+ * ae_stripe_auto_pay and ae_stripe_auto_pay_pending tables.
+ */
 final class Account
 {
     // Account scope: every recurring service, current and new. The sentence is in autoPayConsent().
     public const AUTO_PAY_CONSENT = 'auto_pay_account_v2';
-    public const AUTO_PAY_PROPERTY = 'ae_stripe_auto_pay_default';
-    public const AUTO_PAY_CARD = 'ae_stripe_auto_pay_card';
-    // Counts every Off and every new turn-on. A consent given before the count moved is older than the customer's
-    // latest choice, so a payment that lands later never turns Auto Pay on over it.
-    public const AUTO_PAY_GENERATION = 'ae_stripe_auto_pay_gen';
-    public const AUTO_PAY_PENDING = 'ae_stripe_auto_pay_pending';
+    private const TABLE = 'ae_stripe_auto_pay';
+    private const PENDING = 'ae_stripe_auto_pay_pending';
+    private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
+        'consent_staff_id' => null, 'card_set_by' => null, 'card_set_at' => null];
     public const AUTO_PAY_CHANGED = 'Auto Pay changed. Refresh the invoice before paying.';
 
     /**
@@ -68,17 +70,20 @@ final class Account
         return false;
     }
 
-    /** The Auto Pay choice count, read when consent is given and checked again before that consent turns Auto Pay on. */
+    /**
+     * The Auto Pay choice count, read when consent is given and checked again before that consent turns Auto Pay on.
+     * Every Off and every turn-on moves it, so a payment that lands later never turns Auto Pay on over a newer choice.
+     */
     public static function autoPayGeneration(User $user): int
     {
-        return (int) ($user->properties()->where('key', self::AUTO_PAY_GENERATION)->first()?->value ?? 0);
+        return self::row($user)?->generation ?? 0;
     }
 
     /** The caller holds the user lock. */
     public static function nextAutoPayGeneration(User $user): int
     {
         $next = self::autoPayGeneration($user) + 1;
-        $user->properties()->updateOrCreate(['key' => self::AUTO_PAY_GENERATION], ['value' => (string) $next]);
+        self::save($user, ['generation' => $next]);
         return $next;
     }
 
@@ -97,76 +102,112 @@ final class Account
     /** A saved card or off-session saving consent alone never grants this scope. */
     public static function autoPayDefault(User $user): ?array
     {
-        $record = self::read($user, self::AUTO_PAY_PROPERTY);
-        if (!self::consentRecord($record, $user->id)) return null;
-        $gateway = Settings::gatewayQuery()->first();
-        $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])
-            ->where('user_id', $user->id)->where('gateway_id', $gateway->id) : null;
-        $agreement = $query?->first();
-        return $agreement ? $record : null;
+        if (!$row = self::consented($user)) return null;
+        return ['version' => $row->consentVersion, 'user_id' => (int) $user->id, 'accepted_at' => $row->consentedAt, 'agreement_id' => $row->cardId]
+            + ($row->consentStaffId === null ? [] : ['consent_via' => 'phone', 'consent_staff' => $row->consentStaffId])
+            + ($row->cardSetBy === null ? [] : ['card_set_by' => $row->cardSetBy, 'card_set_at' => $row->cardSetAt]);
     }
 
-    /** A consent record in our words, accepted by $userId, naming a card: the account record or a service's pending copy. */
-    public static function consentRecord($record, $userId): bool
+    /** The account's row while it holds a consent in our words for this customer's saved card here; null otherwise. */
+    public static function consented(User $user): ?AccountRow
     {
-        return is_array($record) && ($record['version'] ?? null) === self::AUTO_PAY_CONSENT
-            && ($record['user_id'] ?? null) == $userId && !empty($record['accepted_at']) && is_int($record['agreement_id'] ?? null);
+        $row = self::row($user);
+        return $row?->consentVersion === self::AUTO_PAY_CONSENT && self::ownCard($user, $row->cardId) ? $row : null;
     }
 
-    /** The customer's saved choice, independent of charging consent. Older enabled accounts keep their card. */
+    /** The customer's saved choice, independent of charging consent; while Auto Pay is on, the card it charges. */
     public static function autoPayCard(User $user): ?int
     {
-        if ($default = self::autoPayDefault($user)) return $default['agreement_id'];
-        $record = self::read($user, self::AUTO_PAY_CARD);
-        if (!is_array($record)) return null;
-        if (($record['user_id'] ?? null) != $user->id || !is_int($record['agreement_id'] ?? null)) return null;
+        $card = self::row($user)?->cardId;
+        return self::ownCard($user, $card) ? $card : null;
+    }
+
+    public static function row(User $user): ?AccountRow
+    {
+        $row = DB::table(self::TABLE)->where('user_id', $user->id)->first();
+        return $row ? AccountRow::from($row) : null;
+    }
+
+    private static function save(User $user, array $values): void { DB::table(self::TABLE)->updateOrInsert(['user_id' => $user->id], $values); }
+
+    private static function ownCard(User $user, ?int $id): bool
+    {
         $gateway = Settings::gatewayQuery()->first();
-        $query = $gateway ? BillingAgreement::where('id', $record['agreement_id'])->where('user_id', $user->id)
-            ->where('gateway_id', $gateway->id) : null;
-        return $query?->first() ? $record['agreement_id'] : null;
+        return $id && $gateway && BillingAgreement::where('id', $id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
     }
 
-    private static function read(User $user, string $key): mixed { return json_decode($user->properties()->where('key', $key)->first()?->value ?? 'null', true); }
-    private static function write(User $user, string $key, array $record): void { $user->properties()->updateOrCreate(['key' => $key], ['value' => json_encode($record, JSON_THROW_ON_ERROR)]); }
-    public static function storeAutoPayDefault(User $user, array $record): void { self::write($user, self::AUTO_PAY_PROPERTY, $record); }
-    public static function forgetAutoPayDefault(User $user): void { $user->properties()->where('key', self::AUTO_PAY_PROPERTY)->delete(); }
-    // The card is stored twice on purpose: Off deletes the consent record and keeps this choice, so the picker and the
-    // next turn-on keep the customer's card. A picker change saves only the choice.
-    public static function rememberAutoPayCard(User $user, int $agreementId): void { self::write($user, self::AUTO_PAY_CARD, ['user_id' => (int) $user->id, 'agreement_id' => $agreementId]); }
-
-    /** A removed card leaves the consent record (counted as a new choice) and the card choice that name it. */
-    public static function forgetAutoPayCard(User $user, int $agreementId): void
+    /**
+     * Consent to charge $agreementId, given at $acceptedAt (by phone when $staffId took it), recorded as choice
+     * $generation; $cardSetBy staff moved it to this card. The only writer of consent: it sets every part at once.
+     */
+    public static function storeAutoPayConsent(User $user, int $agreementId, int $acceptedAt, int $generation, ?int $staffId = null,
+        ?int $cardSetBy = null): void
     {
-        if ((self::read($user, self::AUTO_PAY_PROPERTY)['agreement_id'] ?? null) === $agreementId) {
-            self::nextAutoPayGeneration($user);
-            self::forgetAutoPayDefault($user);
-        }
-        if ((self::read($user, self::AUTO_PAY_CARD)['agreement_id'] ?? null) === $agreementId) $user->properties()->where('key', self::AUTO_PAY_CARD)->delete();
+        self::save($user, ['card_id' => $agreementId, 'consent_version' => self::AUTO_PAY_CONSENT, 'consented_at' => $acceptedAt,
+            'consent_generation' => $generation, 'consent_staff_id' => $staffId, 'card_set_by' => $cardSetBy,
+            'card_set_at' => $cardSetBy === null ? null : time()]);
     }
 
-    /** Card cleanup moves both records from a removed duplicate to the kept card. False when one names another user. */
-    public static function moveAutoPayCard(User $user, int $from, int $to): bool
+    /** Staff move the customer's consent to another card: the acceptance stays; the card, its count and who moved it are new. */
+    public static function storeStaffAutoPayCard(User $user, int $agreementId, int $generation, int $staffId): void
     {
-        foreach ([self::AUTO_PAY_PROPERTY, self::AUTO_PAY_CARD] as $key) {
-            $record = self::read($user, $key);
-            if (($record['agreement_id'] ?? null) != $from) continue;
-            if (($record['user_id'] ?? null) != $user->id) return false;
-            $record['agreement_id'] = $to;
-            self::write($user, $key, $record);
-        }
+        $consent = self::consented($user) ?? throw new \LogicException('Staff can move only a recorded Auto Pay consent.');
+        self::storeAutoPayConsent($user, $agreementId, $consent->consentedAt, $generation, $consent->consentStaffId, $staffId);
+    }
+
+    /** Off keeps the card as the customer's choice. */
+    public static function forgetAutoPayConsent(User $user): void { self::save($user, self::NO_CONSENT); }
+
+    /**
+     * A card pick alone, from the picker or staff with Auto Pay off. False, saving nothing, while a consent charges
+     * another card: only a turn-on changes that card. A consent whose card is gone already reads off and goes with the pick.
+     */
+    public static function rememberAutoPayCard(User $user, int $agreementId): bool
+    {
+        if ($consent = self::consented($user)) return $consent->cardId === $agreementId;
+        self::save($user, ['card_id' => $agreementId] + self::NO_CONSENT);
         return true;
     }
 
-    /** The user records an Auto Pay choice (on, off, another card) changes. */
-    public static function autoPayChoiceKey(string $key): bool { return in_array($key, [self::AUTO_PAY_PROPERTY, self::AUTO_PAY_CARD, self::AUTO_PAY_GENERATION], true); }
+    /** A removed card stops being the choice and ends the consent that charges it, counted as a new choice. */
+    public static function forgetAutoPayCard(User $user, int $agreementId): void
+    {
+        $row = self::row($user);
+        if ($row?->cardId !== $agreementId) return;
+        if ($row->consentedAt !== null) self::nextAutoPayGeneration($user);
+        self::save($user, ['card_id' => null] + self::NO_CONSENT);
+    }
 
-    // A new service's inherited consent (the account record as JSON, plus its bind retries) until it binds. The If form
-    // deletes it only while it still holds $value.
-    public static function pendingAutoPay(Service $service): ?string { return $service->properties()->where('key', self::AUTO_PAY_PENDING)->first()?->value; }
-    public static function setPendingAutoPay(Service $service, string $value): void { $service->properties()->updateOrCreate(['key' => self::AUTO_PAY_PENDING], ['value' => $value]); }
-    public static function servicesPendingAutoPay() { return Service::whereHas('properties', fn ($query) => $query->where('key', self::AUTO_PAY_PENDING)); }
-    public static function clearPendingAutoPay(Service $service) { return $service->properties()->where('key', self::AUTO_PAY_PENDING)->delete(); }
-    public static function clearPendingAutoPayIf(Service $service, string $value) { return $service->properties()->where('key', self::AUTO_PAY_PENDING)->where('value', $value)->delete(); }
+    /** Card cleanup moves the choice, and the consent on it, from a removed duplicate to the kept card. */
+    public static function moveAutoPayCard(User $user, int $from, int $to): void
+    {
+        DB::table(self::TABLE)->where('user_id', $user->id)->where('card_id', $from)->update(['card_id' => $to]);
+    }
+
+    public static function pendingAutoPay(Service $service): ?PendingRow
+    {
+        $row = DB::table(self::PENDING)->where('service_id', $service->id)->first();
+        return $row ? new PendingRow((int) $row->service_id, (int) $row->user_id, (int) $row->consent_generation, (int) $row->attempts) : null;
+    }
+
+    public static function setPendingAutoPay(PendingRow $pending): void
+    {
+        DB::table(self::PENDING)->updateOrInsert(['service_id' => $pending->serviceId],
+            ['user_id' => $pending->userId, 'consent_generation' => $pending->consentGeneration, 'attempts' => $pending->attempts]);
+    }
+
+    public static function servicesPendingAutoPay() { return Service::whereIn('id', DB::table(self::PENDING)->select('service_id')); }
+    public static function clearPendingAutoPay(Service $service) { return DB::table(self::PENDING)->where('service_id', $service->id)->delete(); }
+
+    // The If forms change the row only while it still equals $pending.
+    public static function clearPendingAutoPayIf(PendingRow $pending): int { return self::pendingIs($pending)->delete(); }
+    public static function countPendingAutoPayTry(PendingRow $pending): int { return self::pendingIs($pending)->update(['attempts' => $pending->attempts + 1]); }
+
+    private static function pendingIs(PendingRow $pending)
+    {
+        return DB::table(self::PENDING)->where('service_id', $pending->serviceId)->where('user_id', $pending->userId)
+            ->where('consent_generation', $pending->consentGeneration)->where('attempts', $pending->attempts);
+    }
 
     /** How the consent line and the turn-on email name a saved method: "•••• 4242" or "your Link wallet". */
     public static function autoPayCardLabel(BillingAgreement $agreement): string

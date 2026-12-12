@@ -11,6 +11,7 @@ global $count;
 $case = $cleanupCase ?? getenv('PAY_CLEANUP_CASE');
 $user = User::$row = new User(new Properties('cus_owner'));
 Invoice::$row = new Invoice($user);
+DB::$tables['ae_stripe_auto_pay'] = [];
 Gateway::$rows = null;
 Gateway::$enabled = Gateway::$present = true;
 Gateway::$deleted = false;
@@ -73,7 +74,7 @@ if ($case === 'http') {
                 case 'expiry': ExtensionHelper::$agreements['pm_old']['expiry'] = '2035-05-31'; break;
                 case 'receipt': $user->props->values['ae_stripe_duplicate_pm_new'] = json_encode(['customer' => 'cus_owner', 'gateway' => 2, 'kept' => 'pm_foreign']); break;
                 case 'service': DB::$tables['services'] = [['id' => 41, 'billing_agreement_id' => 20]]; break;
-                case 'account': $user->props->values['ae_stripe_auto_pay_card'] = json_encode(['user_id' => 7, 'agreement_id' => 20]); break;
+                case 'account': seedAutoPay($user, 20, false); break;
             }
         };
     });

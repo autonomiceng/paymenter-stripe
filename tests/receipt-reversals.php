@@ -3,8 +3,6 @@
 use App\Models\{BillingAgreement, Credit, Gateway, Invoice, InvoiceTransaction, Product, Role, Server, Service, User};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\{Artisan, DB};
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Disputes;
 
 // batch3-click/stripe-replay-open.json: invoice 47 received 1099, external refund 100 USD cents.
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
@@ -127,7 +125,7 @@ Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has alread
 $lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
 $noExpiry = nativeService(); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
-$marked = fn ($service) => $service->properties()->where('key', Disputes::SUSPENDED)->exists();
+$marked = fn ($service) => DB::table('ae_stripe_service_holds')->where('service_id', $service->id)->exists();
 $s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
     'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1200,
     'status' => 'needs_response', 'created' => 1793400001, 'evidence_details' => (object) ['due_by' => 1794182399], 'metadata' => (object) []];
@@ -355,7 +353,7 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
 // The paid invoice bills hosting on Auto Pay whose term ended yesterday, a service suspended before the dispute, a domain,
 // and hosting with ten paid days left.
 $card = BillingAgreement::create(['user_id' => 7, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'expiry' => '2030-06-30', 'external_reference' => 'pm_dispute']);
-$owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
+seedAutoPay($owner, $card->id, columns: ['consented_at' => 1793400000]);
 [$hosting, $held, $domain, $second, $moved] = [nativeService([$i]), nativeService(), nativeService(), nativeService(), nativeService()];
 $moved->update(['user_id' => $other->id]); // Staff moved it to another customer after the invoice was paid.
 $hosting->update(['billing_agreement_id' => $card->id, 'expires_at' => now()->subDay()]); $held->update(['status' => 'suspended']);
@@ -381,7 +379,7 @@ Carbon::setTestNow(now()->addDays(30)); $second->fresh()->update(['status' => 'a
 check($second->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString() && !$marked($second),
     'Leaving Suspended resumes today plus the paid days left at open and ends the hold');
 $second->fresh()->update(['status' => 'suspended']); Carbon::setTestNow();
-check(!$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $hosting->fresh()->billing_agreement_id === null,
+check($gateway->autoPayDefault($owner) === null && $hosting->fresh()->billing_agreement_id === null,
     'Open turns Auto Pay off for the account and unlinks its services');
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:disputed', 500);
 check($return['state'] === 'void' && !$s->posts && !credits(),
@@ -393,7 +391,7 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
     && count(notices()) === $noticeCount + 1, 'A won dispute clears an existing work item and tells staff once');
 check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->status] === ['active', 'suspended', 'suspended'] && !$marked($hosting)
     && $hosting->fresh()->expires_at->toDateString() === now()->toDateString() && $gateway->accountDisputes($owner)[0]['state'] === 'won'
-    && !$owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() && $mails() === 1,
+    && $gateway->autoPayDefault($owner) === null && $mails() === 1,
     'Won with no other dispute open or billed unsuspends only what is still held, from today, leaves Auto Pay off and sends no second email');
 
 // Lost with no open recorded: staff cancel the bill, which closes the dispute, so nothing holds the service any more.
@@ -433,7 +431,7 @@ check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'] &
 // Prevention refunds the cardholder (resolution) or blocks the dispute (block), with or without open recorded first.
 foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$case, $opened]) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
-    $owner->properties()->create(['key' => Account::AUTO_PAY_PROPERTY, 'value' => json_encode(['version' => Account::AUTO_PAY_CONSENT, 'user_id' => 7, 'accepted_at' => 1793400000, 'agreement_id' => $card->id])]);
+    seedAutoPay($owner, $card->id, columns: ['consented_at' => 1793400000]);
     $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]); $paidThrough = $kept->fresh()->expires_at->toDateString();
     $s->dispute = (object) ['id' => 'du_' . $case . (int) $opened, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd',
         'amount' => 2000, 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
@@ -449,7 +447,7 @@ foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$ca
     $jobs = DB::table('jobs')->where('payload', 'like', '%SuspendJob%')->count(); DB::table('jobs')->delete(); config(['queue.default' => 'sync']); Carbon::setTestNow();
     check(!$opened || $jobs === 0, 'Prevention after open queues no suspend or unsuspend job for the service open already holds');
     check($kept->fresh()->status === ($case === 'block' ? 'active' : 'suspended') && $kept->fresh()->expires_at->toDateString() === $paidThrough
-        && $owner->properties()->where('key', Account::AUTO_PAY_PROPERTY)->exists() === ($case === 'block')
+        && ($gateway->autoPayDefault($owner) !== null) === ($case === 'block')
         && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:prevented:customer')->count() === ($case === 'block' ? 0 : 1)
         && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, match (true) {
             $opened => 'Prevention that refunds after open ends the hold but keeps the service suspended with its paid days, and Auto Pay stays off',

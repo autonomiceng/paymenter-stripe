@@ -9,13 +9,13 @@ use Illuminate\Support\Facades\{DB, Http};
     $handler = Http::$handler; $rows = Invoice::$rows; $user = User::$row; $console = $GLOBALS['fakeConsole'] ?? true;
     $payments = ExtensionHelper::$payments; $agreements = ExtensionHelper::$agreements;
     $audits = Audit::$rows; $notices = Notification::$rows; $enabled = Gateway::$enabled;
-    $receiptTables = array_intersect_key(DB::$tables, array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries']));
+    $receiptTables = ['ae_stripe_auto_pay' => []] + array_intersect_key(DB::$tables, array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'ae_stripe_auto_pay']));
     $run = function ($name, $test) use ($gateway) {
         if (($only = getenv('AE_STRIPE_CHARGE_CASE')) && $only !== $name) return;
         $GLOBALS['fakeConsole'] = false;
         User::$row = new User(new Properties('cus_owner'));
         $invoice = new Invoice(User::$row); $invoice->id = 920; Invoice::$rows[920] = $invoice;
-        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = []; DB::$tables['ae_stripe_attempts'] = DB::$tables['ae_stripe_card_notices'] = [];
+        ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = []; DB::$tables['ae_stripe_attempts'] = DB::$tables['ae_stripe_card_notices'] = DB::$tables['ae_stripe_auto_pay'] = [];
         ExtensionHelper::$agreements = ['pm_test' => ['id' => 4, 'user_id' => 7, 'gateway_id' => 3],
             'pm_other' => ['id' => 5, 'user_id' => 7, 'gateway_id' => 3]];
         $stripe = new class {

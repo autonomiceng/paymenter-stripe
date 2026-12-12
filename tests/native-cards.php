@@ -10,19 +10,19 @@ if ($case === 'final-transfer-race' || $case === 'final-transfer-order') {
     try { $service = DB::transaction(fn () => $create()); } finally { $lock->release(); }
     $otherUser = User::create(['email' => 'other@example.com', 'password' => 'synthetic']);
     $fired = false; $order = [];
-    DB::listen(function ($query) use (&$fired, &$order, $case, $service, $record) {
+    DB::listen(function ($query) use (&$fired, &$order, $case, $service) {
         if (str_starts_with($query->sql, 'select * from "users"')) $order[] = 'user';
         if (str_starts_with($query->sql, 'select * from "services"')) $order[] = 'service';
-        if ($fired || !str_starts_with($query->sql, 'select') || !in_array('ae_stripe_auto_pay_pending', $query->bindings, true)) return;
-        $order[] = 'property'; $fired = true;
-        if ($case === 'final-transfer-race') DB::table('properties')->where('model_type', Service::class)->where('model_id', $service->id)->where('key', 'ae_stripe_auto_pay_pending')->update(['value' => json_encode($record + ['retry' => ['attempts' => 1, 'state' => 'pending']])]);
+        if ($fired || !str_starts_with($query->sql, 'select * from "ae_stripe_auto_pay_pending"')) return;
+        $order[] = 'pending'; $fired = true;
+        if ($case === 'final-transfer-race') DB::table('ae_stripe_auto_pay_pending')->where('service_id', $service->id)->update(['attempts' => 1]);
     });
     $refused = false;
     try { $service->update(['user_id' => $otherUser->id]); } catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) { $refused = true; }
     if ($case === 'final-transfer-race') {
         $assert($fired && $refused && $service->fresh()->user_id === $user->id, 'A missed pending cancellation refuses the ownership write.');
         $service->refresh()->update(['user_id' => $otherUser->id]);
-    } else $assert(array_slice($order, 0, 3) === ['user', 'service', 'property'], 'Transfer invalidation locks user then service then pending property.');
+    } else $assert(array_slice($order, 0, 3) === ['user', 'service', 'pending'], 'Transfer invalidation locks user then service then pending work.');
     $service->refresh()->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null && !$pending($service), 'A retry race cannot restore old pending consent after an ownership round trip.');
 } elseif (preg_match('/\Afinal-method-(\d+|connection)\z/', $case)) {
