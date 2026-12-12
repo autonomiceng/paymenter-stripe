@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money};
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -28,7 +28,7 @@ final class Checkout
 
     public function pay($invoice, $total)
     {
-        if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
+        if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $invoice->user_id, 403);
         try {
             [$attempt, $quote, $status] = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => [
@@ -106,7 +106,7 @@ final class Checkout
 
     public function confirmPayment(Request $request)
     {
-        if (!Bundled::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
+        if (!BundledGateway::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
         $request->validate([
             'invoice' => 'required_with:confirmation_token|integer|min:1',
             'intent' => 'required_without:confirmation_token|string|regex:/^pi_[a-zA-Z0-9]+$/|max:255',
@@ -186,7 +186,7 @@ final class Checkout
             abort_unless(Auth::id() == $invoice->user_id, 403);
         }
         try {
-            if (!Bundled::recordsPayments()) throw new DisplayException(Rules::PAUSED);
+            if (!BundledGateway::recordsPayments()) throw new DisplayException(Rules::PAUSED);
             $id = $request->input('payment_intent');
             if (!is_string($id) || !preg_match('/^pi_[a-zA-Z0-9]+$/', $id)) throw new DisplayException('Could not check this payment. Open the invoice to check its status.');
             $intent = $this->client->request('get', '/payment_intents/' . $id);
@@ -208,7 +208,7 @@ final class Checkout
             }
             $outcome = $this->intents->observeIntent($invoice, $fact);
             if ($outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual') {
-                if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
+                if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
                 // The observed native return claims the second Confirm with the command's frozen card and amount.
                 $payment = $this->commands->confirmAttempt($invoice, $id, ['return_url' => route('extensions.gateways.ae-stripe.payment-return',
                     ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true']);

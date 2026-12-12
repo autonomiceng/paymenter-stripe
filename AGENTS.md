@@ -24,8 +24,6 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, and the method a service pays with.
 - `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
 - `Notices/`: who gets a payment notice and the outbox that delivers it.
-- `Adoption/`: whether this gateway or the bundled Stripe gateway owns payments, and the command that imports the
-  bundled gateway's saved cards (`Adoption`, `AdoptionStore`).
 - `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
 - `Contracts/`: interfaces that other extensions implement.
 
@@ -36,7 +34,7 @@ listeners, the lifecycle hooks Paymenter calls (`upgraded`, `enabled`, `updated`
 one-line public methods that Paymenter, routes, commands or other extensions call. Add no method only tests call:
 tests reach owners through `tests/Support/invoke.php`. The root keeps classes other extensions load by name
 (`DomainsRenewal`, `StripeRequest`, `ReceiptPresence`, `PaymentPendingException`), commands, exceptions and code that
-many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `GatewayLifecycle`); moving them breaks callers.
+many folders share (`ExtensionLocks`, `NativeMoneyGuard`, `Webhook`, `BundledGateway`); moving them breaks callers.
 
 ## Decisions
 One way for each choice that recurs; copy the file named, not the nearest example.
@@ -45,12 +43,6 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
 - Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
-- Audit: history, except eight events the code reads back to decide, only through `Payments/Reviews.php`:
-  `ae_stripe_attempt_review`, `_attempt_resolved`, `_payment_review`, `_payment_refused`,
-  `_access_refused`, `_receipt_return`, `_receipt_reversal` and `_reversal_resolved`.
-- Attempts: an invoice's `ae_stripe_attempts` row may hold a debit, a renewal schedule or both, and a null debit `state`
-  does not mean no schedule; `Attempt::find` reads the debit, `Attempt::schedule` the schedule, and only
-  `Payments/Attempt.php` touches the table.
 - Request claims: `Stripe/Claim.php` makes the key, stores the claim and says while Stripe keeps the key (`live`).
 - Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
@@ -60,7 +52,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
-  only `Stripe/Endpoint.php` and `Adoption/AdoptionStore.php` call `StripeRequest` with other credentials.
+  only `Stripe/Endpoint.php` calls `StripeRequest` with other credentials.
+- `BundledGateway.php` decides whether AE Stripe can take payments, record them or handle a webhook beside bundled Stripe.
 - Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as in "Where code goes" (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
@@ -75,8 +68,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
 - `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
-  scope by name, the outbox, attempts, Auto Pay or service holds tables, an audit `new_values->` query or a gateway row
-  lookup outside the owners, a log message without the `AeStripe ` prefix, and a log or report call given a caught
+  scope by name, the outbox, attempts, renewals, payment reviews, Auto Pay or service holds tables or a gateway row
+  lookup outside the owners, any audit `new_values->` query, a log message without the `AeStripe ` prefix, and a log or report call given a caught
   request exception or a context key named for an intent, payment method, customer or card.
 
 ## Small changes

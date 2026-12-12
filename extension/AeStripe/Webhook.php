@@ -3,7 +3,6 @@
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -48,7 +47,7 @@ final class Webhook
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
-        if (!Bundled::recordsPayments()) {
+        if (!BundledGateway::recordsPayments()) {
             Log::info('AeStripe webhook deferred: gateway disabled or missing');
             return response()->json(['error' => 'Gateway disabled'], 503);
         }
@@ -67,7 +66,7 @@ final class Webhook
         $object = $event->data->object;
         // An endpoint set to all events also sends payment intent events the table leaves out; they get the same check.
         if ((self::EVENTS[$event->type][1] ?? str_starts_with($event->type, 'payment_intent.'))
-            && !Bundled::ownsWebhookObject($object, $event->type)) {
+            && !BundledGateway::ownsWebhookObject($object, $event->type)) {
             return response()->json(['ignored' => true]);
         }
 

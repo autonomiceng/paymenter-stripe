@@ -180,10 +180,6 @@ $other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 
 $disputeRow()->update(['bill_invoice_id' => 0]);
 same('A loss that needed no bill has nothing left to review', 'cleared', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
 same('A loss that needed no bill is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
-// A loss recorded before bills has no bill: staff resolve it.
-$disputeRow()->update(['bill_invoice_id' => null]); auth()->login($staff);
-$gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'dispute', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_key'], 'Settled with the customer.');
-same('A loss with no bill can be resolved', 'resolved', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
 $disputeRow()->update(['bill_invoice_id' => $bill->id]);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)

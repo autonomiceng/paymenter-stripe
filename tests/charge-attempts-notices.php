@@ -38,7 +38,7 @@ $run('recovery-refusals', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = fn ($verb, $path) => $path === '/payment_intents' ? throw new RequestException(400) : null;
     Notification::$fail = true; $gateway->retryChargeAttempts();
     $notice = checkoutCommand($invoice);
-    check(!$notice && !Notification::$rows && count(pendingOutbox()) === 1, 'A failed refusal notice keeps its pending audit without a saved debit instruction');
+    check(!$notice && !Notification::$rows && count(pendingOutbox()) === 1, 'A failed refusal notice stays in the outbox without a saved debit instruction');
     Notification::$fail = false;
     dueOutbox();
     unset($audit);

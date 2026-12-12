@@ -27,6 +27,8 @@ use Illuminate\Support\Facades\{DB, Http, Log};
         $gateway->webhook(eventRequest($settled));
     }
     $reviews = array_slice(Audit::$rows, $records);
+    check(DB::$tables['ae_stripe_payment_reviews'][$settled->id]['invoice_id'] === $first->id,
+        'A changed invoice cannot take over the payment review');
     check(count($reviews) === 2 && array_column($reviews, 'auditable_id') === [$first->id, $second->id],
         'The same refused PaymentIntent retains one review on each invoice');
     check(ExtensionHelper::$applications === $before,
@@ -39,17 +41,13 @@ use Illuminate\Support\Facades\{DB, Http, Log};
     Invoice::$rows[$mapped->id] = $mapped;
     $settled->id = 'pi_review_morph_identity';
     $settled->metadata->invoice_id = $mapped->id;
-    DB::transaction(fn () => Audit::create([
-        'event' => 'ae_stripe_payment_review', 'auditable_type' => 'service', 'auditable_id' => $mapped->id,
-        'old_values' => [], 'new_values' => ['payment_intent_id' => $settled->id],
-    ]));
     $records = count(Audit::$rows);
     $gateway->webhook(eventRequest($settled));
     $gateway->webhook(eventRequest($settled));
     $review = end(Audit::$rows);
     check(count(Audit::$rows) === $records + 1 && $review['auditable_type'] === $mapped->getMorphClass()
         && $review['auditable_id'] === $mapped->id && $review['new_values']['payment_intent_id'] === $settled->id,
-        'A review on another morph type cannot suppress the mapped invoice review');
+        'The staff review records the mapped invoice type');
     Invoice::$rows = $oldRows;
     Audit::$rows = $oldAudits;
     Gateway::$enabled = $oldEnabled;
@@ -105,9 +103,8 @@ use Illuminate\Support\Facades\{DB, Http, Log};
         check(ExtensionHelper::$applications === $before && $invoice->status === 'pending',
             'Refused successful payment cannot settle the invoice: ' . $reason);
         check(count(Audit::$rows) === $records + 1, 'One durable staff record per refused success: ' . $reason);
-        check(array_slice(DB::$modelLocks, $locks, 3) === ['ae_stripe_locks:user:7', User::class, Invoice::class]
-            && !in_array(Audit::class, array_slice(DB::$modelLocks, $locks), true),
-            'Refused success uses the settlement lock order and reads its staff review under the owner lock, without audit range locks');
+        check(array_slice(DB::$modelLocks, $locks, 3) === ['ae_stripe_locks:user:7', User::class, Invoice::class],
+            'Refused success uses the settlement lock order');
         $record = end(Audit::$rows);
         check($record['event'] === 'ae_stripe_payment_review' && $record['new_values']['payment_intent_id'] === $settled->id
             && $record['auditable_type'] === Invoice::class && $record['auditable_id'] === $invoice->id

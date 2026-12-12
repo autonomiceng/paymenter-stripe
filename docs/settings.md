@@ -26,8 +26,8 @@
 
 ## Stripe API permissions
 
-All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DELETE`.
-`{id}` is the resource ID. Migration account reads use both gateways' keys.
+All paths start with `/v1`. Reads use `GET` and writes use `POST`.
+`{id}` is the resource ID. Move checks each installed Stripe Gateway key against AE Stripe's saved account.
 
 | Resource | Read | Write |
 | --- | --- | --- |
@@ -35,12 +35,13 @@ All paths start with `/v1`. Read uses `GET`; write uses `POST` unless marked `DE
 | Balance transactions | Expanded on `/payment_intents/{id}` | None |
 | Charges | `/charges/{id}` | None |
 | Customer Sessions | None | `/customer_sessions` |
-| Customers | `/customers/{id}` | `/customers` |
-| PaymentIntents | `/payment_intents`, `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}` |
+| Customers | `/customers`, `/customers/{id}` | `/customers` |
+| Disputes | `/disputes/{id}` | None |
+| PaymentIntents | `/payment_intents`, `/payment_intents/{id}` | `/payment_intents`, `/payment_intents/{id}/confirm`, `/payment_intents/{id}/cancel` |
 | Payment methods | `/payment_methods/{id}` | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
-| Refunds | `/refunds` | `/refunds` |
-| SetupIntents | `/setup_intents/{id}` | `/setup_intents`, `/setup_intents/{id}`, `/setup_intents/{id}/cancel` |
-| Webhook endpoints | `/webhook_endpoints` | `/webhook_endpoints`, `/webhook_endpoints/{id}`, `DELETE /webhook_endpoints/{id}` |
+| Refunds | `/refunds`, `/refunds/{id}` | `/refunds` |
+| SetupIntents | `/setup_intents/{id}` | `/setup_intents`, `/setup_intents/{id}` |
+| Webhook endpoints | `/webhook_endpoints` | `/webhook_endpoints`, `/webhook_endpoints/{id}` |
 
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).
@@ -66,9 +67,7 @@ customer's separate [Auto Pay](auto-pay.md) consent does that.
 Checkout redisplay is off. Where a method is redisplayed, only methods Stripe permits appear. This fork sets
 `allow_redisplay=always` after explicit checkout consent or account setup. Legacy
 methods with unspecified consent may remain hidden: customers should reauthorize
-in **Account > Payment methods**. The optional [migration redisplay step](migrating-from-bundled.md)
-covers only adopted bundled methods with attested explicit setup consent; it does
-not infer consent for other legacy imports.
+in **Account > Payment methods**.
 Removal in the Payment Element is disabled because native agreements may still
 reference a method. Remove methods through Paymenter's account interface.
 

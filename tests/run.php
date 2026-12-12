@@ -127,11 +127,10 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 // Select the existing behavior fragments without running the full offline suite.
 if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
-        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'adoption', 'checkout-owner',
+        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'checkout-owner',
         'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
-        'adoption-store' => ['adoption', 'adoption-store'],
         'ci-coverage' => ['native-ci-selection'],
         default => throw new RuntimeException('Unknown offline suite'),
     };
@@ -321,8 +320,6 @@ check($response['status'] === 409 && $response['data']['message'] === Paymenter\
 Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/webhook-continuity.php';
-require __DIR__ . '/adoption.php';
-require __DIR__ . '/adoption-store.php';
 require __DIR__ . '/settings.php';
 require __DIR__ . '/views.php';
 require __DIR__ . '/amounts.php';

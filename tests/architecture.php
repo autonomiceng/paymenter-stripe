@@ -14,26 +14,27 @@ $owners = [
     // The outbox stores a staff or customer bell once per event, after commit.
     'a persistent notification' => [['Notices/Outbox.php'],
         '/\bNotification::(?:create|insert|forceCreate|firstOrCreate|updateOrCreate)\s*\(|notifications\(\)\s*->\s*create|sendToDatabase\s*\(/'],
-    // Client sends with runtime settings; Endpoint and AdoptionStore check other accounts' credentials.
-    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'Adoption/AdoptionStore.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
+    // Client sends with runtime settings; Endpoint checks credentials supplied for a save or move.
+    'StripeRequest' => [['Stripe/Client.php', 'Stripe/Endpoint.php', 'StripeRequest.php'], '/\bStripeRequest::(?!API_VERSION\b)\w+\s*\(/'],
     // Customers::id reads the user's Stripe customer and Customers::owns compares an object's customer with it.
     'the stripe_id property' => [['Cards/Customers.php'], '/[\x27"]key[\x27"]\s*(?:,|=>)\s*[\x27"]stripe_id[\x27"]/'],
     // ExtensionLocks::user and holdsUser name the user's scope.
     'the user scope by name' => [['ExtensionLocks.php'], '/ExtensionLocks::(?:transaction|holds)\(\s*[\x27"]user:/'],
     // Notices/Outbox stores and delivers notices; migrations own the table. An owner ending in / is a folder.
     'the outbox table' => [['Notices/', 'database/'], '/[\x27"]ae_stripe_outbox[\x27"]/'],
-    // Payments/Attempt.php reads and writes the attempts table; migrations own it.
+    // Payments/Attempt.php reads and writes attempts and renewals; migrations own the tables.
     'the attempts table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_attempts[\x27"]/'],
+    'the renewals table' => [['Payments/Attempt.php', 'database/'], '/[\x27"]ae_stripe_renewals[\x27"]/'],
     // AutoPay/Account reads and writes the Auto Pay tables; migrations own them.
     'an Auto Pay table' => [['AutoPay/Account.php', 'database/'], '/[\x27"]ae_stripe_auto_pay(?:_pending)?[\x27"]/'],
     // Receipts/Disputes reads and writes the dispute holds; migrations own the table.
     'the service holds table' => [['Receipts/Disputes.php', 'database/'], '/[\x27"]ae_stripe_service_holds[\x27"]/'],
-    // Payments/Reviews reads back the audit rows the code decides on.
-    'an audit new_values query' => [['Payments/Reviews.php'], '/new_values->/'],
+    'the payment reviews table' => [['Payments/Reviews.php', 'database/'], '/[\x27"]ae_stripe_payment_reviews[\x27"]/'],
+    'an audit new_values query' => [[], '/new_values->/'],
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
-    // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks Bundled::takesPayments.
-    'Bundled::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundled::recordsPayments\s*\(/'],
+    // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.
+    'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
 ];
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {

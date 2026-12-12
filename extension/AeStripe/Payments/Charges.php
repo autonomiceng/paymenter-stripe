@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
@@ -25,7 +25,7 @@ class Charges
 
     public function retryChargeAttempts(): void
     {
-        $collect = Bundled::takesPayments();
+        $collect = BundledGateway::takesPayments();
         Outbox::retryPaymentNotices();
         foreach (Attempt::due(100) as $invoiceId) {
             $attempt = null;
@@ -46,7 +46,7 @@ class Charges
                 }
                 if (!$collect) continue; // Paused collection still retires old forms.
                 $renewing = Attempt::automatic($attempt, $scan['schedule']);
-                if (!$attempt || $renewing && in_array($scan['schedule']->renewal, ['waiting', 'stopped'], true)) {
+                if (!$attempt || $renewing && in_array($scan['schedule']->state, [RenewalState::Waiting, RenewalState::Stopped], true)) {
                     $attempt = $this->advanceRenewalRetry($invoice, $scan);
                     if (!$attempt) continue;
                     $renewing = true;
@@ -89,7 +89,7 @@ class Charges
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (Bundled::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
+        if (BundledGateway::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
             && ($domains = DomainsRenewal::context($invoice))) {
             $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
@@ -132,13 +132,13 @@ class Charges
             $attempt = Attempt::find($user, $current);
             if ($attempt?->key !== $before?->key) return null;
             $renewal = Attempt::schedule($user, $current);
-            if (!$renewal || $renewal->renewal === 'active') return null;
+            if (!$renewal || $renewal->state === RenewalState::Active) return null;
             if (in_array($attempt?->state, ['funds', 'hold'], true)) return $attempt;
-            if ($renewal->renewal === 'stopped') return null;
+            if ($renewal->state === RenewalState::Stopped) return null;
             $frozen = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
             if ($renewal->retries >= Renewals::RENEWAL_RETRIES
                 || ($frozen ? $frozen['cutoff'] <= time() : !Renewals::renewalAuthority($user, $current, $renewal))) {
-                Attempt::moveSchedule($current, 'stopped');
+                Attempt::moveSchedule($current, RenewalState::Stopped);
                 return null;
             }
             if (!Renewals::retryDue($renewal)) return null;
@@ -150,7 +150,7 @@ class Charges
             $retry = new PaymentRequest(Payer::Retry, Customers::id($user)
                 ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'), $renewal->agreement_id);
             $next = $this->commands->reserveCommand($current, $retry)->command;
-            Attempt::moveSchedule($current, 'active', retries: $renewal->retries + 1);
+            Attempt::moveSchedule($current, RenewalState::Active, retries: $renewal->retries + 1);
             return $next;
         });
     }
@@ -191,7 +191,7 @@ class Charges
             // The consent is kept with the payment attempt, so every confirmation of it, recovered or not, carries it.
             $request = new PaymentRequest($payer, $customer, $billingAgreement->id, $acceptedAmount,
                 $acceptedAmount === null ? null : strtolower($acceptedCurrency ?? $invoice->currency_code), $requireAutoPay, $autoPayConsent ?? []);
-            if (!Bundled::takesPayments()) {
+            if (!BundledGateway::takesPayments()) {
                 $this->commands->reserveCommand($invoice, $request, paused: true);
                 $reserved = true;
                 Rules::paymentPending('Payments are paused. We will check this payment when payments resume.');
@@ -225,8 +225,9 @@ class Charges
             if ($payer !== Payer::Renewal) throw $e;
             if ($e instanceof PaymentRefusalNotifiedException) return false;
             if (isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
-                return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key && in_array(Attempt::schedule($user, $current)?->renewal, ['waiting', 'stopped'], true)
-                    && Reviews::invoiceAuditExists($current, 'ae_stripe_payment_refused', ['notice_source' => $command->key]);
+                return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key
+                    && in_array(Attempt::schedule($user, $current)?->state, [RenewalState::Waiting, RenewalState::Stopped], true)
+                    && Outbox::queued(['kind' => 'ae_stripe_payment_refused', 'source' => $command->key]);
             })) return false; // This renewal refusal already has its linked notice; core must not send another.
             throw $e;
         }

@@ -32,7 +32,8 @@ rejects(fn () => $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 
 $otherInvoice = nativeInvoice(811, 2);
 rejects(fn () => $gateway->resolveReceiptReversal($otherInvoice, 'pi_return', $work['id'], $work['kind'], $work['review_key'], 'Checked in Stripe.'), 'HTTP 409');
 check(audits() === $rejectedAudits, 'Rejected permission, note, stale-key and wrong-invoice requests leave no audit row');
-$money = fn () => serialize([$returns(), credits(), payments(), moneyRows(), $s->posts]);
+$money = fn () => serialize([array_map(fn ($entry) => array_diff_key($entry, ['resolved_key' => true]), $returns()),
+    credits(), payments(), moneyRows(), $s->posts]);
 $moneyBefore = $money();
 $auditsBefore = count(audits());
 $resolve = fn () => $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], 'Checked spent credit and settled recovery in Stripe.');
@@ -44,8 +45,8 @@ check(!$resolved['needs_review'] && $resolved['review_status'] === 'resolved' &&
     && count($audits) === $auditsBefore + 1 && $audit['event'] === 'ae_stripe_reversal_resolved'
     && $audit['user_id'] === $actor->id && $audit['new_values']['stripe_id'] === $work['id']
     && str_contains($audit['new_values']['note'], 'spent credit')
-    && $money() === $moneyBefore,
-    'One required-note audit resolves review without changing canonical state, credit, ledger or provider sends');
+    && $returns()[$storedKey]['resolved_key'] === $work['review_key'] && $money() === $moneyBefore,
+    'Resolution records the key and required note without changing the evidence, credit or provider sends');
 $setReturn('pi_return:excess', ['updated_at' => $returns()['pi_return:excess']['updated_at'] + 300]);
 check(!$gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'],
     'Refreshing an allocation retry or notification timestamp does not reopen unchanged financial facts');

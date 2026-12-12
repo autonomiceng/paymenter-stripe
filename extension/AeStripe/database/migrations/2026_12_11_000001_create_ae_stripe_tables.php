@@ -9,13 +9,12 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // Payments/Attempt.php: one row per invoice, holding its debit, its automatic renewal's schedule or both.
+        // Payments/Attempt.php: one debit per invoice.
         Schema::create('ae_stripe_attempts', function (Blueprint $table) {
             $table->unsignedBigInteger('invoice_id')->primary();
             $table->unsignedBigInteger('user_id')->index();
-            // The debit. A null state marks a row that is a renewal schedule only.
-            $table->string('key', 64)->nullable();
-            $table->string('state', 16)->nullable();
+            $table->string('key', 64);
+            $table->string('state', 16);
             $table->string('intent_id')->nullable()->unique();
             $table->unsignedTinyInteger('step')->nullable();
             $table->unsignedBigInteger('sent_at')->nullable();
@@ -26,16 +25,31 @@ return new class extends Migration
             $table->boolean('needs_auto_pay')->default(false);
             $table->string('reason')->nullable();
             // The frozen Create and Confirm bodies, replayed as stored and never read for a decision.
-            $table->text('request')->nullable();
-            $table->unsignedBigInteger('created_at')->nullable();
-            // The automatic renewal's schedule.
-            $table->string('renewal', 16)->nullable();
-            $table->unsignedTinyInteger('retries')->default(0);
-            $table->date('cutoff')->nullable();
-            $table->unsignedBigInteger('due_at')->nullable()->index();
+            $table->text('request');
+            $table->unsignedBigInteger('created_at');
             $table->unsignedBigInteger('agreement_id')->nullable();
+        });
+
+        // Payments/Attempt.php: the automatic renewal schedule survives individual debits.
+        Schema::create('ae_stripe_renewals', function (Blueprint $table) {
+            $table->unsignedBigInteger('invoice_id')->primary();
+            $table->unsignedBigInteger('user_id')->index();
+            $table->string('state', 16);
+            $table->unsignedTinyInteger('retries')->default(0);
+            $table->date('cutoff');
+            $table->unsignedBigInteger('due_at')->nullable()->index();
+            $table->unsignedBigInteger('agreement_id');
             // Text keeps the frozen authority byte for byte: it is compared with the current answer as stored.
-            $table->text('authority')->nullable();
+            $table->text('authority');
+        });
+
+        // Payments/Reviews.php: funds under review or already accounted for by staff.
+        Schema::create('ae_stripe_payment_reviews', function (Blueprint $table) {
+            $table->string('intent_id')->primary();
+            $table->unsignedBigInteger('invoice_id');
+            $table->string('reason');
+            $table->unsignedBigInteger('accounted_at')->nullable();
+            $table->unsignedBigInteger('created_at');
         });
 
         // Receipts/Ledger.php: a receipt stays bound to its invoice, owner and native currency code, not Stripe's
@@ -77,6 +91,8 @@ return new class extends Migration
             $table->string('dispute_id')->nullable();
             $table->unsignedBigInteger('evidence_due_at')->nullable();
             $table->unsignedBigInteger('bill_invoice_id')->nullable();
+            $table->char('resolved_key', 64)->nullable();
+            $table->char('notice_key', 64)->nullable();
             $table->unsignedBigInteger('updated_at');
             $table->index(['kind', 'state', 'updated_at'], 'ae_stripe_receipt_observation');
             // A closed bill finds its dispute through this; an account's disputes use the index above.
@@ -198,7 +214,7 @@ return new class extends Migration
     {
         foreach (['ae_stripe_service_holds', 'ae_stripe_auto_pay_pending', 'ae_stripe_auto_pay'] as $table) Schema::dropIfExists($table);
         foreach (['ae_stripe_transaction_methods', 'ae_stripe_moves', 'ae_stripe_locks', 'ae_stripe_outbox', 'ae_stripe_card_notices',
-            'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
+            'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_payment_reviews', 'ae_stripe_renewals', 'ae_stripe_attempts'] as $table) Schema::dropIfExists($table);
         Schema::table('invoices', fn (Blueprint $table) => $table->dropUnique('ae_stripe_invoice_binding'));
         Schema::table('invoice_transactions', fn (Blueprint $table) => $table->dropIndex('ae_stripe_receipt_identity'));
     }

@@ -1,6 +1,6 @@
 <?php
 
-namespace Paymenter\Extensions\Gateways\AeStripe\Adoption;
+namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\{Auth, Log};
@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Move\{Move, Plan};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 /** Whether this gateway or core's bundled Stripe gateway owns payments. */
-final class Bundled
+final class BundledGateway
 {
     /**
      * Whether no bundled Stripe gateway row is installed. Core boots and lists a disabled row too, and its webhook records

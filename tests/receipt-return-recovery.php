@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
 use App\Helpers\ExtensionHelper;
-use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction, Notification};
+use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Notification};
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
 
@@ -724,9 +724,11 @@ check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count()
 $normal = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Provider temporarily unreachable');
 rejects(fn () => $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated')), 'Provider temporarily unreachable');
-check($status($i)['state'] === 'review', 'A replay during an outage is refused for Stripe to send again and retains the temporary review state');
+$duringOutage = $status($i)['state'];
 $GLOBALS['stripeHandler'] = $normal;
 invoke($gateway, 'retryReceiptReturns'); $drainReturnMail();
+$completions = array_filter(audits(), fn ($audit) => $audit['event'] === 'ae_stripe_receipt_return' && $audit['new_values']['state'] === 'refunded');
+same('An outage replay keeps the refund complete and recovery leaves one completion record', ['refunded', 1], [$duringOutage, count($completions)]);
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 1
     && $mailRows()->count() === 1,
@@ -757,13 +759,7 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'recipient') {
         Illuminate\Support\Facades\Mail::fake(); DB::table('email_logs')->delete();
         [$i, $s] = $setup(); $inboxDown();
         if ($case === 'return') $deliver($s);
-        else {
-            $audit = invoke($gateway, 'withPaymentLock', $i, fn () => Audit::create([
-                'event' => 'ae_stripe_payment_refused', 'auditable_type' => $i->getMorphClass(), 'auditable_id' => $i->id,
-                'old_values' => [], 'new_values' => ['notice_sent' => false, 'notice_source' => 'ownership-' . $case,
-                    'notices' => [['user_id' => 7, 'title' => 'Payment not completed', 'body' => 'Fixture', 'url' => route('invoices.show', $i)]]]]));
-            DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, $audit->new_values['notices']));
-        }
+        else invoke($gateway, 'withPaymentLock', $i, fn () => invoke($gateway, 'queueRefusalNotice', $i, 'Fixture', 'ownership-' . $case));
         check(DB::table('ae_stripe_outbox')->where('state', 'pending')->exists(), 'Recipient check starts with undelivered work');
         // Simulate out-of-band rebinding for a receipt, and a normal reassignment before any receipt.
         if ($case === 'return') Schema::withoutForeignKeyConstraints(fn () => DB::table('invoices')->where('id', $i->id)->update(['user_id' => 99]));

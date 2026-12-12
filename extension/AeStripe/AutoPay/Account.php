@@ -3,8 +3,8 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
@@ -48,7 +48,7 @@ final class Account
     /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off and this gateway takes card payments. */
     public static function autoPayOffered(User $user): bool
     {
-        return Bundled::takesPayments() && !self::autoPayOn($user);
+        return BundledGateway::takesPayments() && !self::autoPayOn($user);
     }
 
     /**
@@ -261,7 +261,7 @@ final class Account
         $user = $invoice->user;
         if (!$user || !self::autoPayOn($user)) return null;
         $renewal = Attempt::schedule($user, $invoice);
-        if (!in_array($renewal?->renewal, ['active', 'waiting'], true)) return false;
+        if (!in_array($renewal?->state, [RenewalState::Active, RenewalState::Waiting], true)) return false;
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal->authority[DomainsRenewal::CONTEXT])
             || ($renewal->authority['generation'] ?? null) === self::autoPayGeneration($user);

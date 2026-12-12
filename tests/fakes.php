@@ -31,9 +31,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
     function time(): int { return \fakeStripeClock(); }
 }
-namespace Paymenter\Extensions\Gateways\AeStripe\Adoption {
-    function time(): int { return \fakeStripeClock(); }
-}
 namespace Paymenter\Extensions\Gateways\AeStripe\Move {
     function time(): int { return \fakeStripeClock(); }
 }
@@ -269,12 +266,6 @@ namespace App\Models {
         public function orderBy($key) { usort($this->rows, fn ($a, $b) => ($a->$key ?? null) <=> ($b->$key ?? null)); return $this; }
         public function whereNull($key) { return $this->where($key, null); }
         public function whereNotNull($key) { $this->rows = array_filter($this->rows, fn ($r) => ($r->$key ?? null) !== null); return $this; }
-        public function whereHas($relation, $callback) {
-            $this->rows = array_filter($this->rows, function ($r) use ($callback) {
-                $query = self::table('properties')->where('model_id', $r->id)->where('model_type', Service::class);
-                $callback($query); return $query->exists();
-            }); return $this;
-        }
         public function lockForUpdate() { \Illuminate\Support\Facades\DB::$locked = true; if ($this->model === Gateway::class) \Illuminate\Support\Facades\DB::$gatewayLocked = true; if ($this->model) \Illuminate\Support\Facades\DB::$modelLocks[] = $this->model; return $this; }
         public function get() { return $this; }
         public function first() { return reset($this->rows) ?: null; }
@@ -291,7 +282,6 @@ namespace App\Models {
         public const STATUS_CANCELLED = 'cancelled';
         public const STATUS_PENDING = 'pending';
         public static function whereIn($key, $values) { return NativeModelQuery::table('services')->whereIn($key, $values); }
-        public static function whereNull($key) { return NativeModelQuery::table('services')->whereNull($key); }
         public $user_id = 7, $status = 'active';
         public $billing_agreement_id = null, $auto_pay = false;
         public $id = 41, $subscription_id = 'sub_test', $price = '19.99', $quantity = 3;
@@ -337,14 +327,6 @@ namespace App\Models {
         public function __construct(private bool $trashed = false) {}
         public function where($key, $value) { $this->filters[$key] = $value; return $this; }
         public function lockForUpdate() { $this->current = true; return $this; }
-        private function nativeRows() {
-            $q = NativeModelQuery::table('billing_agreements');
-            if (!$this->trashed) $q->whereNull('deleted_at');
-            foreach ($this->filters as $key => $value) $q->where($key, $value);
-            return $q;
-        }
-        public function exists() { return $this->nativeRows()->exists(); }
-        public function pluck($key) { return $this->nativeRows()->pluck($key); }
         public function get() {
             $rows = $this->current || !\Illuminate\Support\Facades\DB::$locked
                 ? \App\Helpers\ExtensionHelper::$agreements
@@ -381,43 +363,7 @@ namespace App\Models {
     }
     class Audit extends \stdClass {
         public function __construct(array $row) { foreach ($row as $key => $value) $this->$key = $value; }
-        public function update(array $values) {
-            foreach (self::$rows as $index => $row) if ($row['id'] === $this->id) self::$rows[$index] = array_replace($row, $values);
-            foreach ($values as $key => $value) $this->$key = $value;
-        }
         public static $rows = [], $fail = false;
-        public static function whereIn($key, $values) { return self::where($key, $values); }
-        public static function where($key, $value) { return new class($key, $value) {
-            private $filters = [], $currentRead = false, $order = [], $maximum = null;
-            public function __construct($key, $value) { $this->where($key, $value); }
-            public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-            public function whereIn($key, $values) { return $this->where($key, $values); }
-            public function lockForUpdate() { $this->currentRead = true; \Illuminate\Support\Facades\DB::$modelLocks[] = isset($this->filters['id']) ? Audit::class . ':' . $this->filters['id'] : Audit::class; return $this; }
-            public function orderBy($key) { $this->order[] = $key; return $this; }
-            public function limit($n) { $this->maximum = $n; return $this; }
-            public function first() {
-                if (!$this->currentRead && \Illuminate\Support\Facades\DB::$locked && !\Illuminate\Support\Facades\DB::$userLocked && !\Illuminate\Support\Facades\DB::$gatewayLocked) throw new \RuntimeException('Review guard needs the owner lock');
-                return $this->get()[0] ?? null;
-            }
-            public function get() {
-                $rows = [];
-                foreach (Audit::$rows as $row) {
-                    foreach ($this->filters as $key => $value) {
-                        $actual = str_starts_with($key, 'new_values->') ? ($row['new_values'][substr($key, 12)] ?? null) : ($row[$key] ?? null);
-                        if (is_array($value) ? !in_array($actual, $value, true) : $actual !== $value) continue 2;
-                    }
-                    $rows[] = new Audit($row);
-                }
-                $value = fn ($row, $key) => str_starts_with($key, 'new_values->') ? ($row->new_values[substr($key, 12)] ?? null) : ($row->$key ?? null);
-                usort($rows, function ($a, $b) use ($value) {
-                    foreach ($this->order as $key) if (($comparison = $value($a, $key) <=> $value($b, $key)) !== 0) return $comparison;
-                    return 0;
-                });
-                return $this->maximum === null ? $rows : array_slice($rows, 0, $this->maximum);
-            }
-            public function chunkById($size, $callback) { foreach (array_chunk($this->get(), $size) as $rows) $callback($rows); }
-            public function firstOrFail() { return $this->first() ?? throw new \RuntimeException('Missing audit'); }
-        }; }
         public static function create($row) {
             if (!\Illuminate\Support\Facades\DB::$locked) throw new \RuntimeException('Review record lock missing');
             if (self::$fail) { self::$fail = false; throw new \RuntimeException('Review record unavailable'); }
@@ -631,12 +577,14 @@ namespace Illuminate\Support\Facades {
         }; }
     }
     class DB {
-        public static $tables = [], $locks = [], $updates = [];
+        public static $tables = [];
         public static function connection() { return new class { public function getDatabaseName() { return 'paymenter'; } public function getDriverName() { return DB::$driver; } }; }
         public static $concurrentAgreements = [], $concurrentPayments = [];
-        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts' => new \AttemptQuery, 'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
+        public static function table($name) { return match ($name) { 'ae_stripe_outbox' => new \OutboxQuery,  'ae_stripe_locks' => new \ExtensionLockQuery, 'invoice_transactions' => new \TransactionClassificationQuery, 'ae_stripe_receipts', 'ae_stripe_receipt_entries' => new \ReceiptReturnQuery($name), 'ae_stripe_transaction_methods' => new \TransactionMethodQuery, 'ae_stripe_payment_fees' => new \FeeQuery, 'ae_stripe_attempts', 'ae_stripe_renewals' => new \AttemptQuery($name),
+            'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
-            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]), default => new \AdoptionQuery($name) }; }
+            'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),
+            'ae_stripe_auto_pay_pending' => new \KeyedQuery($name, 'service_id', ['attempts' => 0]) }; }
         public static $beforeUserLock = null, $beforeServiceLock = null, $beforeInvoiceLock = null, $afterTransaction = null;
         public static string $driver = 'sqlite';
         public static bool $readCommitted = false;
@@ -756,6 +704,7 @@ namespace {
             return array_map(fn ($row) => (object) $row, array_slice($rows, 0, $this->maximum));
         }
         public function first() { return $this->get()[0] ?? null; }
+        public function exists() { return $this->first() !== null; }
         public function insertOrIgnore($row) {
             foreach (\Illuminate\Support\Facades\DB::$tables['ae_stripe_outbox'] ?? [] as $stored) {
                 if ($stored['kind'] === $row['kind'] && $stored['source'] === $row['source'] && $stored['recipient_id'] === $row['recipient_id']) return 0;
@@ -832,7 +781,6 @@ namespace {
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
-    function storage_path($path) { return $GLOBALS['adoptionStorage'] . '/' . $path; }
     function app($class = null) { if ($class) { $concrete = $GLOBALS['fakeBindings'][$class] ?? $class; return new $concrete; } return new class { public function bind($class, $callback) {} public function bound($class) { return isset($GLOBALS['fakeBindings'][$class]) || class_exists($class); } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }
     function abort_unless($condition, $status) { if (!$condition) throw new \RuntimeException('HTTP ' . $status); }
@@ -1003,7 +951,7 @@ namespace {
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_card_notices'][$row->id]); }
     }
-    /** A table keyed by one column, with the equality filters and writes the Auto Pay owner uses; $defaults fill an insert. */
+    /** A table keyed by one column, with equality filters and writes; $defaults fill an insert. */
     class KeyedQuery {
         private array $filters = [];
         public function __construct(private string $table, private string $key, private array $defaults) {}
@@ -1015,6 +963,15 @@ namespace {
         }
         public function first() { return $this->get()[0] ?? null; }
         public function select($key) { return array_column(array_map(fn ($row) => (array) $row, $this->get()), $key); }
+        public function insertOrIgnore(array $row) {
+            $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
+            if (isset($rows[$row[$this->key]])) return 0;
+            $rows[$row[$this->key]] = $row + $this->defaults;
+            return 1;
+        }
+        public function upsert(array $row, array $unique, array $update) {
+            if (!$this->insertOrIgnore($row)) $this->where($this->key, $row[$this->key])->update(array_intersect_key($row, array_flip($update)));
+        }
         public function updateOrInsert(array $match, array $values) {
             $rows = &\Illuminate\Support\Facades\DB::$tables[$this->table];
             $rows[$match[$this->key]] = array_replace($rows[$match[$this->key]] ?? $match + $this->defaults, $values);
@@ -1023,26 +980,25 @@ namespace {
         public function update($values) { $rows = $this->get(); foreach ($rows as $row) \Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}] = array_replace((array) $row, $values); return count($rows); }
         public function delete() { $rows = $this->get(); foreach ($rows as $row) unset(\Illuminate\Support\Facades\DB::$tables[$this->table][$row->{$this->key}]); return count($rows); }
     }
-    class AttemptQuery {
-        public static $beforeWrite = null;
-        private array $filters = [], $present = [];
-        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-        public function whereNotNull($key) { $this->present[] = $key; return $this; }
+    class AttemptQuery extends KeyedQuery {
+        public static $beforeRenewalWrite = null;
+        public function __construct(private string $name) {
+            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null]
+                : array_fill_keys(['intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'agreement_id'], null)
+                    + ['by_customer' => false, 'needs_auto_pay' => false]);
+        }
         public function orderBy($key) { return $this; }
         public function orderByDesc($key) { return $this; }
         public function limit($value) { return $this; }
-        public function get() {
-            $rows = array_filter(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'] ?? [], fn ($row) => array_intersect_key($row, $this->filters) == $this->filters
-                && !array_filter($this->present, fn ($key) => $row[$key] === null));
-            return array_values(array_map(fn ($row) => (object) $row, $rows));
-        }
-        public function first() { return $this->get()[0] ?? null; }
+        public function exists() { return (bool) $this->get(); }
         public function insert($row) {
-            \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row['invoice_id']] = $row + array_fill_keys(['key', 'state', 'intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'request', 'created_at', 'renewal', 'cutoff', 'due_at', 'agreement_id', 'authority'], null)
-                + ['by_customer' => false, 'needs_auto_pay' => false, 'retries' => 0];
+            if (isset(\Illuminate\Support\Facades\DB::$tables[$this->name][$row['invoice_id']])) throw new \RuntimeException('Duplicate invoice');
+            return $this->updateOrInsert(['invoice_id' => $row['invoice_id']], $row);
         }
-        public function update($values) { if (self::$beforeWrite) (self::$beforeWrite)(); foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id] = array_replace((array) $row, $values); }
-        public function delete() { foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_attempts'][$row->invoice_id]); }
+        public function update($values) {
+            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite) (self::$beforeRenewalWrite)();
+            return parent::update($values);
+        }
     }
     class ReceiptReturnQuery {
         private $filters = [], $order = [], $limit = PHP_INT_MAX, $joined = false;

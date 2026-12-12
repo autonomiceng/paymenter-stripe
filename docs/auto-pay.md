@@ -149,7 +149,7 @@ never authorizes an open invoice. Changing or removing the card also stops this 
 pay the open invoice.
 A customer-initiated Pay takes over without the automatic retry policy.
 
-The schedule and count live in the existing durable checkout attempt. A due retry
+The schedule and count live in `ae_stripe_renewals` for each invoice. A due retry
 first proves the refused intent cancelled, then atomically reserves the next shared
 attempt with the incremented count. Interrupted creation/confirmation resumes the
 same debit; it never consumes another retry or creates a second in-flight payment.

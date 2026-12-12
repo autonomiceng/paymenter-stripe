@@ -49,7 +49,8 @@ final class Move
     private const PROCESSING = 'Nothing moved: Stripe Gateway still has %s processing, for %s %s. If a bank declined one after the move, nothing '
         . 'would update its invoice and the customer could not pay it. Wait until each one finishes. If Stripe already shows one succeeded or '
         . 'failed, resend that event to Stripe Gateway\'s webhook from the Stripe Dashboard and check its invoice; if Stripe no longer offers '
-        . 'the event, correct that transaction on the invoice to match Stripe. ' . self::AGAIN;
+        . 'the event, delete that transaction on the invoice and, if Stripe shows the payment succeeded, add it again with the same '
+        . 'Transaction ID. ' . self::AGAIN;
     private const DUPLICATES = '%s share a Stripe card reference with another saved card. Paymenter does not allow this, so they came from an '
         . 'import or a manual edit. Merge them as Imported stores in docs/migrating-from-bundled.md describes. ' . self::AGAIN;
     private const ENDPOINT_FAILED = 'The cards moved, but turning off Stripe Gateway\'s webhook failed. Press Move again, or run ae-stripe:move again, to retry.';

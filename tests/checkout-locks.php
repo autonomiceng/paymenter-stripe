@@ -9,7 +9,7 @@
 use App\Models\{Invoice, User};
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\{DB, Event};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
 
 // Deferred retirement belongs to the attempt observed before the core transaction committed.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'cancel') (function () use ($gateway, $owner) {
@@ -119,17 +119,12 @@ $GLOBALS['stripeCalls'] = [];
 $guardInvoice = nativeInvoice(9991);
 foreach (['gateway', 'user:8', 'user:7'] as $scope) {
     Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::transaction($scope, function () use ($scope, $guardInvoice) {
-        $read = fn () => App\Models\Audit::where('auditable_type', $guardInvoice->getMorphClass())
-            ->where('auditable_id', $guardInvoice->id)->where('event', 'fixture')->first();
+        $read = fn () => DB::table('ae_stripe_payment_reviews')->where('intent_id', 'fixture')->where('invoice_id', $guardInvoice->id)->first();
         $write = fn () => DB::table('ae_stripe_receipts')->where('invoice_id', -1)->update(['user_id' => 7]);
         if ($scope !== 'user:7') {
             rejects($read, 'Review guard needs the owner lock');
             rejects($write, 'Return write needs owner lock');
         } else { $read(); $write(); check(true, 'The matching owner scope permits review reads and return writes'); }
-        $gatewayRead = fn () => App\Models\Audit::where('auditable_type', App\Models\Gateway::class)
-            ->where('auditable_id', 1)->where('event', 'fixture')->first();
-        if ($scope === 'gateway') { $gatewayRead(); check(true, 'Gateway reviews use the gateway scope'); }
-        else rejects($gatewayRead, 'Review guard needs the owner lock');
     });
 }
 $transaction = 0;
@@ -365,6 +360,7 @@ $firstTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $firstRevi
 $secondTrace = traced(fn () => invoke($gateway, 'recordIntentPayment', $secondReview, 'succeeded', false));
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two mismatched payments settling at once never deadlock on their review alerts');
 check(App\Models\Audit::where('event', 'ae_stripe_payment_review')->whereIn('auditable_id', [311, 312])->count() === 2
+    && DB::table('ae_stripe_payment_reviews')->whereIn('invoice_id', [311, 312])->count() === 2
     && !App\Models\InvoiceTransaction::whereIn('invoice_id', [311, 312])->exists(), 'Each mismatched payment gets one staff review and no payment');
 // Two customers return from paying with "save card" at once: each reserves its saved card notice.
 $GLOBALS['stripeHandler'] = function ($verb, $path) {
@@ -407,11 +403,11 @@ $cleanupTrace = traced(fn () => invoke($gateway, 'cleanupCard', App\Models\Billi
 check($insertedKey($cleanupTrace, 'ae_stripe_duplicate_pm_dup_11') && App\Models\BillingAgreement::find(612) === null, 'Cleanup reserves and removes the duplicate card');
 check(!gapWaits($cleanupTrace), 'The duplicate card reservation takes no missing-row gap lock before inserting');
 // Two customers turn Auto Pay on at once, each with a renewal retry waiting on an open invoice. Stopping the retries
-// must not lock the range of every customer's payment attempts.
+// must not lock the range of every customer's renewal schedules.
 foreach ([11 => 341, 12 => 342] as $userId => $invoiceId) {
     nativeAgreement(700 + $userId, 'pm_auto_' . $userId, ['user_id' => $userId]);
     $invoiceFor($invoiceId, $userId);
-    seedRenewalSchedule((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], ['renewal' => 'waiting']);
+    seedRenewalSchedule((object) ['id' => $invoiceId, 'user' => User::findOrFail($userId)], ['state' => RenewalState::Waiting]);
 }
 $enable = fn (int $userId) => traced(fn () => DB::transaction(function () use ($gateway, $userId) {
     invoke($gateway, 'enableAutoPay', User::where('id', $userId)->lockForUpdate()->firstOrFail(), 700 + $userId);
@@ -422,7 +418,7 @@ $secondTrace = $enable(12);
 check($insertedKey($firstTrace, 'ae_stripe_auto_pay_') && $insertedKey($secondTrace, 'ae_stripe_auto_pay_'), 'Each customer stores its Auto Pay choice');
 check(!gapDeadlock($firstTrace, $secondTrace) && !gapWaits($firstTrace) && !gapWaits($secondTrace), 'Two customers turning Auto Pay on at once never deadlock on their waiting renewals');
 foreach ([11 => 341, 12 => 342] as $userId => $invoiceId) {
-    check((renewalSchedule((object) ['id' => $invoiceId])['renewal'] ?? null) === 'stopped',
+    check((renewalSchedule((object) ['id' => $invoiceId])['state'] ?? null) === RenewalState::Stopped,
         'Turning Auto Pay on stops the customer\'s waiting renewal retry');
 }
 
@@ -545,7 +541,7 @@ $intent = (object) ['id' => 'pi_renewal381', 'status' => 'requires_payment_metho
 $params = ['payment_method' => 'pm_renewal381', 'off_session' => 'true'];
 seedCheckoutCommand($invoice, ['key' => 'checkout_renewal381', 'intent_id' => $intent->id,
     'agreement_id' => $agreement->id, 'amount_minor' => 2000, 'card' => 'pm_renewal381']);
-$schedule = ['renewal' => 'active', 'agreement_id' => $agreement->id, 'cutoff' => $due, 'retries' => 0, 'due_at' => null,
+$schedule = ['state' => RenewalState::Active, 'agreement_id' => $agreement->id, 'cutoff' => $due, 'retries' => 0, 'due_at' => null,
     'authority' => ['services' => [(int) $service->id], 'generation' => 0]];
 seedRenewalSchedule($invoice, $schedule);
 $claimed = checkoutCommand($invoice);
@@ -589,6 +585,7 @@ check($victims === 0 && $posts === ['/payment_intents/pi_renewal381/confirm']
 foreach ([true, false] as $automatic) {
     App\Models\InvoiceTransaction::where('invoice_id', 381)->delete();
     DB::table('ae_stripe_attempts')->delete();
+    DB::table('ae_stripe_renewals')->delete();
     if ($automatic) seedRenewalSchedule($invoice, $schedule);
     seedCheckoutCommand($invoice, ['by_customer' => !$automatic] + $claimed);
     [$intent->latest_charge, $posts, $victims] = ['ch_previous381', [], 3];
@@ -605,17 +602,19 @@ foreach ([true, false] as $automatic) {
     check($victims === 0 && DB::transactionLevel() === 0 && $declined === 'Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException: '
         . 'We are checking this payment automatically. Refresh the invoice for its status.'
         && checkoutClaim($invoice)['key'] === 'checkout_renewal381_c'
-        && (!$automatic || renewalSchedule($invoice)['renewal'] === 'active') && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
+        && (!$automatic || renewalSchedule($invoice)['state'] === RenewalState::Active) && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
         'A decline whose every recording is a deadlock victim keeps its claimed confirmation and records nothing alone: '
             . json_encode(['result' => $declined, 'attempt' => $stored]));
     if ($automatic) {
         $writes = 0;
         $countWrite = function () use (&$writes) { ++$writes; };
         beforeWrite('ae_stripe_attempts', $countWrite);
+        beforeWrite('ae_stripe_renewals', $countWrite);
         beforeWrite('invoice_transactions', $countWrite);
         try { $pending = $gateway->charge($invoice->fresh(), 20, $agreement); }
         finally {
             beforeWrite('ae_stripe_attempts', null);
+            beforeWrite('ae_stripe_renewals', null);
             beforeWrite('invoice_transactions', null);
         }
         check($pending === true && count($posts) === 1 && $writes === 0 && checkoutCommand($invoice) === $stored
@@ -624,7 +623,7 @@ foreach ([true, false] as $automatic) {
     }
     try { $next = $gateway->retryChargeAttempts(); } catch (Throwable $e) { $next = get_class($e) . ': ' . $e->getMessage(); }
     $stored = checkoutCommand($invoice);
-    check(count($posts) === 1 && !isset($stored['step']) && (!$automatic || renewalSchedule($invoice)['renewal'] === 'waiting')
+    check(count($posts) === 1 && !isset($stored['step']) && (!$automatic || renewalSchedule($invoice)['state'] === RenewalState::Waiting)
         && App\Models\InvoiceTransaction::where('invoice_id', 381)->where('status', 'failed')->count() === 2
         && App\Models\InvoiceTransaction::find($earlierId)->transaction_id === 'pi_previous381'
         && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
@@ -721,13 +720,14 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'customer') (function () use ($gateway)
         'event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
         'auditable_id' => 372, 'old_values' => [], 'new_values' => ['attempt_key' => 'customer_privacy']]));
     $role->update(['permissions' => []]);
-    DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', $audit, invoke($gateway, 'staffPaymentNotices', 'invoice', $notice)));
+    DB::transaction(fn () => invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'customer_privacy'],
+        invoke($gateway, 'staffPaymentNotices', 'invoice', $notice)));
     $creationSafe = !DB::table('ae_stripe_outbox')->where('source', 'customer_privacy')->exists()
         && App\Models\Audit::find($audit->id);
     $role->update(['permissions' => $permissions]);
     $queued = invoke($gateway, 'staffPaymentNotices', 'invoice', $notice);
     check(count($queued) === 1, 'An authorized recipient can be queued');
-    DB::transaction(fn () => invoke($gateway, 'storePaymentNotices', ['kind' => $audit->event, 'source' => 'revoked_privacy'], $queued));
+    DB::transaction(fn () => invoke($gateway, 'storePaymentNotices', ['kind' => 'ae_stripe_attempt_review', 'source' => 'revoked_privacy'], $queued));
     $role->update(['permissions' => []]);
     $row = DB::table('ae_stripe_outbox')->where('source', 'revoked_privacy')->first();
     invoke($gateway, 'deliverPaymentNotices', $row->id);

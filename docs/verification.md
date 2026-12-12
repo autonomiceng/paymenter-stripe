@@ -103,9 +103,9 @@ also needs reconciliation in its original Stripe account. Lookup failures never
 start a replacement intent.
 
 Saved-card Pay, Elements and scheduled collection share one live command per invoice: the debit
-columns of the invoice's row in `ae_stripe_attempts`. Each command owns one PaymentIntent.
+stored in `ae_stripe_attempts`. Each command owns one PaymentIntent.
 An automatic renewal's schedule (state, retry count, next retry, cutoff and frozen authority) is
-on the same row. It outlives each command while the invoice is owed.
+stored in `ae_stripe_renewals`. It outlives each command while the invoice is owed.
 The reservation freezes the Create inputs under the user and invoice locks. Create runs
 outside the locks with the command key and leaves the intent unconfirmed.
 Elements opens with a quote and a Customer Session when available. It creates an automatic
@@ -320,9 +320,8 @@ enabled/disabled status and existing event subscriptions remain. The [endpoint u
 supports URL and event edits. New endpoints are created with API version `2026-11-18.endive`.
 To bind an existing endpoint when its local secret is missing, paste its signing secret
 from Stripe. The gateway preserves the endpoint and its existing deliveries.
-Cutover still follows the paused-writer and missed-event reconciliation steps in
-[migration](migrating-from-bundled.md); this does not redirect the bundled core route
-or enable a disabled endpoint.
+Saving credentials does not redirect the bundled core route or enable a disabled endpoint.
+Use [Move from Stripe Gateway](migrating-from-bundled.md) to switch gateways.
 
 ## Saved methods
 

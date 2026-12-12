@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 
@@ -147,20 +146,20 @@ final class Reversals
     {
         foreach (Ledger::receiptObservations($receipt['payment_intent_id']) as $row) {
             if ($row->kind !== 'refund' || $row->state !== 'failed') continue;
-            [$reason, $bellText] = self::failedRefundWords($current, $receipt, (int) $row->amount_minor);
+            $identity = ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id];
+            if (Outbox::queued($identity)) continue;
             $review = self::reversalReview($current, $row, $receipt);
-            // Staff are told once: an earlier audit of this failed refund under review already carries these steps.
-            if (!$review['needs_review'] || Reviews::invoiceAuditExists($current, 'ae_stripe_receipt_reversal',
-                ['stripe_id' => $row->refund_id, 'status' => 'failed', 'needs_review' => true])) continue;
+            if (!$review['needs_review']) continue;
+            [$reason, $bellText] = self::failedRefundWords($current, $receipt, (int) $row->amount_minor);
             // Only the reason changes: the refund's review evidence stays as recorded.
             Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', 'refund')
                 ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
-            $audit = Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+            Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => 'refund', 'status' => 'failed',
                     'invoice_id' => $current->id, 'user_id' => $current->user_id, 'customer' => $receipt['customer'],
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
-                    'next_step' => $reason, 'notice_identity' => ['kind' => 'ae_stripe_receipt_reversal:failed_review', 'source' => $row->refund_id]]]);
-            Outbox::queuePaymentNotices($audit, Staff::staffPaymentNotices('invoice', ['title' => self::REFUND_FAILED,
+                    'next_step' => $reason]]);
+            Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', ['title' => self::REFUND_FAILED,
                 'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $reason)]));
         }
     }
@@ -194,6 +193,7 @@ final class Reversals
             $review = self::reversalReview($current, $row, $receipt);
             abort_unless(hash_equals($review['review_key'], $reviewKey), 409);
             if (!$review['needs_review']) return; // Includes a replay of the same resolution.
+            $entry->update(['resolved_key' => $reviewKey]);
             Audit::create(['event' => 'ae_stripe_reversal_resolved', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'user_type' => $actor->getMorphClass(), 'user_id' => $actor->id, 'old_values' => [],
                 'new_values' => ['stripe_id' => $id, 'kind' => $kind, 'payment_intent_id' => $paymentId,
@@ -208,7 +208,6 @@ final class Reversals
         foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
             $rows[$sibling->allocation_key] = $sibling;
         }
-        $stored = $rows[$row->allocation_key] ?? null;
         $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
         ksort($rows);
         $safe = str_starts_with($row->allocation_key, 'stripe:refund:') && $row->state === 'refunded';
@@ -252,11 +251,8 @@ final class Reversals
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:refund:') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
-        // A loss closes through its bill, written once it is recorded, so it is never a review of its own. One recorded
-        // before bills has none, and staff resolve it as before.
-        $billed = $row->state === 'lost' && ($stored?->state !== 'lost' || isset($stored->bill_invoice_id));
-        $cleared = in_array($row->state, ['won', 'cleared'], true) || $billed || $safe || $row->state === 'failed' && !$failedReview;
-        $resolution = !$cleared && Reviews::reversalResolved($invoice, $reviewKey);
+        $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        $resolution = ($row->resolved_key ?? null) === $reviewKey;
         return ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
             'review_status' => $cleared ? 'cleared' : ($resolution ? 'resolved' : 'needs_review')];
     }

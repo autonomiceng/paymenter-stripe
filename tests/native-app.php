@@ -86,14 +86,10 @@ $connection->beforeExecuting(function ($sql, $bindings) {
     $locked = str_contains($sql, '/* for update */');
     // Guards that MariaDB and the payment design require but SQLite cannot enforce.
     if (str_starts_with($sql, 'insert into "audits"') && $level === 0) throw new RuntimeException('Review record lock missing');
-    // A plain review read sees every record only under the owner lock that every review writer holds.
-    if (preg_match('/^select .* from "audits"/', $sql) && $level > 0 && !$locked) {
-        $type = nativePredicate($sql, $bindings, 'auditable_type');
-        $id = nativePredicate($sql, $bindings, 'auditable_id');
-        $owner = $type === App\Models\Invoice::class ? DB::table('invoices')->where('id', $id)->value('user_id') : null;
-        if (!($type === App\Models\Gateway::class ? holdsScope('gateway') : holdsOwnerScope($owner))) {
-            throw new RuntimeException('Review guard needs the owner lock');
-        }
+    if (preg_match('/^select .* from "ae_stripe_payment_reviews"/', $sql) && $level > 0 && !$locked) {
+        $id = nativePredicate($sql, $bindings, 'invoice_id');
+        $owner = DB::table('invoices')->where('id', $id)->value('user_id');
+        if (!holdsOwnerScope($owner)) throw new RuntimeException('Review guard needs the owner lock');
     }
     // Existing settlements identify their invoice owner; an absent settlement still requires a user scope.
     if (preg_match('/^select .* from "invoice_transactions" where "transaction_id" = \? and "status" = \?/', $sql) && $level > 0 && !$locked) {

@@ -25,7 +25,7 @@ sandbox checks are pending. Complete them before accepting live payments.
 - [Installation](docs/install.md) and reproducible native ZIP packaging.
 - [Settings and consent](docs/settings.md), including legacy redisplay limits.
 - [Move from Stripe Gateway](docs/migrating-from-bundled.md): one action hands the bundled gateway's saved cards
-  to AE Stripe, removes it and turns off its webhook, with undo until AE Stripe takes its first payment.
+  to AE Stripe, removes it and turns off its webhook, with Undo while AE Stripe holds no payment and no card of its own.
 - [Offline tests and sandbox verification](docs/verification.md).
 
 Run `DOMAINS_SRC=/path/to/paymenter-domains php -n tests/run.php`; the checkout must contain the commit in

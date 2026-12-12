@@ -5,17 +5,18 @@
 function checkoutCommand($invoice): ?array
 {
     $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
-    if (!isset($row['state'])) return null;
+    if (!$row) return null;
 
-    return ['request' => json_decode($row['request'] ?? 'null', true)]
-        + array_diff_key($row, array_flip(['invoice_id', 'user_id', 'renewal', 'retries', 'cutoff', 'due_at', 'authority']));
+    return ['request' => json_decode($row['request'], true)]
+        + array_diff_key($row, array_flip(['invoice_id', 'user_id']));
 }
 
 /** Sets the named debit columns. An invoice without a debit gets an unsent command of its customer first. */
 function seedCheckoutCommand($invoice, array $row): void
 {
     if (isset($row['request'])) $row['request'] = json_encode($row['request']);
-    seedRenewalSchedule($invoice, $row + (checkoutCommand($invoice) ? [] : ['state' => 'prepared', 'created_at' => time(), 'request' => '{"create":[]}',
+    seedInvoiceRow('ae_stripe_attempts', $invoice, $row + (checkoutCommand($invoice) ? [] : [
+        'key' => 'checkout_' . $invoice->id, 'state' => 'prepared', 'created_at' => time(), 'request' => '{"create":[]}',
         'customer' => $invoice->user->properties()->where('key', 'stripe_id')->first()?->value]));
 }
 
@@ -36,19 +37,26 @@ function ageCheckoutSend($invoice): void
 /** The invoice's renewal schedule columns with the authority decoded, or null. */
 function renewalSchedule($invoice): ?array
 {
-    $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
-
-    return isset($row['renewal']) ? ['authority' => json_decode($row['authority'] ?? 'null', true)]
-        + array_intersect_key($row, array_flip(['invoice_id', 'user_id', 'renewal', 'retries', 'cutoff', 'due_at', 'agreement_id'])) : null;
+    $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_renewals')->where('invoice_id', $invoice->id)->first();
+    if (!$row) return null;
+    $row['state'] = \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::from($row['state']);
+    $row['authority'] = json_decode($row['authority'], true);
+    return $row;
 }
 
 /** Creates the invoice's schedule row, or changes the named columns of the one it has. */
 function seedRenewalSchedule($invoice, array $values): void
 {
+    if (isset($values['state'])) $values['state'] = $values['state']->value;
     if (isset($values['authority'])) $values['authority'] = json_encode($values['authority']);
-    $rows = fn () => \Illuminate\Support\Facades\DB::table('ae_stripe_attempts');
+    seedInvoiceRow('ae_stripe_renewals', $invoice, $values, ['agreement_id' => 4, 'cutoff' => '2026-11-07', 'authority' => '[]']);
+}
+
+function seedInvoiceRow(string $table, $invoice, array $values, array $defaults = []): void
+{
+    $rows = fn () => \Illuminate\Support\Facades\DB::table($table);
     $rows()->where('invoice_id', $invoice->id)->first() ? $rows()->where('invoice_id', $invoice->id)->update($values)
-        : $rows()->insert($values + ['invoice_id' => $invoice->id, 'user_id' => $invoice->user->id]);
+        : $rows()->insert($values + $defaults + ['invoice_id' => $invoice->id, 'user_id' => $invoice->user->id]);
 }
 
 /**

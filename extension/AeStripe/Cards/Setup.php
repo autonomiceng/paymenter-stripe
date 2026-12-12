@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Adoption\Bundled;
+use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
@@ -22,7 +22,7 @@ final class Setup
 
     public function createBillingAgreement($user)
     {
-        if (!Bundled::takesPayments()) throw new DisplayException(Rules::PAUSED);
+        if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
@@ -49,7 +49,7 @@ final class Setup
 
     public function setupAgreement(Request $request)
     {
-        if (!Bundled::takesPayments()) return redirect()->route('account.payment-methods')->with('notification', ['type' => 'danger', 'message' => Rules::PAUSED]);
+        if (!BundledGateway::takesPayments()) return redirect()->route('account.payment-methods')->with('notification', ['type' => 'danger', 'message' => Rules::PAUSED]);
         $request->validate([
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);
@@ -86,7 +86,7 @@ final class Setup
 
     public function setupConsent(Request $request)
     {
-        if (!Bundled::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
+        if (!BundledGateway::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',

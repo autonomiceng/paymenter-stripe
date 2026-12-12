@@ -89,7 +89,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 A receipt whose binding cannot be proved has only a null `receipt_id`, set
 `invalid` and `hold`, and a `reason`. Do not use amounts from an invalid result.
 Do not infer zero exposure from a missing entry. Every capture records its receipt
-before the native payment, so a payment without one is refused, never adopted. These are local
+before the native payment, so a payment without one is refused. These are local
 facts, not proof of absence of further Stripe reversals. Caller entitlement,
 non-AE adjustments and pooled credit spend still need caller-owned evidence.
 
@@ -403,5 +403,6 @@ The required note (at most 1,000 bytes), actor and complete Stripe ID are stored
 idempotent. A stale key returns 409; reload and check the changed evidence.
 New receipt/allocation/dispute or invoice-credit evidence reopens review.
 Allocation retry/notification timestamps alone do not reopen an unchanged case.
-This writes only an audit entry: no refund, debit, invoice status, canonical reversal
-state, ledger entry or receipt hold is changed. Existing inbox messages remain history.
+The refund or dispute entry stores the resolved review key without changing its recorded
+time. No refund, debit, invoice status, canonical reversal state or receipt hold changes.
+Existing inbox messages remain history.
