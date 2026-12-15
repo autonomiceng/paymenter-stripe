@@ -222,6 +222,12 @@ if (!$guardCase || in_array($guardCase, ['retention', 'retention-db', 'retention
                 throw new LogicException('Receipt-bound ' . $table . ' deletion accepted');
             } catch (Illuminate\Database\QueryException) { check(true, 'Database refuses receipt-bound deletion'); }
         }
+        try {
+            DB::table('ae_stripe_receipts')->where('intent_id', $s->intent->id)->delete();
+            throw new LogicException('Receipt deletion accepted with a pending return');
+        } catch (Illuminate\Database\QueryException $e) {
+            check($e->getCode() === '23000', 'The pending return retains its receipt');
+        }
         $writes = [
             'binding-owner' => fn () => DB::table('invoices')->where('id', $i->id)->update(['user_id' => $staff->id]),
             'binding-currency' => fn () => DB::table('invoices')->where('id', $i->id)->update(['currency_code' => 'USD']),

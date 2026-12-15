@@ -3,7 +3,6 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\OutboxState;
 
 // Every table of this gateway except the payment fees, whose migration marks the install. Each comment names the owner.
 return new class extends Migration
@@ -80,6 +79,8 @@ return new class extends Migration
             $table->string('kind', 10);
             $table->string('allocation_key', 180);
             $table->primary(['payment_intent_id', 'kind', 'allocation_key'], 'ae_stripe_receipt_entry');
+            $table->foreign('payment_intent_id')->references('intent_id')->on('ae_stripe_receipts')
+                ->restrictOnUpdate()->restrictOnDelete();
             $table->unsignedBigInteger('amount_minor');
             $table->string('state', 16);
             $table->string('refund_id')->nullable();
@@ -205,14 +206,13 @@ return new class extends Migration
         });
 
         // Notices/Outbox.php: one payment notice per event and recipient, delivered after commit.
-        if (!enum_exists(OutboxState::class)) require_once __DIR__ . '/../../Notices/OutboxState.php';
         Schema::create('ae_stripe_outbox', function (Blueprint $table) {
             $table->id();
             $table->string('kind', 120);
             $table->string('source', 255);
             $table->unsignedBigInteger('recipient_id');
             $table->json('payload');
-            $table->string('state', 16)->default(OutboxState::Pending->value);
+            $table->string('state', 16)->default('pending');
             $table->unsignedInteger('attempts')->default(0);
             $table->unsignedBigInteger('next_at');
             $table->unsignedBigInteger('sent_at')->nullable();

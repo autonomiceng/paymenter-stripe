@@ -1067,8 +1067,23 @@ if ($install) {
     check($shape === ['currency_code:varchar::3:NO', 'id:bigint:unsigned::NO', 'user_id:bigint:unsigned::YES'],
         'Native invoice columns keyed by AE changed; update the receipt key before bumping Paymenter');
     customerInvoice(9, 6015);
+    $entry = ['payment_intent_id' => 'schema_fixture', 'kind' => 'allocation', 'allocation_key' => 'excess',
+        'amount_minor' => 1000, 'state' => 'reserved', 'updated_at' => time()];
+    try {
+        DB::table('ae_stripe_receipt_entries')->insert($entry);
+        throw new LogicException('Receipt entry accepted without a receipt');
+    } catch (Illuminate\Database\QueryException $e) {
+        check($e->errorInfo[1] === 1452, 'InnoDB refuses an entry without its receipt');
+    }
     DB::table('ae_stripe_receipts')->insert(['intent_id' => 'schema_fixture', 'invoice_id' => 6015, 'user_id' => 9,
         'currency_code' => 'USD', 'received_minor' => 3000]);
+    DB::table('ae_stripe_receipt_entries')->insert($entry);
+    try {
+        DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->delete();
+        throw new LogicException('Receipt deletion accepted with an allocation');
+    } catch (Illuminate\Database\QueryException $e) {
+        check($e->errorInfo[1] === 1451, 'InnoDB retains the receipt of an allocation');
+    }
     $nativeMigration = require database_path('migrations/2026_05_15_140242_change_default_invoice_status_to_draft.php');
     $nativeMigration->down();
     $nativeMigration->up();
@@ -1175,7 +1190,7 @@ function workerLine(array $worker, ?callable $stop = null): ?string
 /** Empty the fixture tables and restore the identities that a previous case advanced. */
 function resetFixtureTables(): void
 {
-    $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_receipt_entries', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
+    $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
         'ae_stripe_customer_claims', 'ae_stripe_setup_claims',
         'ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
