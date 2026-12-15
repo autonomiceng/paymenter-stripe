@@ -13,7 +13,10 @@ is installed, and a banner on every admin page says so until you move.
 1. Install AE Stripe, enter keys of the same Stripe account and mode as Stripe Gateway, and enable it.
 2. Check the [AE Stripe webhook](stripe-setup.md#webhook) in the Stripe Dashboard. Saving keys leaves a paused
    webhook off. Enable it when you are ready to move. In test mode only, you can use Stripe CLI forwarding instead.
-3. AE Stripe does not run Stripe subscriptions. On each service that renews through one, press **Cancel Subscription**
+3. If Stripe Gateway has taken payments, keep its webhook on while you confirm a successful signed delivery to
+   **AE Stripe** in Workbench. Check the exact endpoint and the response. An enabled endpoint can still reject
+   events if you pasted another endpoint's signing secret. Correct any failures and verify delivery before Move.
+4. AE Stripe does not run Stripe subscriptions. On each service that renews through one, press **Cancel Subscription**
    to cancel it in Stripe and choose a saved card under **Billing Agreement**.
 
 ## Move
@@ -42,9 +45,9 @@ saved cards: their services cannot renew until the cards move, so the banner off
   again**. It rechecks the AE Stripe webhook before turning off Stripe Gateway's webhook. If the check fails,
   the cards stay on AE Stripe. Correct the webhook and retry with **Move again** or `php artisan ae-stripe:move`.
 
-Before taking payments, confirm that Stripe delivered a signed event to AE Stripe. In test mode, refund a payment
-in the Stripe Dashboard and check that the invoice shows the refund exactly once. On a fresh install with no Stripe
-Gateway rows or saved cards, skip Move and still check delivery.
+With no Stripe Gateway rows or saved cards, skip Move. Verify signed delivery in test mode and refund one test
+payment in the Stripe Dashboard. Check that the invoice shows the refund exactly once. Before taking live payments,
+check the live endpoint in Workbench. If there is no payment history, verify delivery on the first real payment.
 
 After the move, send refunds for earlier payments in the Stripe Dashboard. AE Stripe records them on the invoice, so do
 not also record them by hand, with two exceptions: a payment you recorded yourself with Gateway left empty, whose refund
