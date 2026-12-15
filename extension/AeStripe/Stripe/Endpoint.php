@@ -96,7 +96,7 @@ final class Endpoint
         });
     }
 
-    /** The Stripe account another gateway's secret key belongs to, for the move from the bundled gateway; Stripe's refusal is thrown. */
+    /** The Stripe account a key belongs to. Stripe's refusal is thrown. */
     public function accountOf(string $key): ?string
     {
         return $this->continuityRequest($key, 'get', '/account')->id ?? null;
@@ -105,6 +105,70 @@ final class Endpoint
     private function continuityRequest(string $key, string $method, string $path, array $data = [], ?string $idempotencyKey = null)
     {
         return StripeRequest::send($key, $method, $path, $data, $idempotencyKey)->object();
+    }
+
+    private function webhookUrl(): string
+    {
+        return url()->toRoute(new \Illuminate\Routing\Route('POST', AeStripe::WEBHOOK_PATH, [AeStripe::class, 'webhook']), [], true);
+    }
+
+    private function findEndpoint(string $key, ?string $id, string $url): ?object
+    {
+        $endpoint = null; $after = null;
+        do {
+            $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
+            foreach ($listing->data as $candidate) {
+                if ($candidate->id !== $id && $candidate->url !== $url) continue;
+                if ($endpoint && $endpoint->id !== $candidate->id) {
+                    throw new DisplayException('More than one Stripe webhook matches this gateway. Keep one delivery endpoint and save its signing secret.');
+                }
+                $endpoint = $candidate;
+            }
+            $last = end($listing->data); $after = $last->id ?? null;
+            if (($listing->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
+        } while ($listing->has_more ?? false);
+        if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
+            throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
+                . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
+        }
+        return $endpoint;
+    }
+
+    /** Move may only read the saved destination. A settings save can repair subscriptions but must preserve a pause. */
+    public function verifyMoveDestination(): void
+    {
+        $state = $this->settings->savedContinuityState();
+        $key = $state['credentials']['stripe_secret_key'] ?? '';
+        $mode = $this->settings->stripeKeyMode($key);
+        try {
+            if (empty($state['account']) || ($state['mode'] ?? null) !== $mode || $this->accountOf($key) !== $state['account']) {
+                throw new DisplayException('AE Stripe could not confirm its saved account and mode. Check its API key under Gateways and save again.');
+            }
+            if (empty($state['credentials']['stripe_webhook_secret'])) {
+                throw new DisplayException('Save the Stripe webhook signing secret on AE Stripe under Gateways before moving.');
+            }
+            if ($mode === 'test' && ($state['delivery'] ?? null) === 'stripe_cli' && empty($state['endpoint'])) return;
+
+            $url = $this->webhookUrl();
+            $endpoint = $this->findEndpoint($key, $state['endpoint'] ?? null, $url);
+        } catch (DisplayException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            ErrorRead::report($e, 'move destination check');
+            throw new DisplayException('Stripe did not confirm the AE Stripe webhook. Check that the API key can read the account and webhooks, then try again.');
+        }
+        if (($state['delivery'] ?? null) !== 'endpoint' || empty($state['endpoint'])
+            || $endpoint?->id !== $state['endpoint'] || $endpoint->url !== $url
+            || ($endpoint->livemode ?? null) !== ($mode === 'live')) {
+            throw new DisplayException('The saved AE Stripe webhook does not match this store. Check its address and mode in Stripe and save its signing secret under Gateways.');
+        }
+        if (($endpoint->status ?? null) !== 'enabled') {
+            throw new DisplayException('The AE Stripe webhook is not enabled. Enable it in the Stripe Dashboard before trying again.');
+        }
+        $events = $endpoint->enabled_events ?? [];
+        if (!is_array($events) || $this->webhookEvents($events) !== $events) {
+            throw new DisplayException('The AE Stripe webhook is missing events. In the Stripe Dashboard, add the events listed in docs/stripe-setup.md and try again.');
+        }
     }
 
     public function updateWebhookContinuity(Extension $gateway): void
@@ -152,27 +216,11 @@ final class Endpoint
                 $mode = $this->settings->stripeKeyMode($key);
                 if (!preg_match('/^(sk|rk)_/', $key) || !str_starts_with($credentials['stripe_publishable_key'], 'pk_')) throw new DisplayException('Use a restricted or secret API key and a publishable key in their matching fields.');
                 if ($this->settings->stripeKeyMode($credentials['stripe_publishable_key']) !== $mode) throw new DisplayException('Use API and publishable keys from the same Stripe mode.');
-                $account = $this->continuityRequest($key, 'get', '/account')->id ?? null;
+                $account = $this->accountOf($key);
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
                 if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');
-                $url = url()->toRoute(new \Illuminate\Routing\Route('POST', AeStripe::WEBHOOK_PATH, [AeStripe::class, 'webhook']), [], true);
-                $endpoint = null; $after = null;
-                do {
-                    $listing = $this->continuityRequest($key, 'get', '/webhook_endpoints', ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
-                    foreach ($listing->data as $candidate) {
-                        if ($candidate->id === ($state['endpoint'] ?? null)
-                            || $candidate->url === $url) {
-                            if ($endpoint && $endpoint->id !== $candidate->id) throw new DisplayException('More than one Stripe webhook matches this gateway. Keep one delivery endpoint and save its signing secret.');
-                            $endpoint = $candidate;
-                        }
-                    }
-                    $last = end($listing->data); $after = $last->id ?? null;
-                    if (($listing->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
-                } while ($listing->has_more ?? false);
-                if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
-                    throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
-                        . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
-                }
+                $url = $this->webhookUrl();
+                $endpoint = $this->findEndpoint($key, $state['endpoint'] ?? null, $url);
                 $events = $this->webhookEvents();
                 $params = ['url' => $url, 'enabled_events' => $events];
                 if ($endpoint) {

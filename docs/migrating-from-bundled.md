@@ -11,7 +11,9 @@ is installed, and a banner on every admin page says so until you move.
 ## Before you move
 
 1. Install AE Stripe, enter keys of the same Stripe account and mode as Stripe Gateway, and enable it.
-2. AE Stripe does not run Stripe subscriptions. On each service that renews through one, press **Cancel Subscription**
+2. Check the [AE Stripe webhook](stripe-setup.md#webhook) in the Stripe Dashboard. Saving keys leaves a paused
+   webhook off. Enable it when you are ready to move. In test mode only, you can use Stripe CLI forwarding instead.
+3. AE Stripe does not run Stripe subscriptions. On each service that renews through one, press **Cancel Subscription**
    to cancel it in Stripe and choose a saved card under **Billing Agreement**.
 
 ## Move
@@ -24,8 +26,9 @@ saved cards: their services cannot renew until the cards move, so the banner off
 - First it checks, and changes nothing if any check fails: AE Stripe is enabled, no service renews through a Stripe
   subscription, no Stripe card reference is saved twice, no payment on an installed Stripe Gateway row is still
   processing, and the API key of each installed Stripe Gateway row is in AE Stripe's mode and on its Stripe account.
-  Removed rows take no payments and are not checked; no saved card is read. Each refusal names the cause and the fix;
-  then press **Move to AE Stripe** or run the command again.
+  Move also checks the saved AE Stripe webhook against the account, mode, address, API version and required events.
+  A disabled or unverified webhook stops the move. Removed rows take no payments and are not checked.
+  No saved card is read. After correcting the problem, press **Move to AE Stripe** or run the command again.
 - Then, in one transaction, every saved card of those rows (removed cards too) moves to AE Stripe and each installed
   row is removed as its **Delete** button does. Payments stay as history. Services and Auto Pay keep the same card.
   Cards saved on AE Stripe's Stripe account keep renewing. A card saved on another account could not be charged
@@ -36,13 +39,23 @@ saved cards: their services cannot renew until the cards move, so the banner off
   on the invoice it names, saying what to check in Stripe and, if it is real, to record it on the invoice with no
   gateway and its Stripe payment ID as its Transaction ID. In stock Paymenter that is **New invoice transaction** under
   **Transactions**, with **Gateway** left empty. If either step fails, the move stands: the banner shows **Move
-  again**, which repeats both steps safely.
+  again**. It rechecks the AE Stripe webhook before turning off Stripe Gateway's webhook. If the check fails,
+  the cards stay on AE Stripe. Correct the webhook and retry with **Move again** or `php artisan ae-stripe:move`.
+
+Before taking payments, confirm that Stripe delivered a signed event to AE Stripe. In test mode, refund a payment
+in the Stripe Dashboard and check that the invoice shows the refund exactly once. On a fresh install with no Stripe
+Gateway rows or saved cards, skip Move and still check delivery.
 
 After the move, send refunds for earlier payments in the Stripe Dashboard. AE Stripe records them on the invoice, so do
 not also record them by hand, with two exceptions: a payment you recorded yourself with Gateway left empty, whose refund
 you record on the invoice once Stripe shows it completed; and a "Stripe refund not recorded" notice, whose steps you
 follow.
-Keep Stripe Gateway's files installed: undo brings its row back.
+
+If AE Stripe cannot match a dispute to a payment, it alerts staff without adjusting the invoice. If the bank later
+rules against you, staff receive a separate loss notice. Check the payment and any earlier refunds in Stripe before
+reconciling the invoice.
+
+Keep Stripe Gateway's files installed so Undo can bring its row back.
 
 ## Undo
 

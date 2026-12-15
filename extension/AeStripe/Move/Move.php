@@ -90,9 +90,15 @@ final class Move
         if ($sources->isEmpty()) {
             $last = self::last();
             if (!$last || $last->undone_at !== null || $last->finished_at !== null) throw new DisplayException(self::NOTHING);
+            try {
+                $this->endpoint->verifyMoveDestination();
+            } catch (DisplayException $e) {
+                return new Result('The cards already moved to AE Stripe', [$e->getMessage()], true);
+            }
             return $this->followUp($last->id);
         }
         $this->check($sources);
+        $this->endpoint->verifyMoveDestination();
         $id = ExtensionLocks::transaction('gateway', function () use ($fork, $staffId, $sources) {
             $sources = Gateway::withTrashed()->whereIn('id', $sources->pluck('id'))->lockForUpdate()->get();
             $agreements = BillingAgreement::withTrashed()->whereIn('gateway_id', $sources->pluck('id'))->orderBy('id')->get(['id', 'gateway_id'])
