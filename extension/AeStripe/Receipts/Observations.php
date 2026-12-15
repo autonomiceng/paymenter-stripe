@@ -22,7 +22,7 @@ final class Observations
     private const UNMATCHED_STEP = [
         EntryKind::Refund->value => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
         EntryKind::Dispute->value => 'Answer the dispute in Stripe before its evidence deadline.',
-        DisputeRead::Lost->value => 'The bank kept the disputed amount, and nothing was billed or suspended. Decide whether to bill the customer or suspend their services.',
+        DisputeRead::Lost->value => 'Match the payment to this invoice. Check how much the bank took and any earlier refunds before adjusting the invoice.',
     ];
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
