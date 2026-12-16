@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
 // The native staff gateway editor keeps saved secrets out of the page and keeps them on a blank save.
-use App\Admin\Resources\GatewayResource\Pages\EditGateway;
+use App\Admin\Resources\GatewayResource\Pages\{CreateGateway, EditGateway};
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 nativeSharedCache();
@@ -35,12 +37,27 @@ same('The missing-key validation makes no Stripe verification request', $calls, 
 $credentials = ['stripe_secret_key' => 'rk_test_savedkey', 'stripe_publishable_key' => 'pk_test_publishable',
     'stripe_webhook_secret' => 'whsec_savedsecret'];
 foreach ($credentials as $key => $value) $nativeGateway->settings()->create(['key' => $key, 'value' => $value, 'encrypted' => $key !== 'stripe_publishable_key']);
-// Verified state for these credentials, so a save that keeps them makes no Stripe calls.
-$nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'value' => json_encode(['account' => 'acct_fixture', 'mode' => 'test',
-    'endpoint' => 'we_fixture', 'delivery' => 'endpoint', 'credentials' => $credentials, 'previous' => []], JSON_PRETTY_PRINT), 'encrypted' => true]);
+$listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
+    [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
+// A restricted key can take payments but lack permission to read webhooks.
+$verifyEndpoint = fn ($verb, $path) => match ([$verb, $path]) {
+    ['get', '/account'] => ['id' => 'acct_fixture'],
+    ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook',
+        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
+};
+$GLOBALS['stripeHandler'] = $refuseWebhook = fn ($verb, $path) => $path === '/webhook_endpoints' ? throw new StripeFixtureError(403) : $verifyEndpoint($verb, $path);
+$neverSaved = !$nativeGateway->settings()->where('key', 'stripe_domain_3ds')->exists();
+Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
+$legacy = $listed();
+$paymentGateway = App\Helpers\ExtensionHelper::getExtension('gateway', 'AeStripe', $nativeGateway->fresh()->settings);
+$time = time();
+$signature = 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.{}', $credentials['stripe_webhook_secret']);
+check(invoke($paymentGateway, 'validWebhookSignature', '{}', $signature), 'The legacy webhook still accepts signed deliveries after a failed settings check');
+$GLOBALS['stripeHandler'] = $verifyEndpoint;
+Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
+same('Verifying the legacy gateway keeps checkout and card setup available', [['AeStripe'], ['AeStripe']], $listed());
 $saved = fn (string $key) => $nativeGateway->settings()->where('key', $key)->first()?->value;
 
-$neverSaved = !$nativeGateway->settings()->where('key', 'stripe_domain_3ds')->exists();
 $page = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
 $html = $page->html();
 check(!array_diff(array_keys($page->get('data.settings')), array_column($gateway->getConfig(), 'name')) && !str_contains($html, 'acct_fixture'),
@@ -71,11 +88,6 @@ check($shown == 200 && $saved('stripe_3ds_over') === '' && ($off = $saved('strip
     'The 3D Secure amount shows 200 until saved, and cleared settings stay cleared');
 
 // A new signing secret still replaces the saved one after the usual verification.
-$GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
-    ['get', '/account'] => ['id' => 'acct_fixture'],
-    ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook',
-        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
-};
 $page->set('data.settings.stripe_webhook_secret', 'whsec_replaced')->call('save');
 check($saved('stripe_webhook_secret') === 'whsec_replaced' && $saved('stripe_secret_key') === $credentials['stripe_secret_key'],
     'A typed secret replaces only its own saved value');
@@ -85,6 +97,62 @@ check($fresh->get('data.settings.stripe_webhook_secret') === null && !str_contai
     && !str_contains($fresh->html(), 'whsec_savedsecret')
     && $fresh->instance()->form->getComponentByStatePath('settings.stripe_webhook_secret')->getPlaceholder() === 'Saved, ends in aced. Leave blank to keep it.',
     'The replaced secret is masked when the editor opens again');
+
+// Create is different from an upgrade. A new gateway has no working settings to fall back on.
+$nativeGateway->delete();
+$staffRole->update(['permissions' => array_merge($staffRole->permissions, ['admin.gateways.create'])]);
+auth()->login($staff->refresh());
+config(['cache.default' => 'file']);
+$mailbox = app(Filament\Notifications\NotificationMailbox::class);
+$mailbox->flush();
+$mailbox->pull();
+$calls = count($GLOBALS['stripeCalls']);
+$create = Livewire::test(CreateGateway::class)->set('data.name', 'Card payments')->set('data.extension', 'AeStripe');
+foreach ($credentials as $key => $value) $create->set('data.settings.' . $key, $value);
+$create->call('create');
+$draft = App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail();
+same('Only the established gateway remains available after a failed settings save',
+    [[['AeStripe'], ['AeStripe']], [[], []]], [$legacy, $listed()]);
+same('The cache refusal makes no provider call', $calls, count($GLOBALS['stripeCalls']));
+foreach ($credentials as $key => $value) {
+    check($draft->settings()->where('key', $key)->first()?->value === $value, "Create keeps the submitted $key for retry");
+}
+$mailbox->flush();
+same('Create reports only the refusal', ['danger'], array_column($mailbox->pull(), 'status'));
+check(str_ends_with($create->effects['redirect'] ?? '', '/edit'), 'Create returns to the saved gateway for retry');
+
+nativeSharedCache();
+$GLOBALS['stripeHandler'] = $refuseWebhook;
+$retry = Livewire::test(EditGateway::class, ['record' => $draft->id]);
+check(!array_diff(array_keys($retry->get('data.settings')), array_column($gateway->getConfig(), 'name')),
+    'The editor sends only form settings during setup');
+$retry->call('save');
+same('Retry reaches the webhook check after fixing the cache', ['/account', '/webhook_endpoints'],
+    array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
+same('Failed first verification blocks checkout and card setup', [[], []], $listed());
+check(AeStripe::firstVerificationPending($draft), 'The gateway tells hosts that the first verification failed');
+auth()->login($owner);
+$calls = count($GLOBALS['stripeCalls']);
+rejects(fn () => App\Helpers\ExtensionHelper::pay($draft->fresh(), nativeInvoice(123)), Rules::PAUSED);
+same('Paying an invoice directly makes no Stripe request during setup', $calls, count($GLOBALS['stripeCalls']));
+auth()->login($staff);
+$GLOBALS['stripeHandler'] = $verifyEndpoint;
+Livewire::test(EditGateway::class, ['record' => $draft->id])->call('save');
+same('A successful retry enables checkout and card setup', [['AeStripe'], ['AeStripe']], $listed());
+check(!AeStripe::firstVerificationPending($draft), 'The gateway tells hosts once verification succeeds');
+$draft->delete();
+
+// Switching the gateway type also starts a first verification, even on an existing enabled row.
+$switched = App\Models\Gateway::create(['name' => 'Existing gateway', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$GLOBALS['stripeHandler'] = $refuseWebhook;
+$edit = Livewire::test(EditGateway::class, ['record' => $switched->id])->set('data.extension', 'AeStripe');
+foreach ($credentials as $key => $value) $edit->set('data.settings.' . $key, $value);
+$edit->call('save')->assertHasNoFormErrors();
+same('Changing the gateway type cannot bypass first verification', ['AeStripe', true, [[], []]],
+    [$switched->refresh()->extension, AeStripe::firstVerificationPending($switched), $listed()]);
+$switched->delete();
+$GLOBALS['stripeHandler'] = $verifyEndpoint;
+$nativeGateway->restore();
 
 // Other gateways can use the same names. Their fields keep native formatting and dehydration.
 $bundled = App\Models\Gateway::create(['name' => 'Bundled Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => false]);
@@ -121,8 +189,6 @@ check(json_decode($saved('ae_stripe_webhook_continuity'), true)['endpoint'] === 
     'First enable matches the encoded named-route endpoint without a provider write');
 
 // Core still boots and lists a disabled gateway, so AE Stripe stays out of checkout and card setup until the bundled row is deleted.
-$listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
-    [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
 same('A disabled bundled row keeps AE Stripe out of checkout and saved-method setup', [['Stripe'], ['Stripe']], $listed());
 $bundled->delete();
 same('Deleting the bundled row offers AE Stripe again', [['AeStripe'], ['AeStripe']], $listed());

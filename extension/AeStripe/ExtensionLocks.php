@@ -36,7 +36,9 @@ final class ExtensionLocks
     {
         $driver = config('cache.stores.' . config('cache.default') . '.driver');
         if (!in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true)) {
-            throw new \App\Exceptions\DisplayException('Stripe changes cannot run right now. Open a ticket.');
+            throw new \App\Exceptions\DisplayException(str_starts_with($scope, 'gateway:')
+                ? 'Stripe needs a shared cache. Set Paymenter to use the database cache, then save again.'
+                : 'Stripe changes cannot run right now. Open a ticket.');
         }
         abort_unless(DB::transactionLevel() === 0, 409);
         $lock = \Illuminate\Support\Facades\Cache::lock('ae-stripe-provider-' . $scope, 600);

@@ -295,7 +295,7 @@ final class Ledger
                 if (!in_array($state, ['won', 'cleared'], true)) {
                     $refusal = $state === 'lost'
                         ? 'The bank took money back. Check the dispute bill and review any affected domains before taking action.'
-                        : 'This payment is disputed. Check the dispute in Stripe and wait for the outcome.';
+                        : 'This payment is disputed. Check Stripe for a response deadline and submit any required evidence.';
                 }
                 if (in_array($state, ['open', 'inquiry'], true)) $pendingCash[$key] = $minor;
             }

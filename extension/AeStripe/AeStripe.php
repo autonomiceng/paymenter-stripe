@@ -116,6 +116,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->settings->getConfig($values);
     }
 
+    /** True while this gateway's first setup has not passed verification. Hosts read this instead of the settings store. */
+    public static function firstVerificationPending(Extension $gateway): bool
+    {
+        return Stripe\Settings::firstVerificationPending($gateway);
+    }
+
     public function boot()
     {
         NativeMoneyGuard::boot();
@@ -355,6 +361,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function accountDisputes(User $user): array
     {
         return Disputes::accountDisputes((int) $user->id);
+    }
+
+    /** @return list<int> Services held until the account's disputes and bills are settled. */
+    public function heldServiceIds(User $user): array
+    {
+        return Disputes::heldServices((int) $user->id)->pluck('id')->all();
     }
 
     public function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array

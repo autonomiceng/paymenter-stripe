@@ -22,11 +22,12 @@ final class BundledGateway
 
     /**
      * Whether this gateway may start or change something: a Stripe send that can move money, a saved card, a renewal link
-     * or a second confirmation. It is enabled and no bundled Stripe gateway is installed.
+     * or a second confirmation. A first setup still awaiting verification cannot start payments.
      */
     public static function takesPayments(): bool
     {
-        return self::recordsPayments() && self::bundledInactive();
+        $gateway = Settings::gatewayQuery()->first();
+        return $gateway?->enabled && self::bundledInactive() && !Settings::firstVerificationPending($gateway);
     }
 
     /**

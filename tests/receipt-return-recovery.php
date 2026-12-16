@@ -710,6 +710,7 @@ $drainReturnMail();
 check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class, fn ($mail) =>
     $mail->hasTo($owner->email) && str_contains($mail->mail['body'], '$20.00')
     && str_contains($mail->mail['body'], 'to your payment method')
+    && substr_count(strip_tags($mail->mail['body']), e($i->number)) === 1
     && str_contains($mail->mail['body'], e(route('invoices.show', $i))))->count() === 1
     && $mailRows()->where('state', 'sent')->count() === 1
     && DB::table('email_logs')->where('user_id', $owner->id)->where('status', 'sent')->whereNotNull('sent_at')->count() === 1
