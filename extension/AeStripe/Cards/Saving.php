@@ -107,6 +107,8 @@ final class Saving
         try {
             $saved = ExtensionLocks::user($user->id, fn () => $this->bindSave($user, $gateway, $customer, $rows, $save,
                 $method, $identity, $kept, $updates, $autoPay));
+            // The account became one-time-only while Stripe was checked: its new copy goes the way a refused save does.
+            if ($saved === null) $this->refuseSave($user, $incomingId, $consent);
         } catch (UniqueConstraintViolationException $e) {
             // A duplicate may have been committed after this transaction's snapshot. Roll back first, then validate
             // from a fresh snapshot. Never update or acknowledge the row found only by the failed insert.
@@ -279,9 +281,10 @@ final class Saving
         return $updates;
     }
 
-    /** Bind verified copies and finish the save in the same user transaction as the agreement. */
+    /** Bind verified copies and finish the save in the same user transaction as the agreement; null on a one-time-only account. */
     private function bindSave($user, $gateway, $customer, $rows, $save, $method, ?string $identity, $kept, array $updates, ?object $autoPay)
     {
+        if (Rules::oneTimeOnly($user)) return null;
         $reference = $kept?->external_reference ?? $save->incoming;
         $data = Details::getPaymentDetails($method);
         $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];

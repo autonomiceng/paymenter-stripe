@@ -23,7 +23,7 @@ final class Rules
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
     /** Refusals on a one-time-only account: paying an invoice, then adding a card or turning on Auto Pay. */
     public const ONE_TIME_PAYMENT = 'This account takes one-time payments only. Pay with a card without saving it.';
-    public const ONE_TIME_ONLY = 'This account takes one-time payments only. Pay each invoice on its invoice page.';
+    public const ONE_TIME_ONLY = 'Saving cards and Auto Pay are off for this account. Pay each invoice once from its invoice page.';
 
     /**
      * The host's AccountPolicy. A one-time-only account gets no Save or Auto Pay in the pay dialog and is refused a

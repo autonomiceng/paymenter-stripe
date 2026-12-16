@@ -205,6 +205,9 @@ final class Commands
      */
     public function newCommand($invoice, PaymentRequest $request, string $customer, int $amount, bool $customerPay = false): array
     {
+        // Every new debit is built here, so this is the one gate: a one-time-only account starts no saved-card debit,
+        // whether a customer, a renewal or its retry asks. A command started earlier still finishes through recovery.
+        if ($request->payer !== Payer::Form && Rules::oneTimeOnly($invoice->user)) throw new DisplayException(Rules::ONE_TIME_PAYMENT);
         $key = Claim::key('checkout');
         $params = Rules::checkoutPaymentData($invoice, $amount, $customer);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.

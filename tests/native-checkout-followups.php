@@ -211,11 +211,11 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $assert(!$delivered($page), 'Repeated confirmation with the same checkout token cannot restore a consumed notice.');
 } elseif (str_starts_with($case, 'restricted-')) {
     // A host's AccountPolicy limits the account to one-time payments: on, each fresh save, setup, Auto Pay on and saved-card
-    // charge is refused with its words before any Stripe request; off, none of them is.
-    $on = $case !== 'restricted-off';
-    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class($on) implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
-        public function __construct(private bool $on) {}
-        public function oneTimeOnly(App\Models\User $user): bool { return $this->on; }
+    // charge is refused with its words before any Stripe request; off, none of them is. restricted-late turns it on mid-save.
+    $on = !in_array($case, ['restricted-off', 'restricted-late'], true);
+    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class(function () use (&$on) { return $on; }) implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
+        public function __construct(private Closure $on) {}
+        public function oneTimeOnly(App\Models\User $user): bool { return ($this->on)(); }
     });
     $rules = Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::class;
     $post = fn ($input) => Illuminate\Http\Request::create('/', 'POST', $input, server: ['HTTP_ACCEPT' => 'application/json']);
@@ -223,7 +223,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         try { $result = $act(); } catch (Throwable $e) { return $e->getMessage(); }
         return is_array($result) ? $result['message'] ?? null : ($result instanceof Illuminate\Http\JsonResponse ? $result->getData(true)['message'] ?? null : null);
     };
-    if ($case !== 'restricted-started') {
+    if (in_array($case, ['restricted-on', 'restricted-off'], true)) {
         $consent = $gateway->autoPayConsent()['version'];
         $words = [
             [$rules::ONE_TIME_ONLY, fn () => $gateway->createBillingAgreement($user)],
@@ -241,8 +241,30 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         }
         $assert(Http::recorded()->isEmpty() === $on, 'Refusals come before any Stripe request.');
         $assert(($gateway->autoPayDefault($user) === null) === $on, 'Auto Pay turns on only with the policy off.');
+    } elseif ($case === 'restricted-renewal') {
+        // A waiting renewal retry is automatic, so the policy stops it before Stripe; a customer's saved-card payment sent
+        // earlier on another invoice still posts once through recovery.
+        $service = $create(['billing_agreement_id' => $old->id, 'expires_at' => $invoice->due_at]);
+        $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
+        seedRenewalSchedule($invoice, ['state' => Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::Waiting, 'due_at' => time() - 60,
+            'retries' => 0, 'cutoff' => $invoice->due_at->format('Y-m-d'), 'agreement_id' => $old->id,
+            'authority' => ['services' => [$service->id], 'generation' => $gateway->autoPayGeneration($user)]]);
+        $started = ['id' => 'pi_started', 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_old', 'confirmation_method' => 'manual',
+            'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'metadata' => ['invoice_id' => $other->id, 'ae_stripe_gateway' => '1', 'ae_stripe_attempt' => 'checkout_started']];
+        seedCheckoutCommand($other, ['key' => 'checkout_started', 'intent_id' => 'pi_started', 'agreement_id' => $old->id, 'card' => 'pm_old',
+            'amount_minor' => 2000, 'by_customer' => true, 'state' => 'sent', 'step' => 1, 'sent_at' => time() - 700]);
+        $sent = [];
+        Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
+        Http::fake(function ($request) use (&$sent, $started) {
+            $sent[] = $request->method() . ' ' . parse_url($request->url(), PHP_URL_PATH);
+            return end($sent) === 'GET /v1/payment_intents/pi_started' ? Http::response($started) : Http::response(['error' => ['code' => 'api_error']], 503);
+        });
+        $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+        $assert(!in_array('POST /v1/payment_intents', $sent, true) && !checkoutCommand($invoice), 'The automatic renewal sends Stripe nothing: ' . json_encode($sent));
+        $assert(App\Models\InvoiceTransaction::where('transaction_id', 'pi_started')->where('status', 'succeeded')->count() === 1, 'The payment the customer started posts once.');
     } else {
         // A bank check and an Add card form started before the policy finish after it: the payment settles, and neither keeps a card.
+        // restricted-late: the policy takes effect while Stripe checks the new card, so the locked agreement write refuses it.
         $intent = json_decode(json_encode(['id' => 'pi_restricted', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture',
             'payment_method' => 'pm_pay', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
             'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3',
@@ -250,8 +272,9 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         $methods['pm_pay'] = ['id' => 'pm_pay'] + $methods['pm_new'];
         $detachDown = true;
         Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
-        Http::fake(function ($request) use (&$methods, &$detachDown, $intent, $setup, $setupId) {
+        Http::fake(function ($request) use (&$methods, &$detachDown, &$on, $intent, $setup, $setupId) {
             $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/v1/payment_methods/pm_new' && $request->method() === 'GET') $on = true;
             if ($path === '/v1/payment_intents/pi_restricted') return Http::response((array) $intent);
             if ($path === '/v1/setup_intents/' . $setupId) return Http::response($setup);
             if (preg_match('#\A/v1/payment_methods/(pm_\w+)(/detach)?\z#', $path, $match) && isset($methods[$match[1]])) {
@@ -266,10 +289,12 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         $webhook = fn () => $gateway->webhook(Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture')], $body));
         $settled = fn () => App\Models\InvoiceTransaction::where('transaction_id', 'pi_restricted')->where('status', 'succeeded')->count() === 1;
         $kept = function ($reference) use (&$methods) { return BillingAgreement::withTrashed()->where('external_reference', $reference)->exists() || $methods[$reference]['customer'] !== null; };
-        $first = $refusal($webhook);
-        $assert($first === $rules::ONE_TIME_ONLY && $settled() && $kept('pm_pay'), 'With Stripe unable to detach, the payment settles and the webhook asks to be sent again: ' . $first);
-        $detachDown = false;
-        $assert($webhook()->getStatusCode() === 200 && $settled() && !$kept('pm_pay'), 'The resent webhook settles nothing twice and detaches the card without saving it.');
+        if ($case === 'restricted-started') {
+            $first = $refusal($webhook);
+            $assert($first === $rules::ONE_TIME_ONLY && $settled() && $kept('pm_pay'), 'With Stripe unable to detach, the payment settles and the webhook asks to be sent again: ' . $first);
+            $detachDown = false;
+            $assert($webhook()->getStatusCode() === 200 && $settled() && !$kept('pm_pay'), 'The resent webhook settles nothing twice and detaches the card without saving it.');
+        } else $detachDown = false;
         $gateway->setupAgreement(Illuminate\Http\Request::create('/', 'GET', ['setup_intent' => $setupId]));
         $assert(session('notification.message') === $rules::ONE_TIME_ONLY && !$kept('pm_new'), 'The Add card return keeps no card and says why.');
         $assert($gateway->autoPayDefault($user) === null && DB::table('ae_stripe_card_saves')->where('retired', false)->doesntExist(), 'Neither turns on Auto Pay or leaves a card to remove.');
