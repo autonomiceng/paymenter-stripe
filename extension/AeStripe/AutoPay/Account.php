@@ -24,7 +24,7 @@ final class Account
     private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
         'consent_staff_id' => null, 'card_set_by' => null, 'card_set_at' => null];
     public const AUTO_PAY_CHANGED = 'Auto Pay changed. Refresh the invoice before paying.';
-    public const AUTO_PAY_TERMS_CHANGED = 'Reload the page to see the current Auto Pay terms.';
+    public const AUTO_PAY_TERMS_CHANGED = 'Auto Pay did not turn on. Refresh the page to review the current terms and try again.';
 
     /**
      * The one Auto Pay consent, shown word for word wherever Auto Pay can be turned on: the pay dialog here, and any
