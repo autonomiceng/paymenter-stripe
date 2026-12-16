@@ -11,7 +11,7 @@ use App\Exceptions\DisplayException;
 final class Settings
 {
     public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
-    public const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
+    public const SETUP_PENDING = 'ae_stripe_setup_pending';
     private const THREE_D_SECURE_OVER = '200';
 
     public function __construct(private \Closure $read, private \Closure $replace) {}
@@ -37,8 +37,7 @@ final class Settings
     // An earlier installation can have working keys but no continuity record until its first settings save.
     public static function firstVerificationPending(\App\Models\Extension $gateway): bool
     {
-        return $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->exists()
-            && !$gateway->settings()->where('key', self::WEBHOOK_STATE)->exists();
+        return $gateway->settings()->where('key', self::SETUP_PENDING)->exists();
     }
 
     public function gatewayRowForUpdate(?int $id)
@@ -101,7 +100,8 @@ final class Settings
 
     public function getConfig($values = [])
     {
-        $state = $this->savedContinuityState();
+        // Paymenter's config reader requires a saved gateway. Create builds its fields before that row exists.
+        $state = self::gatewayQuery()->exists() ? $this->savedContinuityState() : [];
         $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
             ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
         $savedKey = $this->savedSecretSetting('stripe_secret_key');

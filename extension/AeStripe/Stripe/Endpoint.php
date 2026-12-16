@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\Event;
 final class Endpoint
 {
     private const WEBHOOK_STATE = Settings::WEBHOOK_STATE;
-    private const WEBHOOK_CLAIM = Settings::WEBHOOK_CLAIM;
+    private const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
     private const WEBHOOK_OVERLAP = 72 * 3600;
     private const API_VERSION = StripeRequest::API_VERSION;
     private const SETTINGS_CHANGED = 'Stripe settings changed during verification. Save again.';
@@ -174,17 +174,41 @@ final class Endpoint
 
     public function updateWebhookContinuity(Extension $gateway): void
     {
-        // A claim check cannot stop an older HTTP write after a replacement claim finishes.
-        ExtensionLocks::provider('gateway:' . $gateway->id, fn () => $this->updateWebhookContinuityLocked($gateway));
-    }
-
-    private function updateWebhookContinuityLocked(Extension $gateway): void
-    {
         // The native edit page retains submitted form data, including after credential restoration.
         $page = \Livewire\Livewire::current();
         if ($page instanceof EditGateway && $page->getRecord()->id === $gateway->id) {
             $page->data['settings']['stripe_revoke_previous_secrets'] = false;
         }
+        // Paymenter enables a new row before calling this hook, even if the provider lock will refuse the save.
+        if (($gateway->wasRecentlyCreated ?? false) && !$gateway->settings()->where('key', self::WEBHOOK_STATE)->exists()) {
+            $gateway->settings()->updateOrCreate(['key' => Settings::SETUP_PENDING], ['value' => '1']);
+        }
+        try {
+            ExtensionLocks::provider('gateway:' . $gateway->id, fn () => $this->updateWebhookContinuityLocked($gateway));
+        } catch (\Exception $error) {
+            $failure = $error instanceof DisplayException ? $error->getMessage() : 'Stripe setup failed. Check the server log and save again.';
+            if ($page instanceof CreateGateway || $page instanceof EditGateway && $page->getRecord()->id === $gateway->id) {
+                // Paymenter catches the hook exception. Both forms dispatch RecordSaved before reporting success.
+                $editor = \WeakReference::create($page);
+                Event::listen(RecordSaved::class, static function ($record, $data, $savedPage) use ($editor, &$failure) {
+                    if ($editor->get() !== $savedPage || $failure === null) return;
+                    if ($savedPage instanceof CreateGateway) {
+                        // The gateway row already exists. Retry on Edit instead of creating a duplicate.
+                        $canEdit = $savedPage::getResource()::canEdit($record);
+                        $savedPage->redirect($canEdit ? $savedPage->getResourceUrl('edit', ['record' => $record]) : $savedPage->getResourceUrl());
+                        if (!$canEdit) $failure = 'Ask a gateway administrator to finish Stripe setup.';
+                    }
+                    Notification::make()->title($failure)->danger()->send();
+                    $failure = null;
+                    throw new Halt;
+                });
+            }
+            throw $error;
+        }
+    }
+
+    private function updateWebhookContinuityLocked(Extension $gateway): void
+    {
         $verification = ExtensionLocks::transaction('gateway', function () use ($gateway) {
             Settings::gatewayQuery()->where('id', $gateway->id)->firstOrFail();
             $stored = $gateway->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
@@ -253,9 +277,11 @@ final class Endpoint
                     'delivery' => $endpoint ? 'endpoint' : 'stripe_cli',
                     'credentials' => $credentials, 'previous' => $previous];
             } catch (\Throwable $e) {
-                $failure = $e instanceof DisplayException ? $e->getMessage() : ($state
-                    ? 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.'
-                    : 'Stripe payments are off. Check the connection and API key permissions, then save again.');
+                $failure = $e instanceof DisplayException ? $e->getMessage() : match (true) {
+                    (bool) $state => 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.',
+                    Settings::firstVerificationPending($gateway) => 'Stripe payments are off. Check the connection and API key permissions, then save again.',
+                    default => 'Could not verify Stripe. Check the connection and API key permissions, then save again.',
+                };
             }
         ExtensionLocks::transaction('gateway', function () use ($gateway, $claim, $credentials, $state, $old, $submitted, &$failure) {
             if (!$this->ownsContinuity($gateway, $claim)) {
@@ -283,29 +309,11 @@ final class Endpoint
                 unset($entry);
                 $gateway->settings()->updateOrCreate(['key' => self::WEBHOOK_STATE], ['value' => json_encode($state, JSON_THROW_ON_ERROR), 'encrypted' => true]);
                 $this->settings->replaceConfig($credentials, [self::WEBHOOK_STATE => json_encode($state, JSON_THROW_ON_ERROR), 'stripe_revoke_previous_secrets' => false]);
+                $gateway->settings()->where('key', Settings::SETUP_PENDING)->delete();
             }
-            // Keep a failed first save as a draft until a retry verifies the account and webhook.
-            if ($failure === null || $state) $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
+            $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->delete();
         });
-        if ($failure !== null) {
-            if ($page instanceof CreateGateway || $page instanceof EditGateway && $page->getRecord()->id === $gateway->id) {
-                // Paymenter catches the hook exception. Both forms dispatch RecordSaved before reporting success.
-                $editor = \WeakReference::create($page);
-                Event::listen(RecordSaved::class, static function ($record, $data, $savedPage) use ($editor, &$failure) {
-                    if ($editor->get() !== $savedPage || $failure === null) return;
-                    if ($savedPage instanceof CreateGateway) {
-                        // The gateway row already exists. Retry on Edit instead of creating a duplicate.
-                        $canEdit = $savedPage::getResource()::canEdit($record);
-                        $savedPage->redirect($canEdit ? $savedPage->getResourceUrl('edit', ['record' => $record]) : $savedPage->getResourceUrl());
-                        if (!$canEdit) $failure = 'Ask a gateway administrator to finish Stripe setup.';
-                    }
-                    Notification::make()->title($failure)->danger()->send();
-                    $failure = null;
-                    throw new Halt;
-                });
-            }
-            throw new DisplayException($failure);
-        }
+        if ($failure !== null) throw new DisplayException($failure);
     }
 
     private function isValidSignature($payload, $header, $secret)
