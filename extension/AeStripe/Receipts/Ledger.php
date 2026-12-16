@@ -294,7 +294,7 @@ final class Ledger
                 $disputes[] = $row;
                 if (!in_array($state, ['won', 'cleared'], true)) {
                     $refusal = $state === 'lost'
-                        ? 'The bank took this payment back in a dispute, so it cannot be refunded.'
+                        ? 'This payment lost a dispute, so it cannot be refunded. Stripe shows the amount the bank took back.'
                         : 'This payment is disputed. Check Stripe for a response deadline and submit any required evidence.';
                 }
                 if (in_array($state, ['open', 'inquiry'], true)) $pendingCash[$key] = $minor;
