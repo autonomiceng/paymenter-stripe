@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
 $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
-check(!$work['needs_review'] && $work['review_status'] === 'cleared',
+check(!$work['needs_review'] && $work['review_status'] === 'cleared' && !in_array($i->id, $gateway::refundReviews()),
     'A completed external refund with no credit, pending return or dispute clears itself');
 $calls = count($GLOBALS['stripeCalls']);
 check($gateway->invoiceReversalReviews($i)['refund:'.$work['id']] === array_intersect_key($work,
@@ -19,7 +19,7 @@ Credit::where('user_id', 7)->update(['amount' => 0]); // Spent fallback credit i
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
 $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
-check($work['needs_review'], 'A zero pooled balance does not clear a refund against spent receipt credit');
+check($work['needs_review'] && in_array($i->id, $gateway::refundReviews()), 'A zero pooled balance does not clear a refund against spent receipt credit');
 $actor = $owner;
 $actorRole = Role::create(['name' => 'Invoice reviewer', 'permissions' => ['admin.invoices.view']]);
 $actor->forceFill(['role_id' => $actorRole->id])->save(); $actor->unsetRelation('role');
@@ -41,7 +41,7 @@ $resolve(); $resolve();
 $resolved = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 $audits = audits(); $audit = end($audits);
 check(!$resolved['needs_review'] && $resolved['review_status'] === 'resolved' && $resolved['status'] === 'refunded'
-    && $gateway->invoiceReversalReviews($i)['refund:'.$work['id']]['review_status'] === 'resolved'
+    && $gateway->invoiceReversalReviews($i)['refund:'.$work['id']]['review_status'] === 'resolved' && !in_array($i->id, $gateway::refundReviews())
     && count($audits) === $auditsBefore + 1 && $audit['event'] === 'ae_stripe_reversal_resolved'
     && $audit['user_id'] === $actor->id && $audit['new_values']['stripe_id'] === $work['id']
     && str_contains($audit['new_values']['note'], 'spent credit')

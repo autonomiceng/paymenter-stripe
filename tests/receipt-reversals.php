@@ -146,7 +146,7 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
 $disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
-check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && count(audits()) === $before[0] + 1
+check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && $gateway::openDisputes()[$i->id] === 1794182399 && count(audits()) === $before[0] + 1
     && count(notices()) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
 $audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
 check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
