@@ -284,7 +284,8 @@ final class Saving
     /** Bind verified copies and finish the save in the same user transaction as the agreement; null on a one-time-only account. */
     private function bindSave($user, $gateway, $customer, $rows, $save, $method, ?string $identity, $kept, array $updates, ?object $autoPay)
     {
-        if (Rules::oneTimeOnly($user)) return null;
+        // The user row read here, under the user lock, so the policy sees a closure committed while Stripe was checked.
+        if (Rules::oneTimeOnly(User::where('id', $user->id)->firstOrFail())) return null;
         $reference = $kept?->external_reference ?? $save->incoming;
         $data = Details::getPaymentDetails($method);
         $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];

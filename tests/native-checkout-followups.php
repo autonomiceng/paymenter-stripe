@@ -211,11 +211,12 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $assert(!$delivered($page), 'Repeated confirmation with the same checkout token cannot restore a consumed notice.');
 } elseif (str_starts_with($case, 'restricted-')) {
     // A host's AccountPolicy limits the account to one-time payments: on, each fresh save, setup, Auto Pay on and saved-card
-    // charge is refused with its words before any Stripe request; off, none of them is. restricted-late turns it on mid-save.
+    // charge is refused with its words before any Stripe request; off, none of them is. restricted-late closes the account
+    // mid-save in the user row, which a host policy may read.
     $on = !in_array($case, ['restricted-off', 'restricted-late'], true);
-    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class(function () use (&$on) { return $on; }) implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
+    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class(function ($user) use (&$on) { return $on || $user->last_name === 'Closed'; }) implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
         public function __construct(private Closure $on) {}
-        public function oneTimeOnly(App\Models\User $user): bool { return ($this->on)(); }
+        public function oneTimeOnly(App\Models\User $user): bool { return ($this->on)($user); }
     });
     $rules = Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::class;
     $post = fn ($input) => Illuminate\Http\Request::create('/', 'POST', $input, server: ['HTTP_ACCEPT' => 'application/json']);
@@ -272,9 +273,9 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         $methods['pm_pay'] = ['id' => 'pm_pay'] + $methods['pm_new'];
         $detachDown = true;
         Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
-        Http::fake(function ($request) use (&$methods, &$detachDown, &$on, $intent, $setup, $setupId) {
+        Http::fake(function ($request) use (&$methods, &$detachDown, $user, $intent, $setup, $setupId) {
             $path = parse_url($request->url(), PHP_URL_PATH);
-            if ($path === '/v1/payment_methods/pm_new' && $request->method() === 'GET') $on = true;
+            if ($path === '/v1/payment_methods/pm_new' && $request->method() === 'GET') DB::table('users')->where('id', $user->id)->update(['last_name' => 'Closed']);
             if ($path === '/v1/payment_intents/pi_restricted') return Http::response((array) $intent);
             if ($path === '/v1/setup_intents/' . $setupId) return Http::response($setup);
             if (preg_match('#\A/v1/payment_methods/(pm_\w+)(/detach)?\z#', $path, $match) && isset($methods[$match[1]])) {
