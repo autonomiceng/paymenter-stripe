@@ -121,8 +121,9 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
 // Captured invoice 53: a du_ dispute for 1200 USD cents, closed lost. Reuse spent-credit coverage.
 [$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
-// The invoice bought hosting with ten paid days left; the store sends invoices five days before they are due.
-$lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => now()->addDays(10)]);
+// Use a non-midnight expiry to catch loss of paid hours during a suspension.
+Carbon::setTestNow(now()->startOfSecond()); $paidThrough = now()->addDays(10)->setTime(8, 11, 33);
+$lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => $paidThrough]);
 $noExpiry = nativeService(); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
 $marked = fn ($service) => DB::table('ae_stripe_service_holds')->where('service_id', $service->id)->exists();
@@ -181,11 +182,12 @@ $disputeRow()->update(['bill_invoice_id' => 0]);
 same('A loss that needed no bill has nothing left to review', 'cleared', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
 same('A loss that needed no bill is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
 $disputeRow()->update(['bill_invoice_id' => $bill->id]);
-App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
+Carbon::setTestNow(now()->addSeconds(209)); App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
-    && $lostHosting->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+    && $lostHosting->fresh()->getRawOriginal('expires_at') === $paidThrough->copy()->addSeconds(209)->format('Y-m-d H:i:s')
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed',
-    'Paying the bill unsuspends the held service for the paid days it had left, adds no term and closes the dispute');
+    'Payment restores the service, extends the original expiry by exactly the time suspended and closes the dispute');
+Carbon::setTestNow();
 check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 auth()->login($owner);
 
