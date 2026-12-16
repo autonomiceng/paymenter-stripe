@@ -14,6 +14,7 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace(/\{\{--[\s\S]*?--\}\}/g, '')
         // The Auto Pay box is drawn only while Auto Pay is off for the account.
         .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/, (_, box) => autoPay ? box : '')
+        .replace(/ @unless\(\$saveOffered \?\? true\) hidden @endunless/, '')
         .replace(/@include\('gateways\.ae-stripe::auto-pay-line'[^\n]*\)/, '<span id="auto-pay-terms">Fixture line</span>')
         .replace(/(id="auto-pay"[^\n]*?)@checked\([^\n]+? disabled/, (_, start) => start + (resuming && savedAutoPay ? 'checked disabled' : 'disabled'))
         .replace("@js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '')", JSON.stringify(savedAutoPay))

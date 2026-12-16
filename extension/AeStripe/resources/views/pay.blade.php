@@ -3,15 +3,11 @@
     <div id="payment-element">
 
     </div>
-    {{-- A one-time-only account keeps an unticked box out of sight, so the form's script needs no second path. --}}
-    @if($saveOffered ?? true)
-    <label class="mt-4 flex items-center gap-2">
+    {{-- One box always, so the form's script has one path. A one-time-only account gets it hidden and unticked. --}}
+    <label class="mt-4 flex items-center gap-2" @unless($saveOffered ?? true) hidden @endunless>
         <input type="checkbox" id="save-card" @checked($resuming && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
         {{ __('Save this card') }}
     </label>
-    @else
-    <input type="checkbox" id="save-card" hidden disabled />
-    @endif
     {{-- Offered only while Auto Pay is off. Its line is the consent, so it shows before the tick and never moves. --}}
     @if($autoPay)
     <div id="auto-pay-choice" class="mt-2">
