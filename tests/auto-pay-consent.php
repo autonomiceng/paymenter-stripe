@@ -409,7 +409,7 @@ $linked->status = Service::STATUS_CANCELLED;
 check(invoke($gateway, 'autoPayOffered', $user) === true, 'A cancelled linked service leaves Auto Pay off');
 [$linked->billing_agreement_id, $linked->status, $linked->plan->type, $linked->subscription_id, $linked->user_id] = $saved;
 $gateway->saveAutoPayDefault(new Request($choice));
-check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account_v2' && count($mails()) === $mailCount + 1
+check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account_v3' && count($mails()) === $mailCount + 1
     && json_decode($mails()[$mailCount]['payload'], true)['user_id'] === 7, 'The switch stores the v2 record and queues one Auto Pay is on email');
 check(invoke($gateway, 'autoPayOffered', $user) === false, 'The pay dialog offers no Auto Pay box while it is on');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
