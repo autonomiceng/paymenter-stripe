@@ -179,8 +179,8 @@ final class Endpoint
         if ($page instanceof EditGateway && $page->getRecord()->id === $gateway->id) {
             $page->data['settings']['stripe_revoke_previous_secrets'] = false;
         }
-        // Paymenter enables a new row before calling this hook, even if the provider lock will refuse the save.
-        if (($gateway->wasRecentlyCreated ?? false) && !$gateway->settings()->where('key', self::WEBHOOK_STATE)->exists()) {
+        // Paymenter saves both new gateways and changes of gateway type before calling this hook.
+        if ((($gateway->wasRecentlyCreated ?? false) || $gateway->wasChanged('extension')) && !$gateway->settings()->where('key', self::WEBHOOK_STATE)->exists()) {
             $gateway->settings()->updateOrCreate(['key' => Settings::SETUP_PENDING], ['value' => '1']);
         }
         try {
