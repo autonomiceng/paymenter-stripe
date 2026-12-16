@@ -183,10 +183,11 @@ same('A loss that needed no bill has nothing left to review', 'cleared', $gatewa
 same('A loss that needed no bill is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
 $disputeRow()->update(['bill_invoice_id' => $bill->id]);
 Carbon::setTestNow(now()->addSeconds(209)); App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
+same('Payment restores the original expiry to the second', $paidThrough->copy()->addSeconds(209)->format('Y-m-d H:i:s'),
+    $lostHosting->fresh()->getRawOriginal('expires_at'));
 check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
-    && $lostHosting->fresh()->getRawOriginal('expires_at') === $paidThrough->copy()->addSeconds(209)->format('Y-m-d H:i:s')
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed',
-    'Payment restores the service, extends the original expiry by exactly the time suspended and closes the dispute');
+    'Payment restores the service and closes the dispute');
 Carbon::setTestNow();
 check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 auth()->login($owner);
