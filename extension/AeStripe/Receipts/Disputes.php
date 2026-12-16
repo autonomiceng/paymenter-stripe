@@ -71,7 +71,8 @@ final class Disputes
             if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
             if ($hold) {
                 // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
-                DB::table(self::HOLDS)->updateOrInsert(['service_id' => $service->id], ['held_at' => now(), 'paid_through' => $service->expires_at]);
+                // Core casts expires_at to a date. Read the stored timestamp to keep the paid hours.
+                DB::table(self::HOLDS)->updateOrInsert(['service_id' => $service->id], ['held_at' => now(), 'paid_through' => $service->getRawOriginal('expires_at')]);
                 $service->update(['status' => Service::STATUS_SUSPENDED, 'expires_at' => null]);
             } else {
                 // Nothing ends this one: keeping the expiry lets core terminate it by the host's setting.
