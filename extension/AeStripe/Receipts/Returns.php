@@ -420,6 +420,8 @@ final class Returns
             };
             Outbox::queuePaymentNotices(['kind' => $kind, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
+                $number = (string) ($current->number ?: $current->id);
+                $notice['link_label'] = __('Open invoice :number', ['number' => ctype_digit($number) ? '#' . $number : $number]);
                 Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key']], $notice);
             }
         }
