@@ -396,12 +396,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Reversals::invoiceReversalReviews($invoice);
     }
 
-    /** Read-only staff counts: each invoice with an open dispute => its earliest evidence due date (epoch seconds) or null. */
-    public static function openDisputes(): array
+    /** Read-only staff counts: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
+    public static function evidenceDue(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->groupBy('ae_stripe_receipts.invoice_id')
-            ->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')->pluck('due', 'invoice_id')
-            ->map(fn ($due): ?int => $due === null ? null : (int) $due)->all();
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
+            ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
+            ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
     }
 
     /** Read-only staff counts: the invoices with a refund that needs review until staff mark it resolved. @return array<int> */

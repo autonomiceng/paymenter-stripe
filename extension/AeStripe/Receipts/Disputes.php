@@ -50,11 +50,12 @@ final class Disputes
         return $facts + self::settle((int) $user->id);
     }
 
-    /** Also on a replay of an open dispute. */
+    /** Also on a replay of an open dispute. Once evidence is submitted (under_review), none is due. */
     public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
     {
+        if (($dispute->status ?? null) === 'under_review') self::entry($current, $key)->update(['evidence_due_at' => null]);
         // Stripe sends 0 when the issuer takes no response, which is no deadline.
-        if (is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
+        elseif (is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
             self::entry($current, $key)->update(['evidence_due_at' => $due]);
         }
     }
