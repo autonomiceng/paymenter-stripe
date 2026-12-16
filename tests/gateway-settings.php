@@ -141,6 +141,17 @@ Livewire::test(EditGateway::class, ['record' => $draft->id])->call('save');
 same('A successful retry enables checkout and card setup', [['AeStripe'], ['AeStripe']], $listed());
 check(!AeStripe::firstVerificationPending($draft), 'The gateway tells hosts once verification succeeds');
 $draft->delete();
+
+// Switching the gateway type also starts a first verification, even on an existing enabled row.
+$switched = App\Models\Gateway::create(['name' => 'Existing gateway', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$GLOBALS['stripeHandler'] = $refuseWebhook;
+$edit = Livewire::test(EditGateway::class, ['record' => $switched->id])->set('data.extension', 'AeStripe');
+foreach ($credentials as $key => $value) $edit->set('data.settings.' . $key, $value);
+$edit->call('save')->assertHasNoFormErrors();
+same('Changing the gateway type cannot bypass first verification', ['AeStripe', true, [[], []]],
+    [$switched->refresh()->extension, AeStripe::firstVerificationPending($switched), $listed()]);
+$switched->delete();
+$GLOBALS['stripeHandler'] = $verifyEndpoint;
 $nativeGateway->restore();
 
 // Other gateways can use the same names. Their fields keep native formatting and dehydration.
