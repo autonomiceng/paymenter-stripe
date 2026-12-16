@@ -4,6 +4,7 @@
 // The native staff gateway editor keeps saved secrets out of the page and keeps them on a blank save.
 use App\Admin\Resources\GatewayResource\Pages\{CreateGateway, EditGateway};
 use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
@@ -129,6 +130,7 @@ $retry->call('save');
 same('Retry reaches the webhook check after fixing the cache', ['/account', '/webhook_endpoints'],
     array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
 same('Failed first verification blocks checkout and card setup', [[], []], $listed());
+check(AeStripe::firstVerificationPending($draft), 'The gateway tells hosts that the first verification failed');
 auth()->login($owner);
 $calls = count($GLOBALS['stripeCalls']);
 rejects(fn () => App\Helpers\ExtensionHelper::pay($draft->fresh(), nativeInvoice(123)), Rules::PAUSED);
@@ -137,6 +139,7 @@ auth()->login($staff);
 $GLOBALS['stripeHandler'] = $verifyEndpoint;
 Livewire::test(EditGateway::class, ['record' => $draft->id])->call('save');
 same('A successful retry enables checkout and card setup', [['AeStripe'], ['AeStripe']], $listed());
+check(!AeStripe::firstVerificationPending($draft), 'The gateway tells hosts once verification succeeds');
 $draft->delete();
 $nativeGateway->restore();
 

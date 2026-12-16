@@ -116,6 +116,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->settings->getConfig($values);
     }
 
+    /** True while this gateway's first setup has not passed verification. Hosts read this instead of the settings store. */
+    public static function firstVerificationPending(Extension $gateway): bool
+    {
+        return Stripe\Settings::firstVerificationPending($gateway);
+    }
+
     public function boot()
     {
         NativeMoneyGuard::boot();
