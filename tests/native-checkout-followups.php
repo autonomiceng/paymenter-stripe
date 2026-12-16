@@ -241,6 +241,10 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
             $assert($on ? $message === $expected : $message !== $expected, "Policy refusal $index: " . $message);
         }
         $assert(Http::recorded()->isEmpty() === $on, 'Refusals come before any Stripe request.');
+        $gateway->setupAgreement(Illuminate\Http\Request::create('/', 'GET', ['setup_intent' => $setupId]));
+        // pm_new is the same card as pm_old, so a save keeps pm_old with the new expiry.
+        $assert(DB::table('ae_stripe_card_saves')->whereNotNull('kept')->exists() === !$on && session('notification.type') === ($on ? 'danger' : 'success'),
+            'An Add card return saves the card only with the policy off.');
         $assert(($gateway->autoPayDefault($user) === null) === $on, 'Auto Pay turns on only with the policy off.');
     } elseif ($case === 'restricted-renewal') {
         // A waiting renewal retry is automatic, so the policy stops it before Stripe; a customer's saved-card payment sent
