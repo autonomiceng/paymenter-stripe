@@ -56,7 +56,7 @@ POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the 
 session, Accept application/json and X-CSRF-TOKEN:
 
 ```json
-{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v2"}
+{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v3"}
 ```
 
 Send the `version` that `autoPayConsent()` returned with the words the customer saw; any other is refused.

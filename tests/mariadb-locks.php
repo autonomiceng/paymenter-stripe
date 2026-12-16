@@ -951,7 +951,7 @@ $cases['auto-pay-settlement-core-upgrade'] = [
     }, 'b' => function ($gateway) {
         $intent = intentOf(946, 'succeeded', 2000);
         $intent->payment_method = 'pm_946';
-        $intent->metadata = (object) ['invoice_id' => '946', 'ae_stripe_gateway' => '1', 'ae_stripe_auto_pay' => 'auto_pay_account_v2',
+        $intent->metadata = (object) ['invoice_id' => '946', 'ae_stripe_gateway' => '1', 'ae_stripe_auto_pay' => 'auto_pay_account_v3',
             'ae_stripe_auto_pay_at' => (string) time(), 'ae_stripe_auto_pay_gen' => '0'];
         invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
         return 'settled';

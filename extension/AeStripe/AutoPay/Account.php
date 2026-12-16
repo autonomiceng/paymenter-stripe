@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 final class Account
 {
     // Account scope: every recurring service, current and new. The sentence is in autoPayConsent().
-    public const AUTO_PAY_CONSENT = 'auto_pay_account_v2';
+    public const AUTO_PAY_CONSENT = 'auto_pay_account_v3';
     private const TABLE = 'ae_stripe_auto_pay';
     private const PENDING = 'ae_stripe_auto_pay_pending';
     private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
@@ -29,7 +29,7 @@ final class Account
      * theme's saved-card box or turn-on dialog. A theme renders `text`, then a `terms_label` link to `terms_url` when
      * it is set, under a `label` box or button, and sends `version` back with the turn-on.
      *
-     * @param  string|null  $card  "•••• 4242", "your Link wallet", or null for a card being entered ("this card")
+     * @param  string|null  $card  "Visa •••• 4242", "your Link wallet", or null for a card being entered ("this card")
      * @return array{version: string, label: string, text: string, terms_label: string, terms_url: ?string}
      */
     public static function autoPayConsent(?string $card = null): array
@@ -38,7 +38,7 @@ final class Account
         return [
             'version' => self::AUTO_PAY_CONSENT,
             'label' => __('Turn on Auto Pay'),
-            'text' => __('Charges :card for every renewal invoice. Turn off any time in Payment methods.',
+            'text' => __('Charges :card for every renewal invoice. Turn off any time.',
                 ['card' => $card ?? __('this card')]),
             'terms_label' => __('Terms'),
             'terms_url' => $terms === '' ? null : $terms,
@@ -205,11 +205,11 @@ final class Account
             ->where('consent_generation', $pending->consentGeneration)->delete();
     }
 
-    /** How the consent line and the turn-on email name a saved method: "•••• 4242" or "your Link wallet". */
+    /** How the consent line and the turn-on email name a saved method: "Visa •••• 4242" or "your Link wallet". */
     public static function autoPayCardLabel(BillingAgreement $agreement): string
     {
         if ($agreement->type === 'link') return __('your Link wallet');
-        return preg_match('/\\*{4} ?([0-9]{4})$/', (string) $agreement->name, $last4) ? '•••• ' . $last4[1] : (string) $agreement->name;
+        return preg_match('/^(.*?)\\s*\\*{4} ?([0-9]{4})$/', (string) $agreement->name, $card) ? ltrim($card[1] . ' •••• ' . $card[2]) : (string) $agreement->name;
     }
 
     /** The user's services under lock, without Stripe subscriptions. Callers hold the user row lock. */
