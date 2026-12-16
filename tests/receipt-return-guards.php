@@ -78,13 +78,13 @@ if (!$guardCase) {
     $s->dispute = (object) ['id' => 'du_staff', 'payment_intent' => $payment->transaction_id,
         'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'], 'An open dispute blocks even a smaller refund');
+    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'] && !$facts()['final'], 'An open dispute blocks even a smaller refund until it closes');
     $s->dispute->status = 'won';
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
     check($facts()['refundable_minor'] === 800, 'Winning the dispute restores the unreturned amount');
     $afterWin = $refund($next, 800);
-    check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800,
-        'Staff can send the remaining refund after a win while the charge still has its disputed flag');
+    check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800 && $facts()['final'],
+        'Staff can send the remaining refund after a win while the charge still has its disputed flag, and no refund applies after it');
 
     // An outside refund stands alone here. No pending allocation or general hold explains the refusal.
     [$i, $s] = $setup(2000, 20); $deliver($s);

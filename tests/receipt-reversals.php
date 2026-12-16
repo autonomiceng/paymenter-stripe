@@ -165,10 +165,10 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
 }
-check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0 && $gateway->receiptPostingFacts($i)['receipts']['pi_return']['final']
     && count(audits()) === $before[0] + 2 && count(notices()) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
-    'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status');
+    'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status, and no refund applies');
 same('Dispute provider creation date survives a later loss', 1793400001, $returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at']);
 $s->dispute->balance_transactions[0]->fee = 2000; $gateway->webhook($closed);
 check((float) DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $s->dispute->id))->value('fee') === 15.0

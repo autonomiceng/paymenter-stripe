@@ -143,6 +143,7 @@ final class Ledger
                     : Money::toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
             }
             $plan['hold'] = $plan['hold'] || $plan['invalid'];
+            $plan['final'] = $plan['final'] && !$plan['hold'];
             $reason = $plan['invalid'] ? 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another payment or return.'
                 : ($plan['hold'] ? 'A payment return, refund or dispute is unresolved. Check Transactions and the Audit Log on the invoice against Stripe.' : null);
             $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'reason' => $reason] + $plan;
@@ -153,6 +154,7 @@ final class Ledger
         if ($invalid) foreach (array_keys($receipts) as $id) {
             $receipts[$id]['refundable_minor'] = 0;
             $receipts[$id]['refund_refusal'] = self::DISAGREE;
+            $receipts[$id]['final'] = false;
         }
         return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
     }
@@ -323,6 +325,7 @@ final class Ledger
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
             'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
+            'final' => !$hold && !$invalid && ($worst >= $gross || in_array('lost', array_column($disputes, 'state'), true)),
             'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
             'hold' => $hold, 'invalid' => $invalid];
     }
