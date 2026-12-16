@@ -11,6 +11,7 @@ use App\Exceptions\DisplayException;
 final class Settings
 {
     public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+    public const WEBHOOK_CLAIM = 'ae_stripe_webhook_claim';
     private const THREE_D_SECURE_OVER = '200';
 
     public function __construct(private \Closure $read, private \Closure $replace) {}
@@ -31,6 +32,13 @@ final class Settings
     public static function gatewayQuery()
     {
         return \App\Models\Gateway::where('extension', 'AeStripe');
+    }
+
+    // An earlier installation can have working keys but no continuity record until its first settings save.
+    public static function firstVerificationPending(\App\Models\Extension $gateway): bool
+    {
+        return $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->exists()
+            && !$gateway->settings()->where('key', self::WEBHOOK_STATE)->exists();
     }
 
     public function gatewayRowForUpdate(?int $id)

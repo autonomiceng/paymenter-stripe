@@ -315,7 +315,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             // A refusal after the endpoint list read still reaches the editor.
             if ($failedFirstSave) $endpoints[] = (object) ['id' => 'we_duplicate', 'url' => route('extensions.gateways.ae-stripe.webhook')];
             if ($failedFirstSave) {
-                $event = \Filament\Resources\Events\RecordUpdated::class;
+                $event = \Filament\Resources\Events\RecordSaved::class;
                 $notifications = \Filament\Notifications\Notification::$sent;
                 $refusal = null;
                 // ExtensionHelper::call(mayFail: true) reports Exceptions and continues.
@@ -357,7 +357,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $extension->settingValues->values = array_replace($config, ['stripe_webhook_secret' => '']);
         $gateway = new AeStripe(array_replace($config, ['stripe_webhook_secret' => '']));
         $before = count(Http::$calls); $loseCreation = true; Gateway::$bundledEnabled = true;
-        rejects(fn () => $gateway->enabled($extension), 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.');
+        paymentStops(fn () => $gateway->enabled($extension));
         check(Gateway::$bundledEnabled, 'A lost webhook creation reply leaves bundled Stripe enabled');
         $extension->settingValues->values['stripe_webhook_secret'] = $endpoints[0]->secret;
         $gateway = new AeStripe($extension->settingValues->values);
