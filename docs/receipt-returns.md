@@ -114,7 +114,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | Field | Meaning |
 | --- | --- |
 | `refundable_minor`, `refund_refusal` | Staff refund limit in Stripe minor units and an explanation when zero, otherwise null. |
-| `final` | True when no refund can ever apply: a lost dispute, or a payment fully returned with nothing pending. Staff pages hide Refund then; any other zero limit is a block staff can clear or wait out. |
+| `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute, a settled or failed outside refund, a fully returned payment). With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
 | `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
 | `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |

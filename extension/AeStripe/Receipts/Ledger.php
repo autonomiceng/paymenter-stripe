@@ -325,7 +325,9 @@ final class Ledger
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
             'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
-            'final' => !$hold && !$invalid && ($worst >= $gross || in_array('lost', array_column($disputes, 'state'), true)),
+            // Refused with nothing pending, in review or in disagreement, the refusal never lifts: a lost dispute, a settled
+            // or failed outside refund, a fully returned payment.
+            'final' => $refusal !== null && !$hold && !$invalid,
             'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
             'hold' => $hold, 'invalid' => $invalid];
     }
