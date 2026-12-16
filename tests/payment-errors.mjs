@@ -531,8 +531,9 @@ try {
         await page.close();
     }
     // auto-pay-*: the dialog offers Turn on Auto Pay (Auto Pay is off). Ticking it ticks Save this card, unticking Save
-    // unticks it, and the choice goes to the server, which turns Auto Pay on only once the payment succeeds.
-    for (const scenario of ['decline', 'save-card', 'once-card', 'save-link', 'once-link', 'auto-pay-card', 'auto-pay-link']) {
+    // unticks it, and the choice goes to the server, which turns Auto Pay on only once the payment succeeds. Only a ticked
+    // box sends the terms version; auto-pay-unticked saves the card with the box left off.
+    for (const scenario of ['decline', 'save-card', 'once-card', 'save-link', 'once-link', 'auto-pay-card', 'auto-pay-link', 'auto-pay-unticked']) {
         const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
         const sent = [];
         page.setDefaultTimeout(5000);
@@ -578,13 +579,14 @@ try {
                 },
             });
         }, scenario);
-        const autoPay = scenario.startsWith('auto-pay');
-        await page.setContent(render('pay', 'above_card', 'Fixture Hosting', false, false, 1099, undefined, {autoPay}));
+        const offered = scenario.startsWith('auto-pay');
+        const autoPay = offered && scenario !== 'auto-pay-unticked';
+        await page.setContent(render('pay', 'above_card', 'Fixture Hosting', false, false, 1099, undefined, {autoPay: offered}));
         await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
         // A filled card reports complete, so Pay goes straight to the saving choice and the token.
         await page.evaluate(() => handlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
-        assert.equal(await page.locator('#auto-pay').count(), autoPay ? 1 : 0, 'The Auto Pay box is offered only while Auto Pay is off');
-        if (autoPay) {
+        assert.equal(await page.locator('#auto-pay').count(), offered ? 1 : 0, 'The Auto Pay box is offered only while Auto Pay is off');
+        if (offered) {
             assert.equal(await page.locator('#save-card').isChecked(), false, 'Save this card starts unticked');
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Turn on Auto Pay starts unticked');
             await page.locator('#auto-pay').check();
@@ -592,7 +594,7 @@ try {
             await page.locator('#save-card').uncheck();
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Unticking Save this card unticks Auto Pay');
             assert.equal(await page.locator('#auto-pay').isEnabled(), true, 'Neither box locks the other');
-            await page.locator('#auto-pay').check();
+            await page.locator(autoPay ? '#auto-pay' : '#save-card').check();
         } else await page.locator('#save-card').setChecked(scenario.startsWith('save'));
         if (scenario.endsWith('link')) {
             await page.evaluate(() => handlers.expressCheckout.confirm({paymentFailed() {}}));
@@ -604,7 +606,7 @@ try {
         } else await page.getByText('Payment received', {exact: true}).waitFor();
         assert.equal(sent.length, 1, 'One submit sends one confirmation');
         assert.deepEqual(sent[0].order, ['updated', 'submit', 'token'], 'Card and Link submit only after options apply');
-        const save = scenario.startsWith('save') || autoPay;
+        const save = scenario.startsWith('save') || offered;
         assert.deepEqual(paymentFields(sent[0].body), {invoice: 12, confirmation_token: 'ctoken_newcard', currency: 'usd', amount: 1099, save, auto_pay: autoPay,
             ...(autoPay ? {auto_pay_version: 'auto_pay_account_v3'} : {})});
         assert.deepEqual(sent[0].tokenOptions.paymentMethodTypes, ['card', 'link']);

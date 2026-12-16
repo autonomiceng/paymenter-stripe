@@ -483,6 +483,8 @@ namespace App\Helpers {
             }
             self::$agreements[$id] = compact('name', 'gateway', 'type', 'expiry', 'gateway_id')
                 + ['id' => 4, 'external_reference' => $id, 'user_id' => $user->id, 'deleted_at' => null];
+            // A transaction reads its own insert.
+            if (\App\Models\BillingAgreement::$snapshot !== null) \App\Models\BillingAgreement::$snapshot[$id] = self::$agreements[$id];
             if (self::$agreementFailure) { self::$agreementFailure = false; throw new \RuntimeException('Interrupted agreement response'); }
             return new \App\Models\BillingAgreement(self::$agreements[$id]);
         }
