@@ -13,7 +13,7 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Artisan, DB, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\Move\Move;
-use Paymenter\Extensions\Gateways\AeStripe\MoveCommand;
+use Paymenter\Extensions\Gateways\AeStripe\{MoveCommand, StripeRequest, Webhook};
 
 nativeSharedCache();
 // A real install discovers core's listener that marks a funded invoice paid.
@@ -21,12 +21,12 @@ foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransa
     app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
 }
 app('router')->getRoutes()->refreshNameLookups();
-$credentials = ['stripe_secret_key' => 'rk_test_fixture', 'stripe_publishable_key' => 'pk_test_fixture', 'stripe_webhook_secret' => 'whsec_test'];
-$nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'value' => json_encode(['account' => 'acct_fixture', 'mode' => 'test',
+$credentials = ['stripe_secret_key' => 'rk_live_fixture', 'stripe_publishable_key' => 'pk_live_fixture', 'stripe_webhook_secret' => 'whsec_test'];
+$nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'value' => json_encode(['account' => 'acct_fixture', 'mode' => 'live',
     'endpoint' => 'we_ae', 'delivery' => 'endpoint', 'credentials' => $credentials, 'previous' => []]), 'encrypted' => true]);
 // Stripe Gateway with a saved card a service renews from, a removed card, a paid payment and one still processing.
 $bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
-$bundled->settings()->create(['key' => 'stripe_secret_key', 'value' => 'sk_live_bundled', 'encrypted' => true]);
+$bundled->settings()->create(['key' => 'stripe_secret_key', 'value' => 'rk_test_source', 'encrypted' => true]);
 $card = nativeAgreement(1, 'pm_card', ['gateway_id' => $bundled->id]);
 nativeAgreement(2, 'pm_removed', ['gateway_id' => $bundled->id, 'deleted_at' => '2026-11-01 12:00:00']);
 $service = nativeService();
@@ -47,7 +47,8 @@ $intent = fn (string $id, int $invoice, string $status, array $metadata = [], in
     'created' => time(), 'amount' => 2000, 'amount_received' => $status === 'succeeded' ? 2000 : 0, 'currency' => 'usd', 'customer' => 'cus_owner', 'payment_method' => 'pm_card',
     'metadata' => (object) (['invoice_id' => (string) $invoice] + $metadata), 'latest_charge' => (object) ['id' => 'ch_' . $id, 'amount_refunded' => $refunded,
         'payment_method_details' => (object) ['type' => 'card', 'card' => (object) ['brand' => 'visa', 'last4' => '4242']]]];
-$endpoints = [['id' => 'we_ae', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook', 'status' => 'enabled'],
+$endpoints = [['id' => 'we_ae', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook', 'status' => 'disabled',
+        'livemode' => true, 'api_version' => StripeRequest::API_VERSION, 'enabled_events' => array_keys(Webhook::EVENTS)],
     ['id' => 'we_other', 'url' => 'https://other.example.com/extensions/stripe/webhook', 'status' => 'enabled'],
     ['id' => 'we_bundled', 'url' => 'https://paymenter.example.com/extensions/stripe/webhook', 'status' => 'enabled']];
 // Each key's Stripe account, and whether the second page of recent payments fails. No saved card is ever read.
@@ -115,19 +116,24 @@ check(str_contains($refusal(), 'renews 1 service through Stripe subscriptions'),
 $legacy->update(['subscription_id' => null]);
 check(str_contains($refusal(), 'still has 1 payment processing, for invoice 32'), 'Move refuses while a Stripe Gateway payment is still processing, and names its invoice');
 App\Helpers\ExtensionHelper::addPayment(32, 'Stripe', 20, null, 'pi_inflight'); // The bank payment finishes on Stripe Gateway.
-check(str_contains($refusal(), '#' . $bundled->id . ' uses a live key'), 'Move refuses a source in the other mode, and names it');
-$bundled->settings()->where('key', 'stripe_secret_key')->first()->update(['value' => 'sk_test_bundled']);
+$reason = $refusal();
+check(str_contains($reason, '#' . $bundled->id) && str_contains($reason, 'test key'), 'Move refuses a source in the other mode, and names it');
+$bundled->settings()->where('key', 'stripe_secret_key')->first()->update(['value' => 'rk_live_source']);
 // Paymenter's own schema keeps card references unique; an imported store may not.
 Schema::table('billing_agreements', fn ($table) => $table->dropUnique(['external_reference']));
 $copy = nativeAgreement(3, 'pm_card', ['gateway_id' => $bundled->id]);
 check(str_contains($refusal(), '2 saved cards share a Stripe card reference'), 'Move refuses a card reference saved twice, and counts the cards');
 $copy->forceDelete();
 // An installed Stripe Gateway proves its account with its own key.
-$accounts['sk_test_bundled'] = 'acct_other';
+$accounts['rk_live_source'] = 'acct_other';
 check(str_contains($refusal(), 'Stripe Gateway #' . $bundled->id . ' takes payments on a different Stripe account'), 'Move refuses an installed row on another account');
+unset($accounts['rk_live_source']);
+
+// Saving credentials keeps an intentional pause. Move must leave both gateways alone until staff enable delivery.
+same('The command refuses a disabled AE Stripe webhook', 1, $command(['--yes' => true])[0]);
 check(!$bundled->fresh()->trashed() && $owners() === [$bundled->id, $bundled->id, $retired->id, $bundled->id] && Move::last() === null
-    && !array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'), 'A refused move writes nothing, here or in Stripe');
-unset($accounts['sk_test_bundled']);
+    && !array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'), 'Refused moves leave every card, gateway and webhook in place');
+$endpoints[0]['status'] = 'enabled';
 
 // A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
 // and turns off only Stripe Gateway's webhook.
@@ -165,9 +171,20 @@ $result = $gateway->moveFromBundled($staff->id);
 check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1
     && str_contains($html = $banner(), 'Move again') && str_contains($html, '/extensions/ae-stripe/move/undo'), 'A failed scan keeps what it listed, with Move again and Undo');
 $pageTwoFails = false;
+// Staff restore bundled delivery and pause AE Stripe before retrying the unfinished move.
+$pending = Move::last();
+$endpoints[2]['status'] = 'enabled';
+$endpoints[0]['status'] = 'disabled';
+$calls = count($GLOBALS['stripeCalls']);
+same('Move again refuses a paused destination', 1, $command(['--yes' => true])[0]);
+check(Move::last()->id === $pending->id && Move::last()->finished_at === null && $owners() === array_fill(0, 4, $nativeGateway->id)
+    && !array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] === 'post'),
+    'The transfer stands and the follow-up leaves bundled delivery on and the move unfinished');
+$endpoints[0]['status'] = 'enabled';
+$endpoints[0]['enabled_events'] = ['*'];
 $calls = count($GLOBALS['stripeCalls']);
 $result = $gateway->moveFromBundled($staff->id);
-check(!$result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && Move::last()->finished_at !== null
+check(!$result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && Move::last()->finished_at !== null && $endpoints[2]['status'] === 'disabled'
     && [$reviews(33, 'pi_missed'), $reviews(35, 'pi_refunded')] === [1, 1] && !isset(payments()['33:pi_missed']) && !isset(payments()['35:pi_refunded'])
     && App\Models\Invoice::find(33)->status === 'pending', 'Move again finishes; a matching payment is listed once for staff, not recorded, and a second scan adds no review');
 $read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'))[0][2];

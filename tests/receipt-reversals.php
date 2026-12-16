@@ -538,6 +538,18 @@ foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
             && !DB::table('ae_stripe_receipts')->exists() && $titles === ['Stripe refund not recorded'] && notices()[0]['user_id'] === 99,
         $claimed ? 'A matching refund on a pre-move payment is claimed and recorded once' : 'A mismatched refund on a pre-move payment records nothing and tells staff once');
 }
+// A pre-move payment already partly refunded is never claimed: its dispute opening and later loss each tell staff once.
+[$i, $s] = $setup(2000, 20);
+$i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'refunded_amount' => 5, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
+$s->intent->metadata = (object) ['invoice_id' => '810'];
+$s->dispute = (object) ['id' => 'dp_premove', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1500, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$openingRecipients = array_column(notices(), 'user_id');
+$s->dispute->status = 'lost';
+foreach (['charge.dispute.closed', 'charge.dispute.closed', 'charge.dispute.updated'] as $type) $gateway->webhook(eventRequest($s->dispute, type: $type));
+check($openingRecipients === [99] && array_column(notices(), 'user_id') === [99, 99]
+    && payments()['810:pi_return']['gateway'] === null && $refunded() === 5.0 && !audits() && !$returns() && !DB::table('ae_stripe_receipts')->exists(),
+    'A lost dispute on an unclaimed pre-move payment tells staff apart from its opening, once across retries, and records nothing');
 $bundled->forceDelete();
 
 require __DIR__ . '/reversal-review.php';

@@ -22,6 +22,7 @@ final class Observations
     private const UNMATCHED_STEP = [
         EntryKind::Refund->value => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
         EntryKind::Dispute->value => 'Answer the dispute in Stripe before its evidence deadline.',
+        DisputeRead::Lost->value => 'Match the payment to this invoice. Check how much the bank took and any earlier refunds before adjusting the invoice.',
     ];
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
@@ -61,7 +62,8 @@ final class Observations
             $latestPayment = $charge->payment_intent ?? null;
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
-            if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $id)) return;
+            abort_unless(($latest->id ?? null) === $id, 409);
+            if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
             $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
             $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
             if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
@@ -71,15 +73,17 @@ final class Observations
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
                 && $payment && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
-            abort_unless(($latest->id ?? null) === $id, 409);
             if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
                 Settlement::release($current);
             }
         }, withCredit: true);
     }
 
-    /** Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing was recorded. */
-    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, string $id): bool
+    /**
+     * Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing
+     * was recorded, and once more when Stripe's copy of that dispute reads lost.
+     */
+    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, object $latest): bool
     {
         $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded');
         $payment = count($payments) === 1 ? $payments[0] : null;
@@ -87,9 +91,13 @@ final class Observations
         if ($payment && (($payment->gateway->extension ?? null) === 'AeStripe'
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
-        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal', 'source' => $id], Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe ' . $kind->value . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => sprintf(self::UNMATCHED, $kind->value, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$kind->value])]));
+        $lost = $kind === EntryKind::Dispute && DisputeRead::classify($latest) === DisputeRead::Lost;
+        $what = $lost ? 'lost dispute' : $kind->value;
+        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
+            Staff::staffPaymentNotices('invoice', [
+                'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
+                'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $kind->value]),
+            ]));
         return false;
     }
 

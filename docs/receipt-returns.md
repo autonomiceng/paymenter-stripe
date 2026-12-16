@@ -63,8 +63,8 @@ by allocation key rather than storing a second state machine.
 ### Staff refunds
 
 A panel can offer **Refund** on a paid invoice through the configured gateway's
-optional `refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array`.
-Check for this method separately from `ReceiptOwner`. Stock Paymenter has no such action.
+`ReceiptOwner` contract. Call `refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array`.
+Older versions of the contract can lack this method. Check availability before offering a refund with those versions. Stock Paymenter has no such action.
 The signed-in staff member needs invoice view and update and payment update permissions.
 Pass the local succeeded AE Stripe transaction ID and a positive amount in Stripe minor units.
 The caller must authorize the invoice, prove which lines and amounts qualify, handle any

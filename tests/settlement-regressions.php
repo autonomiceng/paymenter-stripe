@@ -14,7 +14,7 @@ InvoiceTransaction::saved(function () use (&$applications) { ++$applications; })
 $activations = 0;
 Invoice::updated(function ($invoice) use (&$activations) { if ($invoice->wasChanged('status') && $invoice->status === 'paid') ++$activations; });
 $reset = function () use ($owner) {
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipts', 'invoice_transactions', 'ae_stripe_receipt_entries', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'invoice_transactions', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices', 'services'] as $table) DB::table($table)->delete();
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
 };
 
@@ -131,7 +131,8 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
 foreach ([App\Events\AdjustmentNote\Created::class, App\Events\AdjustmentNote\Updated::class] as $event) {
     if (!app('events')->hasListeners($event)) app('events')->listen($event, InvoiceSettlementListener::class);
 }
-check($gateway instanceof ReceiptOwner, 'The configured gateway implements the receipt owner contract');
+check($gateway instanceof ReceiptOwner && method_exists(ReceiptOwner::class, 'refundPayment'),
+    'The configured gateway implements the receipt owner contract including staff refunds');
 check(ReceiptPresence::settlementGuardActive(), 'Both native settlement guards are installed after boot');
 check(!ReceiptPresence::hasForInvoice(nativeInvoice(491)) && ReceiptPresence::settlementGuardActive(),
     'A booted guard does not require an invoice to have a receipt');
