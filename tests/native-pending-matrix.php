@@ -16,7 +16,8 @@ $cases = ['transaction', 'checkout', 'subscription', 'pending-removing', 'pendin
     'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage', 'followup-queue-terminal', 'followup-queue-terminal-log-failure', 'followup-queue-local-budget', 'followup-queue-save-budget', 'followup-queue-notice-budget', 'followup-queue-save-outage', 'followup-queue-state-race', 'followup-queue-malformed',
     'followup-after-commit-gateway', 'followup-after-commit-bundled', 'followup-after-commit-state', 'followup-after-commit-log',
     'followup-retention', 'followup-contention', 'followup-ineligible', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback', 'followup-prune-failure',
-    'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard', 'followup-webhook-discard-log', 'followup-webhook-save-failure'];
+    'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard', 'followup-webhook-discard-log', 'followup-webhook-save-failure',
+    'restricted-on', 'restricted-off', 'restricted-started'];
 // Eligibility is checked before either pause, so each change runs once, with the gateway disabled.
 foreach (['', '-off', '-removed', '-subscription', '-owner'] as $suffix) $cases[] = 'polish-paused-disabled' . $suffix;
 $cases[] = 'polish-paused-bundled';

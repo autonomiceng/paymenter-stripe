@@ -74,6 +74,7 @@ final class Bindings
                     $current = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->lockForUpdate()->first();
                     if (!$current) throw new SavedMethodRetryException(Index::BINDING_RETRY);
                     if (!BundledGateway::takesPayments()) throw new SavedMethodRetryException(Rules::PAUSED);
+                    if (Rules::oneTimeOnly($user)) throw new SavedMethodRetryException(Rules::ONE_TIME_ONLY);
                     Index::assertSavedMethodBindable($user, $current);
                     if ($servicePage) {
                         $service = Service::where('id', $component->service->id)->where('user_id', $user->id)->lockForUpdate()->firstOrFail();

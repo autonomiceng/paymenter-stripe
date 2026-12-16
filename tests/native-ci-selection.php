@@ -252,7 +252,7 @@ $expectedCases = [
     'followup-after-commit-gateway', 'followup-after-commit-bundled', 'followup-after-commit-state', 'followup-after-commit-log',
     'followup-retention', 'followup-contention', 'followup-ineligible', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback',
     'followup-prune-failure', 'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard',
-    'followup-webhook-discard-log', 'followup-webhook-save-failure', 'polish-paused-disabled', 'polish-paused-disabled-off',
+    'followup-webhook-discard-log', 'followup-webhook-save-failure', 'restricted-on', 'restricted-off', 'restricted-started', 'polish-paused-disabled', 'polish-paused-disabled-off',
     'polish-paused-disabled-removed', 'polish-paused-disabled-subscription', 'polish-paused-disabled-owner',
     'polish-paused-bundled', 'paused-create-disabled', 'paused-create-disabled-noconsent', 'paused-create-disabled-nocard', 'paused-create-bundled',
     'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled',

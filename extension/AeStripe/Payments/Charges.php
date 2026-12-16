@@ -180,6 +180,7 @@ class Charges
     /** $amount is core's; the balance locked at reservation is charged. $autoPayConsent (Account::autoPayIntentConsent) is frozen in the intent metadata. */
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
+        if (Rules::oneTimeOnly($invoice->user)) throw new DisplayException(Rules::ONE_TIME_PAYMENT);
         $payer = self::chargePayer($acceptedAmount);
         if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(); // Domains owns first dispatch.
         $reserved = false;

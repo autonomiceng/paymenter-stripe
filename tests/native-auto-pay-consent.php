@@ -63,7 +63,9 @@ DB::table('extensions')->insert(['extension' => 'AeStripe', 'type' => 'gateway',
 DB::table('billing_agreements')->insert([['id' => 91, 'user_id' => 7, 'gateway_id' => 1], ['id' => 92, 'user_id' => 8, 'gateway_id' => 1]]);
 $gateway = new AeStripe([]);
 $count = 0;
-foreach ([true, false] as $enabled) {
+// The customer's Off route and the public turnOffAutoPay a host calls, twice, while every Stripe request fails: card
+// removal may be unavailable, and Off must not need it.
+foreach ([true, false] as $enabled) foreach (['route', 'call'] as $via) {
     DB::table('extensions')->update(['enabled' => $enabled]);
     foreach (['services', 'properties', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending'] as $table) DB::table($table)->delete();
     $user = User::findOrFail(7);
@@ -77,10 +79,11 @@ foreach ([true, false] as $enabled) {
     $request = Request::create('/extensions/ae-stripe/auto-pay-default', 'POST',
         server: ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'],
         content: '{"enabled":false}');
-    $response = $gateway->saveAutoPayDefault($request);
-    if ($response->getStatusCode() !== 200 || $response->getData(true) !== ['ok' => true, 'enabled' => false]
+    if ($via === 'call') { $gateway->turnOffAutoPay($user); $gateway->turnOffAutoPay($user); }
+    $response = $via === 'route' ? $gateway->saveAutoPayDefault($request) : null;
+    if ($response && ($response->getStatusCode() !== 200 || $response->getData(true) !== ['ok' => true, 'enabled' => false])
         || DB::table('ae_stripe_auto_pay')->where('user_id', 7)->whereNotNull('consented_at')->exists()) {
-        throw new RuntimeException('Minimal Off must clear the default with gateway ' . ($enabled ? 'enabled' : 'paused'));
+        throw new RuntimeException("Minimal Off ($via) must clear the default with gateway " . ($enabled ? 'enabled' : 'paused'));
     }
     ++$count;
     $state = fn ($id) => [Service::findOrFail($id)->billing_agreement_id,
@@ -88,8 +91,8 @@ foreach ([true, false] as $enabled) {
     $released = $state(7) === [null, 0] && $state(9) === [null, 0];
     $kept = $state(10) === [91, 1] && $state(8) === [92, 1];
     if (!$released || !$kept) {
-        throw new RuntimeException('Off must release only the owner\'s non-subscription services with gateway ' . ($enabled ? 'enabled' : 'paused'));
+        throw new RuntimeException("Off ($via) must release only the owner's non-subscription services with gateway " . ($enabled ? 'enabled' : 'paused'));
     }
     ++$count;
 }
-echo "PASS: $count native Auto Pay revocation assertions (enabled and paused)\n";
+echo "PASS: $count native Auto Pay revocation assertions (route and call, enabled and paused)\n";

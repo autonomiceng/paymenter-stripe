@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
+use Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, IntentRead};
 
 /** Payment checks, and the words for refused, pending and held payments: the customer's and the payment row's. */
@@ -20,6 +21,18 @@ final class Rules
     public const CHECKING_EARLIER = 'We are checking the earlier payment. Refresh the invoice for its status.';
     public const BANK_DECLINED = 'Your bank declined this card. Try a different card, or contact your bank.';
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
+    /** Refusals on a one-time-only account: paying an invoice, then adding a card or turning on Auto Pay. */
+    public const ONE_TIME_PAYMENT = 'This account takes one-time payments only. Pay with a card without saving it.';
+    public const ONE_TIME_ONLY = 'This account takes one-time payments only. Pay each invoice on its invoice page.';
+
+    /**
+     * The host's AccountPolicy. A one-time-only account gets no Save or Auto Pay in the pay dialog and is refused a
+     * card setup, Auto Pay on and a saved-card charge; a payment or setup it started earlier settles but keeps no card.
+     */
+    public static function oneTimeOnly($user): bool
+    {
+        return app()->bound(AccountPolicy::class) && app(AccountPolicy::class)->oneTimeOnly($user);
+    }
 
     /** The customer's words for a refusal, with their next step. */
     public static function paymentFailureReason(ErrorRead $error, $invoice): string

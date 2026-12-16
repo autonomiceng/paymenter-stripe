@@ -81,6 +81,7 @@ final class Saving
             throw new SavedMethodRetryException('Another saved payment method update is in progress. Try again.');
         }
         try {
+            if (Rules::oneTimeOnly($user)) $this->refuseSave($user, $method->id, $consent);
             return $this->persistSavedMethod($user, $method, $consent, $autoPay);
         } finally {
             $lock->release();
@@ -115,6 +116,35 @@ final class Saving
         }
         $this->detachSaveCopy($rows, $save, $kept?->external_reference ?? $incomingId);
         return $saved;
+    }
+
+    /**
+     * A one-time-only account keeps no card, even from a payment or setup started before the rule. The receipt names the
+     * copy Stripe attached until its detach, keyed like detachSaveCopy, retires it. A failed detach throws a retry, so the
+     * webhook, the saved notice recovery or the next return finishes it. A card a local row holds is left to its removal.
+     */
+    private function refuseSave($user, string $incomingId, array $consent): never
+    {
+        $source = $consent['source'] ?? $incomingId;
+        $save = ExtensionLocks::user($user->id, function () use ($user, $incomingId, $source, $consent) {
+            User::where('id', $user->id)->firstOrFail();
+            if (BillingAgreement::withTrashed()->where('external_reference', $incomingId)->exists()) return null;
+            return Saves::reserve($user, $source, $incomingId, $consent);
+        });
+        if ($save && $save->kept === null && !$save->retired) {
+            try {
+                $method = $this->readSavedMethod($incomingId);
+                if (isset($method->customer) && Customers::owns($user, $method)) {
+                    $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [],
+                        sprintf('ae_stripe_saved_%s_detach', hash('sha256', $source . ':' . $incomingId)));
+                }
+            } catch (ConnectionException | RequestException $e) {
+                Log::warning('AeStripe refused card detach will retry', ['error' => get_class($e)]);
+                throw new SavedMethodRetryException(Rules::ONE_TIME_ONLY);
+            }
+            ExtensionLocks::user($user->id, fn () => Saves::retire($user, [$incomingId]));
+        }
+        throw new DisplayException(Rules::ONE_TIME_ONLY);
     }
 
     /** Under the user lock, reserve consent before HTTP or validate a finished save for replay. */

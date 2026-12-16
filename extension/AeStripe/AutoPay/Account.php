@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
@@ -45,10 +45,10 @@ final class Account
         ];
     }
 
-    /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off and this gateway takes card payments. */
+    /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off, allowed and this gateway takes card payments. */
     public static function autoPayOffered(User $user): bool
     {
-        return BundledGateway::takesPayments() && !self::autoPayOn($user);
+        return BundledGateway::takesPayments() && !self::autoPayOn($user) && !Rules::oneTimeOnly($user);
     }
 
     /**

@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
+use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Service, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -28,6 +29,7 @@ final class Enrollment
     public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, ?int $consentStaffId = null,
         ?int $cardSetBy = null): int
     {
+        if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $agreement = BillingAgreement::where('id', $agreementId)
             ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
@@ -59,8 +61,8 @@ final class Enrollment
      * transaction that records the payment: the card save for a new card, settlement for a saved card's turn-on and
      * pay. Every refusal is checked first and none throws, because an exception here would roll back that record: the
      * words are not ours, the choice count moved since the consent (a newer choice), Auto Pay is already on, payments
-     * are paused, or the card is not this customer's saved card here or is being removed. A refused consent leaves the
-     * payment as it is, with Auto Pay off. The caller holds the user lock.
+     * are paused, the account is one-time-only, or the card is not this customer's saved card here or is being removed.
+     * A refused consent leaves the payment as it is, with Auto Pay off. The caller holds the user lock.
      */
     public static function enableFromPayment(User $user, string $card, object $metadata): void
     {
@@ -68,7 +70,7 @@ final class Enrollment
         $gateway = Settings::gatewayQuery()->first();
         if (!$gateway || ($metadata->ae_stripe_auto_pay ?? null) !== Account::AUTO_PAY_CONSENT
             || !preg_match('/\A\d+\z/', $generation) || !BundledGateway::takesPayments()
-            || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user)) return;
+            || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user) || Rules::oneTimeOnly($user)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
@@ -92,6 +94,12 @@ final class Enrollment
         }
     }
 
+    /** Off from the customer's switch or another extension, under the user lock. */
+    public static function turnOffAutoPay(User $user): void
+    {
+        ExtensionLocks::user($user->id, fn () => self::disableAutoPay(User::where('id', $user->id)->firstOrFail()));
+    }
+
     /**
      * Authenticated account switch, independent of paying any invoice. Off needs no consent. On links every recurring
      * service to the chosen card; off unlinks them all, including links set per service before the account switch.
@@ -106,6 +114,10 @@ final class Enrollment
             'consent' => 'accepted_if:enabled,true',
             'version' => 'required_if:enabled,true|string',
         ]);
+        if ($request->input('enabled') !== null && !$request->boolean('enabled')) {
+            self::turnOffAutoPay(User::where('id', Auth::id())->firstOrFail());
+            return response()->json(['ok' => true, 'enabled' => false]);
+        }
         if ($request->boolean('enabled') && !BundledGateway::takesPayments()) {
             return response()->json(['message' => Rules::PAUSED], 409);
         }
@@ -121,18 +133,13 @@ final class Enrollment
                 if (!Account::rememberAutoPayCard($user, (int) $agreement->id)) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
                 return response()->json(['ok' => true]);
             }
-            if (!$request->boolean('enabled')) {
-                self::disableAutoPay($user);
-                return response()->json(['ok' => true, 'enabled' => false]);
-            }
             abort_unless($request->boolean('consent') && $request->input('version') === Account::AUTO_PAY_CONSENT, 422);
             $services = self::enableAutoPay($user, (int) $request->input('agreement_id'));
             return response()->json(['ok' => true, 'enabled' => true, 'services' => $services]);
         });
-        if ($request->input('enabled') !== null && !$request->boolean('enabled')) return $change();
         try {
             return Index::withSavedMethodBindingLock((int) Auth::id(), $change);
-        } catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) {
+        } catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException | DisplayException $e) {
             return response()->json(['message' => $e->getMessage()], 409);
         }
     }

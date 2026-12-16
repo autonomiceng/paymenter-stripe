@@ -89,6 +89,16 @@ Services linked one at a time before the account switch keep their card and stil
 with it, with or without a record. Show the switch as On while any service is linked, naming
 the card of the newest link, and say so when links use different cards. Off unlinks them too.
 
+## One-time-only accounts (host integration)
+
+Another extension turns Auto Pay off with `turnOffAutoPay(User $user)` on the gateway: the customer's Off, under the
+user lock, with no Stripe call, safe to repeat. Remove cards separately with `cancelBillingAgreement()`.
+To limit an account to one-time payments, bind `Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy` in the
+container; unbound, `oneTimeOnly()` is false for everyone. While it is true the pay dialog shows no Save or Auto Pay,
+and Save at checkout, Add card, Auto Pay on, turn on and pay, and saved-card charges are refused with their own words.
+A payment or card setup started earlier still settles and shows its result, but keeps no card and turns nothing on:
+the card Stripe attached is detached, and a failed detach is retried by the webhook or the saved-card notice retry.
+
 ## Dates for every service opt-in
 
 Call `autoPayDates($service)` before showing either a customer or staff Auto Pay
