@@ -29,8 +29,11 @@ final class TurnOn
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
     {
         $result = ['enabled' => false, 'invoices' => [], 'message' => null];
-        if ($version !== Account::AUTO_PAY_CONSENT || !$invoices) {
-            return ['message' => 'Auto Pay did not turn on. Refresh the page and try again.'] + $result;
+        if (!$invoices) return ['message' => 'Auto Pay did not turn on. Refresh the page and try again.'] + $result;
+        try {
+            Account::assertConsentShown($version);
+        } catch (\App\Exceptions\DisplayException $e) {
+            return ['message' => $e->getMessage()] + $result;
         }
         if (!BundledGateway::takesPayments()) {
             return ['message' => Rules::PAUSED] + $result;

@@ -7,6 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState, Rule
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
+use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service, User};
 use Illuminate\Support\Facades\DB;
 
@@ -23,6 +24,7 @@ final class Account
     private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
         'consent_staff_id' => null, 'card_set_by' => null, 'card_set_at' => null];
     public const AUTO_PAY_CHANGED = 'Auto Pay changed. Refresh the invoice before paying.';
+    public const AUTO_PAY_TERMS_CHANGED = 'Reload the page to see the current Auto Pay terms.';
 
     /**
      * The one Auto Pay consent, shown word for word wherever Auto Pay can be turned on: the pay dialog here, and any
@@ -43,6 +45,12 @@ final class Account
             'terms_label' => __('Terms'),
             'terms_url' => $terms === '' ? null : $terms,
         ];
+    }
+
+    /** Every turn-on checks that the customer saw the current words: the `version` the page sends back. */
+    public static function assertConsentShown(mixed $version): void
+    {
+        if ($version !== self::AUTO_PAY_CONSENT) throw new DisplayException(self::AUTO_PAY_TERMS_CHANGED);
     }
 
     /** Whether the pay dialog offers "Turn on Auto Pay": only while it is off, allowed and this gateway takes card payments. */

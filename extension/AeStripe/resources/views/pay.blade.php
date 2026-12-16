@@ -264,7 +264,8 @@ async function initializePaymentForm() {
                                 'X-CSRF-TOKEN': @js(csrf_token())},
                             body: JSON.stringify({invoice: @js($invoice->id), ...(token
                                 ? {confirmation_token: token, currency: @js($quote->currency)} : {intent: intentId}),
-                                amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken}),
+                                amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken,
+                                ...(turnOnAutoPay ? {auto_pay_version: @js($autoPay['version'] ?? null)} : {})}),
                         });
                         const result = await response.json();
                         if (result.intent) intentId = result.intent;

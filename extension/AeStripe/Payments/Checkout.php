@@ -113,7 +113,7 @@ final class Checkout
             'intent' => 'required_without:confirmation_token|string|regex:/^pi_[a-zA-Z0-9]+$/|max:255',
             'confirmation_token' => 'nullable|string|regex:/^ctoken_[a-zA-Z0-9]+$/|max:255',
             'amount' => 'required|integer|min:1', 'currency' => 'required_with:confirmation_token|alpha:ascii|size:3',
-            'save' => 'required|boolean', 'auto_pay' => 'sometimes|boolean',
+            'save' => 'required|boolean', 'auto_pay' => 'sometimes|boolean', 'auto_pay_version' => 'nullable|string|max:64',
             'saved_notice' => 'nullable|string|regex:/^[a-f0-9]{32}$/',
         ]);
         $autoPay = $request->boolean('auto_pay');
@@ -132,6 +132,7 @@ final class Checkout
             if ($token) {
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
                 if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException(Account::AUTO_PAY_CHANGED);
+                if ($autoPay) Account::assertConsentShown($request->input('auto_pay_version'));
                 $form = new PaymentRequest(Payer::Form, $customer, acceptedAmount: (int) $request->input('amount'),
                     acceptedCurrency: strtolower($request->input('currency')), metadata: [
                         'ae_stripe_consent' => $save ? '1' : '0',

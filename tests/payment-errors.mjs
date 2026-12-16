@@ -19,6 +19,7 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace(/(id="auto-pay"[^\n]*?)@checked\([^\n]+? disabled/, (_, start) => start + (resuming && savedAutoPay ? 'checked disabled' : 'disabled'))
         .replace("@js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '')", JSON.stringify(savedAutoPay))
         .replace('@js($saveConsentVersion)', "'off_session_v3'")
+        .replace("@js($autoPay['version'] ?? null)", "'auto_pay_account_v3'")
         .replace("@include('gateways.ae-stripe::stripe-theme')", theme)
         .replace("@include('gateways.ae-stripe::stripe-elements')", () => readFileSync(new URL('stripe-elements.blade.php', views), 'utf8'))
         .replace("@include('gateways.ae-stripe::stripe-form')", () => readFileSync(new URL('stripe-form.blade.php', views), 'utf8'))
@@ -604,7 +605,8 @@ try {
         assert.equal(sent.length, 1, 'One submit sends one confirmation');
         assert.deepEqual(sent[0].order, ['updated', 'submit', 'token'], 'Card and Link submit only after options apply');
         const save = scenario.startsWith('save') || autoPay;
-        assert.deepEqual(paymentFields(sent[0].body), {invoice: 12, confirmation_token: 'ctoken_newcard', currency: 'usd', amount: 1099, save, auto_pay: autoPay});
+        assert.deepEqual(paymentFields(sent[0].body), {invoice: 12, confirmation_token: 'ctoken_newcard', currency: 'usd', amount: 1099, save, auto_pay: autoPay,
+            ...(autoPay ? {auto_pay_version: 'auto_pay_account_v3'} : {})});
         assert.deepEqual(sent[0].tokenOptions.paymentMethodTypes, ['card', 'link']);
         assert.deepEqual(sent[0].tokenOptions.paymentMethodOptions, {
             card: {setup_future_usage: save ? 'off_session' : 'none'},
