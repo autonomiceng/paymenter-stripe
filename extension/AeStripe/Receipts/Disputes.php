@@ -111,7 +111,7 @@ final class Disputes
         $disputes = self::accountDisputes($userId);
         $open = in_array('open', array_column($disputes, 'state'), true);
         $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
-        $held = Service::where('user_id', $userId)->whereIn('id', DB::table(self::HOLDS)->select('service_id'))->orderBy('id')->lockForUpdate()->get();
+        $held = self::heldServices($userId)->lockForUpdate()->get();
         if ($open || $bills) {
             $expiry = $open ? null : Invoice::whereIn('id', $bills)->min('due_at');
             self::$settling = true;
@@ -191,6 +191,11 @@ final class Disputes
             };
         }
         self::endHold($service);
+    }
+
+    public static function heldServices(int $userId): \Illuminate\Database\Eloquent\Builder
+    {
+        return Service::where('user_id', $userId)->whereIn('id', DB::table(self::HOLDS)->select('service_id'))->orderBy('id');
     }
 
     private static function hold(Service $service): ?HoldRow
