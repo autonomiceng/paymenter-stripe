@@ -1,4 +1,4 @@
-<form id="payment-form" class="mt-2" x-data="aeStripeSetup({
+<form id="payment-form" class="ae-stripe-form mt-2" x-data="aeStripeSetup({
     publishableKey: @js($stripePublishableKey), clientSecret: @js($intent->client_secret),
     linkDisplay: @js($linkDisplay), intent: @js($intent->id), consentVersion: @js($saveConsentVersion), consentUrl: @js(route('extensions.gateways.ae-stripe.setup-consent')),
     returnUrl: @js(route('extensions.gateways.ae-stripe.setup-agreement')), csrf: @js(csrf_token()),
@@ -9,8 +9,8 @@
     {{-- No agreement sentence: choosing Link or Save card in a dialog titled Add card is the opt-in to save, and the
          terms say how saved cards are used. Auto Pay has its own consent where it is turned on. --}}
     {{-- Link uses what the customer saved there; the wrapper keeps it above the card fields if a theme reorders the form. --}}
-    <div id="setup-link">
-        <div id="express-checkout" hidden inert wire:ignore>
+    <div id="setup-link" class="ae-stripe-setup-link">
+        <div id="express-checkout" class="ae-stripe-express" hidden inert wire:ignore>
             <div class="mt-4 flex items-center justify-between gap-3">
                 <span>Use your Link wallet</span>
                 {{-- An inline width: a theme built before this release has no w-40 class. At 160px Stripe shows the Link mark alone. --}}
@@ -21,10 +21,10 @@
             </div>
         </div>
     </div>
-    <div id="payment-element" class="mt-4" inert wire:ignore></div>
-    <div id="error-message" role="alert" class="text-red-600 dark:text-red-400"></div>
+    <div id="payment-element" class="ae-stripe-element mt-4" inert wire:ignore></div>
+    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400"></div>
     <button id="submit" disabled
-        class="mt-4 bg-secondary-500 text-white hover:bg-secondary py-2 px-4 rounded-md w-full bg-gradient-to-tr from-secondary via-50% via-20% via-secondary to-[#5573FD80] duration-300">
+        class="ae-stripe-submit mt-4 bg-secondary-500 text-white hover:bg-secondary py-2 px-4 rounded-md w-full bg-gradient-to-tr from-secondary via-50% via-20% via-secondary to-[#5573FD80] duration-300">
         Save card
     </button>
 </form>

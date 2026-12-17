@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Gateway, Invoice, Notification, User};
+use App\Models\{BillingAgreement, Gateway, Invoice, Notification, Service, User};
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -129,6 +129,19 @@ $run('auto-pay-consent-recovery', function ($invoice, $stripe) use ($gateway) {
     $gateway->charge($other, 20, new BillingAgreement);
     $plain = end($stripe->intents);
     check(!isset($plain->metadata->ae_stripe_auto_pay), 'A plain charge carries no turn-on and pay consent');
+});
+
+$run('checkout-auto-pay-opt-in', function ($invoice, $stripe) use ($gateway) {
+    // The pay dialog's Auto Pay box ticked on the current terms while Auto Pay is off and no service pays by card.
+    $service = Service::$row; Service::$row = null;
+    $response = submitElements($gateway, $invoice, ['save' => true, 'auto_pay' => true,
+        'auto_pay_version' => \Paymenter\Extensions\Gateways\AeStripe\AeStripe::AUTO_PAY_CONSENT]);
+    $intent = $stripe->intents[$response['data']['intent'] ?? ''] ?? null;
+    check(($response['data']['status'] ?? null) === 'succeeded' && ($intent->metadata->ae_stripe_auto_pay ?? null) === 'auto_pay_account_v3',
+        'A checkout opt-in on the current terms puts the consent on its payment: ' . json_encode($response));
+    check(($gateway->autoPayDefault(User::$row)['version'] ?? null) === 'auto_pay_account_v3',
+        'The paid checkout opt-in turns Auto Pay on with the terms shown');
+    Service::$row = $service;
 });
 
 $run('replacement-renewal', function ($invoice, $stripe) use ($gateway) {

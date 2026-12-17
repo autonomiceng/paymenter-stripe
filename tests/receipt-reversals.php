@@ -146,7 +146,7 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
 $disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
-check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && count(audits()) === $before[0] + 1
+check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && $gateway::evidenceDue()[$i->id] === 1794182399 && count(audits()) === $before[0] + 1
     && count(notices()) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
 $audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
 check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
@@ -154,6 +154,10 @@ check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id
 check(!str_contains(end($notices)['body'], 'cus_owner')
     && $audit['credited_minor'] === 1000,
     'Staff reconciliation details stay in the invoice audit rather than the bell');
+// Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue.
+$s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
+    && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;
 $s->dispute->balance_transactions = [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]];

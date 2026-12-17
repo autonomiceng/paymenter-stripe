@@ -34,7 +34,9 @@ $existing->subscription_id = null;
 $existing->plan->type = 'recurring';
 $beforeCalls = count(Http::$calls);
 foreach ([null, 'off_session_v1', 'off_session_v2', 'auto_pay_new_services_v2', true] as $version) {
-    rejects(fn () => $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['version' => $version]))), 'HTTP 422');
+    $stale = $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['version' => $version])));
+    check($stale['status'] === 409 && $stale['data']['message'] === \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_TERMS_CHANGED,
+        'A switch sent with other Auto Pay terms asks for a reload');
 }
 rejects(fn () => $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['consent' => false]))), 'HTTP 422');
 Auth::$id = 99;
@@ -303,6 +305,8 @@ check($result['enabled'] === false && $result['message'] === $payer->decline && 
 check($payer->autoPayDefault($user) === null && $existing->billing_agreement_id === 55 && [$user->props->values, autoPayRow($user)] === $before
     && $payer->charges === [[31, '20.00', 94, false]], 'A declined first payment leaves Auto Pay, service links and the other invoices untouched');
 $payer->charges = [];
+check($payer->turnOnAutoPayAndPay($user, $card, [[$first, '20.00']], 'auto_pay_new_services_v2')['message']
+    === \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_TERMS_CHANGED, 'A turn-on and pay sent with other Auto Pay terms asks for a reload');
 foreach ([['auto_pay_new_services_v2', true, false], [AeStripe::AUTO_PAY_CONSENT, false, false], [AeStripe::AUTO_PAY_CONSENT, true, true]] as [$version, $enabled, $bundled]) {
     Gateway::$enabled = $enabled; Gateway::$bundled = $bundled; Gateway::$bundledEnabled = $bundled;
     $result = $payer->turnOnAutoPayAndPay($user, $card, [[$first, '20.00']], $version);
@@ -467,11 +471,16 @@ $afterPay($late);
 check($gateway->autoPayDefault($user) === null, 'An Off accepted while the payment was in flight wins');
 Http::$handler = $oldHandler;
 unset(Invoice::$rows[61]);
-// The dialog refuses Auto Pay before any charge when the card is not being saved, or when Auto Pay is already on.
-$confirm = fn (array $extra) => submitElements($gateway, Invoice::findOrFail(12), $extra + ['save' => true, 'auto_pay' => true]);
+// The dialog refuses Auto Pay before any charge when the card is not being saved, the terms shown are not the current
+// ones, or Auto Pay is already on.
+$confirm = fn (array $extra) => submitElements($gateway, Invoice::findOrFail(12), $extra + ['save' => true, 'auto_pay' => true,
+    'auto_pay_version' => AeStripe::AUTO_PAY_CONSENT]);
 $sent = fn () => count(array_filter(Http::$calls, fn ($call) => $call[0] === 'post' && str_starts_with($call[1], '/payment_intents')));
 $calls = $sent();
 check($confirm(['save' => false])['status'] === 409 && $sent() === $calls, 'Auto Pay without saving the card is refused before any charge');
+$stale = $confirm(['auto_pay_version' => 'auto_pay_new_services_v2']);
+check($stale['status'] === 409 && ($stale['data']['message'] ?? null) === \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_TERMS_CHANGED
+    && $sent() === $calls && $gateway->autoPayDefault($user) === null, 'Auto Pay terms other than the current ones are refused before any charge');
 $gateway->saveAutoPayDefault(new Request($choice));
 check($confirm([])['status'] === 409 && $sent() === $calls, 'Auto Pay already on is refused before any charge');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));

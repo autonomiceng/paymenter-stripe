@@ -313,7 +313,7 @@ Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disp
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`) are
 recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
-evidence due date Stripe gave when it opened (`evidence_due_at`, epoch seconds) and,
+evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, epoch seconds) and,
 once lost, its bill (`bill_invoice_id`, 0 when none was needed). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
@@ -385,7 +385,7 @@ Stripe.” This is a stored gross cash summary, not a fee calculation or account
 journal. Customer refunds and their completed-only total stay separate.
 `dispute_fees` is the total Stripe fee recorded on lost-dispute transactions, in major units.
 `evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
-kept from the dispute when it opened; null when no dispute is open or Stripe gave none.
+cleared once evidence is submitted; null when no dispute is open or Stripe gave none.
 
 `receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:

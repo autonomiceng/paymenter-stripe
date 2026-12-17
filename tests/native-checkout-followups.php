@@ -291,7 +291,10 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         });
         $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
         $body = json_encode(['api_version' => Paymenter\Extensions\Gateways\AeStripe\StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
-        $webhook = fn () => $gateway->webhook(Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture')], $body));
+        $webhook = function () use ($gateway, $body) {
+            $at = time();
+            return $gateway->webhook(Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => 't=' . $at . ',v1=' . hash_hmac('sha256', $at . '.' . $body, 'whsec_fixture')], $body));
+        };
         $settled = fn () => App\Models\InvoiceTransaction::where('transaction_id', 'pi_restricted')->where('status', 'succeeded')->count() === 1;
         $kept = function ($reference) use (&$methods) { return BillingAgreement::withTrashed()->where('external_reference', $reference)->exists() || $methods[$reference]['customer'] !== null; };
         if ($case === 'restricted-started') {

@@ -223,7 +223,8 @@ if (str_starts_with($case, 'polish-staff')) {
             invoke($gateway, 'retrySavedMethodNotices');
         } else {
             $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
-            $signature = 't=' . time() . ',v1=' . hash_hmac('sha256', time() . '.' . $body, 'whsec_fixture');
+            $at = time();
+            $signature = 't=' . $at . ',v1=' . hash_hmac('sha256', $at . '.' . $body, 'whsec_fixture');
             $request = Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => $signature], $body);
             $assert($gateway->webhook($request)->getStatusCode() === 200, 'Deferred webhook saves and settles successfully.');
             $assert($gateway->webhook($request)->getStatusCode() === 200, 'Duplicate webhook remains idempotent.');

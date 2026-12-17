@@ -18,6 +18,7 @@
     // A theme can match the card fields to its own controls with these properties on or above the form:
     // --ae-stripe-primary, -text, -muted, -input (field background), -border, -danger and -radius.
     // Each one left unset keeps Stripe's own value.
+    // A theme selects the form's parts by their ae-stripe-* classes, never by id: the ids belong to these scripts.
     function stripeAppearance(form) {
         const pixel = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
         const style = getComputedStyle(form);

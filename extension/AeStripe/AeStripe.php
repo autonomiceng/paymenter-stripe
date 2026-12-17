@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -394,6 +394,22 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function invoiceReversalReviews(Invoice $invoice): array
     {
         return Reversals::invoiceReversalReviews($invoice);
+    }
+
+    /** Read-only staff counts: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
+    public static function evidenceDue(): array
+    {
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
+            ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
+            ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
+    }
+
+    /** Read-only staff counts: the invoices with a refund that needs review until staff mark it resolved. @return array<int> */
+    public static function refundReviews(): array
+    {
+        $ids = Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->distinct()->pluck('ae_stripe_receipts.invoice_id');
+        return Invoice::whereKey($ids)->get()->filter(fn (Invoice $invoice): bool => collect(Reversals::invoiceReversalReviews($invoice))
+            ->contains(fn (array $review, string $key): bool => str_starts_with($key, EntryKind::Refund->value . ':') && $review['needs_review']))->modelKeys();
     }
 
     public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void

@@ -59,7 +59,9 @@ session, Accept application/json and X-CSRF-TOKEN:
 {"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v3"}
 ```
 
-Send the `version` that `autoPayConsent()` returned with the words the customer saw; any other is refused.
+Send the `version` that `autoPayConsent()` returned with the words the customer saw. Every turn-on, here, in
+`turnOnAutoPayAndPay()` and from the pay dialog (`auto_pay_version`), refuses any other with
+"Auto Pay did not turn on. Refresh the page to review the current terms and try again." (`Account::assertConsentShown()`).
 `agreement_id` is the native numeric ID, not the Stripe reference or ULID. The account
 scope requires fresh authenticated acceptance even for an existing saved card; the older
 new-services-only `auto_pay_new_services_v2` record grants nothing new. Off: `{"enabled":false}`.

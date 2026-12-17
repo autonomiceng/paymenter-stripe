@@ -1,36 +1,36 @@
-<form id="payment-form" class="mt-2">
-    <div id="error-message" role="alert" class="text-red-600 dark:text-red-400"></div>
-    <div id="payment-element">
+<form id="payment-form" class="ae-stripe-form mt-2">
+    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400"></div>
+    <div id="payment-element" class="ae-stripe-element">
 
     </div>
     {{-- One box always, so the form's script has one path. A one-time-only account gets it hidden and unticked. --}}
     <label class="mt-4 flex items-center gap-2" @unless($saveOffered ?? true) hidden @endunless>
-        <input type="checkbox" id="save-card" @checked($resuming && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
+        <input type="checkbox" id="save-card" class="ae-stripe-save-card" @checked($resuming && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
         {{ __('Save this card') }}
     </label>
     {{-- Offered only while Auto Pay is off. Its line is the consent, so it shows before the tick and never moves. --}}
     @if($autoPay)
-    <div id="auto-pay-choice" class="mt-2">
+    <div id="auto-pay-choice" class="ae-stripe-auto-pay-choice mt-2">
         <label class="flex items-center gap-2">
-            <input type="checkbox" id="auto-pay" aria-describedby="auto-pay-terms" @checked($resuming && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
+            <input type="checkbox" id="auto-pay" class="ae-stripe-auto-pay" aria-describedby="auto-pay-terms" @checked($resuming && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
             {{ $autoPay['label'] }}
         </label>
         {{-- An inline indent lines the line up under the label in themes built without a padding class for it. --}}
-        @include('gateways.ae-stripe::auto-pay-line', ['consent' => $autoPay, 'id' => 'auto-pay-terms', 'class' => 'mt-1 block text-sm', 'style' => 'padding-inline-start: 1.5rem'])
+        @include('gateways.ae-stripe::auto-pay-line', ['consent' => $autoPay, 'id' => 'auto-pay-terms', 'class' => 'ae-stripe-auto-pay-terms mt-1 block text-sm', 'style' => 'padding-inline-start: 1.5rem'])
     </div>
     @endif
     {{-- The button names the commitment: with Auto Pay ticked it says so. --}}
     <button id="submit" disabled
         data-pay-label="{{ __('Pay :amount', ['amount' => $paymentAmount]) }}"
         data-auto-pay-label="{{ __('Pay :amount and turn on Auto Pay', ['amount' => $paymentAmount]) }}"
-        class="mt-4 bg-secondary-500 text-white hover:bg-secondary py-2 px-4 rounded-md w-full bg-gradient-to-tr from-secondary via-50% via-20% via-secondary to-[#5573FD80] duration-300">
+        class="ae-stripe-submit mt-4 bg-secondary-500 text-white hover:bg-secondary py-2 px-4 rounded-md w-full bg-gradient-to-tr from-secondary via-50% via-20% via-secondary to-[#5573FD80] duration-300">
         {{ __('Pay :amount', ['amount' => $paymentAmount]) }}
     </button>
     <button id="refresh-payment" type="button" hidden class="mt-4 underline w-full">
         {{ __('Refresh payment form') }}
     </button>
     {{-- Link is offered below Pay, small enough that Pay stays the main button. --}}
-    <div id="express-checkout" hidden>
+    <div id="express-checkout" class="ae-stripe-express" hidden>
         <div class="mt-4 flex items-center justify-between gap-3">
             <span class="text-sm">Or pay with Link</span>
             {{-- An inline width: a theme built before this release has no w-40 class. At 160px Stripe shows the Link mark alone. --}}
@@ -264,7 +264,8 @@ async function initializePaymentForm() {
                                 'X-CSRF-TOKEN': @js(csrf_token())},
                             body: JSON.stringify({invoice: @js($invoice->id), ...(token
                                 ? {confirmation_token: token, currency: @js($quote->currency)} : {intent: intentId}),
-                                amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken}),
+                                amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken,
+                                ...(turnOnAutoPay ? {auto_pay_version: @js($autoPay['version'] ?? null)} : {})}),
                         });
                         const result = await response.json();
                         if (result.intent) intentId = result.intent;

@@ -133,7 +133,8 @@ final class Enrollment
                 if (!Account::rememberAutoPayCard($user, (int) $agreement->id)) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
                 return response()->json(['ok' => true]);
             }
-            abort_unless($request->boolean('consent') && $request->input('version') === Account::AUTO_PAY_CONSENT, 422);
+            abort_unless($request->boolean('consent'), 422);
+            Account::assertConsentShown($request->input('version'));
             $services = self::enableAutoPay($user, (int) $request->input('agreement_id'));
             return response()->json(['ok' => true, 'enabled' => true, 'services' => $services]);
         });
