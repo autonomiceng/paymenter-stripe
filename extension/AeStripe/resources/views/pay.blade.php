@@ -33,7 +33,7 @@
     <div id="express-checkout" class="ae-stripe-express" hidden>
         <div class="mt-4 flex items-center justify-between gap-3">
             <span class="text-sm">Or pay with Link</span>
-            {{-- An inline width: a theme built before this release has no w-40 class. At 160px Stripe shows the Link mark alone. --}}
+            {{-- An inline width: a theme's Tailwind build may skip extension views. At 160px Stripe shows the Link mark alone. --}}
             <div id="express-checkout-element" class="shrink-0" style="width: 160px"></div>
         </div>
     </div>

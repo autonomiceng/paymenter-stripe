@@ -13,10 +13,10 @@
         <div id="express-checkout" class="ae-stripe-express" hidden inert wire:ignore>
             <div class="mt-4 flex items-center justify-between gap-3">
                 <span>Use your Link wallet</span>
-                {{-- An inline width: a theme built before this release has no w-40 class. At 160px Stripe shows the Link mark alone. --}}
+                {{-- Inline styles: a theme's Tailwind build may skip extension views. At 160px Stripe shows the Link mark alone. --}}
                 <div id="express-checkout-element" class="shrink-0" style="width: 160px"></div>
             </div>
-            <div class="mt-4 flex items-center gap-3 text-sm opacity-75" aria-hidden="true">
+            <div class="mt-4 flex items-center gap-3 text-sm" style="opacity: 0.75" aria-hidden="true">
                 <span style="flex: 1; border-top: 1px solid currentColor; opacity: 0.4"></span>or add a card<span style="flex: 1; border-top: 1px solid currentColor; opacity: 0.4"></span>
             </div>
         </div>
