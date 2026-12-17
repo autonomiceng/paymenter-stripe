@@ -60,10 +60,13 @@ if (!$guardCase) {
     rejects(fn () => $gateway->refundPayment($i, $payment->id, $key, 1200, '  '), 'HTTP 422');
     check(!$returns() && !$s->posts, 'Unauthorized, disabled or unexplained requests cannot reserve staff refunds');
     $first = $refund($key, 1200);
+    $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.updated'));
+    $note = $i->adjustmentNotes()->sole();
     check($first['state'] === 'refunded' && $refunded() === 12.0 && $i->fresh()->status === 'paid'
-        && $i->fresh()->remaining === 12.0 && !$i->adjustmentNotes()->exists()
+        && $i->fresh()->remaining === 0.0 && (float) $note->amount === -12.0
+        && $note->description === "Refund for transaction #$payment->id, to the payment method"
         && $facts()['refundable_minor'] === 800 && $facts()['refund_refusal'] === null,
-        'Partial refund reduces the limit and leaves the paid invoice closed with the debt unchanged');
+        'Partial refund reduces the limit and posts one credit note for the paid invoice, even when its webhook repeats');
     check($refund($key, 1200) === $first, 'Same request returns the allocation even above the new maximum');
     rejects(fn () => $refund($key, 500), 'HTTP 409');
     rejects(fn () => $refund($next, 801), 'HTTP 422');
@@ -120,6 +123,9 @@ if (!$guardCase) {
     $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
     $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
     $staffNotices = array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === $staff->id));
+    $note = $i->adjustmentNotes()->sole();
+    check((float) $note->amount === -5.0 && $note->description === "Refund for transaction #$payment->id, as account credit" && $i->fresh()->remaining === 0.0,
+        'A refund settled as account credit posts one credit note for the paid invoice, even when its webhook repeats');
     check($status($i, $key)['state'] === 'credited' && credits()['7:usd'] === 5.0 && count($s->posts) === 1
         && count($staffNotices) === 1 && str_contains($staffNotices[0]['body'], '$5.00')
         && !str_contains($staffNotices[0]['body'], $payment->transaction_id) && !str_contains($staffNotices[0]['body'], $failed->id)

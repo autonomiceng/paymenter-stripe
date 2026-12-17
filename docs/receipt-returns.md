@@ -84,7 +84,7 @@ The command takes the payment lock or joins the caller's transaction under
 After commit read the status again with the original allocation key. A definite
 failure can become account credit. Staff receive an invoice link for credit, review
 or a request stopped before sending. Do not pay the customer twice. A refund leaves
-the invoice paid. A separate credit note changes the bill.
+the invoice paid, and its confirmation posts the credit note that changes the bill (below).
 
 The gateway provides the currency rules for the refund form.
 
@@ -221,11 +221,38 @@ A confirmed card refund changes the original positive transaction's native
 `refunded_amount`, once per distinct confirmed refund ID. Allocation workflow
 state is independent of the last confirmed cash outcome. A failed owned refund
 becomes account credit plus one keyed negative native credit transaction
-(`is_credit_transaction = true`), atomically with the ledger update. An invoice
-owner, not AE Stripe, writes any credit note needed to waive a live charge.
+(`is_credit_transaction = true`), atomically with the ledger update.
+
+A confirmed refund of a paid invoice posts one credit note, the row Paymenter's own
+refund record (`ExtensionHelper::refundLocally`) writes, in the commit that raises the
+refunded amount, so a replayed webhook, list read or reply finds nothing left to post.
+AE Stripe writes both rows itself: core's helper saves the payment through model events,
+which other extensions guarding the invoice refuse. Customers can see note descriptions,
+so a description names only the local payment and how the money went back:
+`Refund for transaction #<payment id>, to the payment method` for a card refund and
+`Refund for transaction #<payment id>, as account credit` for account credit. The
+Stripe refund stays in the ledger. The comma keeps these apart from core's
+`Refund for transaction #<id> (<reference>)`. The note covers only what the invoice would otherwise owe, counting returns still reserved as
+gone: a credit note already crediting that money (a cancellation, or a caller's line
+waiver written before it returns the money) or an overpayment absorbs it first. A return
+settled as account credit takes the same note once, when its keyed credit transfer is
+first posted.
+Overpayment (`excess`) returns and returns on open or cancelled invoices post none. A
+refund that fails later keeps its note: an owned return's account credit replaces the
+cash, and staff resolve an outside refund in Stripe, where a retried refund reuses the
+note. Until then the invoice shows that amount as overpaid. Core's native refund
+restrictions stay in force.
 Native transaction and receipt binding restrictions, including staff recovery,
 are described in the [README](../README.md). While AE Stripe boots, transaction
 restrictions also recognize its soft-deleted gateway row. Unrelated invoices and users retain native permissions.
+
+At each Paymenter upgrade, compare core's refund recorder and note model with this
+projection, then run the receipt return suites against the new release (see
+[verification](verification.md#offline-checks)). Rerun the Domains paid-refunds test,
+`tests/native-paid-refunds-test.php`, with its `AE_COMMIT` (Domains `scripts/native.py`)
+set to this candidate: the Domains harness loads only its pinned AE Stripe revision, so
+an unpaired run checks an older projection. In both, a confirmed refund and its replay
+leave one credit note and a zero invoice balance.
 
 A successful checkout payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt
@@ -331,7 +358,8 @@ before an expected local settlement return a retryable error. Unrelated gateway
 payments are ignored. A failed read, ledger write or staff notification rolls back
 and propagates a non-2xx response so Stripe can retry; the original payment stays
 recorded. Duplicate state creates no repeated audit or alert; stale open events
-cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt; lost disputes post a keyed negative
+cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
+their credit note as above; lost disputes post a keyed negative
 cash transaction for the unreturned share, recomputed when overlap changes. No
 invoice status or account credit changes are made by observation.
 

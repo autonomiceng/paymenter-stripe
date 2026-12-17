@@ -14,7 +14,8 @@ $gateway->webhook($request); $gateway->webhook($request);
 $updated = eventRequest($foreign, type: 'refund.updated');
 $gateway->webhook($updated); $gateway->webhook($updated);
 $reversals = $gateway->receiptReversalProjection($i, 'pi_return');
-check($refunded() === 1.0 && $i->fresh()->remaining === 1.0 && count(payments()) === 1, 'An outside refund changes native received cash without a debt note or signed refund');
+check($refunded() === 1.0 && $i->fresh()->remaining === 0.0 && count(payments()) === 1 && (float) $i->adjustmentNotes()->sole()->amount === -1.0,
+    'An outside refund of a paid invoice records its cash and one credit note across replays, without a signed refund');
 check(count($reversals) === 1 && $reversals[0]['id'] === $foreign->id && !$reversals[0]['needs_review']
     && $reversals[0]['amount_minor'] === 100 && count(audits()) === 1 && count(notices()) === 1,
     'Captured USD 1 refund created/updated replays persist one work item, audit and staff alert within the existing schema');
@@ -42,10 +43,11 @@ $gateway->webhook(eventRequest($foreign, type: 'refund.failed'));
 $auditCount = count(audits()); $gateway->webhook($request); // Old succeeded delivery after canonical failure.
 $failedWork = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 $notices = notices(); $notice = end($notices); $audits = audits(); $audit = end($audits)['new_values'];
+// Its credit note stays while staff resolve the refund in Stripe; a retried refund reuses it.
 check($failedWork['review_status'] === 'needs_review' && $audit['needs_review'] && $notice['user_id'] === 99
     && $notice['title'] === 'Refund failed' && str_starts_with($notice['body'], '$1.00 refund failed on invoice INV-12.')
     && str_contains($notice['body'], 'may not have their money') && str_starts_with($audit['next_step'], 'Refund of $1.00 failed')
-    && !credits() && !$s->posts && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === 0.0,
+    && !credits() && !$s->posts && count(audits()) === $auditCount && $refunded() === 0.0 && $i->fresh()->remaining === -1.0,
     'A failed outside refund on a payment with a voided return needs review of its own amount, moves no money, and a stale success event cannot reopen it');
 same('A later canonical status change never moves the original provider date', 1793400000, $returns()[$storedKey]['provider_created_at']);
 $reviewer = Role::create(['name' => 'Refund reviewer', 'permissions' => ['admin.invoices.view', 'admin.invoices.update']]);
@@ -206,8 +208,9 @@ foreach (['du_b' => 10000, 'du_a' => 4000] as $id => $amount) {
 }
 $loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
 check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float) $loss('du_b')->amount === -30.0
-    && $net() === 0.0 && $i->fresh()->remaining === 100.0 && $gateway->invoiceReversalSummary($i)['overlap'],
-    'Loss postings cap overlap and allocate in stable dispute-ID order, without waiving debt');
+    && $net() === 0.0 && $i->fresh()->remaining === 70.0 && (float) $i->adjustmentNotes()->sole()->amount === -30.0
+    && $gateway->invoiceReversalSummary($i)['overlap'],
+    'Loss postings cap overlap and allocate in stable dispute-ID order; only the refund takes a credit note');
 $lossId = $loss('du_b')->id;
 rejects(fn () => InvoiceTransaction::findOrFail($lossId)->delete(), 'HTTP 403');
 $s->refunds['re_overlap']->status = 'failed';

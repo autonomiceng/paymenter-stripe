@@ -105,7 +105,7 @@ final class Returns
     {
         Ledger::writeAllocation($user, $id, $receipt, $key);
         // Reservation/review-only writes do not change cash evidence; an observed outcome projects in this commit.
-        if ($invoice) Settlement::project($invoice, $receipt);
+        if ($invoice) Settlement::project($invoice, $receipt, $key);
     }
 
     public function retryReceiptReturns(): void
