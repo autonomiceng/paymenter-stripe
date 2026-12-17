@@ -412,13 +412,16 @@ final class Returns
         $source = $a['refund_id'] ?? $a['key'];
         $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
         if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') {
-            $notice = ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($a['state']) {
+            // Pending until Stripe confirms the refund. A review, or a step Stripe asks staff to take on a pending refund,
+            // needs review: its own notice, so a refund already said to be pending still tells the customer.
+            $said = $a['state'] === 'pending' && $needsAction ? 'review' : $a['state'];
+            $notice = ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
                 'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
-                'credited' => ['title' => 'Refund added as credit', 'body' => 'We could not refund your payment method, so ' . $amount . ' is now account credit.'],
-                'pending' => ['title' => 'Refund on its way', 'body' => 'Your refund of ' . $amount . ' is on its way.'],
-                default => ['title' => 'Refund delayed', 'body' => 'Your refund of ' . $amount . ' is delayed while we check it. Open a ticket if you have questions.'],
+                'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
+                'pending' => ['title' => 'Refund pending', 'body' => $amount . ' should reach your payment method in 5 to 10 business days.'],
+                default => ['title' => 'Refund needs review', 'body' => 'Our staff are checking your ' . $amount . ' refund before it is sent.'],
             };
-            Outbox::queuePaymentNotices(['kind' => $kind, 'source' => $source], [$notice]);
+            Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
                 $number = (string) ($current->number ?: $current->id);
                 $notice['link_label'] = __('Open invoice :number', ['number' => preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number]);

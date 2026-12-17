@@ -542,7 +542,8 @@ foreach (['succeeded', 'failed'] as $later) {
     invoke($gateway, 'retryReceiptReturns');
     $gateway->retryChargeAttempts();
     $sent = notices();
-    check(count($sent) === 2 && str_contains(end($sent)['body'], $later === 'failed' ? 'account credit' : 'to your payment method'),
+    check(count($sent) === 2 && DB::table('ae_stripe_outbox')->where('source', current($s->refunds)->id)->where('state', 'sent')
+        ->where('kind', 'ae_stripe_receipt_return:' . ($later === 'failed' ? 'credited' : 'refunded') . ':customer')->exists(),
         'A pending notice cannot hide a completion notice after settlement crashes; sweep alone recovers it');
 }
 
@@ -745,9 +746,11 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     $baseline = count(notices());
     current($s->refunds)->status = 'requires_action';
     invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
+    $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated'));
     $sent = array_slice(notices(), $baseline);
-    check(array_column($sent, 'user_id') === [99],
-        'Changed same-state return instructions reach staff once per detail without repeating the customer notice');
+    check(array_column($sent, 'user_id') === [$owner->id, 99]
+        && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_receipt_return:review:customer')->where('recipient_id', $owner->id)->count() === 1,
+        'A pending refund that needs staff action tells the customer once that it needs review and staff once per detail, even when replayed');
     check(count($s->posts) === 1 && !credits() && $status($i)['state'] === 'pending',
         'Instruction notices cannot change the return money or state');
 }
