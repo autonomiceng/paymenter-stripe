@@ -92,8 +92,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
-        $this->charges = new Payments\Charges($this->commands, $this->cancellation);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
+        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
         $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
@@ -161,7 +161,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         });
     }
 
-    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, and the saved method binding. */
+    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, a bank check's toast dropped, and the saved method binding. */
     private function registerPageHooks(): void
     {
         app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
@@ -177,6 +177,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
             $this->settings->hideInternalSettings($component);
             $this->savedNotices->deliverSavedMethodNotice($component, $context);
             $this->inheritance->deliverAutoPayPendingNotice($component, $context);
+            Payments\Checkout::withoutBankCheckToast($component);
         });
         app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
             Bindings::bindNativeSavedMethod($component, $method, $returnEarly);

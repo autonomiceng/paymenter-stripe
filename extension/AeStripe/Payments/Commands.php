@@ -29,8 +29,11 @@ final class Commands
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
-     * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
-     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
+     * first. Funds or success settle it. An unanswered send, or a customer's bank check to anyone else, keeps a competing
+     * Pay pending. The invoice's customer gets their own bank check back, open or passed with its Confirm still owed, only
+     * from the same payment (samePay); a quoted Pay for a balance no longer due is refused and changes nothing. A visible
+     * decline ends it, and an unsent command or a bank check the customer's other Pay replaces ends only after Stripe
+     * confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal) and needs no $request. $reserved: whether this
      * round's reservation committed, still set when a later step throws, which a returned result cannot be.
      */
@@ -96,8 +99,14 @@ final class Commands
             }
             if ($resume !== null) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
+            // The customer's own bank check, open or passed with the Confirm Stripe asks for again never sent, is theirs alone:
+            // the same Pay gets it back (Charges sends that Confirm), and their other Pay cancels it first.
+            $checking = self::ownerPays($invoice, $request) && $attempt->by_customer
+                && ($outcome === Outcome::Action || $outcome === Outcome::Pending && Attempt::authenticated($attempt, $fact));
+            if ($checking && self::quoteChanged($request, $reservation->due, $reservation->currency)) throw new DisplayException(self::AMOUNT_CHANGED);
+            if ($checking && self::samePay($request, $attempt, $reservation)) return new CommandIntent($attempt, $intent, $outcome);
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
-            if ($attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
+            if (!$checking && $attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }
@@ -124,29 +133,26 @@ final class Commands
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
-                return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
+                return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal), $amount, $current->currency_code);
             }
             if ($request->payer === Payer::Renewal && $renewal) Rules::paymentPending();
             if ($attempt?->state === AttemptState::Hold) Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
-            if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
+            if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal), $amount, $current->currency_code);
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
             // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentPending();
             }
-            if ($request->acceptedAmount !== null && ($request->acceptedAmount !== $amount
-                || strtolower($request->acceptedCurrency) !== strtolower($current->currency_code))) {
-                throw new DisplayException(self::AMOUNT_CHANGED);
-            }
+            if (self::quoteChanged($request, $amount, $current->currency_code)) throw new DisplayException(self::AMOUNT_CHANGED);
             if ($request->needsAutoPay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $request->agreementId) {
                 throw new DisplayException(self::AUTO_PAY_CARD_CHANGED);
             }
             $customerPay = in_array($request->payer, [Payer::Form, Payer::SavedCard], true);
             // Only an explicit customer takeover removes automatic authority.
             $command = ['by_customer' => $customerPay || $attempt?->by_customer]
-                + $this->newCommand($current, $request, $request->customer ?? Customers::id($user), $amount, $customerPay);
+                + $this->newCommand($current, $request, $request->customer ?? Customers::id($user), $amount);
             if ($customerPay) {
                 if ($renewal) Attempt::moveSchedule($current, RenewalState::Stopped);
             } elseif ($request->payer === Payer::Renewal && !$command['by_customer']
@@ -157,7 +163,7 @@ final class Commands
                 Attempt::start($user, $current, $renewal);
             }
             $command = Attempt::admit($user, $current, $command);
-            return new Reservation($command, false, Attempt::automatic($command, $renewal));
+            return new Reservation($command, false, Attempt::automatic($command, $renewal), $amount, $current->currency_code);
         });
     }
 
@@ -187,23 +193,51 @@ final class Commands
     }
 
     /**
-     * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now, signed in, for a
-     * domain purchase or more than the set amount in the invoice's own currency. An automatic or staff charge has no one to
-     * ask. Create carries the answer, and Confirm reads it from the frozen Create.
+     * Whether the invoice's customer, signed in, is paying now: the only payer a bank check asks, and the only one who may
+     * get it back, replace it or see its secret. An automatic or staff charge has no one to ask.
      */
-    private function asksThreeDSecure($invoice, int $amount, bool $customerPay): bool
+    public static function ownerPays($invoice, ?PaymentRequest $request): bool
     {
-        if (!$customerPay || Auth::id() != $invoice->user_id) return false;
+        return in_array($request?->payer, [Payer::Form, Payer::SavedCard], true) && Auth::id() == $invoice->user_id;
+    }
+
+    /** Whether a quoted Pay accepted another amount or currency than the balance due now. */
+    private static function quoteChanged(PaymentRequest $request, int $due, string $currency): bool
+    {
+        return $request->acceptedAmount !== null && ($request->acceptedAmount !== $due || strtolower($request->acceptedCurrency) !== strtolower($currency));
+    }
+
+    /**
+     * A Pay continues the customer's bank check only as the same payment: the same card, the balance due now in its
+     * currency, the same Auto Pay choice under the same consent count, and a command not retiring. Any other Pay of
+     * theirs replaces it, so a resumed payment commits to no more than this Pay.
+     */
+    private static function samePay(PaymentRequest $request, object $attempt, Reservation $now): bool
+    {
+        return $request->payer === Payer::SavedCard && $attempt->state !== AttemptState::Retiring
+            && $request->agreementId === (int) $attempt->agreement_id
+            && (int) $attempt->amount_minor === $now->due && strtolower($attempt->request['create']['currency'] ?? '') === strtolower($now->currency)
+            && $request->needsAutoPay === (bool) $attempt->needs_auto_pay
+            && Account::sameAutoPayConsent($request->metadata, $attempt->request['create']['metadata'] ?? []);
+    }
+
+    /**
+     * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now (ownerPays), for
+     * a domain purchase or more than the set amount in the invoice's own currency. Create carries the answer, and Confirm
+     * reads it from the frozen Create.
+     */
+    private function asksThreeDSecure($invoice, int $amount, PaymentRequest $request): bool
+    {
+        if (!self::ownerPays($invoice, $request)) return false;
         $over = $this->settings->threeDSecureOver();
         return $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)
             || $over !== null && $amount > Money::toMinorUnits($over, $invoice->currency_code);
     }
 
     /**
-     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent. $customerPay: a
-     * person is paying now rather than an automatic charge.
+     * A command freezes its Create inputs: the locked balance, customer, card, quote and Auto Pay consent.
      */
-    public function newCommand($invoice, PaymentRequest $request, string $customer, int $amount, bool $customerPay = false): array
+    public function newCommand($invoice, PaymentRequest $request, string $customer, int $amount): array
     {
         // Every new debit is built here, so this is the one gate: a one-time-only account starts no saved-card debit,
         // whether a customer, a renewal or its retry asks. A command started earlier still finishes through recovery.
@@ -212,7 +246,7 @@ final class Commands
         $params = Rules::checkoutPaymentData($invoice, $amount, $customer);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
         if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
-        if ($this->asksThreeDSecure($invoice, $amount, $customerPay)) {
+        if ($this->asksThreeDSecure($invoice, $amount, $request)) {
             $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
         }
         $params['metadata']['ae_stripe_attempt'] = $key;

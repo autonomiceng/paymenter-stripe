@@ -21,7 +21,7 @@ use App\Models\BillingAgreement;
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
 class Charges
 {
-    public function __construct(private Commands $commands, private Cancellation $cancellation) {}
+    public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout) {}
 
     public function retryChargeAttempts(): void
     {
@@ -199,16 +199,22 @@ class Charges
             $payment = $this->commands->checkoutIntent($invoice, $request, reserved: $reserved);
             $command = $payment->command;
             // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
-            // present turns the bank step into an action the pay page finishes, where off session it would be a decline.
+            // present turns the bank step into an action the page that sent this Pay finishes (Checkout::bankCheck), where
+            // off session it would be a decline.
             $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
                 ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
                 : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            $outcome = $payment->outcome ?? $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key)->outcome;
+            if ($payment->outcome === null) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key);
+            // The customer's bank check passed and its Confirm was lost: the second Confirm, which needs no key
+            // (Attempt::step), finishes it at the amount this Pay accepted.
+            elseif ($payment->outcome === Outcome::Pending) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params,
+                expectedAmount: $request->acceptedAmount, expectedCurrency: $request->acceptedCurrency);
+            $outcome = $payment->outcome;
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
-            if ($outcome === Outcome::Action) throw new DisplayException('Your bank needs you to confirm this payment. Pay with the card form to finish it.');
+            if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request, $billingAgreement);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.

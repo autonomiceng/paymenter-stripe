@@ -52,6 +52,14 @@ namespace Livewire {
         public static $component;
         public static function current() { return self::$component; }
     }
+    /** A component's state for this request, as Livewire keeps it. */
+    function store($component) {
+        static $stores; $stores ??= new \WeakMap;
+        return $stores[$component] ??= new class { private array $data = []; public function get($key, $default = null) { return $this->data[$key] ?? $default; } public function set($key, $value) { $this->data[$key] = $value; } };
+    }
+}
+namespace Livewire\Features\SupportEvents {
+    class Event { public function __construct(private $name, private $params) {} public function serialize() { return ['name' => $this->name, 'params' => $this->params]; } }
 }
 namespace App\Admin\Resources\GatewayResource\Pages {
     class EditGateway {
@@ -801,6 +809,7 @@ namespace {
     function route($name, $model = null) { if (!\Illuminate\Support\Facades\Route::$indexNames && !\Illuminate\Support\Facades\Route::has($name)) throw new \RuntimeException('Named route not indexed: ' . $name); return url(\Illuminate\Support\Facades\Route::$names[$name] ?? '/invoices/' . ($model->id ?? '')); }
     function redirect() { return new class { public function to($url) { return $url; } public function route($name) { return $this; } public function with($key, $value) { return $value; } }; }
     function response() { return new class { public function json($data, $status = 200) { return compact('data', 'status'); } }; }
+    function csrf_token() { return 'fixture-csrf'; }
 }
 
 namespace {

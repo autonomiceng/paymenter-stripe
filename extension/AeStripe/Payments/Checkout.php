@@ -14,7 +14,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use App\Models\Invoice;
+use App\Models\{BillingAgreement, Invoice};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -23,8 +23,43 @@ final class Checkout
 {
     private const NOT_PREPARED = 'Could not prepare your payment. Try again.';
     private const CHOOSE_ANOTHER = 'This payment was not completed. Choose another payment method on the invoice.';
+    private const BANK_CHECK = 'Your bank needs you to confirm this payment.';
+    private const BANK_CHECK_SCRIPT = __DIR__ . '/../resources/js/bank-check.js';
 
     public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
+
+    /**
+     * A saved-card Pay whose bank asks the customer to confirm it. Every caller gets this refusal. When the invoice's
+     * customer sent the Pay from a Livewire page, its response instead opens the bank check on the same payment
+     * (resources/js/bank-check.js), which keeps every message beside the card, and the confirm route then sends the
+     * Confirm the check allows or records the refusal, as it does for the card form.
+     */
+    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): DisplayException
+    {
+        if (Commands::ownerPays($invoice, $request) && $page = \Livewire\Livewire::current()) {
+            \Livewire\store($page)->set('aeStripeBankCheck', true);
+            $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
+                'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
+                'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
+                // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
+                'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
+                    'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
+            // Livewire runs this after the response.
+            $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
+                . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
+                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
+        }
+        return new DisplayException(self::BANK_CHECK);
+    }
+
+    /** The bank's own prompt asks for the check, so the Pay that opens it drops core's toast of this refusal (AeStripe page hooks). */
+    public static function withoutBankCheckToast(object $component): void
+    {
+        if (!\Livewire\store($component)->get('aeStripeBankCheck')) return;
+        $toast = ['name' => 'notify', 'params' => [['message' => self::BANK_CHECK, 'type' => 'error']]];
+        \Livewire\store($component)->set('dispatched', array_values(array_filter(\Livewire\store($component)->get('dispatched', []),
+            fn ($event) => $event->serialize() !== $toast)));
+    }
 
     public function pay($invoice, $total)
     {
@@ -48,17 +83,20 @@ final class Checkout
             throw new DisplayException(self::NOT_PREPARED);
         }
         if ($intent && !Rules::paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) Rules::paymentPending();
-        $outcome = $intent ? $this->intents->observeIntent($invoice, IntentFact::of($intent, $attempt->intent_id)) : null;
+        $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : null;
+        $outcome = $fact ? $this->intents->observeIntent($invoice, $fact) : null;
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : Rules::PENDING]);
         }
-        if ($outcome === Outcome::Pending && $attempt->step !== null) {
+        // The form opens beside a saved card's bank check that passed: its submit cancels that payment first.
+        if ($outcome === Outcome::Pending && $attempt->step !== null && !Attempt::authenticated($attempt, $fact)) {
             Rules::paymentPending(Rules::CHECKING_EARLIER);
         }
-        // Only an authentication the customer still owes continues the earlier payment.
-        if ($outcome !== Outcome::Action) $intent = null;
+        // Only an authentication the customer still owes on an earlier form continues that payment. A saved card's opens
+        // again from its own Pay, so this form takes a new card and its submit cancels the saved card's payment.
+        if ($outcome !== Outcome::Action || $attempt->agreement_id !== null) $intent = null;
         if ($quote->hold && !$intent) Rules::paymentPending(Commands::RETURN_HOLD);
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
