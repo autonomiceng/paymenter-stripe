@@ -36,7 +36,8 @@ $failures = 5;
 // A card Stripe declined on the last Add card attempt.
 $declined = function () use ($setup) { $setup->last_setup_error = (object) ['type' => 'card_error', 'code' => 'card_declined']; };
 
-// Card testing: one account keeps adding cards that Stripe declines.
+// Card testing: one account keeps adding cards that Stripe declines. A frozen clock keeps Retry-After exact.
+Illuminate\Support\Carbon::setTestNow(now());
 $declined();
 for ($attempt = 1; $attempt <= $failures; ++$attempt) {
     same("Failed Add card attempt $attempt is still answered", 200, $consent()->getStatusCode());
@@ -45,6 +46,7 @@ $refused = $consent();
 same('The next Add card attempt is refused', 429, $refused->getStatusCode());
 same('The refusal says when to try again', 3600, (int) $refused->headers->get('Retry-After'));
 same('The card form shows when to try again', 'Too many card attempts. Try again in 60 minutes.', $refused->getData(true)['message'] ?? null);
+Illuminate\Support\Carbon::setTestNow();
 
 // A customer adds a card, fails once, fixes it and pays.
 Cache::store('array')->flush();
@@ -74,3 +76,19 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($setup) {
 $declined();
 for ($attempt = 2; $attempt <= $failures; ++$attempt) same("Later failed attempt $attempt is answered", 200, $consent()->getStatusCode());
 same('The limit still stops the next failure', 429, $consent()->getStatusCode());
+
+// A declined Pay counts once: after it, four failed Add card attempts are answered and the next is refused.
+Cache::store('array')->flush();
+$invoice = nativeInvoice(9991);
+seedCheckoutCommand($invoice, ['key' => 'throttle_decline', 'intent_id' => 'pi_throttleDecline', 'amount_minor' => 2000, 'card' => 'pm_new',
+    'by_customer' => true, 'state' => 'sent', 'step' => 1, 'sent_at' => time()]);
+$refusedPay = clone $paid;
+[$refusedPay->id, $refusedPay->status, $refusedPay->amount_received] = ['pi_throttleDecline', 'requires_payment_method', 0];
+$refusedPay->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
+$refusedPay->metadata = (object) ['invoice_id' => (string) $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_attempt' => 'throttle_decline'];
+$addCard = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => $path === '/payment_intents/pi_throttleDecline' ? $refusedPay : $addCard($verb, $path, $data);
+$pay = $send('POST', '/extensions/ae-stripe/confirm', ['intent' => 'pi_throttleDecline', 'amount' => 2000, 'save' => false]);
+check($pay->getStatusCode() === 409 && ($pay->getData(true)['declined'] ?? false) === true, 'The declined payment is answered as declined: ' . $pay->getContent());
+for ($attempt = 2; $attempt <= $failures; ++$attempt) same("Failed attempt $attempt after the declined payment is answered", 200, $consent()->getStatusCode());
+same('The declined payment counted toward the limit', 429, $consent()->getStatusCode());
