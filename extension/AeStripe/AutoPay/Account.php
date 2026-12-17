@@ -113,6 +113,13 @@ final class Account
         return ($metadata['ae_stripe_auto_pay'] ?? '') !== '';
     }
 
+    /** Whether two payments' metadata (autoPayIntentConsent) carry the same Auto Pay choice: none, or the same consent words under the same choice count. */
+    public static function sameAutoPayConsent(array $metadata, array $other): bool
+    {
+        $choice = fn (array $consent) => [$consent['ae_stripe_auto_pay'] ?? '', $consent['ae_stripe_auto_pay_gen'] ?? ''];
+        return $choice($metadata) === $choice($other);
+    }
+
     /** A saved card or off-session saving consent alone never grants this scope. */
     public static function autoPayDefault(User $user): ?array
     {

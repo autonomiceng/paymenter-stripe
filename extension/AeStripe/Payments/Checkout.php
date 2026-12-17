@@ -47,7 +47,7 @@ final class Checkout
             // Livewire runs this after the response.
             $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
                 . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
-                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ');' . "\n})()");
+                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
         }
         return new DisplayException(self::BANK_CHECK);
     }

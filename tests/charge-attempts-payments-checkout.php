@@ -362,6 +362,53 @@ $run('saved-card-authentication-auto-pay', function ($invoice, $stripe) use ($ga
         'A plain Pay after a refused Pay and turn on Auto Pay is its own payment, and its bank check sends no Auto Pay opt-in');
 });
 
+// Pay with the same card while its bank check is open resumes it only as the same payment (Commands::samePay).
+foreach (['amount' => [1000, 'usd'], 'currency' => [2000, 'eur']] as $mismatch => [$amount, $currency]) {
+    $run('saved-card-authentication-stale-' . $mismatch, function ($invoice, $stripe) use ($gateway, $amount, $currency, $mismatch) {
+        $page = payPage();
+        try {
+            $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+            same("A Pay quoting another $mismatch than the one due is refused", 'The amount due changed. Refresh the invoice before paying.',
+                paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement, $amount, false, $currency)));
+        } finally { \Livewire\Livewire::$component = null; }
+        check(count($stripe->intents) === 1 && $stripe->intents['pi_test1']->status === 'requires_action' && count($page->js) === 1,
+            'A stale quote neither opens the bank check nor cancels it');
+    });
+}
+
+$run('saved-card-authentication-balance-changed', function ($invoice, $stripe) use ($gateway) {
+    $page = payPage();
+    try {
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        $invoice->total = 25;
+        paymentStops(fn () => $gateway->chargeAccepted($invoice, 25, new BillingAgreement));
+    } finally { \Livewire\Livewire::$component = null; }
+    check($stripe->intents['pi_test1']->status === 'canceled' && ($stripe->intents['pi_test2']->amount ?? null) === 2500
+        && count($page->js) === 2 && str_contains($page->js[1], '"intent":"pi_test2"'),
+        'After the balance changes, the same card replaces its bank check with one for the balance due');
+});
+
+$run('saved-card-authentication-consent-generation', function ($invoice, $stripe) use ($gateway) {
+    $account = \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::class;
+    $stripe->status = 'requires_action';
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, $account::autoPayIntentConsent($invoice->user, true)));
+    $account::nextAutoPayGeneration($invoice->user); // Auto Pay turned off after that consent.
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, $account::autoPayIntentConsent($invoice->user, true)));
+    check($stripe->intents['pi_test1']->status === 'canceled' && ($stripe->intents['pi_test2']->metadata->ae_stripe_auto_pay_gen ?? null) === '1',
+        'Fresh Auto Pay consent replaces a payment whose consent an Off made stale');
+});
+
+$run('saved-card-authentication-retiring', function ($invoice, $stripe) use ($gateway) {
+    $page = payPage();
+    try {
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        seedCheckoutCommand($invoice, ['state' => 'retiring']); // A cancel committed here before Stripe answered.
+        paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+    } finally { \Livewire\Livewire::$component = null; }
+    check($stripe->intents['pi_test1']->status === 'canceled' && count($page->js) === 2 && str_contains($page->js[1], '"intent":"pi_test2"'),
+        'A retiring bank check finishes its cancel, and the Pay opens a check of its own');
+});
+
 /** A saved-card Pay whose bank check passed, while its request to the panel was lost: Stripe asks for the Confirm again. */
 function passedBankCheck($gateway, $invoice, $stripe): void
 {

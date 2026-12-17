@@ -30,9 +30,10 @@ final class Commands
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
      * first. Funds or success settle it. An unanswered send, or a customer's bank check to anyone else, keeps a competing
-     * Pay pending. The invoice's customer gets their own bank check back from a Pay with the same card and Auto Pay
-     * choice, open or passed with its Confirm still owed. A visible decline ends it, and an unsent command or a bank check
-     * the customer's other Pay replaces ends only after Stripe confirms it canceled with no funds.
+     * Pay pending. The invoice's customer gets their own bank check back, open or passed with its Confirm still owed, only
+     * from the same payment (samePay); a quoted Pay for a balance no longer due is refused and changes nothing. A visible
+     * decline ends it, and an unsent command or a bank check the customer's other Pay replaces ends only after Stripe
+     * confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal) and needs no $request. $reserved: whether this
      * round's reservation committed, still set when a later step throws, which a returned result cannot be.
      */
@@ -102,7 +103,8 @@ final class Commands
             // the same Pay gets it back (Charges sends that Confirm), and their other Pay cancels it first.
             $checking = self::ownerPays($invoice, $request) && $attempt->by_customer
                 && ($outcome === Outcome::Action || $outcome === Outcome::Pending && Attempt::authenticated($attempt, $fact));
-            if ($checking && self::samePay($request, $attempt)) return new CommandIntent($attempt, $intent, $outcome);
+            if ($checking && self::quoteChanged($request, $reservation->due, $reservation->currency)) throw new DisplayException(self::AMOUNT_CHANGED);
+            if ($checking && self::samePay($request, $attempt, $reservation)) return new CommandIntent($attempt, $intent, $outcome);
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
             if (!$checking && $attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
@@ -131,22 +133,19 @@ final class Commands
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
-                return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
+                return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal), $amount, $current->currency_code);
             }
             if ($request->payer === Payer::Renewal && $renewal) Rules::paymentPending();
             if ($attempt?->state === AttemptState::Hold) Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
-            if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal));
+            if ($attempt && !$idle) return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal), $amount, $current->currency_code);
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
             // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentPending();
             }
-            if ($request->acceptedAmount !== null && ($request->acceptedAmount !== $amount
-                || strtolower($request->acceptedCurrency) !== strtolower($current->currency_code))) {
-                throw new DisplayException(self::AMOUNT_CHANGED);
-            }
+            if (self::quoteChanged($request, $amount, $current->currency_code)) throw new DisplayException(self::AMOUNT_CHANGED);
             if ($request->needsAutoPay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $request->agreementId) {
                 throw new DisplayException(self::AUTO_PAY_CARD_CHANGED);
             }
@@ -164,7 +163,7 @@ final class Commands
                 Attempt::start($user, $current, $renewal);
             }
             $command = Attempt::admit($user, $current, $command);
-            return new Reservation($command, false, Attempt::automatic($command, $renewal));
+            return new Reservation($command, false, Attempt::automatic($command, $renewal), $amount, $current->currency_code);
         });
     }
 
@@ -202,12 +201,24 @@ final class Commands
         return in_array($request?->payer, [Payer::Form, Payer::SavedCard], true) && Auth::id() == $invoice->user_id;
     }
 
-    /** A Pay continues an earlier one only with its card and its Auto Pay choice, so a resumed payment commits to no more than this Pay. */
-    private static function samePay(PaymentRequest $request, object $attempt): bool
+    /** Whether a quoted Pay accepted another amount or currency than the balance due now. */
+    private static function quoteChanged(PaymentRequest $request, int $due, string $currency): bool
     {
-        return $request->payer === Payer::SavedCard && $request->agreementId === (int) $attempt->agreement_id
+        return $request->acceptedAmount !== null && ($request->acceptedAmount !== $due || strtolower($request->acceptedCurrency) !== strtolower($currency));
+    }
+
+    /**
+     * A Pay continues the customer's bank check only as the same payment: the same card, the balance due now in its
+     * currency, the same Auto Pay choice under the same consent count, and a command not retiring. Any other Pay of
+     * theirs replaces it, so a resumed payment commits to no more than this Pay.
+     */
+    private static function samePay(PaymentRequest $request, object $attempt, Reservation $now): bool
+    {
+        return $request->payer === Payer::SavedCard && $attempt->state !== AttemptState::Retiring
+            && $request->agreementId === (int) $attempt->agreement_id
+            && (int) $attempt->amount_minor === $now->due && strtolower($attempt->request['create']['currency'] ?? '') === strtolower($now->currency)
             && $request->needsAutoPay === (bool) $attempt->needs_auto_pay
-            && Account::autoPayOptIn($request->metadata) === Account::autoPayOptIn($attempt->request['create']['metadata'] ?? []);
+            && Account::sameAutoPayConsent($request->metadata, $attempt->request['create']['metadata'] ?? []);
     }
 
     /**

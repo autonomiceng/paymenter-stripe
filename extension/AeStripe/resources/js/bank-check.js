@@ -1,12 +1,17 @@
 // The bank check a saved-card Pay owes, opened in the page that sent the Pay. Payments/Checkout.php prints this file
-// after stripe-form.js in that Livewire response and calls finishBankCheck with the payment and its card.
-// Finished or not, the check goes to the confirm route, which sends the Confirm it allows or records the refusal in
-// the payment history, as it does for the card form. The page then opens the paid invoice or says why not beside the card.
-async function finishBankCheck(check) {
-    // A second Pay sent while Stripe opens the check gets the same payment, so one check is enough.
-    if (window.aeStripeBankCheck) return;
-    window.aeStripeBankCheck = true;
-    const note = bankCheckNote(check.card);
+// after stripe-form.js in that Livewire response and calls finishBankCheck with the payment, its card and the page's
+// current choice. Finished or not, the check goes to the confirm route, which sends the Confirm it allows or records the
+// refusal in the payment history, as it does for the card form. The page then opens the paid invoice or says why not
+// beside the card.
+async function finishBankCheck(check, chosen) {
+    const note = bankCheckNote(check.card, chosen);
+    // A Pay sent again while its payment's check runs gets that same payment, so one check is enough. Another payment's
+    // check waits for the next Pay, and its card says so.
+    if (window.aeStripeBankCheck) {
+        if (window.aeStripeBankCheck !== check.body.intent) note('Could not open the check from your bank. Select Pay to retry.');
+        return;
+    }
+    window.aeStripeBankCheck = check.body.intent;
     try {
         try {
             await loadStripe();
@@ -34,29 +39,32 @@ async function finishBankCheck(check) {
             note('Payment status unknown. Refresh the invoice.');
         }
     } finally {
-        window.aeStripeBankCheck = false;
+        window.aeStripeBankCheck = null;
     }
 }
 
 // The one way a bank check speaks: a line under the card that paid, never a toast over the Pay dialog. A new check
-// clears it, as the bank's own prompt is the message while it is open, and so does picking another way to pay. The
-// card is its radio's label (a host theme's Pay dialog) or the row that selects it (core's theme). Both themes build these
-// utilities for their own views, so the line takes the theme's error colour.
-function bankCheckNote(card) {
-    document.querySelectorAll('[data-ae-stripe-bank-check]').forEach(line => line.remove());
+// clears it, as the bank's own prompt is the message while it is open, and so does picking another way to pay, which
+// the page listens for from the first check on. A message for a card that is no longer the choice is dropped, so no line
+// sits under a card the customer left. The card is its radio's label (a host theme's Pay dialog) or the row that selects
+// it (core's theme, whose choice is the page's selectedMethod). Both themes build these utilities for their own views,
+// so the line takes the theme's error colour.
+function bankCheckNote(card, chosen) {
+    const clear = () => document.querySelectorAll('[data-ae-stripe-bank-check]').forEach(line => line.remove());
+    clear();
+    if (!window.aeStripeBankCheckClears) {
+        window.aeStripeBankCheckClears = true;
+        document.addEventListener('change', event => { if (event.target.type === 'radio') clear(); });
+    }
     return message => {
+        const radio = [...document.querySelectorAll('input[type="radio"]')].find(input => input.value === card);
+        if (radio ? !radio.checked : chosen() !== card) return;
         const line = document.createElement('span');
         line.dataset.aeStripeBankCheck = '';
         line.className = 'ae-stripe-bank-check block text-sm text-error';
         line.setAttribute('role', 'alert');
         line.textContent = message;
-        const radio = [...document.querySelectorAll('input[type="radio"]')].find(input => input.value === card);
         if (radio) (radio.nextElementSibling ?? radio.parentElement).append(line);
         else [...document.querySelectorAll('[wire\\:click]')].find(row => row.getAttribute('wire:click').includes(`'${card}'`))?.after(line);
-        document.addEventListener('change', function clear(event) {
-            if (event.target.type !== 'radio') return;
-            line.remove();
-            document.removeEventListener('change', clear);
-        });
     };
 }
