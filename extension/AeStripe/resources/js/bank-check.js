@@ -1,9 +1,8 @@
 // The bank check a saved-card Pay owes, opened in the page that sent the Pay. Payments/Checkout.php prints this file
-// after stripe-form.js in that Livewire response and calls finishBankCheck with the payment, its card and a page refresh.
-// Finished or not, the check goes to the confirm route, which sends the Confirm it allows or records the refusal,
-// as it does for the card form. The page then opens the paid invoice, shows a recorded refusal beside the card, or says
-// why not beside it.
-async function finishBankCheck(check, refresh) {
+// after stripe-form.js in that Livewire response and calls finishBankCheck with the payment and its card.
+// Finished or not, the check goes to the confirm route, which sends the Confirm it allows or records the refusal in
+// the payment history, as it does for the card form. The page then opens the paid invoice or says why not beside the card.
+async function finishBankCheck(check) {
     // A second Pay sent while Stripe opens the check gets the same payment, so one check is enough.
     if (window.aeStripeBankCheck) return;
     window.aeStripeBankCheck = true;
@@ -27,16 +26,12 @@ async function finishBankCheck(check, refresh) {
                 window.location.assign(check.paid);
                 return;
             }
-            // The refreshed dialog shows the refusal beside the card.
-            if (result.declined) {
-                refresh();
-                return;
-            }
-            // The check was closed before the bank answered: the payment still waits, and Pay opens it again.
+            // A refusal, such as the bank's decline, gives its reason. A check closed before the bank answered leaves the
+            // payment waiting, and Pay opens it again.
             note(response.ok ? 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'
-                : result.message || 'Could not check the payment. Refresh the invoice for its status.');
+                : result.message || 'Payment status unknown. Refresh the invoice.');
         } catch (error) {
-            note('Could not check the payment. Refresh the invoice for its status.');
+            note('Payment status unknown. Refresh the invoice.');
         }
     } finally {
         window.aeStripeBankCheck = false;

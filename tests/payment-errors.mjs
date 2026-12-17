@@ -829,7 +829,7 @@ try {
     const bankScript = readFileSync(new URL('../js/bank-check.js', views), 'utf8');
     const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12?checkPayment=true', card: '01CARD',
         body: {invoice: 12, intent: 'fixture-intent', amount: 25000, save: false, auto_pay: false}};
-    const expression = '(async () => {\n' + formScript + bankScript + '\nawait finishBankCheck(' + JSON.stringify(check) + ', () => $wire.$refresh());\n})()';
+    const expression = '(async () => {\n' + formScript + bankScript + '\nawait finishBankCheck(' + JSON.stringify(check) + ');\n})()';
     // The choices as Beco's Pay dialog draws them: a radio per saved card and one for New card. Core's theme draws a row
     // that selects each saved card.
     const dialog = `<label><input type="radio" name="pay-with" value="01CARD" checked><span id="card">Visa 3155<span>Expires 12/2034</span>
@@ -837,9 +837,11 @@ try {
         <label><input type="radio" name="pay-with" value="01OTHER"><span>Visa 4242</span></label>
         <label><input type="radio" name="pay-with" value="gateway-1"><span>New card</span></label>`;
     const coreRows = `<div id="card" wire:click="$set('selectedMethod', '01CARD')">Visa 3155</div><div wire:click="$set('selectedMethod', '01OTHER')">Visa 4242</div>`;
-    const reasons = {unavailable: 'Could not open the check from your bank. Select Pay to retry.',
+    // The server's reason for a recorded decline; the others are the script's own.
+    const reasons = {cancelled: 'Your bank declined this card. Try a different card, or contact your bank.',
+        unavailable: 'Could not open the check from your bank. Select Pay to retry.',
         actionable: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.',
-        unchecked: 'Could not check the payment. Refresh the invoice for its status.'};
+        unchecked: 'Payment status unknown. Refresh the invoice.'};
     for (const outcome of ['paid', 'cancelled', 'unavailable', 'actionable', 'unchecked']) {
         const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
         const calls = [];
@@ -847,8 +849,8 @@ try {
         await page.route('**/*', route => route.fulfill({contentType: 'text/html',
             body: `<html><body>${outcome === 'unchecked' ? coreRows : dialog}</body></html>`}));
         await page.goto('https://example.com/invoices/12');
-        await page.evaluate(outcome => {
-            window.notices = []; window.refreshes = 0;
+        await page.evaluate(([outcome, reason]) => {
+            window.notices = [];
             // Paymenter's toasts take Livewire's notify events; a bank check sends none.
             window.Livewire = {dispatch: (name, params) => notices.push([name, ...params])};
             window.Stripe = key => ({async handleNextAction(options) {
@@ -861,11 +863,11 @@ try {
                 if (outcome === 'unchecked') throw new TypeError('Failed to fetch');
                 return outcome === 'paid' ? {ok: true, async json() { return {status: 'succeeded'}; }}
                     : outcome === 'actionable' ? {ok: true, async json() { return {status: 'requires_action'}; }}
-                    : {ok: false, async json() { return {message: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.', declined: true}; }};
+                    : {ok: false, async json() { return {message: reason, declined: true}; }};
             };
-        }, outcome);
+        }, [outcome, reasons.cancelled]);
         const run = page.evaluate(expression => new (Object.getPrototypeOf(async function () {}).constructor)(['scope'],
-            `with (scope) { let __result = ${expression}; return __result }`)({$wire: {$refresh: () => refreshes++}}), expression);
+            `with (scope) { let __result = ${expression}; return __result }`)({$wire: {}}), expression);
         // A paid check leaves for the invoice, which ends this evaluation.
         if (outcome === 'paid') await Promise.all([run.catch(() => {}), page.waitForURL(check.paid)]);
         else await run;
@@ -878,21 +880,17 @@ try {
             await page.close();
             continue;
         }
-        const [notices, refreshes, open, lines] = await page.evaluate(() => [notices, refreshes, window.aeStripeBankCheck,
+        const [notices, open, lines] = await page.evaluate(() => [notices, window.aeStripeBankCheck,
             [...document.querySelectorAll('[data-ae-stripe-bank-check]')].map(line => [line.textContent, line.getAttribute('role'),
                 document.getElementById('card').contains(line) || document.getElementById('card').nextElementSibling === line])]);
         assert.deepEqual(notices, [], `${outcome}: no toast covers the Pay dialog`);
         assert.equal(open, false, `${outcome}: the next Pay can open the check again`);
-        if (outcome === 'cancelled') {
-            assert.deepEqual([lines, refreshes], [[], 1], 'The page shows the recorded refusal beside the card');
-        } else {
-            assert.deepEqual(lines, [[reasons[outcome], 'alert', true]], `${outcome}: the reason shows beside the card that paid`);
-            if (outcome === 'unavailable') assert.equal(calls.length, 1, 'A check that cannot open sends nothing');
-            // Picking another way to pay clears it; core's theme draws its rows again instead.
-            if (outcome !== 'unchecked') {
-                await page.locator(`input[value="${outcome === 'unavailable' ? 'gateway-1' : '01OTHER'}"]`).check();
-                assert.equal(await page.locator('[data-ae-stripe-bank-check]').count(), 0, `${outcome}: another choice clears the reason`);
-            }
+        assert.deepEqual(lines, [[reasons[outcome], 'alert', true]], `${outcome}: the reason shows beside the card that paid`);
+        if (outcome === 'unavailable') assert.equal(calls.length, 1, 'A check that cannot open sends nothing');
+        // Picking another way to pay clears it; core's theme draws its rows again instead.
+        if (outcome !== 'unchecked') {
+            await page.locator(`input[value="${outcome === 'actionable' ? '01OTHER' : 'gateway-1'}"]`).check();
+            assert.equal(await page.locator('[data-ae-stripe-bank-check]').count(), 0, `${outcome}: another choice clears the reason`);
         }
         await page.close();
     }

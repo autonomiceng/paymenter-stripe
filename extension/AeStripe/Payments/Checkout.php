@@ -44,10 +44,10 @@ final class Checkout
                 // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
                 'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
                     'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
-            // Livewire runs this after the response. A refusal the page then records shows on its next render.
+            // Livewire runs this after the response.
             $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
                 . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
-                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.$refresh());' . "\n})()");
+                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ');' . "\n})()");
         }
         return new DisplayException(self::BANK_CHECK);
     }
