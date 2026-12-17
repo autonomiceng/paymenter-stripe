@@ -23,7 +23,7 @@ $ciProblems = static function (string $workflow, array $list) use ($field): arra
         $php = $provisioned = null;
         if (preg_match('/^    continue-on-error:/m', $block)) $problems[] = "$job ignores failures";
         foreach (preg_split('/(?=^      - )/m', $block) as $step) {
-            if (preg_match('/^      - uses: shivammathur\/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1(?: #.*)?$/m', $step)) {
+            if (preg_match('/^      - uses: shivammathur\/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962(?: #.*)?$/m', $step)) {
                 $php = $ready($step) && !str_contains($step, '        env:') && preg_match("/^          php-version: '([^']+)'$/m", $step, $version) ? $version[1] : null;
                 if (isset($want['paymenter']) && !(preg_match('/^          tools: composer:v2$/m', $step) && preg_match('/^          extensions: ([^\n]+)$/m', $step, $extensions)
                     && !array_diff(['bcmath', 'curl', 'dom', 'fileinfo', 'gd', 'intl', 'mbstring', 'pdo_mysql', 'pdo_sqlite', 'sqlite3', 'zip'], explode(', ', $extensions[1])))) {
