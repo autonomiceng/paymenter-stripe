@@ -16,7 +16,7 @@ jobs:
       mariadb: ${{ steps.select.outputs.mariadb }}
       jobs: ${{ steps.select.outputs.jobs }}
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -36,12 +36,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The upgrade test rebuilds the previous release from history.
           fetch-depth: 0
           persist-credentials: false
-      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2.36.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
           tools: none
@@ -58,7 +58,7 @@ jobs:
           PAY_CI_ENTERED: ${{ runner.temp }}/entered
         run: tools/ci.sh offline
       - name: Keep the loaded test file list for the coverage job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: entered-offline
           path: ${{ runner.temp }}/entered/offline.txt
@@ -72,28 +72,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The migration upgrade test replays earlier releases' migrations from history.
           fetch-depth: 0
           persist-credentials: false
-      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2.36.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4.27'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.1
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
-          # Hash the source tar, independent of codeload gzip compression.
-          gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
-          mkdir "$RUNNER_TEMP/paymenter"
-          tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
-          composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
+      - name: Provision the pinned public Paymenter release
+        uses: ./.github/actions/paymenter
       - name: Run isolated native pending integration (public default theme, one worker per runner core)
         env:
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
@@ -102,46 +93,37 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: tools/ci.sh native
       - name: Keep the loaded test file list for the coverage job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: entered-native
           path: ${{ runner.temp }}/entered/native.txt
           if-no-files-found: error
           retention-days: 1
   browser:
-    # Playwright 1.58.2 has no Chromium build for ubuntu-latest (26.04).
+    # Playwright 1.60.0 has no Chromium build for ubuntu-latest (26.04).
     needs: select
     if: needs.select.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2.36.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4.27'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.1
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
-          # Hash the source tar, independent of codeload gzip compression.
-          gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
-          mkdir "$RUNNER_TEMP/paymenter"
-          tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
-          composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - name: Provision the pinned public Paymenter release
+        uses: ./.github/actions/paymenter
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.1'
+          node-version: '24.24.0'
       # The checks launch headless, which needs only the headless shell; the runner image has its system libraries.
       - name: Install pinned Playwright Chromium
         run: |
-          npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.60.0
           "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --only-shell chromium
       - name: Run browser checks (payment errors, setup modal, notice polling)
         env:
@@ -151,7 +133,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: tools/ci.sh browser
       - name: Keep the loaded test file list for the coverage job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: entered-browser
           path: ${{ runner.temp }}/entered/browser.txt
@@ -177,26 +159,17 @@ jobs:
             sleep 10
           done
           exit 1
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2.36.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4.27'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
-      - name: Provision pinned public Paymenter 1.6.1
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2 -o "$RUNNER_TEMP/paymenter.tar.gz"
-          # Hash the source tar, independent of codeload gzip compression.
-          gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
-          echo "6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
-          mkdir "$RUNNER_TEMP/paymenter"
-          tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
-          composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts
+      - name: Provision the pinned public Paymenter release
+        uses: ./.github/actions/paymenter
       - name: Wait for MariaDB
         run: timeout 150 bash -c 'until docker exec mariadb healthcheck.sh --connect --innodb_initialized; do sleep 0.5; done'
       - name: Run MariaDB lock tests
@@ -208,7 +181,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: tools/ci.sh mariadb
       - name: Keep the loaded test file list for the coverage job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: entered-mariadb
           path: ${{ runner.temp }}/entered/mariadb.txt
@@ -221,15 +194,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # v2.36.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
           tools: none
           coverage: none
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: entered-*
           merge-multiple: true

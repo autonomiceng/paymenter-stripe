@@ -23,7 +23,7 @@ $ciProblems = static function (string $workflow, array $list) use ($field): arra
         $php = $provisioned = null;
         if (preg_match('/^    continue-on-error:/m', $block)) $problems[] = "$job ignores failures";
         foreach (preg_split('/(?=^      - )/m', $block) as $step) {
-            if (preg_match('/^      - uses: shivammathur\/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1(?: #.*)?$/m', $step)) {
+            if (preg_match('/^      - uses: shivammathur\/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962(?: #.*)?$/m', $step)) {
                 $php = $ready($step) && !str_contains($step, '        env:') && preg_match("/^          php-version: '([^']+)'$/m", $step, $version) ? $version[1] : null;
                 if (isset($want['paymenter']) && !(preg_match('/^          tools: composer:v2$/m', $step) && preg_match('/^          extensions: ([^\n]+)$/m', $step, $extensions)
                     && !array_diff(['bcmath', 'curl', 'dom', 'fileinfo', 'gd', 'intl', 'mbstring', 'pdo_mysql', 'pdo_sqlite', 'sqlite3', 'zip'], explode(', ', $extensions[1])))) {
@@ -32,6 +32,7 @@ $ciProblems = static function (string $workflow, array $list) use ($field): arra
             }
             // A key on the step's first line ("- run:") reads like the others.
             $step = preg_replace('/^      - (?!uses:)/', '        ', $step);
+            if (preg_match('/^(?:      - |        )uses: \.\/\.github\/actions\/paymenter$/m', $step)) $provisioned = $php !== null && $ready($step);
             $run = $field($step, 'run');
             if ($run === null) continue;
             if (preg_match('/^tools\/ci\.sh ([a-z]+)$/', $run, $call)) {
@@ -41,13 +42,9 @@ $ciProblems = static function (string $workflow, array $list) use ($field): arra
                 if (!$ready($step)) $problems[] = "$job runs tools/ci.sh $call[1] conditionally or ignores its failure";
                 if ($missing = array_diff($want['phases'][$call[1]] ?? [], $names[1])) $problems[] = "$job does not pass " . implode(', ', $missing) . " to tools/ci.sh $call[1]";
                 if ($php !== ($want['php'] ?? null)) $problems[] = "$job runs tools/ci.sh $call[1] without setup-php " . ($want['php'] ?? '(unlisted job)');
-                if (isset($want['paymenter']) && !$provisioned) $problems[] = "$job runs tools/ci.sh $call[1] before it provisions Paymenter " . $want['paymenter'];
+                if (isset($want['paymenter']) && !$provisioned) $problems[] = "$job runs tools/ci.sh $call[1] before it provisions the pinned Paymenter release";
             } elseif (preg_match('#tests/(?!fixtures/)|\bphp\s|--evidence#', $run)) {
                 $problems[] = "$job runs a test command outside tools/ci.sh: " . strtok($run, "\n");
-            } elseif (str_contains($run, 'composer install')) {
-                $provisioned = $php !== null && $ready($step) && $field($step, 'shell') === 'bash'
-                    && str_contains($run, 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/' . ($want['paymenter'] ?? '') . ' ')
-                    && str_contains($run, "\ncomposer install --working-dir=\"\$RUNNER_TEMP/paymenter\" --no-interaction --prefer-dist --no-progress --no-scripts");
             }
         }
         if (array_keys($want['phases'] ?? []) !== $phases) $problems[] = "$job runs tools/ci.sh phases [" . implode(', ', $phases) . '], not the listed [' . implode(', ', array_keys($want['phases'] ?? [])) . ']';
@@ -67,11 +64,11 @@ $invalidNative = [
     'wrong command' => str_replace($nativeCommand, '        run: php tests/not-the-matrix.php', $nativeBlock),
     'wrong phase' => str_replace($nativeCommand, '        run: tools/ci.sh browser', $nativeBlock),
     'missing app' => str_replace('          PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter' . "\n", '', $nativeBlock),
-    'missing dependencies' => preg_replace('/^          composer install[^\n]+\n/m', '', $nativeBlock),
-    'wrong release' => str_replace('tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2', 'tar.gz/' . str_repeat('0', 40), $nativeBlock),
+    'missing provision' => preg_replace('/^      - name: Provision [^\n]+\n        uses: [^\n]+\n/m', '', $nativeBlock),
+    'another provision action' => str_replace('uses: ./.github/actions/paymenter', 'uses: ./.github/actions/other', $nativeBlock),
     'wrong PHP' => str_replace("php-version: '8.4.27'", "php-version: '8.3'", $nativeBlock),
     'missing setup' => str_replace('uses: shivammathur/setup-php@', 'uses: missing/setup-php@', $nativeBlock),
-    'conditional provision' => str_replace('        shell: bash', "        if: false\n        shell: bash", $nativeBlock),
+    'conditional provision' => str_replace('        uses: ./.github/actions/paymenter', "        if: false\n        uses: ./.github/actions/paymenter", $nativeBlock),
     'missing SQLite' => str_replace(', pdo_sqlite', '', $nativeBlock),
     'conditional run' => str_replace($nativeCommand, "        if: false\n" . $nativeCommand, $nativeBlock),
     'ignored failure' => str_replace($nativeCommand, "        continue-on-error: true\n" . $nativeCommand, $nativeBlock),
@@ -85,7 +82,7 @@ foreach ($invalidNative as $reason => $invalid) {
 }
 check($ciProblems($workflow, array_replace_recursive($ciList, ['native-pending' => ['phases' => ['native' => [2 => 'PAY_NEW_INPUT']]]])) !== []
     && $ciProblems($workflow, array_diff_key($ciList, ['browser' => true])) !== [] && $ciProblems($workflow, $ciList + ['extra' => ['phases' => ['lint' => []]]]) !== []
-    && $ciProblems(str_replace("PAY_MARIADB_PASSWORD: locks\n", '', $workflow), $ciList) !== [] && $ciProblems(str_replace('playwright@1.58.2', 'playwright@1.59.0', $workflow), $ciList) !== [],
+    && $ciProblems(str_replace("PAY_MARIADB_PASSWORD: locks\n", '', $workflow), $ciList) !== [] && $ciProblems(str_replace('playwright@1.60.0', 'playwright@1.59.0', $workflow), $ciList) !== [],
     'CI fails a listed input no step receives, a job the list leaves out or adds, and a changed Playwright pin');
 check(!str_contains($workflow, 'PAY_NOTICE_THEME:') && !str_contains($workflow, 'secrets.'), 'Public integration never provisions private themes or credentials');
 check(str_contains($workflow, 'install --only-shell chromium'), 'CI installs only the Playwright headless shell');
@@ -143,9 +140,9 @@ foreach (['extension', 'tests'] as $top) {
     }
 }
 [$status, $lint] = $ciCalls('lint');
-sort($lint); sort($sources);
-check($status === 0 && $sources && $lint === $sources, 'tools/ci.sh lint checks every PHP file under extension and tests');
-// Execute each job's real verification commands with local tar fixtures, without downloads or Composer.
+$expectedLint = [...$sources, "python3\t\t\ttests/paymenter-pin.py"];
+sort($lint); sort($expectedLint);
+check($status === 0 && $sources && $lint === $expectedLint, 'tools/ci.sh lint checks every PHP file under extension and tests, and that paymenter.version is the only copy of the Paymenter pin');
 $source = $fixture . '/source';
 mkdir($source);
 file_put_contents($source . '/composer.lock', 'locked public dependencies');
@@ -159,29 +156,28 @@ foreach (['-1', '-9'] as $level) {
     $archives[$level] = $compressed;
 }
 check($archives['-1'] !== $archives['-9'], 'Source fixtures have different gzip bytes');
-foreach (['native-pending', 'browser'] as $job) {
-    preg_match('/^  ' . $job . ':\n(.*?)(?=^  [a-z][a-z-]*:|\z)/ms', $workflow, $jobMatch);
-    preg_match('/^          curl [^\n]+\n(.*?)^          mkdir /ms', $jobMatch[1] ?? '', $verification);
-    $command = preg_replace('/^          /m', '', $verification[1] ?? '');
-    check($command !== '' && preg_match('/[a-f0-9]{64}/', $command, $digest), $job . ' has an explicit source digest before extraction');
-    check($digest[0] === '6b57464a641af8d2f023065ec4c06ab4af061100f4d2f0b4022b793bbbd9b1e6'
-        && str_contains($jobMatch[1], 'https://codeload.github.com/Paymenter/Paymenter/tar.gz/252cafa9d7fb10e5bf9b7185ad0718ed9a16c4d2')
-        && str_contains($jobMatch[1], 'tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"'), $job . ' keeps the exact public source pin and extracts the verified tar');
-    // Only substitute the trusted digest and archive location; execute the workflow's verification unchanged.
-    $command = str_replace($digest[0], hash('sha256', $tar), $command);
-    $directory = $fixture . '/' . $job;
-    mkdir($directory);
-    $verify = function (string $bytes, string $script) use ($directory, $inherited, $launch): int {
-        file_put_contents($directory . '/paymenter.tar.gz', $bytes);
-        return $launch(['bash', '-euo', 'pipefail', '-c', $script], array_replace($inherited, ['RUNNER_TEMP' => $directory]))[0];
-    };
-    foreach ($archives as $level => $compressed) check($verify($compressed, $command) === 0, $job . ' accepts identical source under gzip ' . $level);
-    file_put_contents($fixture . '/altered.tar', str_replace('locked public dependencies', 'edited public dependencies', $tar));
-    [$status, $altered] = $launch(['gzip', '-c', $fixture . '/altered.tar'], $inherited);
-    check($status === 0 && $verify($altered, $command) !== 0, $job . ' rejects changed source content');
-    check($verify($archives['-1'], str_replace(hash('sha256', $tar), str_repeat('0', 64), $command)) !== 0, $job . ' rejects a bad source digest');
-    check($verify(substr($archives['-1'], 0, -8), $command) !== 0, $job . ' rejects truncated gzip even when decompressed bytes match');
-}
+// Execute the provision action's real verification commands with local tar fixtures, without downloads or Composer.
+$action = file_get_contents(__DIR__ . '/../.github/actions/paymenter/action.yml');
+preg_match('/^        curl [^\n]+\n(.*?)^        mkdir /ms', $action, $verification);
+$command = preg_replace('/^        /m', '', $verification[1] ?? '');
+check($command !== '' && str_contains($command, '"$PAYMENTER_SOURCE_SHA256  $RUNNER_TEMP/paymenter.tar" | sha256sum --check')
+    && str_contains($action, "\n        . \"\$GITHUB_WORKSPACE/paymenter.version\"\n")
+    && str_contains($action, '"https://codeload.github.com/Paymenter/Paymenter/tar.gz/$PAYMENTER_COMMIT"')
+    && str_contains($action, 'tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"')
+    && str_contains($action, "\n        composer install --working-dir=\"\$RUNNER_TEMP/paymenter\" --no-interaction --prefer-dist --no-progress --no-scripts\n"),
+    'The provision action downloads the release paymenter.version pins, verifies its source digest before extraction and installs its lock');
+$directory = $fixture . '/provision';
+mkdir($directory);
+$verify = function (string $bytes, string $digest) use ($directory, $command, $inherited, $launch): int {
+    file_put_contents($directory . '/paymenter.tar.gz', $bytes);
+    return $launch(['bash', '-euo', 'pipefail', '-c', $command], array_replace($inherited, ['RUNNER_TEMP' => $directory, 'PAYMENTER_SOURCE_SHA256' => $digest]))[0];
+};
+foreach ($archives as $level => $compressed) check($verify($compressed, hash('sha256', $tar)) === 0, 'Provision accepts identical source under gzip ' . $level);
+file_put_contents($fixture . '/altered.tar', str_replace('locked public dependencies', 'edited public dependencies', $tar));
+[$status, $altered] = $launch(['gzip', '-c', $fixture . '/altered.tar'], $inherited);
+check($status === 0 && $verify($altered, hash('sha256', $tar)) !== 0, 'Provision rejects changed source content');
+check($verify($archives['-1'], str_repeat('0', 64)) !== 0, 'Provision rejects a bad source digest');
+check($verify(substr($archives['-1'], 0, -8), hash('sha256', $tar)) !== 0, 'Provision rejects truncated gzip even when decompressed bytes match');
 $evidence = $fixture . '/evidence/offline.txt';
 for ($run = 1; $run <= 2; ++$run) {
     [$status] = $launch([PHP_BINARY, '-n', '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', __DIR__ . '/native-suites.php'], array_replace($inherited, ['PAY_TEST_ENTERED' => $evidence]));

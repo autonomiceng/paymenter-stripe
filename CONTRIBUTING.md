@@ -4,8 +4,9 @@ Requires PHP 8.3+; Python 3 is needed only to build release archives. The offlin
 tests use local fakes and need no dependency installation or network access, except a
 paymenter-domains checkout in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`:
 the Domains renewal fake implements that commit's published contract, never a copy.
-Suites listed in `tests/native-suites.php` run on a pristine Paymenter 1.6.1 release
-with its Composer dependencies and in-memory SQLite. Run one by name, for example
+Suites listed in `tests/native-suites.php` run on a pristine copy of the Paymenter release that
+[`paymenter.version`](paymenter.version) pins, with its Composer dependencies and in-memory SQLite.
+Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
 The `--receipt-returns` shortcut runs both `receipt-return-guards` and
 `receipt-return-recovery` in separate processes.
@@ -32,8 +33,8 @@ Use Conventional Commits and preserve contributor attribution; no generated-by t
 Describe changed behavior, validation and remaining limits in each pull request.
 Contributions use the project's [MIT license](LICENSE).
 
-CI also runs two matrices against the pinned public Paymenter 1.6.1 (a pristine
-release with `vendor` installed and no `.env`). Run them locally the same way:
+CI also runs two matrices against the pinned public Paymenter release (see
+[`paymenter.version`](paymenter.version); a pristine release with `vendor` installed and no `.env`). Run them locally the same way:
 
 ```sh
 PAYMENTER_TEST_APP=/path/to/paymenter PAY_PENDING_MATRIX=1 php tests/run.php

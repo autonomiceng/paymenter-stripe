@@ -9,7 +9,7 @@
   "rules": [
     {
       "area": "selection and CI",
-      "paths": [".github/**", "tests/selection.json", "tools/select_tests.py", "tools/ci.sh", "tools/ci-jobs.json"],
+      "paths": [".github/**", "tests/selection.json", "tools/select_tests.py", "tools/ci.sh", "tools/ci-jobs.json", "paymenter.version", "tools/paymenter_pin.py", "tests/paymenter-pin.py"],
       "offline": ["all"],
       "jobs": ["native", "browser", "mariadb"]
     },
