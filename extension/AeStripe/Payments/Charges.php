@@ -206,11 +206,15 @@ class Charges
                 : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
             if ($payment->outcome === null) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key);
+            // The customer's bank check passed and its Confirm was lost: the second Confirm, which needs no key
+            // (Attempt::step), finishes it at the amount this Pay accepted.
+            elseif ($payment->outcome === Outcome::Pending) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params,
+                expectedAmount: $request->acceptedAmount, expectedCurrency: $request->acceptedCurrency);
             $outcome = $payment->outcome;
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
-            if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent);
+            if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.

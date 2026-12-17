@@ -1,7 +1,8 @@
 // The bank check a saved-card Pay owes, opened in the page that sent the Pay. Payments/Checkout.php prints this file
 // after stripe-form.js in that Livewire response and calls finishBankCheck with the payment and a page refresh.
 // Finished or not, the check goes to the confirm route, which sends the Confirm it allows or records the refusal,
-// as it does for the card form. The page then opens the paid invoice, or says why not and shows any refusal.
+// as it does for the card form. The page then opens the paid invoice, shows a recorded refusal beside the card, or says
+// why not.
 async function finishBankCheck(check, refresh) {
     // A second Pay sent while Stripe opens the check gets the same payment, so one check is enough.
     if (window.aeStripeBankCheck) return;
@@ -13,7 +14,7 @@ async function finishBankCheck(check, refresh) {
             await loadStripe();
             await Stripe(check.key).handleNextAction({clientSecret: check.secret});
         } catch (error) {
-            notify('Could not open the check from your bank. Pay again to try again.');
+            notify('Could not open the check from your bank. Select Pay to retry.');
             return;
         }
         try {
@@ -27,7 +28,11 @@ async function finishBankCheck(check, refresh) {
                 window.location.assign(check.paid);
                 return;
             }
-            if (result.declined) refresh();
+            // The refreshed dialog shows the refusal beside the card, so it needs no notice.
+            if (result.declined) {
+                refresh();
+                return;
+            }
             // The check was closed before the bank answered: the payment still waits, and Pay opens it again.
             notify(response.ok ? 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'
                 : result.message || 'Could not check the payment. Refresh the invoice for its status.');

@@ -147,16 +147,23 @@ final class Attempt
     /**
      * The Confirm a caller may claim on the row for this read of its intent, or null. The owner key, from the reserving
      * request or recovery, claims the first; recovery may also replay a saved card's send that has no answer. With no
-     * key, only an observed saved-card return claims the second, once Stripe asks for the Confirm again. A form's
-     * token goes in its first send and is never replayed.
+     * key, only a saved card's passed bank check claims the second. A form's token goes in its first send and is never
+     * replayed.
      */
     public static function step(?object $row, IntentFact $fact, ?string $owner, bool $token, bool $recovering): ?int
     {
         if (!$row || $fact->lost || $row->intent_id !== $fact->id) return null;
         $form = $row->agreement_id === null;
-        if ($owner === null) return !$form && $row->state === AttemptState::Action && $row->step === 1 && $fact->read === IntentRead::NeedsConfirmation ? 2 : null;
+        if ($owner === null) return self::authenticated($row, $fact) ? 2 : null;
         if ($row->key !== $owner) return null;
         return $row->state === AttemptState::Prepared && ($token || !$form) || $row->state === AttemptState::Sent && !$form && $recovering ? $row->step ?? 1 : null;
+    }
+
+    /** A saved card's bank check that passed: its first Confirm asked for one, and Stripe now asks for the Confirm again. */
+    public static function authenticated(object $row, IntentFact $fact): bool
+    {
+        return $row->agreement_id !== null && $row->state === AttemptState::Action && $row->step === 1
+            && $row->intent_id === $fact->id && $fact->read === IntentRead::NeedsConfirmation;
     }
 
     /** Claims the Confirm at $step with its frozen body and returns the row: the send now waits for its answer. */

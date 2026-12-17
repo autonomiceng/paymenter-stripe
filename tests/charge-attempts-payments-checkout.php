@@ -300,8 +300,14 @@ $run('old-tab', function ($invoice, $stripe) use ($gateway) {
     check($result['status'] === 409 && $stripe->charges === [], 'Old checkout must refresh the changed amount before confirmation');
 });
 
+/** A Livewire page that records the scripts a Pay's response runs in it. */
+function payPage(): object
+{
+    return \Livewire\Livewire::$component = new class { public array $js = []; public function js($expression) { $this->js[] = $expression; } };
+}
+
 $run('saved-card-authentication-retry', function ($invoice, $stripe) use ($gateway) {
-    $page = \Livewire\Livewire::$component = new class { public array $js = []; public function js($expression) { $this->js[] = $expression; } };
+    $page = payPage();
     try {
         $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
         same('A second saved-card Pay during authentication opens the bank check again', 'Your bank needs you to confirm this payment.',
@@ -316,6 +322,63 @@ $run('saved-card-authentication-retry', function ($invoice, $stripe) use ($gatew
         && $stripe->charges === [[$result['data']['intent'], 2000, null]] && $stripe->intents[$result['data']['intent']]->payment_method === 'pm_paid',
         'The card form cancels the saved card waiting on its bank and charges the card typed into it');
 });
+
+$run('saved-card-authentication-staff', function ($invoice, $stripe) use ($gateway) {
+    $page = payPage();
+    try {
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        \Illuminate\Support\Facades\Auth::$id = 99;
+        foreach ([new BillingAgreement, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other'])] as $card) {
+            same('Staff paying with a saved card wait for the customer\'s open bank check',
+                'We are checking the earlier payment. Refresh the invoice for its status.', paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, $card)));
+        }
+        check(count($page->js) === 1 && count($stripe->intents) === 1 && $stripe->intents['pi_test1']->status === 'requires_action' && count($stripe->confirms) === 1,
+            'Staff never receive the customer\'s bank check, and never cancel it');
+    } finally { \Illuminate\Support\Facades\Auth::$id = 7; \Livewire\Livewire::$component = null; }
+});
+
+$run('saved-card-authentication-auto-pay', function ($invoice, $stripe) use ($gateway) {
+    $stripe->status = 'requires_action';
+    // Pay and turn on Auto Pay answers in JSON, so its refusal opens no bank check.
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false,
+        \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::autoPayIntentConsent($invoice->user, true)));
+    $page = payPage();
+    try { paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement)); }
+    finally { \Livewire\Livewire::$component = null; }
+    $plain = $stripe->intents['pi_test2'] ?? null;
+    check($stripe->intents['pi_test1']->status === 'canceled' && $plain && ($plain->metadata->ae_stripe_auto_pay ?? '') === '' && count($page->js) === 1
+        && str_contains($page->js[0], '"intent":"pi_test2"') && str_contains($page->js[0], '"auto_pay":false'),
+        'A plain Pay after a refused Pay and turn on Auto Pay is its own payment, and its bank check sends no Auto Pay opt-in');
+});
+
+/** A saved-card Pay whose bank check passed, while its request to Beco was lost: Stripe asks for the Confirm again. */
+function passedBankCheck($gateway, $invoice, $stripe): void
+{
+    $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
+}
+
+$run('saved-card-authentication-lost-confirm', function ($invoice, $stripe) use ($gateway) {
+    passedBankCheck($gateway, $invoice, $stripe);
+    same('Pay with the same card finishes a bank check that passed', true, $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+    check(count($stripe->intents) === 1 && count($stripe->confirms) === 2 && $stripe->confirms[1][0] === $stripe->confirms[0][0] . '2'
+        && $stripe->charges === [['pi_test1', 2000, 'pm_test']], 'Its second Confirm pays the authenticated payment once');
+});
+
+foreach (['form', 'other-card'] as $by) {
+    $run('saved-card-authentication-lost-confirm-'.$by, function ($invoice, $stripe) use ($gateway, $by) {
+        passedBankCheck($gateway, $invoice, $stripe);
+        if ($by === 'form') {
+            check($gateway->pay($invoice, 20)['data']['intent'] === null, 'The card form opens beside a bank check that passed');
+            $paid = submitElements($gateway, $invoice)['data']['intent'] ?? null;
+        } else {
+            $gateway->chargeAccepted($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']));
+            $paid = 'pi_test2';
+        }
+        check($stripe->intents['pi_test1']->status === 'canceled' && $stripe->charges === [[$paid, 2000, $by === 'form' ? null : 'pm_other']],
+            'Another Pay cancels a bank check that passed and charges its own card once');
+    });
+}
 
 $run('authentication', function ($invoice, $stripe) use ($gateway) {
     $once = true;
@@ -418,11 +481,10 @@ $run('observed-customer-changed', function ($invoice, $stripe) use ($gateway) {
 
 $run('observed-native-new-tab', function ($invoice, $stripe) use ($gateway) {
     $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-    [$stripe->intents['pi_test1']->status, $stripe->status, $pending] = ['requires_confirmation', 'succeeded', false];
-    try { $gateway->pay($invoice, 20); } catch (PaymentPendingException $e) { $pending = true; }
+    [$stripe->intents['pi_test1']->status, $stripe->status] = ['requires_confirmation', 'succeeded'];
+    check($gateway->pay($invoice, 20)['data']['intent'] === null && count($stripe->confirms) === 1, 'A new tab\'s card form opens beside a passed bank check and sends nothing');
     $gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'payment_intent_client_secret' => 'pi_test1_secret']));
-    check($pending && count($stripe->confirms) === 2 && count($stripe->charges) === 1,
-        'A new Pay after authentication gets pending; the bank return alone sends the second Confirm');
+    check(count($stripe->confirms) === 2 && count($stripe->charges) === 1, 'The bank return then sends the second Confirm once');
 });
 
 $run('authentication-removed-card', function ($invoice, $stripe) use ($gateway) {
@@ -441,7 +503,7 @@ foreach (['amount', 'currency'] as $change) $run('redirect-' . $change, function
     $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->intents['pi_test1']->status = 'requires_confirmation';
     if ($change === 'amount') $invoice->total = 30; else $invoice->currency_code = 'eur';
-    paymentStops(fn () => $gateway->pay($invoice, $invoice->total)); $stripe->status = 'succeeded';
+    $gateway->pay($invoice, $invoice->total); $stripe->status = 'succeeded'; // Another tab's card form, which sends nothing.
     check(str_contains($gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'payment_intent_client_secret' => $stripe->intents['pi_test1']->client_secret]))['data']['message'], 'amount due changed')
         && !$stripe->charges, 'A bank redirect preserves the authorized quote even if another tab updated the invoice');
     $gateway->retryChargeAttempts();

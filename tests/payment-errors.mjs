@@ -871,11 +871,11 @@ try {
             Alpine.store('notifications').notifications.map(toast => toast.message)]);
         assert.deepEqual(toasts, ['Other'], `${outcome}: the toast asking for the check leaves with it`);
         if (outcome === 'cancelled') {
-            assert.deepEqual(notices, [['notify', {message: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.', type: 'error'}]], 'The customer sees why the payment stopped');
+            assert.deepEqual(notices, [], 'The refusal shows beside the card, not in a notice over the dialog');
             assert.equal(refreshes, 1, 'The page shows the recorded refusal');
         } else {
             assert.equal(calls.length, 1, 'A check that cannot open sends nothing');
-            assert.deepEqual(notices, [['notify', {message: 'Could not open the check from your bank. Pay again to try again.', type: 'error'}]], 'The customer can open the check again');
+            assert.deepEqual(notices, [['notify', {message: 'Could not open the check from your bank. Select Pay to retry.', type: 'error'}]], 'The customer can open the check again');
         }
         assert.equal(open, false, `${outcome}: the next Pay can open the check again`);
         await page.close();

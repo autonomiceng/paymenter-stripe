@@ -107,6 +107,12 @@ final class Account
             'ae_stripe_auto_pay_gen' => $autoPay ? (string) self::autoPayGeneration($user) : ''];
     }
 
+    /** Whether payment metadata (autoPayIntentConsent) carries an Auto Pay consent. */
+    public static function autoPayOptIn(array $metadata): bool
+    {
+        return ($metadata['ae_stripe_auto_pay'] ?? '') !== '';
+    }
+
     /** A saved card or off-session saving consent alone never grants this scope. */
     public static function autoPayDefault(User $user): ?array
     {
