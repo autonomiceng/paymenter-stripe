@@ -140,7 +140,7 @@ foreach (['extension', 'tests'] as $top) {
     }
 }
 [$status, $lint] = $ciCalls('lint');
-$expectedLint = [...$sources, "python3\t\t\ttools/paymenter_pin.py"];
+$expectedLint = [...$sources, "python3\t\t\ttests/paymenter-pin.py"];
 sort($lint); sort($expectedLint);
 check($status === 0 && $sources && $lint === $expectedLint, 'tools/ci.sh lint checks every PHP file under extension and tests, and that paymenter.version is the only copy of the Paymenter pin');
 $source = $fixture . '/source';
