@@ -78,13 +78,13 @@ if (!$guardCase) {
     $s->dispute = (object) ['id' => 'du_staff', 'payment_intent' => $payment->transaction_id,
         'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'], 'An open dispute blocks even a smaller refund');
+    check($facts()['refundable_minor'] === 0 && $facts()['refund_refusal'] && !$facts()['final'], 'An open dispute blocks even a smaller refund until it closes');
     $s->dispute->status = 'won';
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
     check($facts()['refundable_minor'] === 800, 'Winning the dispute restores the unreturned amount');
     $afterWin = $refund($next, 800);
-    check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800,
-        'Staff can send the remaining refund after a win while the charge still has its disputed flag');
+    check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800 && $facts()['final'],
+        'Staff can send the remaining refund after a win while the charge still has its disputed flag, and no refund applies after it');
 
     // An outside refund stands alone here. No pending allocation or general hold explains the refusal.
     [$i, $s] = $setup(2000, 20); $deliver($s);
@@ -94,8 +94,8 @@ if (!$guardCase) {
     $gateway->webhook(eventRequest($outside, type: 'refund.failed'));
     rejects(fn () => $gateway->refundPayment($i, $payment->id, $next, 100, 'Unused service'), 'HTTP 409');
     $blocked = $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
-    check(!$blocked['hold'] && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && !$s->posts,
-        'A failed outside refund still prevents a new staff refund');
+    check(!$blocked['hold'] && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && $blocked['final'] && !$s->posts,
+        'A failed outside refund still prevents a new staff refund, for good');
 
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $payment = $i->transactions()->sole();
@@ -113,8 +113,8 @@ if (!$guardCase) {
     $reserve(false);
     $pending = $status($i, $key);
     $blocked = $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
-    check($pending['state'] === 'pending' && count($s->posts) === 1 && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'],
-        'Commit sends once and a pending partial refund blocks another request');
+    check($pending['state'] === 'pending' && count($s->posts) === 1 && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && !$blocked['final'],
+        'Commit sends once and a pending partial refund blocks another request until it finishes');
     $failed = current($s->refunds);
     $failed->status = 'failed';
     $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
