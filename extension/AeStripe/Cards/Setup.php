@@ -24,6 +24,7 @@ final class Setup
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
+        if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_create_customers');
         $customer = $this->customers->createOrGetStripeCustomer($user, $includeDetails);
@@ -92,8 +93,9 @@ final class Setup
             'consent' => 'required|accepted',
         ]);
         abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
-        $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         $user = User::findOrFail(Auth::id());
+        if (Rules::oneTimeOnly($user)) return response()->json(['message' => Rules::ONE_TIME_ONLY], 409);
+        $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
             && Customers::owns($user, $intent), 403);

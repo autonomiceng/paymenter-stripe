@@ -29,6 +29,7 @@ spl_autoload_register(function (string $class): void {
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Contracts/SavedCardOwner.php';
+require_once __DIR__ . '/Contracts/AccountPolicy.php';
 
 #[ExtensionMeta(
     name: 'AE Stripe',
@@ -271,6 +272,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function saveAutoPayDefault(Request $request)
     {
         return Enrollment::saveAutoPayDefault($request);
+    }
+
+    /** Auto Pay off for the account, as the customer's Off does, with no Stripe call. Safe to repeat. */
+    public function turnOffAutoPay(User $user): void
+    {
+        Enrollment::turnOffAutoPay($user);
     }
 
     public function staffSetAutoPayCard(User $user, BillingAgreement $agreement, int $staffId, bool $customerAgreed = false): array

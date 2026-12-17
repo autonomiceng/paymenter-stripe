@@ -35,6 +35,7 @@ final class TurnOn
         if (!BundledGateway::takesPayments()) {
             return ['message' => Rules::PAUSED] + $result;
         }
+        if (Rules::oneTimeOnly($user)) return ['message' => Rules::ONE_TIME_ONLY] + $result;
         // The dialog was offered while Auto Pay was off; a choice made since then is newer than this consent.
         if (Account::autoPayOn($user)) return ['message' => Account::AUTO_PAY_CHANGED] + $result;
         [$first, $amount] = $invoices[0];

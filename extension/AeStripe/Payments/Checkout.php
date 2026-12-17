@@ -101,6 +101,7 @@ final class Checkout
             'linkDisplay' => $this->settings->stripeLinkDisplay(),
             'businessName' => $this->settings->stripeBusinessName(),
             'autoPay' => Account::autoPayOffered($invoice->user) ? Account::autoPayConsent() : null,
+            'saveOffered' => !Rules::oneTimeOnly($invoice->user),
         ]);
     }
 
@@ -125,6 +126,8 @@ final class Checkout
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
             $customer = Customers::id($invoice->user);
             abort_unless(Auth::id() == $invoice->user_id && $customer, 403);
+            // Saving needs a fresh choice here; a resumed payment keeps the one it started with and its save is refused later.
+            if ($token && $save && Rules::oneTimeOnly($invoice->user)) throw new DisplayException(Rules::ONE_TIME_PAYMENT);
             $params = ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'];
             if ($token) {
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
