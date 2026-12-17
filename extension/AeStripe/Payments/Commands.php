@@ -29,8 +29,10 @@ final class Commands
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
      * once under that key and confirmed only by the request holding the key. An earlier command's intent is read once
-     * first. Funds or success settle it. An unanswered send or authentication keeps a competing Pay pending. A visible
-     * decline ends it, and an unsent one ends only after Stripe confirms it canceled with no funds.
+     * first. Funds or success settle it. An unanswered send, or another payer's authentication, keeps a competing Pay
+     * pending. A customer's own authentication is returned to a Pay with the same saved card. A visible decline ends it,
+     * and an unsent command or a customer's authentication any other Pay replaces ends only after Stripe confirms it
+     * canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal) and needs no $request. $reserved: whether this
      * round's reservation committed, still set when a later step throws, which a returned result cannot be.
      */
@@ -96,8 +98,14 @@ final class Commands
             }
             if ($resume !== null) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
+            // A customer's payment waiting on their bank check is theirs: Pay with the same saved card opens that check
+            // again, and another card or the card form cancels it first.
+            $authenticating = $outcome === Outcome::Action && $attempt->by_customer && !$automated;
+            if ($authenticating && $request->payer === Payer::SavedCard && $request->agreementId === (int) $attempt->agreement_id) {
+                return new CommandIntent($attempt, $intent, $outcome);
+            }
             // A send still waits for its answer. A retiring command was ruled on under the lock, so this Pay finishes its cancel.
-            if ($attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
+            if (!$authenticating && $attempt->step !== null && $attempt->state !== AttemptState::Retiring) Rules::paymentPending(Rules::CHECKING_EARLIER);
             if ($automated) Rules::paymentPending(); // Console and Domains never cancel another request's command.
             $this->cancelPaymentCommand($invoice, $attempt, $intent);
         }

@@ -801,6 +801,7 @@ namespace {
     function route($name, $model = null) { if (!\Illuminate\Support\Facades\Route::$indexNames && !\Illuminate\Support\Facades\Route::has($name)) throw new \RuntimeException('Named route not indexed: ' . $name); return url(\Illuminate\Support\Facades\Route::$names[$name] ?? '/invoices/' . ($model->id ?? '')); }
     function redirect() { return new class { public function to($url) { return $url; } public function route($name) { return $this; } public function with($key, $value) { return $value; } }; }
     function response() { return new class { public function json($data, $status = 200) { return compact('data', 'status'); } }; }
+    function csrf_token() { return 'fixture-csrf'; }
 }
 
 namespace {

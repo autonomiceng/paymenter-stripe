@@ -92,8 +92,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
-        $this->charges = new Payments\Charges($this->commands, $this->cancellation);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
+        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout);
         $this->turnOn = new AutoPay\TurnOn($this->charges);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
         $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);

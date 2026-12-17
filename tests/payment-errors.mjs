@@ -824,6 +824,62 @@ try {
         if (scenario === 'existing') assert.equal(await page.evaluate(() => window.existingLoaded), true, 'The existing tag keeps its own load handler');
         await page.close();
     }
+    // A saved-card Pay that needs the bank: Payments/Checkout.php sends this expression in the Livewire response, and
+    // Livewire runs it with the component's $wire in scope, as below.
+    const bankScript = readFileSync(new URL('../js/bank-check.js', views), 'utf8');
+    const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12?checkPayment=true', notice: 'Your bank needs you to confirm this payment.',
+        body: {invoice: 12, intent: 'fixture-intent', amount: 25000, save: false, auto_pay: false}};
+    const expression = '(async () => {\n' + formScript + bankScript + '\nawait finishBankCheck(' + JSON.stringify(check) + ', () => $wire.$refresh());\n})()';
+    for (const outcome of ['paid', 'cancelled', 'unavailable']) {
+        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
+        const calls = [];
+        await page.exposeFunction('record', (...call) => { calls.push(call); });
+        await page.route('**/*', route => route.fulfill({contentType: 'text/html', body: '<html><body></body></html>'}));
+        await page.goto('https://example.com/invoices/12');
+        await page.evaluate(outcome => {
+            window.notices = []; window.refreshes = 0;
+            window.Livewire = {dispatch: (name, params) => notices.push([name, ...params])};
+            // The Pay's own refusal toast, in the store core and the theme share.
+            const toasts = {notifications: [{id: 1, message: 'Your bank needs you to confirm this payment.'}, {id: 2, message: 'Other'}],
+                removeNotification(id) { this.notifications = this.notifications.filter(toast => toast.id !== id); }};
+            window.Alpine = {store: name => name === 'notifications' && toasts};
+            window.Stripe = key => ({async handleNextAction(options) {
+                await record('action', key, options.clientSecret);
+                if (outcome === 'unavailable') throw new TypeError('Failed to load Stripe.js');
+                return outcome === 'cancelled' ? {error: {type: 'card_error', code: 'payment_intent_authentication_failure'}} : {};
+            }});
+            window.fetch = async (url, options) => {
+                await record('fetch', url, options.headers['X-CSRF-TOKEN'], JSON.parse(options.body));
+                return outcome === 'paid' ? {ok: true, async json() { return {status: 'succeeded'}; }}
+                    : {ok: false, async json() { return {message: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.', declined: true}; }};
+            };
+        }, outcome);
+        const run = page.evaluate(expression => new (Object.getPrototypeOf(async function () {}).constructor)(['scope'],
+            `with (scope) { let __result = ${expression}; return __result }`)({$wire: {$refresh: () => refreshes++}}), expression);
+        // A paid check leaves for the invoice, which ends this evaluation.
+        if (outcome === 'paid') await Promise.all([run.catch(() => {}), page.waitForURL(check.paid)]);
+        else await run;
+        assert.deepEqual(calls[0], ['action', 'pk_fixture', 'fixture-secret'], `${outcome}: the bank check opens on the saved card's own payment`);
+        if (outcome !== 'unavailable') {
+            assert.deepEqual(calls[1], ['fetch', '/confirm', 'fixture-csrf', check.body], `${outcome}: the server reads the payment after the check`);
+        }
+        if (outcome === 'paid') {
+            await page.close();
+            continue;
+        }
+        const [notices, refreshes, open, toasts] = await page.evaluate(() => [notices, refreshes, window.aeStripeBankCheck,
+            Alpine.store('notifications').notifications.map(toast => toast.message)]);
+        assert.deepEqual(toasts, ['Other'], `${outcome}: the toast asking for the check leaves with it`);
+        if (outcome === 'cancelled') {
+            assert.deepEqual(notices, [['notify', {message: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.', type: 'error'}]], 'The customer sees why the payment stopped');
+            assert.equal(refreshes, 1, 'The page shows the recorded refusal');
+        } else {
+            assert.equal(calls.length, 1, 'A check that cannot open sends nothing');
+            assert.deepEqual(notices, [['notify', {message: 'Could not open the check from your bank. Pay again to try again.', type: 'error'}]], 'The customer can open the check again');
+        }
+        assert.equal(open, false, `${outcome}: the next Pay can open the check again`);
+        await page.close();
+    }
     console.log('Pay and setup network failures, retry and card declines passed.');
 } catch (error) {
     if (process.env.AE_STRIPE_FAILURE_DIR && activePage && !activePage.isClosed()) {

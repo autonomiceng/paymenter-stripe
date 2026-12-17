@@ -300,6 +300,23 @@ $run('old-tab', function ($invoice, $stripe) use ($gateway) {
     check($result['status'] === 409 && $stripe->charges === [], 'Old checkout must refresh the changed amount before confirmation');
 });
 
+$run('saved-card-authentication-retry', function ($invoice, $stripe) use ($gateway) {
+    $page = \Livewire\Livewire::$component = new class { public array $js = []; public function js($expression) { $this->js[] = $expression; } };
+    try {
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        same('A second saved-card Pay during authentication opens the bank check again', 'Your bank needs you to confirm this payment.',
+            paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement)));
+        check(count($stripe->intents) === 1 && count($stripe->confirms) === 1 && count($page->js) === 2
+            && str_contains($page->js[1], '"secret":"pi_test1_secret"') && str_contains($page->js[1], '"intent":"pi_test1"'),
+            'The page that sent each Pay gets the bank check of the one payment, which is sent once');
+    } finally { \Livewire\Livewire::$component = null; }
+    $stripe->status = 'succeeded';
+    $result = submitElements($gateway, $invoice);
+    check($result['data']['status'] === 'succeeded' && $stripe->intents['pi_test1']->status === 'canceled'
+        && $stripe->charges === [[$result['data']['intent'], 2000, null]] && $stripe->intents[$result['data']['intent']]->payment_method === 'pm_paid',
+        'The card form cancels the saved card waiting on its bank and charges the card typed into it');
+});
+
 $run('authentication', function ($invoice, $stripe) use ($gateway) {
     $once = true;
     $stripe->failure = function ($verb, $path) use ($stripe, &$once) {
@@ -311,7 +328,7 @@ $run('authentication', function ($invoice, $stripe) use ($gateway) {
     $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     check(str_contains($message, 'needs you to confirm this payment'), '402 action-required explains authentication rather than a decline');
     $view = $gateway->pay($invoice, 20);
-    check($view['data']['intent']->id === 'pi_test1' && count($stripe->intents) === 1, 'Checkout resumes the same 3DS intent');
+    check($view['data']['intent'] === null && count($stripe->intents) === 1, 'The card form beside a saved card waiting on its bank takes a new card');
     $stripe->intents['pi_test1']->status = 'requires_confirmation';
     $result = $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'save' => false, 'amount' => 2000]));
     check($result['data']['status'] === 'succeeded' && count($stripe->charges) === 1, 'After 3DS the server rechecks and confirms the same intent');
