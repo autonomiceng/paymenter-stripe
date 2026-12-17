@@ -31,10 +31,8 @@
 @script
 <script>
 // Livewire runs this registration once. Alpine owns each teleported form's lifetime.
-@include('gateways.ae-stripe::stripe-form')
+{!! file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT) !!}
 Alpine.data('aeStripeSetup', (config) => {
-    @include('gateways.ae-stripe::stripe-theme')
-    @include('gateways.ae-stripe::stripe-elements')
     let disposed = false;
     let cleanup = () => {};
     return {

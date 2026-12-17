@@ -40,9 +40,7 @@
 </form>
 @script
 <script>
-    @include('gateways.ae-stripe::stripe-theme')
-    @include('gateways.ae-stripe::stripe-elements')
-    @include('gateways.ae-stripe::stripe-form')
+{!! file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT) !!}
 async function initializePaymentForm() {
     // Livewire effects run before Alpine teleports the modal into body.
     const paymentForm = await new Promise((resolve) => {

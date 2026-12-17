@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Static view contracts complement the offline browser lifecycle test.
 $views = __DIR__ . '/../extension/AeStripe/resources/views/';
-$theme = file_get_contents($views . 'stripe-theme.blade.php');
-$formView = file_get_contents($views . 'stripe-form.blade.php');
+// One file holds the loader, alert, Elements and theme code both forms print.
+$theme = $formView = $elementsView = file_get_contents(__DIR__ . '/../extension/AeStripe/resources/js/stripe-form.js');
+$printsFormScript = static fn ($script) => substr_count($script, '{!! file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT) !!}') === 1;
 foreach (['pay', 'billing-agreement'] as $name) {
     $view = file_get_contents($views . $name . '.blade.php');
     $scriptPosition = strpos($view, '<script>');
@@ -34,7 +35,7 @@ foreach (['pay', 'billing-agreement'] as $name) {
         check(str_contains($script, 'destroy() {') && str_contains($script, 'controller.abort();')
             && str_contains($script, 'paymentElement?.destroy();'), 'Setup form removal releases listeners and Elements');
     }
-    check(str_contains($script, "@include('gateways.ae-stripe::stripe-form')")
+    check($printsFormScript($script)
         && !preg_match('/function (?:loadStripe|showMessage|clearMessage|setLoading|initializationError)\(/', $script)
         && str_contains($script, 'const {showMessage, clearMessage, setLoading, initializationError} = controls;'),
         "$name: the Stripe.js loader, alert and loading state come from the shared form script");
@@ -44,8 +45,7 @@ foreach (['pay', 'billing-agreement'] as $name) {
         && preg_match('/async function confirm' . $submit[1] . '\(expressEvent = null\) \{.*?(clearMessage\(\)|message\.replaceChildren\(\));\s+setLoading\(true\)/s', $view) === 1,
         "$name: the next submit clears the previous error");
     check(!preg_match("/theme:\s*'(night|stripe)'/", $view), "$name: Stripe theme is not hard-coded");
-    check(str_contains($view, "@include('gateways.ae-stripe::stripe-theme')")
-        && str_contains($view, 'appearance: stripeAppearance(form)')
+    check(str_contains($view, 'appearance: stripeAppearance(form)')
         && str_contains($view, 'syncStripeTheme(form, elements)')
         && str_contains($view, 'stopThemeSync();'), "$name: theme derives from the page and follows changes");
 }
@@ -70,7 +70,6 @@ foreach (['pay', 'billing-agreement'] as $name) {
     check($handlerPosition !== false && $mountPosition !== false && $handlerPosition < $mountPosition, "$name: submit handler is installed before mounting");
 }
 // CI has no browser; payment-errors.mjs checks the options Stripe receives.
-$elementsView = file_get_contents($views . 'stripe-elements.blade.php');
 check(str_contains($elementsView, 'const business = businessName ? {business: {name: businessName}} : {};')
     && substr_count($elementsView, '...business,') === 2
     && str_contains(file_get_contents($views . 'pay.blade.php'), 'businessName: @js($businessName),')

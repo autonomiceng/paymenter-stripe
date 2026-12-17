@@ -7,7 +7,8 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const views = new URL('../extension/AeStripe/resources/views/', import.meta.url);
-const theme = readFileSync(new URL('stripe-theme.blade.php', views), 'utf8');
+// The views print the shipped form script; the fixture prints the same file.
+const formScript = readFileSync(new URL('../js/stripe-form.js', views), 'utf8');
 function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hosting', resuming = false, savedConsent = false, amount = 2000, destination = 'https://example.com/return',
     {autoPay = false, savedAutoPay = false} = {}) {
     let source = readFileSync(new URL(`${name}.blade.php`, views), 'utf8')
@@ -20,9 +21,7 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace("@js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '')", JSON.stringify(savedAutoPay))
         .replace('@js($saveConsentVersion)', "'off_session_v3'")
         .replace("@js($autoPay['version'] ?? null)", "'auto_pay_account_v3'")
-        .replace("@include('gateways.ae-stripe::stripe-theme')", theme)
-        .replace("@include('gateways.ae-stripe::stripe-elements')", () => readFileSync(new URL('stripe-elements.blade.php', views), 'utf8'))
-        .replace("@include('gateways.ae-stripe::stripe-form')", () => readFileSync(new URL('stripe-form.blade.php', views), 'utf8'))
+        .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
         .replace(/@if\(config\('settings.tos'\)\)[\s\S]*?@endif/g, '')
         .replace(/@js\(route\('([^']+)'\)\)/g, (_, route) => JSON.stringify('/' + route))
         .replace("@js(route('invoices.show', $invoice) . '?checkPayment=true')", "'/return'")

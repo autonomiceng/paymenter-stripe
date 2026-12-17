@@ -41,6 +41,8 @@ require_once __DIR__ . '/Contracts/AccountPolicy.php';
 class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 {
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
+    // The Stripe form script Pay and Add card print inside their Livewire scripts.
+    public const FORM_SCRIPT = __DIR__ . '/resources/js/stripe-form.js';
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
 
     private Stripe\Settings $settings;

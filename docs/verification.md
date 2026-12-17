@@ -76,7 +76,7 @@ Pending Auto Pay setup for new services is in
 
 Both payment forms stay disabled until Stripe.js, Payment Element and submit handler are
 ready; initialization and confirmation errors remain in the alert for retry.
-Both forms load Stripe.js through `stripe-form.blade.php`, which shares one request per page.
+Both forms load Stripe.js through `resources/js/stripe-form.js`, which shares one request per page.
 When Stripe.js or the Payment Element fails to load, the alert shows "Could not load the payment form.
 Check your connection and try again." with a Try again button that loads the form again.
 Editing the form keeps that error and Try again until the Payment Element is ready.
