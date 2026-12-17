@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
+use Paymenter\Extensions\Gateways\AeStripe\CardLimits;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
@@ -61,7 +62,10 @@ final class Setup
             'type' => 'danger',
             'message' => 'Could not add your payment method. Try again.',
         ]);
-        if ($setupIntent->status !== 'succeeded') return $failed();
+        if ($setupIntent->status !== 'succeeded') {
+            CardLimits::failed($request);
+            return $failed();
+        }
         // Validate if user id matches
         if (Auth::id() != $setupIntent->metadata->user_id) {
             abort(403, 'Unauthorized');
@@ -99,6 +103,8 @@ final class Setup
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
             && Customers::owns($user, $intent), 403);
+        // Each Add card attempt records consent first, so an error left on the setup means the last card failed.
+        if (!empty($intent->last_setup_error)) CardLimits::failed($request);
         if ($intent->status === 'requires_action') {
             abort_unless(($intent->metadata->ae_stripe_setup_consent ?? null) === Saving::SAVE_CONSENT
                 && !empty($intent->metadata->ae_stripe_setup_consent_at)

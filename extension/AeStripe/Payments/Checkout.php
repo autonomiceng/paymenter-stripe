@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money};
-use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, CardLimits};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -206,8 +206,9 @@ final class Checkout
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
                 'client_secret' => $outcome === Outcome::Action ? $intent->client_secret : null]);
         } catch (DisplayException $e) {
-            return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null,
-                'declined' => $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException], 409);
+            $declined = $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException;
+            if ($declined) CardLimits::failed($request);
+            return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null, 'declined' => $declined], 409);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             if (!$token || !$reserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
