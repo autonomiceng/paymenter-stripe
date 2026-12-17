@@ -308,13 +308,24 @@ function payPage(): object
 
 $run('saved-card-authentication-retry', function ($invoice, $stripe) use ($gateway) {
     $page = payPage();
+    $card = new BillingAgreement(['ulid' => '01CARD']);
     try {
-        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, $card));
         same('A second saved-card Pay during authentication opens the bank check again', 'Your bank needs you to confirm this payment.',
-            paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement)));
+            paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, $card)));
         check(count($stripe->intents) === 1 && count($stripe->confirms) === 1 && count($page->js) === 2
-            && str_contains($page->js[1], '"secret":"pi_test1_secret"') && str_contains($page->js[1], '"intent":"pi_test1"'),
-            'The page that sent each Pay gets the bank check of the one payment, which is sent once');
+            && str_contains($page->js[1], '"secret":"pi_test1_secret"') && str_contains($page->js[1], '"intent":"pi_test1"') && str_contains($page->js[1], '"card":"01CARD"'),
+            'The page that sent each Pay gets the bank check of the one payment, which is sent once, beside the card that paid');
+        // Core turns the refusal into a toast. The bank's prompt asks instead, so the page hook drops it from that Pay only.
+        $toast = fn ($message) => new \Livewire\Features\SupportEvents\Event('notify', [['message' => $message, 'type' => 'error']]);
+        $toasts = [];
+        foreach (['bank check' => $page, 'other page' => new \stdClass] as $name => $component) {
+            \Livewire\store($component)->set('dispatched', [$toast('Your bank needs you to confirm this payment.'), $toast('Other')]);
+            \Paymenter\Extensions\Gateways\AeStripe\Payments\Checkout::withoutBankCheckToast($component);
+            $toasts[$name] = array_map(fn ($event) => $event->serialize()['params'][0]['message'], \Livewire\store($component)->get('dispatched'));
+        }
+        same('The Pay that opens the bank check sends no toast of it', ['bank check' => ['Other'],
+            'other page' => ['Your bank needs you to confirm this payment.', 'Other']], $toasts);
     } finally { \Livewire\Livewire::$component = null; }
     $stripe->status = 'succeeded';
     $result = submitElements($gateway, $invoice);

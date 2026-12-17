@@ -214,7 +214,7 @@ class Charges
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentPending();
-            if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request);
+            if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request, $billingAgreement);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             // Before reservation there is no durable retry: let core surface that failure.

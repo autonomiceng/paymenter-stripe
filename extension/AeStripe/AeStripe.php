@@ -161,7 +161,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         });
     }
 
-    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, and the saved method binding. */
+    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, a bank check's toast dropped, and the saved method binding. */
     private function registerPageHooks(): void
     {
         app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
@@ -177,6 +177,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
             $this->settings->hideInternalSettings($component);
             $this->savedNotices->deliverSavedMethodNotice($component, $context);
             $this->inheritance->deliverAutoPayPendingNotice($component, $context);
+            Payments\Checkout::withoutBankCheckToast($component);
         });
         app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
             Bindings::bindNativeSavedMethod($component, $method, $returnEarly);

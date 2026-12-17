@@ -14,7 +14,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use App\Models\Invoice;
+use App\Models\{BillingAgreement, Invoice};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -30,16 +30,17 @@ final class Checkout
 
     /**
      * A saved-card Pay whose bank asks the customer to confirm it. Every caller gets this refusal. When the invoice's
-     * customer sent the Pay from a Livewire page, its response also opens the bank check on the same payment
-     * (resources/js/bank-check.js), and the confirm route then sends the Confirm the check allows or records the refusal,
-     * as it does for the card form.
+     * customer sent the Pay from a Livewire page, its response instead opens the bank check on the same payment
+     * (resources/js/bank-check.js), which keeps every message beside the card, and the confirm route then sends the
+     * Confirm the check allows or records the refusal, as it does for the card form.
      */
-    public function bankCheck($invoice, object $intent, PaymentRequest $request): DisplayException
+    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): DisplayException
     {
         if (Commands::ownerPays($invoice, $request) && $page = \Livewire\Livewire::current()) {
+            \Livewire\store($page)->set('aeStripeBankCheck', true);
             $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
                 'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
-                'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'notice' => self::BANK_CHECK,
+                'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
                 // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
                 'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
                     'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
@@ -49,6 +50,15 @@ final class Checkout
                 . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.$refresh());' . "\n})()");
         }
         return new DisplayException(self::BANK_CHECK);
+    }
+
+    /** The bank's own prompt asks for the check, so the Pay that opens it drops core's toast of this refusal (AeStripe page hooks). */
+    public static function withoutBankCheckToast(object $component): void
+    {
+        if (!\Livewire\store($component)->get('aeStripeBankCheck')) return;
+        $toast = ['name' => 'notify', 'params' => [['message' => self::BANK_CHECK, 'type' => 'error']]];
+        \Livewire\store($component)->set('dispatched', array_values(array_filter(\Livewire\store($component)->get('dispatched', []),
+            fn ($event) => $event->serialize() !== $toast)));
     }
 
     public function pay($invoice, $total)

@@ -13,7 +13,8 @@
 - **Request 3D Secure for payments over**: 200 by default; clearing the field turns it off. A card payment the
   customer makes now for more than this amount asks for 3D Secure the same way. The amount is compared in the
   invoice's own currency, with no conversion. A saved-card payment that asks, by either setting, confirms with
-  the customer present, so a bank step opens in the page where they paid. Their Pay with the same card opens an
+  the customer present, so a bank step opens in the page where they paid, with its messages under that card rather
+  than in notices. Their Pay with the same card opens an
   unfinished step again, or finishes one that passed; their other card or the card form cancels it first. A staff
   payment waits until it ends.
 - **Stripe webhook signing secret**: encrypted endpoint signing secret; never expose it
