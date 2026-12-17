@@ -1,0 +1,18 @@
+name: Provision the pinned Paymenter release
+description: >-
+  Download the public Paymenter release that paymenter.version pins, verify its source digest before extraction, extract
+  it to $RUNNER_TEMP/paymenter and install its locked dependencies. Run it after setup-php with Composer.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        . "$GITHUB_WORKSPACE/paymenter.version"
+        curl --fail --location --retry 3 "https://codeload.github.com/Paymenter/Paymenter/tar.gz/$PAYMENTER_COMMIT" -o "$RUNNER_TEMP/paymenter.tar.gz"
+        # Hash the source tar, independent of codeload gzip compression.
+        gzip -dc "$RUNNER_TEMP/paymenter.tar.gz" > "$RUNNER_TEMP/paymenter.tar"
+        echo "$PAYMENTER_SOURCE_SHA256  $RUNNER_TEMP/paymenter.tar" | sha256sum --check
+        mkdir "$RUNNER_TEMP/paymenter"
+        tar -xf "$RUNNER_TEMP/paymenter.tar" --strip-components=1 -C "$RUNNER_TEMP/paymenter"
+        composer install --working-dir="$RUNNER_TEMP/paymenter" --no-interaction --prefer-dist --no-progress --no-scripts

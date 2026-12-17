@@ -25,6 +25,7 @@ case $phase in
     lint)
         # PHP 8.3+ lints multiple files in one process, with a separate result for each file.
         find extension tests -type f -name '*.php' -exec php -n -l {} +
+        python3 tools/paymenter_pin.py
         ;;
     native) PAY_PENDING_MATRIX=1 exec php -d memory_limit=256M tests/run.php ;;
     browser) PAY_PENDING_MATRIX=browser exec php -d memory_limit=256M tests/run.php ;;
