@@ -82,7 +82,7 @@ foreach ($invalidNative as $reason => $invalid) {
 }
 check($ciProblems($workflow, array_replace_recursive($ciList, ['native-pending' => ['phases' => ['native' => [2 => 'PAY_NEW_INPUT']]]])) !== []
     && $ciProblems($workflow, array_diff_key($ciList, ['browser' => true])) !== [] && $ciProblems($workflow, $ciList + ['extra' => ['phases' => ['lint' => []]]]) !== []
-    && $ciProblems(str_replace("PAY_MARIADB_PASSWORD: locks\n", '', $workflow), $ciList) !== [] && $ciProblems(str_replace('playwright@1.58.2', 'playwright@1.59.0', $workflow), $ciList) !== [],
+    && $ciProblems(str_replace("PAY_MARIADB_PASSWORD: locks\n", '', $workflow), $ciList) !== [] && $ciProblems(str_replace('playwright@1.60.0', 'playwright@1.59.0', $workflow), $ciList) !== [],
     'CI fails a listed input no step receives, a job the list leaves out or adds, and a changed Playwright pin');
 check(!str_contains($workflow, 'PAY_NOTICE_THEME:') && !str_contains($workflow, 'secrets.'), 'Public integration never provisions private themes or credentials');
 check(str_contains($workflow, 'install --only-shell chromium'), 'CI installs only the Playwright headless shell');
