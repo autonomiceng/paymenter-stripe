@@ -419,7 +419,7 @@ final class Returns
                 'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
                 'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
                 'pending' => ['title' => 'Refund pending', 'body' => $amount . ' should reach your payment method in 5 to 10 business days.'],
-                default => ['title' => 'Refund needs review', 'body' => 'Our staff are checking your ' . $amount . ' refund before it is sent.'],
+                default => ['title' => 'Refund needs review', 'body' => 'Our staff are reviewing your ' . $amount . ' refund.'],
             };
             Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
