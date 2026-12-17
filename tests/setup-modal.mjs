@@ -11,12 +11,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 assert(process.env.LIVEWIRE_SCRIPT, 'Set LIVEWIRE_SCRIPT to Paymenter vendor/livewire/livewire/dist/livewire.js');
 const livewire = readFileSync(process.env.LIVEWIRE_SCRIPT, 'utf8');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const theme = readFileSync(`${root}extension/AeStripe/resources/views/stripe-theme.blade.php`, 'utf8');
+// The view prints the shipped form script; the fixture prints the same file.
+const formScript = readFileSync(`${root}extension/AeStripe/resources/js/stripe-form.js`, 'utf8');
 let view = readFileSync(`${root}extension/AeStripe/resources/views/billing-agreement.blade.php`, 'utf8')
     .replace(/\{\{--[\s\S]*?--\}\}/g, '')
-    .replace("@include('gateways.ae-stripe::stripe-theme')", theme)
-    .replace("@include('gateways.ae-stripe::stripe-elements')", () => readFileSync(`${root}extension/AeStripe/resources/views/stripe-elements.blade.php`, 'utf8'))
-    .replace("@include('gateways.ae-stripe::stripe-form')", () => readFileSync(`${root}extension/AeStripe/resources/views/stripe-form.blade.php`, 'utf8'))
+    .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
     .replace('@js($linkDisplay)', "'above_card'")
     .replace('@js($businessName)', "'Fixture Hosting'")
     .replace('@js($saveConsentVersion)', "'off_session_v3'")

@@ -31,10 +31,8 @@
 @script
 <script>
 // Livewire runs this registration once. Alpine owns each teleported form's lifetime.
-@include('gateways.ae-stripe::stripe-form')
+{!! file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT) !!}
 Alpine.data('aeStripeSetup', (config) => {
-    @include('gateways.ae-stripe::stripe-theme')
-    @include('gateways.ae-stripe::stripe-elements')
     let disposed = false;
     let cleanup = () => {};
     return {
@@ -42,48 +40,23 @@ Alpine.data('aeStripeSetup', (config) => {
             const form = this.$el;
             const expressContainer = form.querySelector('#express-checkout');
             const controller = new AbortController();
-            let release = () => {};
-            cleanup = () => {
-                controller.abort();
-                release();
-            };
             // Both choices open together once Stripe is ready, and lock together while one saves.
-            const controls = stripeFormControls(form, {inertUntilReady: true, isDisposed: () => disposed, onRetry: start,
-                scrollToMessage: true, busyLabel: 'Saving...'});
-            const {showMessage, clearMessage, setLoading, initializationError} = controls;
+            const controls = stripeFormControls(form, {inertUntilReady: true, isDisposed: () => disposed,
+                onRetry: () => attempts.start(), scrollToMessage: true, busyLabel: 'Saving...'});
+            const {showMessage, clearMessage, setLoading} = controls;
             // Block native submits even while Stripe.js is loading.
             form.addEventListener('submit', (event) => event.preventDefault(), {signal: controller.signal});
-            // Try again releases the failed attempt and starts a new one.
-            async function start() {
-                release();
-                const attempt = new AbortController();
-                let paymentElement;
-                let expressCheckout;
-                let stopThemeSync = () => {};
-                release = () => {
-                    attempt.abort();
-                    stopThemeSync();
-                    paymentElement?.destroy();
-                    expressCheckout?.destroy();
-                    expressCheckout = null;
-                    paymentElement = null;
-                    stopThemeSync = () => {};
-                    // The Link row belongs to this attempt; the next one shows it after its own Link reports.
-                    if (!disposed) expressContainer.hidden = true;
-                };
-                const current = forAttempt(attempt.signal);
-                try {
-                    await loadStripe();
-                    if (disposed || attempt.signal.aborted || !form.isConnected) return;
+            const attempts = stripeAttempts(form, controls, {
+                isDisposed: () => disposed,
+                // The Link row belongs to the attempt; the next one shows it after its own Link reports.
+                onRelease() { if (!disposed) expressContainer.hidden = true; },
+                open({signal, current}) {
                     const stripe = Stripe(config.publishableKey);
                     const created = createStripeElements(stripe, {clientSecret: config.clientSecret, appearance: stripeAppearance(form)}, {
                         linkDisplay: config.linkDisplay, name: config.name, email: config.email, businessName: config.businessName, ownTerms: true,
                         onLinkAvailability: current(available => { if (!disposed) expressContainer.hidden = !available; }),
                     });
-                    const {elements} = created;
-                    paymentElement = created.paymentElement;
-                    expressCheckout = created.expressCheckout;
-                    stopThemeSync = syncStripeTheme(form, elements);
+                    const {elements, paymentElement, expressCheckout} = created;
                     let complete = false;
                     paymentElement.on('change', current((event) => {
                         if (!controls.loading) clearMessage();
@@ -92,10 +65,10 @@ Alpine.data('aeStripeSetup', (config) => {
                     form.addEventListener('submit', (event) => {
                         event.preventDefault();
                         confirmSetup();
-                    }, {signal: attempt.signal});
+                    }, {signal});
                     expressCheckout?.on('confirm', event => confirmSetup(event));
                     async function confirmSetup(expressEvent = null) {
-                        if (disposed || attempt.signal.aborted || controls.loading || !controls.ready) {
+                        if (disposed || signal.aborted || controls.loading || !controls.ready) {
                             expressEvent?.paymentFailed({reason: 'fail'});
                             return;
                         }
@@ -113,7 +86,7 @@ Alpine.data('aeStripeSetup', (config) => {
                                 if (checked.error) throw checked.error;
                             }
                             const result = await fetch(config.consentUrl, {
-                                method: 'POST', signal: attempt.signal,
+                                method: 'POST', signal,
                                 headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': config.csrf},
                                 // The customer chose Link or Save card in the Add card dialog, so the choice is the consent.
                                 body: JSON.stringify({intent: config.intent, consent: true, version: config.consentVersion}),
@@ -138,16 +111,14 @@ Alpine.data('aeStripeSetup', (config) => {
                             setLoading(false);
                         }
                     }
-                    paymentElement.on('ready', current(() => { controls.ready = true; setLoading(false); }));
-                    paymentElement.on('loaderror', current(initializationError));
-                    paymentElement.mount(form.querySelector('#payment-element'));
-                    created.mountExpress(form.querySelector('#express-checkout-element'));
-                } catch (error) {
-                    release();
-                    initializationError();
-                }
-            }
-            return start();
+                    return created;
+                },
+            });
+            cleanup = () => {
+                controller.abort();
+                attempts.release();
+            };
+            return attempts.start();
         },
         destroy() {
             disposed = true;

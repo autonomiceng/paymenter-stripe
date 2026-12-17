@@ -23,8 +23,8 @@
    ]
     },
     {
-      "area": "customer views: native and browser render them; the MariaDB cases read only the view data",
-      "paths": ["extension/AeStripe/resources/views/**"],
+      "area": "customer views and their form script: native and browser render them; the MariaDB cases read only the view data",
+      "paths": ["extension/AeStripe/resources/views/**", "extension/AeStripe/resources/js/**"],
       "offline": ["all"],
       "jobs": ["native", "browser"]
     },

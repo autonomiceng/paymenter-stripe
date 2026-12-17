@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Static view contracts complement the offline browser lifecycle test.
 $views = __DIR__ . '/../extension/AeStripe/resources/views/';
-$theme = file_get_contents($views . 'stripe-theme.blade.php');
-$formView = file_get_contents($views . 'stripe-form.blade.php');
+// One file holds the loader, alert, Elements and theme code both forms print.
+$theme = $formView = $elementsView = file_get_contents(__DIR__ . '/../extension/AeStripe/resources/js/stripe-form.js');
+$printsFormScript = static fn ($script) => substr_count($script, '{!! file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT) !!}') === 1;
 foreach (['pay', 'billing-agreement'] as $name) {
     $view = file_get_contents($views . $name . '.blade.php');
     $scriptPosition = strpos($view, '<script>');
@@ -32,11 +33,12 @@ foreach (['pay', 'billing-agreement'] as $name) {
         check(str_contains($script, 'const form = this.$el;') && !str_contains($script, 'document.getElementById(')
             && !str_contains(substr($script, strpos($script, "Alpine.data('aeStripeSetup'")), 'document.querySelector('), 'Setup DOM access stays scoped to its own form');
         check(str_contains($script, 'destroy() {') && str_contains($script, 'controller.abort();')
-            && str_contains($script, 'paymentElement?.destroy();'), 'Setup form removal releases listeners and Elements');
+            && str_contains($script, 'attempts.release();') && str_contains($formView, 'created?.paymentElement.destroy();'),
+            'Setup form removal releases listeners and Elements');
     }
-    check(str_contains($script, "@include('gateways.ae-stripe::stripe-form')")
+    check($printsFormScript($script)
         && !preg_match('/function (?:loadStripe|showMessage|clearMessage|setLoading|initializationError)\(/', $script)
-        && str_contains($script, 'const {showMessage, clearMessage, setLoading, initializationError} = controls;'),
+        && str_contains($script, 'const {showMessage, clearMessage, setLoading} = controls;'),
         "$name: the Stripe.js loader, alert and loading state come from the shared form script");
     check(str_contains($view, '<div id="error-message" role="alert"'), "$name: errors are announced and stay mounted");
     // The form and the Link button share one confirm function; it clears the previous error before loading.
@@ -44,10 +46,9 @@ foreach (['pay', 'billing-agreement'] as $name) {
         && preg_match('/async function confirm' . $submit[1] . '\(expressEvent = null\) \{.*?(clearMessage\(\)|message\.replaceChildren\(\));\s+setLoading\(true\)/s', $view) === 1,
         "$name: the next submit clears the previous error");
     check(!preg_match("/theme:\s*'(night|stripe)'/", $view), "$name: Stripe theme is not hard-coded");
-    check(str_contains($view, "@include('gateways.ae-stripe::stripe-theme')")
-        && str_contains($view, 'appearance: stripeAppearance(form)')
-        && str_contains($view, 'syncStripeTheme(form, elements)')
-        && str_contains($view, 'stopThemeSync();'), "$name: theme derives from the page and follows changes");
+    check(str_contains($view, 'appearance: stripeAppearance(form)')
+        && str_contains($formView, 'stopThemeSync = syncStripeTheme(form, created.elements);')
+        && str_contains($formView, 'stopThemeSync();'), "$name: theme derives from the page and follows changes");
 }
 check(str_contains($theme, '[data-theme="dark"], [data-theme="light"], .dark, .light'), 'Explicit page theme markers win');
 check(str_contains($theme, "matchMedia('(prefers-color-scheme: dark)')"), 'OS colour scheme is the last fallback');
@@ -56,21 +57,23 @@ foreach (['pay', 'billing-agreement'] as $name) {
     $view = file_get_contents($views . $name . '.blade.php');
     check(str_contains($view, 'Js::from(auth()->user()->name)') && str_contains($view, 'Js::from(auth()->user()->email)'), "$name: customer details use script-safe values");
     check(str_contains($view, '<button id="submit" disabled'), "$name: submission starts disabled");
-    check(str_contains($view, "paymentElement.on('ready', current(() => { controls.ready = true; setLoading(false); }));")
-        && str_contains($view, "paymentElement.on('loaderror', current(initializationError));")
-        && preg_match('/await loadStripe\(\);.*\} catch \(error\) \{\s+release\(\);\s+initializationError\(\);/s', $view) === 1
-        && str_contains($view, 'onRetry: start') && !str_contains($view, "createElement('script')"),
+    check(str_contains($formView, "created.paymentElement.on('ready', current(() => { controls.ready = true; controls.setLoading(false); }));")
+        && str_contains($formView, "created.paymentElement.on('loaderror', current(controls.initializationError));")
+        && preg_match('/await loadStripe\(\);.*\} catch \(error\) \{\s+release\(\);\s+controls\.initializationError\(\);/s', $formView) === 1
+        && str_contains($view, 'onRetry: () => attempts.start()') && !str_contains($view, "createElement('script')"),
         "$name: readiness gates submission, and a Stripe.js or Element failure shows the error with Try again");
-    check(str_contains($view, 'const current = forAttempt(attempt.signal);')
+    check(str_contains($formView, 'const current = handler => (...args) => { if (!signal.aborted) return handler(...args); };')
+        && str_contains($view, 'open({signal, current}) {')
         && str_contains($view, 'onLinkAvailability: current(') && str_contains($view, "paymentElement.on('change', current(")
-        && preg_match('/async function confirm(?:Payment|Setup)\(expressEvent = null\) \{\s+if \((?:disposed \|\| )?attempt\.signal\.aborted \|\| /', $view) === 1,
+        && preg_match('/async function confirm(?:Payment|Setup)\(expressEvent = null\) \{\s+if \((?:disposed \|\| )?signal\.aborted \|\| /', $view) === 1,
         "$name: events from a released attempt cannot change Link, readiness, errors or confirmation");
-    $handlerPosition = strpos($view, "form.addEventListener('submit'");
-    $mountPosition = strpos($view, "paymentElement.mount(");
-    check($handlerPosition !== false && $mountPosition !== false && $handlerPosition < $mountPosition, "$name: submit handler is installed before mounting");
+    // open() adds the form's submit handler; the shared attempt mounts only after open() returns.
+    $openPosition = strpos($view, 'open({signal, current}) {');
+    check($openPosition !== false && strpos($view, "form.addEventListener('submit'", $openPosition) !== false
+        && strpos($formView, 'created = open(') < strpos($formView, 'created.paymentElement.mount('),
+        "$name: submit handler is installed before mounting");
 }
 // CI has no browser; payment-errors.mjs checks the options Stripe receives.
-$elementsView = file_get_contents($views . 'stripe-elements.blade.php');
 check(str_contains($elementsView, 'const business = businessName ? {business: {name: businessName}} : {};')
     && substr_count($elementsView, '...business,') === 2
     && str_contains(file_get_contents($views . 'pay.blade.php'), 'businessName: @js($businessName),')
