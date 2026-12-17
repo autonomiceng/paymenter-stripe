@@ -115,9 +115,43 @@ function stripeFormControls(form, {onRetry, onLoading = () => {}, locked = () =>
     };
     return controls;
 }
-// Try again replaces the Elements; a released attempt's late events must not change the new form.
-function forAttempt(signal) {
-    return handler => (...args) => { if (!signal.aborted) return handler(...args); };
+// Each load of the card form is one attempt, and Try again or closing the form releases it. An attempt owns its
+// Elements and theme listener. open(attempt) creates its Elements and adds the form's own handlers: they take
+// attempt.signal, and wrap Stripe events in attempt.current, so a released attempt's late events cannot change the
+// next one. onRelease resets what belonged to the attempt.
+function stripeAttempts(form, controls, {open, onRelease = () => {}, isDisposed = () => false}) {
+    let release = () => {};
+    async function start() {
+        release();
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const current = handler => (...args) => { if (!signal.aborted) return handler(...args); };
+        let created = null;
+        let stopThemeSync = () => {};
+        release = () => {
+            controller.abort();
+            stopThemeSync();
+            created?.paymentElement.destroy();
+            created?.expressCheckout?.destroy();
+            created = null;
+            stopThemeSync = () => {};
+            onRelease();
+        };
+        try {
+            await loadStripe();
+            if (isDisposed() || signal.aborted || !form.isConnected) return;
+            created = open({signal, current});
+            stopThemeSync = syncStripeTheme(form, created.elements);
+            created.paymentElement.on('ready', current(() => { controls.ready = true; controls.setLoading(false); }));
+            created.paymentElement.on('loaderror', current(controls.initializationError));
+            created.paymentElement.mount(form.querySelector('#payment-element'));
+            created.mountExpress(form.querySelector('#express-checkout-element'));
+        } catch (error) {
+            release();
+            controls.initializationError();
+        }
+    }
+    return {start, release: () => release()};
 }
 
 // A form with its own saving consent passes ownTerms, so Stripe's card terms do not repeat it.

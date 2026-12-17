@@ -70,9 +70,9 @@ async function initializePaymentForm() {
     let complete = false;
     // A declined resumed payment keeps the form and its error until the customer refreshes.
     const controls = stripeFormControls(form, {
-        scrollToMessage: true, locked: () => refreshRequired, onLoading: updateSaveCard, onRetry: start,
+        scrollToMessage: true, locked: () => refreshRequired, onLoading: updateSaveCard, onRetry: () => attempts.start(),
     });
-    const {showMessage, clearMessage, setLoading, initializationError} = controls;
+    const {showMessage, clearMessage, setLoading} = controls;
     const refreshPayment = document.getElementById('refresh-payment');
     refreshPayment.addEventListener('click', () => window.location.reload());
     const saveCard = document.getElementById('save-card');
@@ -111,33 +111,13 @@ async function initializePaymentForm() {
         updateSubmitLabel();
         clearMessage();
     });
-    let release = () => {};
-    $wire.on('invoice.payment.cancelled', () => release());
-
-    // Try again releases the failed attempt and starts a new one.
-    async function start() {
-        release();
-        const attempt = new AbortController();
-        let paymentElement = null;
-        let expressCheckout = null;
-        let stopThemeSync = () => {};
-        release = () => {
-            attempt.abort();
-            stopThemeSync();
-            paymentElement?.destroy();
-            expressCheckout?.destroy();
-            paymentElement = null;
-            expressCheckout = null;
-            stopThemeSync = () => {};
-            // Link and the card choice belong to this attempt; the next one starts without them.
+    const attempts = stripeAttempts(form, controls, {
+        // Link and the card choice belong to the attempt; the next one starts without them.
+        onRelease() {
             canSave = resuming && savedConsent;
             updateLinkAvailability(false);
-        };
-        const current = forAttempt(attempt.signal);
-        try {
-            await loadStripe();
-            if (attempt.signal.aborted || !form.isConnected) return;
-
+        },
+        open({signal, current}) {
             var stripe = Stripe(
                 @js($stripePublishableKey)
             );
@@ -166,9 +146,7 @@ async function initializePaymentForm() {
                 allowExpress: !resuming,
                 onLinkAvailability: current(updateLinkAvailability),
             });
-            const {elements, mountExpress} = created;
-            paymentElement = created.paymentElement;
-            expressCheckout = created.expressCheckout;
+            const {elements, paymentElement, expressCheckout} = created;
             let finishOptionsUpdate = null;
             elements.on('update-end', () => finishOptionsUpdate?.());
             function handleDeclinedPayment() {
@@ -191,16 +169,14 @@ async function initializePaymentForm() {
                 updateSaveCard();
             }));
 
-            stopThemeSync = syncStripeTheme(form, elements);
-
             form.addEventListener('submit', (event) => {
                 event.preventDefault();
                 confirmPayment();
-            }, {signal: attempt.signal});
+            }, {signal});
             expressCheckout?.on('confirm', (event) => confirmPayment(event));
 
             async function confirmPayment(expressEvent = null) {
-                if (attempt.signal.aborted || !controls.ready || controls.loading || refreshRequired) {
+                if (signal.aborted || !controls.ready || controls.loading || refreshRequired) {
                     expressEvent?.paymentFailed({reason: 'fail'});
                     return;
                 }
@@ -315,17 +291,11 @@ async function initializePaymentForm() {
                     setLoading(false);
                 }
             }
-
-            paymentElement.on('ready', current(() => { controls.ready = true; setLoading(false); }));
-            paymentElement.on('loaderror', current(initializationError));
-            paymentElement.mount('#payment-element');
-            mountExpress('#express-checkout-element');
-        } catch (error) {
-            release();
-            initializationError();
-        }
-    }
-    return start();
+            return created;
+        },
+    });
+    $wire.on('invoice.payment.cancelled', () => attempts.release());
+    return attempts.start();
 }
 initializePaymentForm();
 </script>
