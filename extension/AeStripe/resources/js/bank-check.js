@@ -40,7 +40,7 @@ async function finishBankCheck(check) {
 
 // The one way a bank check speaks: a line under the card that paid, never a toast over the Pay dialog. A new check
 // clears it, as the bank's own prompt is the message while it is open, and so does picking another way to pay. The
-// card is its radio's label (Beco's Pay dialog) or the row that selects it (core's theme). Both themes build these
+// card is its radio's label (a host theme's Pay dialog) or the row that selects it (core's theme). Both themes build these
 // utilities for their own views, so the line takes the theme's error colour.
 function bankCheckNote(card) {
     document.querySelectorAll('[data-ae-stripe-bank-check]').forEach(line => line.remove());

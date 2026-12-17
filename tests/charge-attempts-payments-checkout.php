@@ -362,7 +362,7 @@ $run('saved-card-authentication-auto-pay', function ($invoice, $stripe) use ($ga
         'A plain Pay after a refused Pay and turn on Auto Pay is its own payment, and its bank check sends no Auto Pay opt-in');
 });
 
-/** A saved-card Pay whose bank check passed, while its request to Beco was lost: Stripe asks for the Confirm again. */
+/** A saved-card Pay whose bank check passed, while its request to the panel was lost: Stripe asks for the Confirm again. */
 function passedBankCheck($gateway, $invoice, $stripe): void
 {
     $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));

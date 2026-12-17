@@ -830,7 +830,7 @@ try {
     const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12?checkPayment=true', card: '01CARD',
         body: {invoice: 12, intent: 'fixture-intent', amount: 25000, save: false, auto_pay: false}};
     const expression = '(async () => {\n' + formScript + bankScript + '\nawait finishBankCheck(' + JSON.stringify(check) + ');\n})()';
-    // The choices as Beco's Pay dialog draws them: a radio per saved card and one for New card. Core's theme draws a row
+    // The choices as a host theme's Pay dialog draws them: a radio per saved card and one for New card. Core's theme draws a row
     // that selects each saved card.
     const dialog = `<label><input type="radio" name="pay-with" value="01CARD" checked><span id="card">Visa 3155<span>Expires 12/2034</span>
         <span data-ae-stripe-bank-check>An earlier check's message</span></span></label>
