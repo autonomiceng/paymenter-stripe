@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, ErrorRead};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\User;
@@ -122,7 +122,7 @@ final class Setup
                 'return_url' => route('extensions.gateways.ae-stripe.setup-agreement'), 'use_stripe_sdk' => 'true',
             ]);
         } catch (RequestException $e) {
-            $code = $e->response->json('error.code');
+            $code = ErrorRead::ofRequest($e)->code;
             if ($e->response->json('error.type') !== 'card_error' && !CardLimits::bankCheck($code)) throw $e;
             if (!CardLimits::bankCheck($code)) CardLimits::failed($request);
             // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.
