@@ -50,7 +50,7 @@ final class TurnOn
             try {
                 $charge();
             } catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {
-                return ['id' => (int) $invoice->id, 'status' => 'processing'];
+                return ['id' => (int) $invoice->id, 'status' => 'processing', 'known' => $e->processing];
             } catch (\Paymenter\Extensions\Gateways\AeStripe\BankCheckException $e) {
                 return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()] + array_filter(['bank_check' => $e->check]);
             } catch (\App\Exceptions\DisplayException $e) {
@@ -76,7 +76,8 @@ final class TurnOn
             }
             return $result;
         }
-        if ($paid['status'] === 'processing') return ['message' => 'The payment is processing. Auto Pay turns on once it goes through.'] + $result;
+        // The line stays 'processing' either way; the words say whether the payment is processing or still being checked.
+        if ($paid['status'] === 'processing') return ['message' => ($paid['known'] ? 'Payment processing.' : 'Checking payment.') . ' Auto Pay turns on once it goes through.'] + $result;
         return ['message' => 'The payment went through, but Auto Pay did not turn on. Turn it on in Payment methods.'] + $result;
     }
 }

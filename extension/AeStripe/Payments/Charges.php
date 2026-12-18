@@ -213,7 +213,7 @@ class Charges
             $outcome = $payment->outcome;
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-            if ($outcome === Outcome::Funds) Rules::paymentPending(Rules::PROCESSING);
+            if ($outcome === Outcome::Funds) Rules::paymentProcessing();
             if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request, $billingAgreement);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {

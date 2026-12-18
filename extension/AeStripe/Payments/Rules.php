@@ -78,6 +78,12 @@ final class Rules
         throw new PaymentPendingException($message);
     }
 
+    /** A payment known to be processing (Outcome::Funds), as against one whose outcome is still being checked. */
+    public static function paymentProcessing(): never
+    {
+        throw new PaymentPendingException(self::PROCESSING, processing: true);
+    }
+
     /** A scheduled renewal owns the invoice: its next charge date (epoch seconds) when one is set. */
     public static function autoPayScheduled(?int $due): never
     {

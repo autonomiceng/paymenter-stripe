@@ -144,7 +144,7 @@ final class Commands
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
             // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
-                if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentPending(Rules::PROCESSING);
+                if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentProcessing();
             }
             if (self::quoteChanged($request, $amount, $current->currency_code)) throw new DisplayException(self::AMOUNT_CHANGED);
             if ($request->needsAutoPay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $request->agreementId) {

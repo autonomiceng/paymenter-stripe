@@ -249,8 +249,9 @@ final class Checkout
         [$intent, $outcome] = $this->continuePayment($invoice, $intent, Money::toMinorUnits($amount, $invoice->currency_code),
             ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']);
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-        // An owed Confirm Stripe has not decided yet is still in flight, like funds on the way.
-        if ($outcome === Outcome::Funds || $outcome === Outcome::Pending) Rules::paymentPending();
+        if ($outcome === Outcome::Funds) Rules::paymentProcessing();
+        // An owed Confirm Stripe has not decided yet: its outcome is still being checked.
+        if ($outcome === Outcome::Pending) Rules::paymentPending();
         if ($outcome === Outcome::Action) {
             throw $this->bankCheck($invoice, $intent, new PaymentRequest(Payer::SavedCard, metadata: (array) $intent->metadata), $card);
         }
