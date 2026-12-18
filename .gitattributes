@@ -1,2 +1,2 @@
-/extension/AeStripe/Sdk/** linguist-vendored
+/extension/AeStripe/vendor/** linguist-vendored
 /tools/stripe-php-*.zip linguist-vendored

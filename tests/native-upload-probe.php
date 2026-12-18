@@ -75,7 +75,7 @@ $sdk::setEnableTelemetry(false);
 new $client(['api_key' => 'fixture', 'stripe_version' => ($prefix . 'StripeRequest')::API_VERSION]);
 Stripe\Stripe::setEnableTelemetry(true);
 new Stripe\StripeClient('fixture');
-if ((new ReflectionClass($client))->getFileName() !== $destination . '/Sdk/Lib/StripeClient.php'
+if ((new ReflectionClass($client))->getFileName() !== $destination . '/vendor/stripe-php/Lib/StripeClient.php'
     || !is_file($sdk::getCABundlePath()) || $sdk::getEnableTelemetry() || !Stripe\Stripe::getEnableTelemetry()) {
     throw new RuntimeException('Installed Stripe SDK or its CA is missing or shares state with the original SDK');
 }

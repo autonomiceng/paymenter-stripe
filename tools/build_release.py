@@ -14,7 +14,7 @@ SOURCES = ('extension/AeStripe', 'LICENSE', 'UPSTREAM.md', 'NOTICES.md', 'README
 SDK = 'tools/stripe-php-23.1.0.zip'
 SDK_COMMIT = b'6694b4d8826927896c9a1e57a26a8dbffb69f732'
 SDK_SHA256 = 'f40fea6c9b90a42babcc28ecb9a14b7290b4392501dbbef1e56c5990d2ae3cb2'
-SDK_RUNTIME = 'extension/AeStripe/Sdk'
+SDK_RUNTIME = 'extension/AeStripe/vendor/stripe-php'
 SDK_NAMESPACE = rb'Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib'
 
 

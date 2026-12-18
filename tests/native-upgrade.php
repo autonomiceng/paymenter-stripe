@@ -62,7 +62,7 @@ try {
         'import shutil, sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data");'
             . 'shutil.copytree(sys.argv[2] + "/extension/AeStripe", sys.argv[3] + "/AeStripe")',
         $uploadDirectory . '/base.tar', $uploadDirectory . '/base', $upgrade]);
-    check($status === 0 && !file_exists($upgrade . '/AeStripe/Sdk'), 'The installed upgrade fixture predates the SDK');
+    check($status === 0 && !file_exists($upgrade . '/AeStripe/vendor/stripe-php'), 'The installed upgrade fixture predates the SDK');
     foreach (['installed/StripeSaved', 'absent', 'upgraded/extensions/Gateways/AeStripe'] as $index => $installedCopy) {
         $candidate = $uploadDirectory . '/candidate-' . $index;
         [$status, $output] = $uploadProcess(['python3', '-c',
