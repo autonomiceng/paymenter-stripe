@@ -28,9 +28,8 @@ sandbox checks are pending. Complete them before accepting live payments.
   to AE Stripe, removes it and turns off its webhook, with Undo while AE Stripe holds no payment and no card of its own.
 - [Offline tests and sandbox verification](docs/verification.md).
 
-Run `DOMAINS_SRC=/path/to/paymenter-domains php -n tests/run.php`; the checkout must contain the commit in
-`tests/fixtures/domains.pin`, whose published renewal contract the tests load. No other downloads or network are required. Build with
-`python3 tools/build_release.py --output dist/AeStripe.zip`.
+Follow [Contributing](CONTRIBUTING.md) to run the offline tests with the pinned Domains checkout and Paymenter’s
+Brick Math. Build with `python3 tools/build_release.py --output dist/AeStripe.zip`.
 
 Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload it
 through Paymenter's extension uploader; follow [installation](docs/install.md)

@@ -48,6 +48,16 @@ if (getenv('PAY_CLEANUP_CASE') === 'notice-native' || getenv('PAY_BINDING_CASE')
     require __DIR__ . '/native-saved-notices.php';
     return;
 }
+$app = getenv('PAYMENTER_TEST_APP');
+if (!$app || !is_file($app . '/vendor/brick/math/src/BigDecimal.php')) {
+    throw new RuntimeException('Set PAYMENTER_TEST_APP to the pinned Paymenter release with its Composer dependencies installed');
+}
+// Load only Brick Math alongside the offline fakes.
+require_once $app . '/vendor/composer/ClassLoader.php';
+$loader = new \Composer\Autoload\ClassLoader();
+$loader->addPsr4('Brick\\Math\\', $app . '/vendor/brick/math/src');
+$loader->register();
+
 require __DIR__ . '/fakes.php';
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
 
@@ -127,7 +137,7 @@ Http::$handler = function ($verb, $path, $data) use (&$intent, &$method) {
 // Select the existing behavior fragments without running the full offline suite.
 if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
-        'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'checkout-owner',
+        'amounts', 'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'checkout-owner',
         'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],

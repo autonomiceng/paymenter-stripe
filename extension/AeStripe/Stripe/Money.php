@@ -2,6 +2,10 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
+use Brick\Math\BigDecimal;
+use Brick\Math\Exception\IntegerOverflowException;
+use Brick\Math\RoundingMode;
+
 /** Stripe's integer minor units for an amount and currency, and the one way people see such an amount. Pure. */
 final class Money
 {
@@ -15,21 +19,25 @@ final class Money
     {
         // Normalize binary float noise; decimal strings are rounded directly, without a float cast.
         $decimal = is_float($amount) ? sprintf('%.12F', $amount) : (string) $amount;
-        if (!preg_match('/^(-?)([0-9]+)(?:\.([0-9]+))?$/D', $decimal, $parts)) {
+        if (!preg_match('/^-?[0-9]+(?:\.[0-9]+)?$/D', $decimal)) {
             throw new \InvalidArgumentException('Invalid payment amount');
         }
-        $compatibility = in_array(strtolower($currency), ['isk', 'ugx'], true);
+        $currency = strtolower($currency);
         $places = self::currencyDecimals($currency);
-        $fraction = str_pad($parts[3] ?? '', $places + 1, '0');
-        $digits = ltrim($parts[2] . substr($fraction, 0, $places), '0') ?: '0';
-        // Reserve one integer unit for half-up rounding, including negative amounts.
-        $limit = (string) ($compatibility ? intdiv(PHP_INT_MAX, 100) - 1 : PHP_INT_MAX - 1);
-        if (strlen($digits) > strlen($limit) || (strlen($digits) === strlen($limit) && strcmp($digits, $limit) > 0)) {
+        $multiplier = match (true) {
+            $currency === 'isk', $currency === 'ugx' => 100,
+            in_array($currency, self::THREE_DECIMAL, true) => 10,
+            default => 1,
+        };
+        try {
+            return BigDecimal::of($decimal)
+                ->toScale($places, RoundingMode::HalfUp)
+                ->getUnscaledValue()
+                ->multipliedBy($multiplier)
+                ->toInt();
+        } catch (IntegerOverflowException) {
             throw new \InvalidArgumentException('Payment amount too large');
         }
-        $minor = (int) $digits + ((int) $fraction[$places] >= 5 ? 1 : 0);
-        $minor *= $compatibility ? 100 : (in_array(strtolower($currency), self::THREE_DECIMAL, true) ? 10 : 1);
-        return $parts[1] === '-' ? -$minor : $minor;
     }
 
     public static function currencyDecimals(string $currency): int

@@ -44,8 +44,11 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
-          tools: none
+          extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
+          tools: composer:v2
           coverage: none
+      - name: Provision the pinned public Paymenter release
+        uses: ./.github/actions/paymenter
       - name: Fetch the pinned Domains commit
         shell: bash
         run: |
@@ -55,6 +58,7 @@ jobs:
       - name: Run offline behavior tests
         env:
           DOMAINS_SRC: ${{ runner.temp }}/domains
+          PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
           PAY_CI_ENTERED: ${{ runner.temp }}/entered
         run: tools/ci.sh offline
       - name: Keep the loaded test file list for the coverage job
