@@ -12,6 +12,7 @@ interface ReceiptOwner
     public function withReceiptScope(int $ownerId, callable $callback): mixed;
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array;
     public function refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array;
+    /** Each receipt includes cash_notes_minor, the total of its linked active credit notes on this invoice in minor units. */
     public function receiptPostingFacts(Invoice $invoice, bool $locked = false): array;
     public function receiptLedger(Invoice $invoice): array;
     public function receiptLedgerProjection(Invoice $invoice): array;

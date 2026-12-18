@@ -105,6 +105,10 @@ $reset = function () use ($owner) {
         $note = $invoice->adjustmentNotes()->sole();
         $entry = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $stripe->intent->id)->where('kind', $kind)->sole();
         check(($entry->note_id ?? null) === $note->id, 'A return links its one credit note to the posting entry across replay');
+        $facts = fn () => $gateway->receiptPostingFacts($invoice)['receipts'][$stripe->intent->id];
+        same('The receipt reports its active refund note in minor units', 500, $facts()['cash_notes_minor'] ?? null);
+        $note->update(['status' => 'voided']);
+        same('A voided refund note drops out of the receipt facts', 0, $facts()['cash_notes_minor']);
     }
 })();
 
