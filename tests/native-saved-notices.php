@@ -70,13 +70,15 @@ $invoice = App\Models\Invoice::create(['user_id' => $user->id, 'currency_code' =
 $other = App\Models\Invoice::create(['user_id' => $user->id, 'currency_code' => 'USD', 'due_at' => now()->addWeek(), 'status' => 'pending']);
 foreach ([$invoice, $other] as $bill) $bill->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Fixture']);
 $native = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
+$stripeKey = 'rk_test_fixture';
+$native->settings()->create(['key' => 'stripe_secret_key', 'value' => $stripeKey, 'encrypted' => true]);
 $user->properties()->create(['key' => 'stripe_id', 'value' => 'cus_fixture']);
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';
 require_once __DIR__ . '/Support/invoke.php';
 require_once __DIR__ . '/Support/StripeHttp.php';
 StripeHttp::installNative();
 require_once __DIR__ . '/fixtures/checkout-command.php';
-$gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture']);
+$gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => $stripeKey]);
 $gateway->boot();
 $checks = 0;
 $assert = function ($condition, $label) use (&$checks) { if (!$condition) throw new RuntimeException($label); ++$checks; };

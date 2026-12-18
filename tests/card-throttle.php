@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Cache;
 
 // Saving a card locks through a shared cache store. The limiter keeps the array store it was given at boot.
 nativeSharedCache();
+$nativeGateway->settings()->create(['key' => 'stripe_secret_key', 'value' => 'fake-secret', 'encrypted' => true]);
 // Paymenter's session token check is not under test; the owner is signed in by the harness.
 app()->instance(App\Http\Middleware\ResolveUserSession::class, new class { public function handle($request, $next) { return $next($request); } });
 // The gateway added its routes after the router indexed names.
