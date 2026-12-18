@@ -69,6 +69,8 @@ App\Models\Invoice::creating(function ($invoice) { $invoice->send_create_email =
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
 $gateway->boot();
 require_once __DIR__ . '/Support/invoke.php';
+require_once __DIR__ . '/Support/StripeHttp.php';
+StripeHttp::installNative();
 
 // A process stops before the first statement or Stripe request matching a pause pattern, says "paused" on stdout and
 // waits for a line on stdin. The driver uses it to hold one session at a chosen point while the other runs.
@@ -85,7 +87,7 @@ function pausePoint(string $subject): void
 }
 DB::connection()->beforeExecuting(fn ($sql) => pausePoint($sql));
 
-/** A Stripe API error response; the client raises a real RequestException for it. */
+/** A Stripe API error response. */
 class StripeFixtureError extends RuntimeException
 {
     public function __construct(public int $status, public array $body = []) { parent::__construct('Stripe fixture HTTP ' . $status); }
@@ -99,7 +101,7 @@ Http::fake(function ($request) {
     pausePoint(strtoupper($verb) . ' ' . $path);
     $GLOBALS['stripeCalls'][] = [$verb, $path];
     try { $value = ($GLOBALS['stripeHandler'])($verb, $path, $request->data(), $request); }
-    catch (StripeFixtureError $e) { return Http::response($e->body, $e->status); }
+    catch (StripeFixtureError $e) { return Http::response($e->body ?: ['error' => ['type' => 'api_error']], $e->status); }
     catch (ConnectionException $e) { return Http::failedConnection($e->getMessage())($request); }
     return Http::response(json_encode($value, JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);
 });

@@ -159,7 +159,7 @@ try {
         $retries = renewalSchedule($invoice)['retries'];
         $intent = $stripe->intents[$sent['intent_id']];
         unset($intent->amount_received);
-        $gateway->webhook(eventRequest($intent, time: time(), type: 'payment_intent.payment_failed'));
+        $gateway->webhook(eventRequest($intent, type: 'payment_intent.payment_failed'));
         $pending = checkoutCommand($invoice);
         check(($sent['state'] ?? null) === 'sent' && $pending === $sent
             && !failedPaymentRow($invoice->id, $intent->id),
@@ -274,7 +274,7 @@ try {
         $intent = $stripe->intents['pi_test1'];
         $intent->status = 'requires_payment_method';
         $intent->last_payment_error = (object) ['code' => 'card_declined'];
-        $gateway->webhook(eventRequest($intent, time: time(), type: 'payment_intent.payment_failed'));
+        $gateway->webhook(eventRequest($intent, type: 'payment_intent.payment_failed'));
         $attempt = checkoutCommand($invoice);
         check($confirmation && checkoutClaim($invoice) === $confirmation && $attempt['agreement_id'] === 4,
             'A renewal refusal cannot erase a later customer Pay confirmation');
@@ -745,7 +745,7 @@ try {
             $intent = $stripe->intents[$attempt['intent_id']];
             $intent->status = 'succeeded';
             $intent->amount_received = $intent->amount;
-            $gateway->webhook(eventRequest($intent, time()));
+            $gateway->webhook(eventRequest($intent));
             check(!$gateway->chargeDomainsRenewal($invoice) && count($stripe->confirms) === 2,
                 'Settlement ends the open debit and prevents a fresh first debit');
         } finally { TestDomainsAutoPay::$context = null; }

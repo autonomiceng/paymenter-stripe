@@ -1,7 +1,7 @@
 # Install
 
-Requires Paymenter 1.6.0 and PHP 8.3+. Uses Paymenter's HTTP client; no Composer
-or production dependency installation. Test-mode sandbox validation is required
+Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. The upload includes
+its own Stripe SDK and CA bundle. Test-mode sandbox validation is required
 before accepting live payments; see [verification](verification.md).
 
 1. Build: `python3 tools/build_release.py --output dist/AeStripe.zip`.

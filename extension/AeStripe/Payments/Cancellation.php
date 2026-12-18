@@ -88,15 +88,15 @@ final class Cancellation
         }
         $refusal = null;
         try { $fact = IntentFact::of($intent = $this->client->request('get', '/payment_intents/' . $attempt->intent_id), $attempt->intent_id); }
-        catch (\Illuminate\Http\Client\RequestException $e) {
-            if ($e->response->status() !== 404) throw $e;
+        catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+            if ($e->error->status !== 404) throw $e;
             $fact = IntentFact::missing($attempt->intent_id);
         }
         if (!$fact->lost && Rules::canCancelPayment($intent)) {
             try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated), $attempt->intent_id); }
             catch (PaymentPendingException $e) { return false; }
-            catch (\Illuminate\Http\Client\RequestException $refusal) {
-                if ($refusal->response->status() !== 400) throw $refusal;
+            catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $refusal) {
+                if ($refusal->error->status !== 400) throw $refusal;
                 $fact = IntentFact::of($this->client->request('get', '/payment_intents/' . $intent->id), $attempt->intent_id);
             }
         }
@@ -176,8 +176,8 @@ final class Cancellation
         if ($accountedEvidence !== '' && !$heldIntent) throw new DisplayException('Link the verified payment before accounting for its funds.');
         $readId = $release || $accountedEvidence !== '' ? $heldIntent : $intentId;
         try { $intent = $readId ? $this->client->request('get', '/payment_intents/' . $readId) : null; }
-        catch (\Illuminate\Http\Client\RequestException $e) {
-            if (!$release || $e->response->status() !== 404) throw $e;
+        catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+            if (!$release || $e->error->status !== 404) throw $e;
             throw new DisplayException(Attempt::MISSING);
         }
         if ($release && $heldIntent && Rules::canCancelPayment($intent)) {

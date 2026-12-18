@@ -229,7 +229,7 @@ $run('recovery-decline-body', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use ($stripe) {
         if (str_ends_with($path, '/confirm')) {
             $intent = $stripe->intents['pi_test1']; $intent->last_payment_error = (object) ['code' => 'card_declined'];
-            throw new RequestException(402, ['error' => ['payment_intent' => json_decode(json_encode($intent), true)]]);
+            throw new RequestException(402, ['error' => ['type' => 'card_error', 'payment_intent' => json_decode(json_encode($intent), true)]]);
         }
     };
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
@@ -320,7 +320,7 @@ $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
         if (str_ends_with($path, '/confirm')) {
             $stale = clone $stripe->intents['pi_test1']; $stale->last_payment_error = (object) ['code' => 'card_declined'];
             $stripe->intents['pi_test1']->status = 'processing';
-            throw new RequestException(402, ['error' => ['payment_intent' => json_decode(json_encode($stale), true)]]);
+            throw new RequestException(402, ['error' => ['type' => 'card_error', 'payment_intent' => json_decode(json_encode($stale), true)]]);
         }
     };
     check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing') && !ExtensionHelper::$payments,

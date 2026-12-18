@@ -14,7 +14,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{BillingAgreement, User};
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\{DB, Log};
 
 /** Saving a card or Link account the customer agreed to keep: one saved copy each, with its consent receipt. */
@@ -42,7 +42,7 @@ final class Saving
                 if (($method->id ?? null) === $agreement->external_reference && ($method->customer ?? null) === $customer && ($identity = Details::savedMethodIdentity($method))) {
                     $identities[$agreement->id] = $identity;
                 }
-            } catch (ConnectionException | RequestException $e) {
+            } catch (RequestException $e) {
                 // A provider outage must not hide methods or prevent turning Auto Pay off.
                 Log::warning('AeStripe saved card identity read failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
             }
@@ -55,7 +55,7 @@ final class Saving
         try {
             return $this->client->request('get', '/payment_methods/' . $reference);
         } catch (RequestException $e) {
-            if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
+            if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
             return null;
         }
     }
@@ -140,7 +140,7 @@ final class Saving
                     $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [],
                         sprintf('ae_stripe_saved_%s_detach', hash('sha256', $source . ':' . $incomingId)));
                 }
-            } catch (ConnectionException | RequestException $e) {
+            } catch (RequestException $e) {
                 Log::warning('AeStripe refused card detach will retry', ['error' => get_class($e)]);
                 throw new SavedMethodRetryException(Rules::ONE_TIME_ONLY);
             }
@@ -184,7 +184,7 @@ final class Saving
                 try {
                     $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
                 } catch (RequestException $e) {
-                    if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
+                    if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
                     Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => get_class($e)]);
                     continue;
                 }
@@ -318,7 +318,7 @@ final class Saving
             // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
             $key = sprintf('ae_stripe_saved_%s_detach', hash('sha256', $save->source . ':' . $incomingId));
             $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key);
-        } catch (ConnectionException | RequestException $e) {
+        } catch (RequestException $e) {
             Log::warning('AeStripe saved card copy detach failed', ['error' => get_class($e)]);
         }
     }

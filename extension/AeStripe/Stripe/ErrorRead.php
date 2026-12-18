@@ -2,7 +2,8 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\CardLimits;
+use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException;
 
 /**
  * One Stripe error, read once into facts: the HTTP status, Stripe's codes, and whether Stripe answered at all. Callers
@@ -20,18 +21,29 @@ final class ErrorRead
         public readonly bool $unknown = false,
         /** Stripe refused the currency for this card or account. */
         public readonly bool $currency = false,
+        public readonly ?string $type = null,
+        private readonly ?string $cardMessage = null,
     ) {}
 
-    /** A failed request. Only a 4xx other than a conflict or a rate limit is Stripe's definite refusal. */
-    public static function ofRequest(RequestException|ConnectionException $e): self
+    public static function ofRequest(RequestException $e): self { return $e->error; }
+
+    public static function ofReply(?ApiErrorException $e): self
     {
-        if (!$e instanceof RequestException) return new self(unknown: true);
-        $status = $e->response->status();
-        $field = fn (string $name) => self::text($e->response->json('error.' . $name));
-        return new self($status, $field('code'), $field('decline_code'), $field('advice_code'),
+        $error = $e?->getError();
+        $code = self::text($error->code ?? null);
+        $type = self::text($error->type ?? null);
+        $message = self::text($error->message ?? null);
+        if ($code === null && $type === null && $message === null) return new self(unknown: true);
+
+        $status = $e->getHttpStatus();
+        return new self($status, $code, self::text($error->decline_code ?? null), self::text($error->advice_code ?? null),
             unknown: $status < 400 || $status >= 500 || in_array($status, [409, 429], true),
-            currency: str_contains($field('message') ?? '', 'The currency provided'));
+            currency: str_contains($message ?? '', 'The currency provided'),
+            type: $type, cardMessage: $type === 'card_error' || CardLimits::bankCheck($code) ? $message : null);
     }
+
+    /** Customer-facing text for the card setup response. */
+    public function cardMessage(): ?string { return $this->cardMessage; }
 
     /** A payment's own error (its last_payment_error), from a definite read. */
     public static function ofPayment(mixed $error): self
@@ -54,7 +66,7 @@ final class ErrorRead
     /** Reports an unexpected failure of $step; one caused by a Stripe request logs a warning with this context instead. */
     public static function report(\Throwable $e, string $step, array $context = []): void
     {
-        for ($cause = $e; $cause && !$cause instanceof RequestException && !$cause instanceof ConnectionException; $cause = $cause->getPrevious());
+        for ($cause = $e; $cause && !$cause instanceof RequestException; $cause = $cause->getPrevious());
         if (!$cause) report($e);
         else \Illuminate\Support\Facades\Log::warning('AeStripe ' . $step . ': Stripe request failed', $context + self::ofRequest($cause)->context());
     }

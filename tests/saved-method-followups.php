@@ -43,7 +43,7 @@ $remove = fn ($id = 'pm_old') => $gateway->cancelBillingAgreement(new BillingAgr
 $case = $followupCase ?? getenv('PAY_FOLLOWUP_CASE');
 if (in_array($case, ['pending', 'removed-replay'], true)) {
     $fail = ['post', '/payment_methods/pm_new'];
-    try { $save(); throw new RuntimeException('Expected pending save'); } catch (RequestException $e) {}
+    try { $save(); throw new RuntimeException('Expected pending save'); } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {}
     $fail = null;
     check($remove(), 'Removing an agreement with an unfinished incoming save succeeds');
     if ($case === 'pending') check($methods['pm_new']->customer === null, 'Removal detaches matching pending-receipt incoming methods');

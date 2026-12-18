@@ -15,7 +15,7 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentRefusalNotifiedException;
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
 use Illuminate\Support\Facades\{DB, Log};
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use App\Models\BillingAgreement;
 
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
@@ -57,7 +57,7 @@ class Charges
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and sends its own notice.
-            } catch (RequestException | ConnectionException $e) {
+            } catch (RequestException $e) {
                 Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
                 break;
             } catch (\Throwable $e) { ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]); }

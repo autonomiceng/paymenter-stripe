@@ -12,7 +12,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Setting
 
 use App\Exceptions\DisplayException;
 use App\Models\BillingAgreement;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\{Auth, DB};
 
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
@@ -60,7 +60,7 @@ final class Commands
                 }
                 $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
                     : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
-            } catch (RequestException | ConnectionException $e) {
+            } catch (RequestException $e) {
                 $error = ErrorRead::ofRequest($e);
                 if (!$error->unknown && $creating && !$error->accessRefused()) {
                     $reason = Rules::paymentFailureReason($error, $invoice);
@@ -177,7 +177,7 @@ final class Commands
     private function cancelPaymentCommand($invoice, object $command, $intent, ?string $notice = null, bool $recovered = false): void
     {
         try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
-        catch (RequestException | ConnectionException $e) {
+        catch (RequestException $e) {
             throw new PaymentPendingException('We are checking the earlier payment before replacing it.', stripeUnavailable: true);
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
@@ -310,7 +310,7 @@ final class Commands
                 }
                 throw $send;
             } else $result = $send;
-        } catch (RequestException | ConnectionException $e) {
+        } catch (RequestException $e) {
             throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: true);
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);

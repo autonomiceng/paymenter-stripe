@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\{BillingAgreement, User};
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\{DB, Log};
 
 /** Removing a saved payment method and every saved copy of it from Stripe, resumed after a lost reply. */
@@ -89,7 +89,7 @@ final class Removal
                 }
                 $this->confirm($user, $gateway, $customer, $clicked, $reference, true);
             }
-        } catch (ConnectionException | RequestException $e) {
+        } catch (RequestException $e) {
             Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             if ($resume || !empty($planned)) $this->reconcileRemoval($user, $gateway, $clicked);
             return false;

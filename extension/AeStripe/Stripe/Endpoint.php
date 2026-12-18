@@ -2,6 +2,8 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
+use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\SignatureVerificationException;
+use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\WebhookSignature;
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
@@ -103,9 +105,9 @@ final class Endpoint
         return $this->continuityRequest($key, 'get', '/account')->id ?? null;
     }
 
-    private function continuityRequest(string $key, string $method, string $path, array $data = [], ?string $idempotencyKey = null)
+    private function continuityRequest(#[\SensitiveParameter] string $key, string $method, string $path, array $data = [], ?string $idempotencyKey = null)
     {
-        return StripeRequest::send($key, $method, $path, $data, $idempotencyKey)->object();
+        return StripeRequest::send($key, $method, $path, $data, $idempotencyKey);
     }
 
     private function webhookUrl(): string
@@ -331,16 +333,12 @@ final class Endpoint
                 $signatures[] = $value;
             }
         }
-        // https://docs.stripe.com/webhooks/signature (five-minute replay tolerance)
-        if ($timestamp === null || abs(time() - (int) $timestamp) > 300) {
+        if ($timestamp === null || $signatures === []) return false;
+        $normalized = 't=' . $timestamp . ',v1=' . implode(',v1=', $signatures);
+        try {
+            return WebhookSignature::verifyHeader($payload, $normalized, $secret, 300);
+        } catch (SignatureVerificationException) {
             return false;
         }
-        $expected = hash_hmac('sha256', $timestamp . '.' . $payload, $secret);
-        foreach ($signatures as $signature) {
-            if (hash_equals($expected, $signature)) {
-                return true; // Accept any v1 signature during webhook-secret rotation.
-            }
-        }
-        return false;
     }
 }

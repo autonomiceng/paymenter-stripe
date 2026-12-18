@@ -50,7 +50,7 @@ unset($storedLiterals['pending'], $storedLiterals['failed'], $storedLiterals['se
 $misplaced = [];
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($extension, FilesystemIterator::SKIP_DOTS)) as $file) {
     $path = substr($file->getPathname(), strlen($extension) + 1);
-    if ($file->getExtension() !== 'php' || str_starts_with($path, 'resources/')) continue;
+    if ($file->getExtension() !== 'php' || (str_starts_with($path, 'resources/') || str_starts_with($path, 'vendor/'))) continue;
     $code = php_strip_whitespace($file->getPathname());
     $source = preg_replace('/\x27(?:[^\x27\\\\]|\\\\.)*\x27|"(?:[^"\\\\]|\\\\.)*"/s', '', $code);
     if (!str_contains($path, '/')) check(preg_match('/\b(?:trait|interface|enum)\s+[A-Za-z_]/', $source) === 0,

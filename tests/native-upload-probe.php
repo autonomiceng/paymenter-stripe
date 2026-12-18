@@ -3,7 +3,13 @@
 // Run in a fresh process: an installed trait redeclaration is an uncatchable fatal error.
 require __DIR__ . '/fakes.php';
 
-[$script, $installed, $extracted] = $argv;
+[$script, $installed, $extracted, $unscoped, $order] = $argv;
+spl_autoload_register(function ($class) use ($unscoped) {
+    if (!str_starts_with($class, 'Stripe\\')) return;
+    $file = $unscoped . '/' . strtr(substr($class, 7), '\\', '/') . '.php';
+    if (is_file($file)) require $file;
+});
+if ($order === '0') Stripe\Stripe::setEnableTelemetry(true);
 $prefix = 'Paymenter\\Extensions\\Gateways\\AeStripe\\';
 spl_autoload_register(function ($class) use ($prefix, $installed) {
     if (!str_starts_with($class, $prefix)) return;
@@ -58,5 +64,19 @@ if ($expected === $extracted) {
     if (!isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'])) {
         throw new RuntimeException('Fresh upload did not migrate from the installed directory');
     }
+} else {
+    $destination = $installed;
+}
+
+$scoped = $prefix . 'Sdk\\Lib\\';
+$sdk = $scoped . 'Stripe';
+$client = $scoped . 'StripeClient';
+$sdk::setEnableTelemetry(false);
+new $client(['api_key' => 'fixture', 'stripe_version' => ($prefix . 'StripeRequest')::API_VERSION]);
+Stripe\Stripe::setEnableTelemetry(true);
+new Stripe\StripeClient('fixture');
+if ((new ReflectionClass($client))->getFileName() !== $destination . '/vendor/stripe-php/Lib/StripeClient.php'
+    || !is_file($sdk::getCABundlePath()) || $sdk::getEnableTelemetry() || !Stripe\Stripe::getEnableTelemetry()) {
+    throw new RuntimeException('Installed Stripe SDK or its CA is missing or shares state with the original SDK');
 }
 echo "PASS: native upload detected gateway AeStripe\n";

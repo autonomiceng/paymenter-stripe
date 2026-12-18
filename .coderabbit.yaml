@@ -16,6 +16,7 @@ reviews:
       - ".*"
   path_filters:
     - "!dist/**"
+    - "!extension/AeStripe/vendor/**"
     - "!**/*.zip"
   path_instructions:
     - path: "**"

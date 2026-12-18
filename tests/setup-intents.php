@@ -8,7 +8,7 @@ $savedSetupState = [User::$row, Gateway::$enabled, Auth::$id, Http::$handler];
 $setupUser = User::$row = new User(new \App\Models\Properties('cus_owner'));
 Gateway::$enabled = true;
 Auth::$id = $setupUser->id;
-$setupGateway = new AeStripe([]);
+$setupGateway = new AeStripe(['stripe_secret_key' => 'fake-secret']);
 $remoteSetups = [];
 $setupKeys = [];
 $loseSetupResponse = false;
@@ -103,8 +103,8 @@ $before = count($setupKeys);
 try {
     $setupGateway->createBillingAgreement($setupUser);
     throw new RuntimeException('Expected missing setup lookup to propagate');
-} catch (\Illuminate\Http\Client\RequestException $error) {
-    check($error === $missingSetup, 'Missing setup lookup requires reconciliation in its original account');
+} catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $error) {
+    check($error->error->status === 404 && $error->error->code === 'resource_missing', 'Missing setup lookup requires reconciliation in its original account');
 }
 check(count($setupKeys) === $before && (array) $setupClaim()->first() === $storedBefore,
     'A 404 lookup retains the unresolved intent without creating a replacement');

@@ -68,6 +68,27 @@ use Illuminate\Support\Facades\{Auth, Event, Http, Log, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
+require_once __DIR__ . '/Support/StripeHttp.php';
+\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiRequestor::setHttpClient(new StripeHttp(
+    function ($verb, $url, $headers, $data, $retries) {
+        if ($reply = $GLOBALS['stripeWireReply'] ?? null) return $reply($verb, $url, $headers, $data, $retries);
+        $path = substr(parse_url($url, PHP_URL_PATH), strlen('/v1'));
+        if ($query = parse_url($url, PHP_URL_QUERY)) {
+            parse_str($query, $data);
+            if (isset($data['limit'])) $data['limit'] = (int) $data['limit'];
+        }
+        Http::$calls[] = [$verb, $path, $data, $headers, $retries, $url];
+        try {
+            $value = (Http::$handler)($verb, $path, $data);
+        } catch (\Illuminate\Http\Client\RequestException $e) {
+            return [json_encode($e->body ?: ['error' => ['type' => 'api_error']], JSON_THROW_ON_ERROR), $e->status, []];
+        } catch (\Illuminate\Http\Client\ConnectionException) {
+            throw new \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiConnectionException('Synthetic lost reply');
+        }
+        return [json_encode($value, JSON_THROW_ON_ERROR), 200, []];
+    },
+));
+
 $count = 0;
 function check($value, $label) {
     global $count;
@@ -139,6 +160,7 @@ if (($suite = getenv('PAY_OFFLINE_SUITE')) && $suite !== 'boot-routes') {
     $files = match ($suite) {
         'amounts', 'charge-attempts', 'agreement-persistence', 'auto-pay-consent', 'setup-intents', 'webhook-continuity', 'checkout-owner',
         'receipt-claim', 'reversal-history', 'transport', 'intent-read' => [$suite],
+        'release' => ['native-upgrade'],
         'receipt-fixtures' => ['transaction-method', 'agreement-persistence'],
         'payment-fees' => ['fee-recovery', 'fee-recovery-review'],
         'ci-coverage' => ['native-ci-selection'],

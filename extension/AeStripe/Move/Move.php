@@ -11,7 +11,7 @@ use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
 use App\Models\{BillingAgreement, Gateway, Invoice, InvoiceTransaction, Service};
 use Filament\Notifications\Notification;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Http\Request;
 use Illuminate\Support\{Collection, LazyCollection, Str};
 use Illuminate\Support\Facades\{DB, Log};
@@ -143,7 +143,7 @@ final class Move
             if (($theirs = $this->settings->stripeKeyMode($key)) !== $mode) throw new DisplayException(sprintf(self::MODE, $row->id, $theirs));
             try {
                 $account = $this->endpoint->accountOf($key);
-            } catch (RequestException | ConnectionException $e) {
+            } catch (RequestException $e) {
                 Log::warning('AeStripe move refused: the account check failed', ErrorRead::ofRequest($e)->context());
                 throw new DisplayException(sprintf(self::UNCHECKED, $row->id));
             }

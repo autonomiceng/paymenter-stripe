@@ -194,8 +194,8 @@ if ($scenario === 'all') {
         try {
             $entries[$entry]();
             throw new RuntimeException('Request failure must propagate');
-        } catch (\Illuminate\Http\Client\ConnectionException $e) {
-            check($e->getMessage() === 'Synthetic connection failure', "$entry preserves transient redisplay failure");
+        } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+            check($e->error->unknown && $e->error->status === null, "$entry preserves transient redisplay failure");
         } finally {
             Http::$handler = $handler;
         }

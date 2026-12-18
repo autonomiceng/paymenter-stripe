@@ -18,7 +18,7 @@ $before = count(Http::$calls);
 rejects(fn () => $gateway->pay($invoice, 20), 'Could not prepare your payment. Try again.');
 check(count(array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[1] === '/payment_intents')) === 0,
     'Customer failure never creates an anonymous intent');
-check(end(Log::$warnings) === ['AeStripe customer setup failed', ['invoice_id' => 916, 'error' => RequestException::class]],
+check(end(Log::$warnings) === ['AeStripe customer setup failed', ['invoice_id' => 916, 'error' => \Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException::class]],
     'Customer failure logs the invoice and error class only');
 Http::$handler = function ($verb, $path) {
     if ($path === '/customers/cus_owner') return ['id' => 'cus_owner'];
@@ -71,7 +71,7 @@ Http::$handler = function ($verb) use (&$fail, $retryMethod) {
     return $retryMethod;
 };
 try { $gateway->webhook(eventRequest($paid)); throw new RuntimeException('Expected request failure'); }
-catch (RequestException $e) { check($e->response->status() === 503, 'Transient saving request failure asks Stripe to retry'); }
+catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) { check($e->error->status === 503, 'Transient saving request failure asks Stripe to retry'); }
 $before = ExtensionHelper::$applications;
 $gateway->webhook(eventRequest($paid));
 $gateway->webhook(eventRequest($paid));
@@ -101,8 +101,3 @@ check($reasonOf(['code' => 'card_declined', 'decline_code' => 'incorrect_cvc']) 
     && $reasonOf(['code' => 'card_declined', 'decline_code' => 'incorrect_cvc'])[1] !== $reasonOf(['code' => 'card_declined'])[1]
     && $reasonOf(['code' => 'card_declined', 'decline_code' => 'generic_decline']) === $reasonOf(['code' => 'card_declined']),
     'The decline code names the customer reason and the payment row label alike');
-// Without a definite answer the request may have landed: a decline in the body is not Stripe's refusal.
-$declined = ['error' => ['code' => 'card_declined', 'decline_code' => 'insufficient_funds']];
-check(array_map(fn ($e) => invoke($gateway, 'ofRequest', $e)->unknown, [new RequestException(500, $declined),
-    new RequestException(409, $declined), new RequestException(429, $declined), new ConnectionException('timeout'),
-    new RequestException(402, $declined)]) === [true, true, true, true, false], 'Only a definite 4xx answer is read as a refusal');

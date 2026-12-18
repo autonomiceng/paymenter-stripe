@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client};
 
 use App\Exceptions\DisplayException;
-use Illuminate\Http\Client\RequestException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 
 /** The Stripe customer a user pays as: the stored one, or one created once even when Stripe's reply is lost. */
 final class Customers
@@ -48,7 +48,7 @@ final class Customers
                 $customer = $this->client->request('get', '/customers/' . $previous);
                 if (($customer->deleted ?? false) !== true) return $customer;
             } catch (RequestException $e) {
-                if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
+                if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
             }
         }
         $claim = ExtensionLocks::user($user->id, function () use ($user, $includeDetails, $previous) {
@@ -75,11 +75,11 @@ final class Customers
             try {
                 $customer = $this->client->request('post', '/customers', $claim['payload'], $claim['key']);
             } catch (RequestException $e) {
-                if ($e->response->status() !== 400 || $e->response->json('error.type') !== 'invalid_request_error') throw $e;
+                if ($e->error->status !== 400 || $e->error->type !== 'invalid_request_error') throw $e;
                 // Stripe keeps no result for a request that failed validation, so the next try sends the corrected profile.
                 ExtensionLocks::user($user->id, fn () => Claim::clearCustomer($user, $claim['key']));
                 \Illuminate\Support\Facades\Log::warning('AeStripe customer create refused', [
-                    'user_id' => $user->id, 'code' => $e->response->json('error.code'), 'param' => $e->response->json('error.param'),
+                    'user_id' => $user->id, 'code' => $e->error->code,
                 ]);
                 throw new DisplayException('We could not use your billing details. Check the ' . ($includeDetails ? 'address and phone' : 'name and email') . ' in your account details, then try again.', previous: $e);
             }

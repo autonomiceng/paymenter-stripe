@@ -24,8 +24,18 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
 spl_autoload_register(function (string $class): void {
-    $file = __DIR__ . '/' . strtr(substr($class, strlen(__NAMESPACE__) + 1), '\\', '/') . '.php';
-    if (str_starts_with($class, __NAMESPACE__ . '\\') && is_file($file)) require $file;
+    if (!str_starts_with($class, __NAMESPACE__ . '\\')) return;
+
+    $relative = strtr(substr($class, strlen(__NAMESPACE__) + 1), '\\', '/') . '.php';
+    $directory = __DIR__;
+    if (str_starts_with($relative, 'Sdk/Lib/')) {
+        $relative = 'vendor/stripe-php/' . substr($relative, strlen('Sdk/'));
+        // On fresh upload the gateway class stays loaded after its extracted files move into extensions/.
+        if (!is_dir($directory)) $directory = base_path('extensions/Gateways/AeStripe');
+    }
+
+    $file = $directory . '/' . $relative;
+    if (is_file($file)) require $file;
 });
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Contracts/SavedCardOwner.php';

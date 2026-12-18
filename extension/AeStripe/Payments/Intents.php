@@ -13,7 +13,7 @@ use App\Models\InvoiceTransaction;
 use Illuminate\Database\QueryException;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\Log;
 
 /** One Stripe payment read applied to its invoice: observed, then recorded as paid, processing or failed. */
@@ -104,7 +104,7 @@ final class Intents
         if (is_string($charge) && preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
             try {
                 $charge = $this->client->request('get', '/charges/' . $charge);
-            } catch (ConnectionException | RequestException $e) {
+            } catch (RequestException $e) {
                 Log::warning('AeStripe transaction method lookup failed', ['invoice_id' => $invoice->id]);
                 return $intent;
             }
