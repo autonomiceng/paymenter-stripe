@@ -418,6 +418,15 @@ $run('turn-on-and-pay-bank-check-settled', fn ($invoice, $stripe) => turnOnBankC
         'A continuation after its payment settled still pays the other invoices: ' . json_encode($again));
 }));
 
+$run('turn-on-and-pay-bank-check-pending', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $stripe) {
+    // The owed Confirm comes back undecided: the payment is still in flight, not through.
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'requires_confirmation';
+    $again = $turnOn('pi_test1');
+    check(!$again['enabled'] && $again['invoices'] === [['id' => 920, 'status' => 'processing']] && $gateway->autoPayDefault(User::$row) === null
+        && $again['message'] === 'The payment is processing. Auto Pay turns on once it goes through.',
+        'A continuation whose Confirm is undecided reports the payment as processing: ' . json_encode($again));
+}));
+
 $run('turn-on-and-pay-bank-check-off', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
     $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
     \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::nextAutoPayGeneration($invoice->user); // Off, after the consent.

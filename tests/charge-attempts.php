@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\{DB, Http};
     foreach (['ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_card_reservations', 'ae_stripe_card_removals',
         'ae_stripe_customer_claims', 'ae_stripe_setup_claims'] as $table) $receiptTables[$table] = DB::$tables[$table] ?? [];
     $receiptTables['ae_stripe_payment_reviews'] = DB::$tables['ae_stripe_payment_reviews'] ?? [];
+    $receiptTables['ae_stripe_attempts'] = DB::$tables['ae_stripe_attempts'] ?? []; // A case's open payment stays in its case.
     $run = function ($name, $test) use ($gateway) {
         if (($only = getenv('AE_STRIPE_CHARGE_CASE')) && $only !== $name) return;
         $GLOBALS['fakeConsole'] = false;
