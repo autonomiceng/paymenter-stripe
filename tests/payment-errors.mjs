@@ -28,8 +28,7 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace("@js(route('invoices.show', $invoice))", JSON.stringify(destination))
         .replace('@js(csrf_token())', "'fixture-csrf'")
         .replaceAll('@js($stripePublishableKey)', "'fixture-key'")
-        .replaceAll('@js($intent->client_secret)', "'fixture-secret'")
-        .replaceAll('@js($intent->id)', "'fixture-intent'")
+        .replace('@js($intent)', "'fixture-intent'").replace('@js($currency)', "'usd'")
         .replace('@js($intent?->id)', resuming ? "'fixture-intent'" : 'null')
         .replace('@js($invoice->id)', '12')
         .replace('@js($customerSessionSecret)', 'null')
@@ -105,12 +104,6 @@ async function installStripe(page, expressThrows) {
                 return {confirmationToken: {id: 'ctoken_fixture'}};
             },
             async handleNextAction(options) { if (window.onAction) await window.onAction(options); return confirm(); },
-            async confirmSetup({elements, confirmParams}) {
-                window.tokenCalls?.push(elements === elementsInstance ? 'current' : 'replaced');
-                if (elements !== elementsInstance) throw new Error('Setup must use the mounted Elements instance');
-                window.setupConfirmParams = confirmParams;
-                return confirm();
-            },
         });
         function confirm() {
             confirms++;
@@ -120,6 +113,16 @@ async function installStripe(page, expressThrows) {
         }
     }, expressThrows);
 }
+// A saved card sends the browser to the Add card return. Its 204 keeps the page, so a check can read where it went.
+async function recordReturns(page) {
+    const returns = [];
+    let arrived = () => {};
+    await page.route('https://example.com/return**', route => { returns.push(route.request().url()); arrived(); return route.fulfill({status: 204}); });
+    returns.next = () => new Promise(resolve => { arrived = resolve; });
+    return returns;
+}
+const savedReturn = ['https://example.com/return?setup_intent=fixture-intent'];
+const setupBody = {intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', consent: true, version: 'off_session_v3'};
 const browser = await chromium.launch({ headless: true });
 let activePage;
 try {
@@ -160,7 +163,7 @@ try {
                 `${linkDisplay}: the pay form offers Link as its own button, outside Stripe's card fields and their save box`);
         } else {
             await page.evaluate(async ({linkDisplay, businessName}) => {
-                window.component = setupFactory({ publishableKey: 'fixture-key', clientSecret: 'fixture-secret', intent: 'fixture-intent', consentVersion: 'off_session_v3', consentUrl: '/consent', returnUrl: '/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay, businessName });
+                window.component = setupFactory({ publishableKey: 'fixture-key', currency: 'usd', intent: 'fixture-intent', consentVersion: 'off_session_v3', confirmUrl: '/confirm', returnUrl: 'https://example.com/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay, businessName });
                 component.$el = document.querySelector('form');
                 await component.init();
             }, {linkDisplay, businessName});
@@ -170,8 +173,9 @@ try {
             assert.equal(await page.locator('#payment-element').evaluate(element => element.inert), false, 'Card fields are live at once');
             assert.equal(await page.locator('#express-checkout').evaluate(element => element.inert), false, 'Link is live at once');
             const options = await page.evaluate(() => elementOptions);
-            assert.equal(options.clientSecret, 'fixture-secret', 'Setup keeps the existing SetupIntent flow');
-            assert.equal(options.mode, undefined);
+            assert.equal(options.clientSecret, undefined, 'The Add card page holds no setup client secret');
+            assert.deepEqual([options.mode, options.currency, options.setupFutureUsage, options.paymentMethodTypes],
+                ['setup', 'usd', 'off_session', ['card', 'link']], 'Setup Elements match the setup the server confirms');
             const calls = await page.evaluate(() => elementCalls);
             assert.equal(calls.find(call => call.type === 'payment').options.defaultValues.billingDetails.email,
                 linkDisplay === 'stripe_default' ? 'Fixture' : undefined, `${linkDisplay}: setup only prefills email for Stripe default`);
@@ -229,20 +233,23 @@ try {
             assert.equal(await page.locator('#express-checkout').isVisible(), true);
             assert.equal(await page.evaluate(() => document.querySelector('#express-checkout').compareDocumentPosition(
                 document.querySelector('#payment-element')) & Node.DOCUMENT_POSITION_FOLLOWING), 4, 'Link sits above the card fields');
+            const returns = await recordReturns(page);
             await page.evaluate(() => {
                 window.setupRequests = [];
                 window.linkFailures = [];
-                window.failure = 'decline';
+                window.actions = [];
+                window.onAction = options => { actions.push(options); };
+                // The server asks for a bank check, and the bank declines the card there.
+                window.failure = 'bank-decline';
                 window.fetch = async (url, options) => {
                     setupRequests.push({url, method: options.method, csrf: options.headers['X-CSRF-TOKEN'], body: JSON.parse(options.body)});
-                    return {ok: true};
+                    return {ok: true, async json() { return {status: 'requires_action', client_secret: 'fixture-secret'}; }};
                 };
             });
             const confirmLink = () => page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
             await confirmLink();
-            assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/consent', method: 'POST', csrf: 'fixture-csrf',
-                body: {intent: 'fixture-intent', consent: true, version: 'off_session_v3'}}]);
-            assert.deepEqual(await page.evaluate(() => setupConfirmParams), {return_url: '/return'});
+            assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/confirm', method: 'POST', csrf: 'fixture-csrf', body: setupBody}]);
+            assert.deepEqual(await page.evaluate(() => actions), [{clientSecret: 'fixture-secret'}], 'The bank check opens with the secret the server returned');
             assert.equal(await page.locator('[role=alert]').textContent(), 'Your card was declined.');
             assert.deepEqual(await page.evaluate(() => linkFailures), [{reason: 'fail'}], 'Only the decline fails Link');
             for (const failure of ['network', 'consent', 'confirmation']) {
@@ -250,37 +257,40 @@ try {
                     window.failure = value;
                     window.fetch = async () => {
                         if (failure === 'network') throw new TypeError('Failed to fetch');
-                        return {ok: failure !== 'consent'};
+                        return {ok: failure !== 'consent', async json() { return {}; }};
                     };
                 }, failure);
                 const before = await page.evaluate(() => confirms);
                 await confirmLink();
                 assert.equal(await page.locator('[role=alert]').textContent(), failure === 'consent'
                     ? 'Could not save your payment method. Try again.' : fallback);
-                if (failure !== 'confirmation') assert.equal(await page.evaluate(() => confirms), before);
+                assert.equal(await page.evaluate(() => confirms), before);
                 assert.equal(await page.locator('#submit').isEnabled(), true, `Setup Link retries after ${failure}`);
             }
-            await page.evaluate(() => {
-                window.failure = 'action-success';
-                window.fetch = () => new Promise(resolve => { window.releaseConsent = () => resolve({ok: true}); });
-                window.setupPending = elementHandlers.expressCheckout.confirm({paymentFailed() { throw new Error('Successful setup must not fail'); }});
-            });
-            assert.equal(await page.locator('#submit').isEnabled(), false, 'Save card waits while Link saves');
-            assert.equal(await page.locator('#express-checkout').evaluate(element => element.inert), true);
-            const beforeDuplicate = await page.evaluate(() => confirms);
-            await confirmLink();
-            await page.evaluate(async () => { releaseConsent(); await setupPending; });
-            assert.equal(await page.evaluate(() => confirms), beforeDuplicate + 1, 'Only one setup confirms during an in-flight consent request');
             await page.evaluate(() => elementHandlers.expressCheckout.loaderror?.({error: {message: 'Link failed to load'}}));
             assert.equal(await page.locator('#express-checkout').isVisible(), false, 'A Link load error hides the setup Express row');
-            await page.evaluate(() => { window.fetch = async () => ({ok: true}); });
-            const beforeCard = await page.evaluate(() => confirms);
-            await page.locator('#submit').click();
-            await page.waitForFunction(before => confirms === before + 1, beforeCard);
-            assert.equal(await page.locator('[role=alert]').textContent(), '', 'Card setup still confirms after a Link load error');
             await page.evaluate(() => elementHandlers.expressCheckout.availablepaymentmethodschange({paymentMethods: {link: {available: false}}}));
             assert.equal(await page.locator('#express-checkout').isVisible(), false);
             assert.equal(await page.locator('#submit').isEnabled(), true, 'Setup card form works without Link');
+            await page.evaluate(() => {
+                window.failure = 'action-success';
+                window.fetch = () => new Promise(resolve => { window.releaseConfirm = () => resolve({ok: true,
+                    async json() { return {status: 'requires_action', client_secret: 'fixture-secret'}; }}); });
+            });
+            const beforeCard = await page.evaluate(() => confirms);
+            await page.locator('#submit').click();
+            await page.waitForFunction(() => typeof window.releaseConfirm === 'function');
+            assert.equal(await page.locator('#submit').isEnabled(), false, 'Save card waits while the card saves');
+            assert.equal(await page.locator('#express-checkout').evaluate(element => element.inert), true);
+            await confirmLink();
+            assert.deepEqual(await page.evaluate(() => linkFailures.at(-1)), {reason: 'fail'}, 'A Link choice during the save is refused');
+            const sent = returns.next();
+            await page.evaluate(() => releaseConfirm());
+            await sent;
+            assert.equal(await page.evaluate(() => confirms), beforeCard + 1, 'Only one setup confirms during an in-flight request');
+            assert.deepEqual([...returns], savedReturn, 'A saved card goes to the Add card return once');
+            assert.equal(await page.locator('[role=alert]').textContent(), '', 'Card setup still confirms after a Link load error');
+            assert.equal(await page.locator('#submit').isEnabled(), false, 'Save card stays busy while the return loads');
         }
         if (name === 'pay') {
             if (linkDisplay === 'above_card' && !expressThrows) {
@@ -362,12 +372,13 @@ try {
             ], `${linkDisplay}: authentication reads the same payment without replaying its token before redirecting`);
         }
         if (name === 'billing-agreement' && expressThrows) {
+            const returns = await recordReturns(page);
             await page.evaluate(() => { window.failure = 'action-success'; });
-            const before = await page.evaluate(() => confirms);
+            const sent = returns.next();
             await page.locator('#submit').click();
-            await page.waitForFunction(before => confirms === before + 1, before);
+            await sent;
             assert.equal(await page.locator('[role=alert]').textContent(), '', 'Card setup confirms after Express creation fails');
-            assert.deepEqual(await page.evaluate(() => setupConfirmParams), {return_url: '/return'});
+            assert.deepEqual([...returns], savedReturn);
         }
         await page.close();
     }
@@ -495,12 +506,14 @@ try {
             window.setupRequests = [];
             window.linkFailures = [];
             window.consentOk = false;
-            window.fetch = async (url, options) => { setupRequests.push({url, body: JSON.parse(options.body)}); return {ok: consentOk}; };
-            window.component = setupFactory({ publishableKey: 'fixture-key', clientSecret: 'fixture-secret', intent: 'fixture-intent', consentVersion: 'off_session_v3', consentUrl: '/consent', returnUrl: '/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
+            window.fetch = async (url, options) => { setupRequests.push({url, body: JSON.parse(options.body)});
+                return {ok: consentOk, async json() { return consentOk ? {status: 'succeeded', client_secret: null} : {}; }}; };
+            window.component = setupFactory({ publishableKey: 'fixture-key', currency: 'usd', intent: 'fixture-intent', consentVersion: 'off_session_v3', confirmUrl: '/confirm', returnUrl: 'https://example.com/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
             component.$el = document.querySelector('form');
             await component.init();
         });
         const at = `${viewport.width}px`;
+        const returns = await recordReturns(page);
         for (const [label, locator] of [['Link choice', page.getByText('Use your Link wallet')],
             ['divider', page.getByText('or add a card')], ['card fields', page.locator('#payment-element')], ['Save card', page.getByRole('button', {name: 'Save card'})]]) {
             assert.equal(await locator.isVisible(), true, `${at}: ${label} shows before any choice`);
@@ -515,18 +528,19 @@ try {
             assert.equal(await page.locator('#submit').isEnabled(), true, `${at}: failed ${choice} consent permits retry`);
         }
         assert.deepEqual(await page.evaluate(() => linkFailures), [{reason: 'fail'}], `${at}: consent failure dismisses Link`);
-        assert.deepEqual(await page.evaluate(() => setupRequests), Array.from({length: 2}, () => ({url: '/consent', body: {intent: 'fixture-intent', consent: true, version: 'off_session_v3'}})));
+        assert.deepEqual(await page.evaluate(() => setupRequests), Array.from({length: 2}, () => ({url: '/confirm', body: setupBody})));
+        // Either choice saves at once; each viewport proves one, because a saved card leaves the page.
+        const choice = viewport.width === 390 ? 'Link' : 'card';
         await page.evaluate(() => {consentOk = true; setupRequests = []; linkFailures = [];});
-        await page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
-        assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/consent', body: {intent: 'fixture-intent', consent: true, version: 'off_session_v3'}}],
-            `${at}: choosing Link records the agreement first`);
-        assert.equal(await page.evaluate(() => confirms), 1, `${at}: Link saves at once`);
-        assert.deepEqual(await page.evaluate(() => linkFailures), [], `${at}: Link never fails for consent`);
-        assert.equal(await page.locator('[role=alert]').textContent(), '', `${at}: Link shows no error`);
-        await page.getByRole('button', {name: 'Save card'}).click();
-        await page.waitForFunction(() => confirms === 2);
-        assert.equal(await page.evaluate(() => setupRequests.length), 2, `${at}: choosing a card records the agreement first`);
-        assert.equal(await page.locator('[role=alert]').textContent(), '', `${at}: the card saves without an error`);
+        const sent = returns.next();
+        if (choice === 'Link') await page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
+        else await page.getByRole('button', {name: 'Save card'}).click();
+        await sent;
+        assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/confirm', body: setupBody}],
+            `${at}: choosing ${choice} records the agreement with the card in one request`);
+        assert.deepEqual([...returns], savedReturn, `${at}: ${choice} saves at once`);
+        assert.deepEqual(await page.evaluate(() => linkFailures), [], `${at}: ${choice} never fails for consent`);
+        assert.equal(await page.locator('[role=alert]').textContent(), '', `${at}: ${choice} shows no error`);
         await page.close();
     }
     // auto-pay-*: the dialog offers Turn on Auto Pay (Auto Pay is off). Ticking it ticks Save this card, unticking Save
@@ -705,7 +719,7 @@ try {
         await page.setContent(render(name));
         if (name === 'pay') await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
         else await page.evaluate(async () => {
-            window.component = setupFactory({ publishableKey: 'fixture-key', clientSecret: 'fixture-secret', intent: 'fixture-intent', consentVersion: 'off_session_v3', consentUrl: '/consent', returnUrl: '/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
+            window.component = setupFactory({ publishableKey: 'fixture-key', currency: 'usd', intent: 'fixture-intent', consentVersion: 'off_session_v3', confirmUrl: '/confirm', returnUrl: 'https://example.com/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
             component.$el = document.querySelector('form');
             await component.init();
         });

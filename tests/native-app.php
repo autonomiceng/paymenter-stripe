@@ -180,10 +180,10 @@ function rejects($callback, $message) {
     throw new RuntimeException('Expected: ' . $message);
 }
 require_once __DIR__ . '/Support/invoke.php';
-function eventRequest($object, $time = null, $type = 'payment_intent.succeeded') {
+function eventRequest($object, $time = null, $type = 'payment_intent.succeeded', ?string $id = null) {
     if (str_starts_with($type, 'charge.') && !str_starts_with($type, 'charge.dispute.')) $object = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $object);
     // Consumers sign events with the same fixture, so every native suite proves the webhook accepts it.
-    return ConsumerFixtures::signedEvent($type, $object, 'whsec_test', $time);
+    return ConsumerFixtures::signedEvent($type, $object, 'whsec_test', $time, $id);
 }
 
 /** A Stripe API error response; the client raises a real RequestException for it. */

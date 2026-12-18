@@ -50,11 +50,29 @@ $run('new-card-decline', function ($invoice, $stripe) use ($gateway) {
         $current->latest_charge = 'ch_declined';
         throw new RequestException(402, ['error' => ['type' => 'card_error', 'code' => 'card_declined']]);
     };
-    $result = submitElements($gateway, $invoice, ['confirmation_token' => 'ctoken_declined']);
+    $confirm = new Request(['invoice' => $invoice->id, 'currency' => $invoice->currency_code, 'amount' => 2000, 'confirmation_token' => 'ctoken_declined', 'save' => false]);
+    $result = $gateway->confirmPayment($confirm);
     check($result['status'] === 409 && $result['data']['declined'] === true
         && $result['data']['message'] === 'Your bank declined this card. Try a different card, or contact your bank.'
         && (failedPaymentRowForKey('920:'.$result['data']['intent'])['status'] ?? null) === 'failed' && !$stripe->charges,
         'A new-card refusal reaches the bank decline path and records failure instead of a generic integration 409');
+    // The decline this confirmation produced counts toward the card limits; a retry or reload that re-reads it does not.
+    $reread = new Request(['intent' => $result['data']['intent'], 'amount' => 2000, 'save' => false]);
+    $again = $gateway->confirmPayment($reread);
+    same('A declined payment counts once, and re-reading it counts nothing', [true, true, null],
+        [$again['data']['declined'] ?? null, $confirm->attributes->values['ae_stripe_card_failed'] ?? null, $reread->attributes->values['ae_stripe_card_failed'] ?? null]);
+});
+
+$run('new-card-bank-check', function ($invoice, $stripe) use ($gateway) {
+    // Stripe ran the bank check during the confirm, and it failed. Stripe reports it by webhook, which counts it.
+    $stripe->strictElements = true;
+    $stripe->beforeConfirm = function ($current) {
+        $current->last_payment_error = (object) ['code' => 'payment_intent_authentication_failure'];
+        throw new RequestException(402, ['error' => ['type' => 'card_error', 'code' => 'payment_intent_authentication_failure']]);
+    };
+    $confirm = new Request(['invoice' => $invoice->id, 'currency' => $invoice->currency_code, 'amount' => 2000, 'confirmation_token' => 'ctoken_check', 'save' => false]);
+    same('A failed bank check during the confirm is answered as declined and left to the webhook to count', [true, null],
+        [$gateway->confirmPayment($confirm)['data']['declined'] ?? null, $confirm->attributes->values['ae_stripe_card_failed'] ?? null]);
 });
 
 $run('elements-replacement-currency', function ($invoice, $stripe) use ($gateway) {

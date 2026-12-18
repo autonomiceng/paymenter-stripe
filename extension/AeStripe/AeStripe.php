@@ -132,6 +132,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->settings->configureSecretSettings();
         if (app()->runningInConsole()) $this->registerConsole();
         if (function_exists('Livewire\\on')) $this->registerPageHooks();
+        CardLimits::register();
         require __DIR__ . '/routes.php';
         // Register webhook route
         View::addNamespace('gateways.ae-stripe', __DIR__ . '/resources/views');
@@ -222,9 +223,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->setup->setupAgreement($request);
     }
 
-    public function setupConsent(Request $request)
+    public function confirmSetup(Request $request)
     {
-        return $this->setup->setupConsent($request);
+        return $this->setup->confirmSetup($request);
     }
 
     public function deduplicateCards(bool $apply, callable $report): int

@@ -517,7 +517,10 @@ namespace Illuminate\Routing {
 }
 namespace Illuminate\Http {
     class Request {
-        public function __construct(public array $input = [], public string $body = '', public ?string $signature = null) {}
+        public object $attributes;
+        public function __construct(public array $input = [], public string $body = '', public ?string $signature = null) {
+            $this->attributes = new class { public array $values = []; public function set($key, $value) { $this->values[$key] = $value; } };
+        }
         public function input($key) { return $this->input[$key] ?? null; }
         public function boolean($key) { return (bool) $this->input($key); }
         public function validate($rules) {} // Real rules: tests/native-auto-pay-consent.php; no validation here.
@@ -539,6 +542,10 @@ namespace Illuminate\Support\Facades {
         public function withoutMiddleware($value) { self::$definitions[end(self::$routes)]['withoutMiddleware'] = $value; return $this; }
         public function middleware($value) { self::$definitions[end(self::$routes)]['middleware'] = $value; return $this; }
         public function name($value) { if (self::$indexNames) self::$names[$value] = end(self::$routes); return $this; }
+    }
+    class RateLimiter {
+        public static $limiters = [];
+        public static function for($name, $callback) { self::$limiters[$name] = $callback; }
     }
     class Schedule {
         public static $callbacks = [], $events = [];

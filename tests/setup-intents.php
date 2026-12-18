@@ -30,24 +30,24 @@ Http::$handler = function ($verb, $path, $data) use (&$remoteSetups, &$setupKeys
 $firstSetup = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
 for ($i = 0; $i < 8; $i++) {
     $reopened = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
-    check($reopened->id === $firstSetup->id, 'Reopen reuses the unfinished SetupIntent after a decline');
+    check($reopened === $firstSetup, 'Reopen reuses the unfinished SetupIntent after a decline');
 }
 check(count($remoteSetups) === 1 && count($setupKeys) === 1, 'Repeated opens create one SetupIntent');
 check($setupKeys[0] !== '', 'Setup creation uses a persisted retry key');
 $setupClaim = fn () => DB::table('ae_stripe_setup_claims')->where('user_id', $setupUser->id);
 $setupClaim()->update(['digest' => hash('sha256', 'previous-release-payload')]);
-check($setupGateway->createBillingAgreement($setupUser)['data']['intent']->id === $firstSetup->id,
+check($setupGateway->createBillingAgreement($setupUser)['data']['intent'] === $firstSetup,
     'A stored intent survives changes to creation-only metadata across upgrades');
 foreach (['requires_confirmation', 'requires_action'] as $status) {
-    $remoteSetups[$firstSetup->id]->status = $status;
-    check($setupGateway->createBillingAgreement($setupUser)['data']['intent']->id === $firstSetup->id, 'Reuse setup status ' . $status);
+    $remoteSetups[$firstSetup]->status = $status;
+    check($setupGateway->createBillingAgreement($setupUser)['data']['intent'] === $firstSetup, 'Reuse setup status ' . $status);
 }
-$remoteSetups[$firstSetup->id]->status = 'processing';
+$remoteSetups[$firstSetup]->status = 'processing';
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
 check(count($setupKeys) === 1, 'Processing setup cannot start a competing intent');
-$remoteSetups[$firstSetup->id]->status = 'requires_payment_method';
+$remoteSetups[$firstSetup]->status = 'requires_payment_method';
 foreach (['customer' => 'cus_other', 'user_id' => '99', 'is_billing_agreement' => '0', 'ae_stripe_gateway' => '0'] as $field => $bad) {
-    $target = $field === 'customer' ? $remoteSetups[$firstSetup->id] : $remoteSetups[$firstSetup->id]->metadata;
+    $target = $field === 'customer' ? $remoteSetups[$firstSetup] : $remoteSetups[$firstSetup]->metadata;
     $original = $target->$field;
     $target->$field = $bad;
     rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
@@ -57,7 +57,7 @@ foreach (['succeeded', 'canceled'] as $status) {
     $last = array_key_last($remoteSetups);
     $remoteSetups[$last]->status = $status;
     $next = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
-    check($next->id !== $last, 'A terminal setup permits a new method after ' . $status);
+    check($next !== $last, 'A terminal setup permits a new method after ' . $status);
 }
 // Interleave a second opener after the first has committed its creation key.
 $setupClaim()->delete();
@@ -70,11 +70,11 @@ DB::$afterTransaction = function () use ($setupGateway, $setupUser, &$interleave
     };
 };
 $parallelSetup = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
-check($parallelSetup->id === $interleavedSetup->id && count($remoteSetups) === $remoteBefore + 1,
+check($parallelSetup === $interleavedSetup && count($remoteSetups) === $remoteBefore + 1,
     'Overlapping creation requests reuse one remote SetupIntent');
 check(count($setupKeys) === $keysBefore + 2 && $setupKeys[$keysBefore] === end($setupKeys),
     'Overlapping requests send the same committed idempotency key');
-$remoteSetups[$parallelSetup->id]->status = 'succeeded';
+$remoteSetups[$parallelSetup]->status = 'succeeded';
 $remoteBefore = count($remoteSetups);
 DB::$afterTransaction = function () use ($setupGateway, $setupUser, &$interleavedSetup) {
     DB::$afterTransaction = function () use ($setupGateway, $setupUser, &$interleavedSetup) {
@@ -82,7 +82,7 @@ DB::$afterTransaction = function () use ($setupGateway, $setupUser, &$interleave
     };
 };
 $parallelSetup = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
-check($parallelSetup->id === $interleavedSetup->id && count($remoteSetups) === $remoteBefore + 1,
+check($parallelSetup === $interleavedSetup && count($remoteSetups) === $remoteBefore + 1,
     'Concurrent terminal rotation preserves the newer unfinished attempt');
 $normalHandler = Http::$handler;
 Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
@@ -119,7 +119,7 @@ Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
 };
 rejects(fn () => $setupGateway->createBillingAgreement($changedCustomer), 'HTTP 409');
 check((array) $setupClaim()->first() === $storedBefore, 'Changed customer retains the unresolved setup for reconciliation');
-$remoteSetups[$parallelSetup->id]->status = 'succeeded';
+$remoteSetups[$parallelSetup]->status = 'succeeded';
 $changedCustomer->props->customer = 'cus_owner';
 Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
     if ($path === '/customers/cus_owner') return ['id' => 'cus_owner', 'deleted' => true];
@@ -127,7 +127,7 @@ Http::$handler = function ($verb, $path, $data) use ($normalHandler) {
     return $normalHandler($verb, $path, $data);
 };
 $replacementSetup = $setupGateway->createBillingAgreement($changedCustomer)['data']['intent'];
-check($replacementSetup->id !== $parallelSetup->id && $replacementSetup->customer === 'cus_replacement',
+check($replacementSetup !== $parallelSetup && $remoteSetups[$replacementSetup]->customer === 'cus_replacement',
     'Replacing a deleted customer rotates the old terminal intent and permits account setup');
 User::$row = $setupUser;
 Http::$handler = $normalHandler;

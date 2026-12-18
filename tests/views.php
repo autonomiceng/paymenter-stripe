@@ -100,34 +100,19 @@ check(str_contains($formView, 'if (isDisposed() || !alert) return;') && str_cont
     'Initialization errors tolerate a missing button and alert');
 preg_match_all('/controls\.(?:showMessage|clearMessage) = \([^)]*\) => \{.*?\n    \};/s', $formView, $messageFunctions);
 check(count($messageFunctions[0]) === 2 && !str_contains(implode('', $messageFunctions[0]), 'setTimeout'), 'Displaying an error never schedules its removal');
-$recordConsentCall = 'await fetch(config.consentUrl';
 check(preg_match('/id="express-checkout"[^>]*\binert\b/', $setupView) === 1
     && str_contains($setupView, 'stripeFormControls(form, {inertUntilReady: true,')
     && str_contains($formView, 'const closed = isLoading || locked() || (inertUntilReady && !controls.ready);')
     && str_contains($formView, 'for (const field of fields) field.inert = closed;')
     && str_contains($formView, 'submit.disabled = isLoading || locked() || !controls.ready;'),
     'Link and the card form open together once Stripe is ready and lock together while one saves');
-check(str_contains($setupView, 'body: JSON.stringify({intent: config.intent, consent: true, version: config.consentVersion}),')
+check(str_contains($setupView, 'body: JSON.stringify({intent: config.intent, confirmation_token: token.confirmationToken.id,')
+    && str_contains($setupView, 'consent: true, version: config.consentVersion}),')
     && str_contains($setupView, 'consentVersion: @js($saveConsentVersion)'),
     'Choosing Link or Save card records the saving consent version the gateway names');
 check(str_contains($setupView, 'Save card') && !str_contains($setupView, 'Save payment method'), 'Setup button names what it saves');
 check(str_contains($setupView, 'ownTerms: true,') && str_contains($elementsView, "if (ownTerms) paymentOptions.terms = {card: 'never'};"),
     'Setup shows one consent text: Stripe card terms are hidden where the form has its own');
-$confirmSetupCall = 'await stripe.confirmSetup(';
-$recordsConsentBeforeConfirmation = static function ($view) use ($recordConsentCall, $confirmSetupCall) {
-    $consentPosition = strpos($view, $recordConsentCall);
-    $confirmPosition = strpos($view, $confirmSetupCall);
-    return $consentPosition !== false && $confirmPosition !== false && $consentPosition < $confirmPosition;
-};
-check($recordsConsentBeforeConfirmation($setupView), 'Setup records consent before confirmation');
-check(!$recordsConsentBeforeConfirmation(str_replace($recordConsentCall, '', $setupView)),
-    'Setup order check rejects missing consent recording despite the DOM reference');
-check(!$recordsConsentBeforeConfirmation(str_replace($recordConsentCall, substr($recordConsentCall, strlen('await ')), $setupView)),
-    'Setup order check requires awaited consent recording');
-check(!$recordsConsentBeforeConfirmation(str_replace($confirmSetupCall, '', $setupView)),
-    'Setup order check rejects missing confirmation');
-check(!$recordsConsentBeforeConfirmation(strtr($setupView, [$recordConsentCall => $confirmSetupCall, $confirmSetupCall => $recordConsentCall])),
-    'Setup order check rejects confirmation before consent recording');
 check(str_contains($setupView, 'if (error) throw error;') && str_contains($formView, 'alert.replaceChildren(message);')
     && str_contains($setupView, 'finally {') && str_contains($setupView, 'setLoading(false);'), 'Setup errors remain in alert and unlock retry');
 

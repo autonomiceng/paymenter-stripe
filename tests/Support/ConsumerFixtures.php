@@ -39,9 +39,9 @@ final class ConsumerFixtures
     }
 
     /** A webhook request at this extension's Stripe API version, signed with the gateway's webhook secret. */
-    public static function signedEvent(string $type, array|object $object, #[\SensitiveParameter] string $webhookSecret, ?int $time = null): Request
+    public static function signedEvent(string $type, array|object $object, #[\SensitiveParameter] string $webhookSecret, ?int $time = null, ?string $id = null): Request
     {
-        $body = json_encode(['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]], JSON_THROW_ON_ERROR);
+        $body = json_encode(($id === null ? [] : ['id' => $id]) + ['api_version' => StripeRequest::API_VERSION, 'type' => $type, 'data' => ['object' => $object]], JSON_THROW_ON_ERROR);
         $time ??= time();
         return Request::create(AeStripe::WEBHOOK_PATH, 'POST', [], [], [],
             ['HTTP_STRIPE_SIGNATURE' => 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.' . $body, $webhookSecret)], $body);

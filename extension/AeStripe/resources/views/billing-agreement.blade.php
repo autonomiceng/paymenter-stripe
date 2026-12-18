@@ -1,6 +1,6 @@
 <form id="payment-form" class="ae-stripe-form mt-2" x-data="aeStripeSetup({
-    publishableKey: @js($stripePublishableKey), clientSecret: @js($intent->client_secret),
-    linkDisplay: @js($linkDisplay), intent: @js($intent->id), consentVersion: @js($saveConsentVersion), consentUrl: @js(route('extensions.gateways.ae-stripe.setup-consent')),
+    publishableKey: @js($stripePublishableKey), currency: @js($currency),
+    linkDisplay: @js($linkDisplay), intent: @js($intent), consentVersion: @js($saveConsentVersion), confirmUrl: @js(route('extensions.gateways.ae-stripe.setup-confirm')),
     returnUrl: @js(route('extensions.gateways.ae-stripe.setup-agreement')), csrf: @js(csrf_token()),
     name: {{ \Illuminate\Support\Js::from(auth()->user()->name) }},
     email: {{ \Illuminate\Support\Js::from(auth()->user()->email) }},
@@ -52,16 +52,14 @@ Alpine.data('aeStripeSetup', (config) => {
                 onRelease() { if (!disposed) expressContainer.hidden = true; },
                 open({signal, current}) {
                     const stripe = Stripe(config.publishableKey);
-                    const created = createStripeElements(stripe, {clientSecret: config.clientSecret, appearance: stripeAppearance(form)}, {
+                    // The server confirms the card (confirmSetup), so the page never holds the setup's client secret.
+                    const created = createStripeElements(stripe, {mode: 'setup', currency: config.currency, setupFutureUsage: 'off_session',
+                        paymentMethodTypes: ['card', 'link'], paymentMethodCreation: 'manual', appearance: stripeAppearance(form)}, {
                         linkDisplay: config.linkDisplay, name: config.name, email: config.email, businessName: config.businessName, ownTerms: true,
                         onLinkAvailability: current(available => { if (!disposed) expressContainer.hidden = !available; }),
                     });
                     const {elements, paymentElement, expressCheckout} = created;
-                    let complete = false;
-                    paymentElement.on('change', current((event) => {
-                        if (!controls.loading) clearMessage();
-                        complete = event.complete === true;
-                    }));
+                    paymentElement.on('change', current(() => { if (!controls.loading) clearMessage(); }));
                     form.addEventListener('submit', (event) => {
                         event.preventDefault();
                         confirmSetup();
@@ -78,26 +76,35 @@ Alpine.data('aeStripeSetup', (config) => {
                         }
                         clearMessage();
                         setLoading(true);
+                        let leaving = false;
                         try {
                             // An unfinished card shows its field errors from Stripe.js, before any agreement is recorded.
-                            if (!expressEvent && !complete) {
-                                const checked = await elements.submit();
-                                if (checked.error?.type === 'validation_error') return;
-                                if (checked.error) throw checked.error;
-                            }
-                            const result = await fetch(config.consentUrl, {
+                            const submitted = await elements.submit();
+                            if (submitted.error) throw submitted.error;
+                            const token = await stripe.createConfirmationToken({elements});
+                            if (token.error) throw token.error;
+                            const response = await fetch(config.confirmUrl, {
                                 method: 'POST', signal,
                                 headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': config.csrf},
                                 // The customer chose Link or Save card in the Add card dialog, so the choice is the consent.
-                                body: JSON.stringify({intent: config.intent, consent: true, version: config.consentVersion}),
+                                body: JSON.stringify({intent: config.intent, confirmation_token: token.confirmationToken.id,
+                                    consent: true, version: config.consentVersion}),
                             });
-                            if (!result.ok) {
-                                failSetup((await result.json().catch(() => ({}))).message || 'Could not save your payment method. Try again.');
+                            const result = await response.json().catch(() => ({}));
+                            if (!response.ok) {
+                                failSetup(result.message || 'Could not save your payment method. Try again.');
                                 return;
                             }
                             if (disposed) return;
-                            const {error} = await stripe.confirmSetup({elements, confirmParams: {return_url: config.returnUrl}});
-                            if (error) throw error;
+                            if (result.status === 'requires_action') {
+                                const {error} = await stripe.handleNextAction({clientSecret: result.client_secret});
+                                if (error) throw error;
+                            }
+                            // The Add card return saves the card and shows the result on the payment methods page.
+                            const destination = new URL(config.returnUrl, window.location.href);
+                            destination.searchParams.set('setup_intent', config.intent);
+                            leaving = true;
+                            window.location.assign(destination.toString());
                         } catch (error) {
                             if (disposed) return;
                             // Stripe.js already shows a validation error beside its field.
@@ -108,7 +115,7 @@ Alpine.data('aeStripeSetup', (config) => {
                             failSetup(['card_error', 'validation_error'].includes(error?.type) && error.message
                                 ? error.message : 'Could not save your payment method. Try again.');
                         } finally {
-                            setLoading(false);
+                            if (!leaving) setLoading(false);
                         }
                     }
                     return created;

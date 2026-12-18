@@ -51,9 +51,11 @@ private theme source and credentials never enter the public workflow.
 Account setup shows one consent line above both choices: “By saving with Link or a
 card, you agree to save it for future charges, including renewals.” The configured Terms link stays beside it.
 It explains that Auto Pay can charge when the customer is away and saving does
-not enable it. The authenticated CSRF-protected setup-consent endpoint checks the
-SetupIntent's user, customer, purpose and unfinished status, then records
-`off_session_v3`, authenticated user ID and server acceptance time in Stripe metadata.
+not enable it. The authenticated CSRF-protected setup-confirm endpoint checks the
+SetupIntent's user, customer, purpose and unfinished status, records
+`off_session_v3`, authenticated user ID and server acceptance time in Stripe metadata,
+then confirms the setup with the page's confirmation token. The page never holds the
+setup's client secret; the endpoint returns it only for a bank check.
 A form without that version is refused. The consent saves only a payment method. It cannot
 enroll services through a webhook or redirect. Existing agreements stay unchanged.
 The line appears before the Stripe controls, so the customer reads it before
@@ -387,7 +389,7 @@ Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-
 - Install beside bundled Stripe; ensure unique routes/views/config even when bundled Stripe is disabled.
 - Check CustomerSession feature names on the pinned Stripe API version, restricted-key access,
   `customerSessionClientSecret`, saved-card selection and Link email display.
-- Verify setup cannot save without recorded consent, the consent POST completes before `confirmSetup`, and its `off_session_v3` terms, authenticated user ID and acceptance time survive
+- Verify setup cannot save without recorded consent, the server records consent before it confirms the setup, and its `off_session_v3` terms, authenticated user ID and acceptance time survive
   redirect and webhook retries. Refused consent must prevent both Link and card confirmation at phone and desktop widths and permit retry.
 - Verify own-customer isolation, legacy unspecified-redisplay exclusions and
   account setup redisplay. Test card, wallet and Link with saving checked/clear.

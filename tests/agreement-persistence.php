@@ -41,7 +41,7 @@ $agreementPaid = (object) ['id' => 'pi_duplicate', 'payment_method_types' => ['c
     'metadata' => (object) ['invoice_id' => 12, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3']];
 Http::$handler = function ($verb, $path, $data) use ($agreementMethod, $agreementSetup, $agreementPaid) {
     if ($path === '/payment_methods/' . $agreementMethod->id) return $agreementMethod;
-    if ($path === '/setup_intents/' . $agreementSetup->id || $path === '/setup_intents') {
+    if (in_array($path, ['/setup_intents/' . $agreementSetup->id, '/setup_intents/' . $agreementSetup->id . '/confirm', '/setup_intents'], true)) {
         if ($verb === 'post' && isset($data['metadata'])) foreach ($data['metadata'] as $key => $value) $agreementSetup->metadata->$key = $value;
         return $agreementSetup;
     }
@@ -113,7 +113,7 @@ if ($scenario === 'all') {
     $unchanged = ExtensionHelper::$agreements;
     $agreementSetup->status = 'requires_payment_method';
     $gateway->createBillingAgreement($user);
-    $gateway->setupConsent(new Request(['intent' => $agreementSetup->id, 'consent' => true, 'version' => 'off_session_v3']));
+    $gateway->confirmSetup(new Request(['intent' => $agreementSetup->id, 'confirmation_token' => 'ctoken_persistence', 'consent' => true, 'version' => 'off_session_v3']));
     $agreementPaid->status = 'requires_payment_method'; $agreementPaid->amount_received = 0; $agreementPaid->confirmation_method = 'automatic';
     $user->props->values = [];
     clearCardRecords($user);
@@ -122,7 +122,7 @@ if ($scenario === 'all') {
     unset(Invoice::$rows[915]);
     $gateway->webhook(eventRequest($agreementMethod, type: 'payment_method.attached'));
     check(ExtensionHelper::$agreements === $unchanged,
-        'Creating setup, consenting, rendering pay and ignored payment_method.attached do not persist agreements');
+        'Creating setup, confirming it, rendering pay and ignored payment_method.attached do not persist agreements');
     $agreementSetup->status = $agreementPaid->status = 'succeeded'; $agreementPaid->amount_received = 2000;
     foreach (['user_id' => 99, 'gateway_id' => 1, 'deleted_at' => '2026-10-23 11:18:14'] as $field => $value) {
         $conflict = array_replace($agreementRow, [$field => $value]);

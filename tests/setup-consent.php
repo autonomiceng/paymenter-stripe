@@ -10,10 +10,18 @@ $consentAgreements = ExtensionHelper::$agreements;
 ExtensionHelper::$agreements = [];
 clearCardRecords($user);
 $previousHandler = Http::$handler;
-$agreementIntent = (object) ['id' => 'seti_consent', 'status' => 'requires_payment_method',
+$agreementIntent = (object) ['id' => 'seti_consent', 'status' => 'requires_payment_method', 'client_secret' => 'seti_consent_secret_fixture',
     'customer' => 'cus_owner', 'payment_method' => 'pm_consent',
     'metadata' => (object) ['is_billing_agreement' => '1', 'user_id' => '7', 'ae_stripe_gateway' => '1']];
-Http::$handler = function ($verb, $path, $data) use ($agreementIntent) {
+// Stripe's answer to the next confirmation, and what each confirmation sent.
+$confirmedAs = 'requires_action';
+$confirmations = [];
+Http::$handler = function ($verb, $path, $data) use ($agreementIntent, &$confirmedAs, &$confirmations) {
+    if ($path === '/setup_intents/seti_consent/confirm') {
+        $confirmations[] = $data;
+        $agreementIntent->status = $confirmedAs;
+        return $agreementIntent;
+    }
     if ($path === '/setup_intents/seti_consent') {
         if ($verb === 'post') foreach ($data['metadata'] as $key => $value) $agreementIntent->metadata->$key = $value;
         return $agreementIntent;
@@ -22,9 +30,11 @@ Http::$handler = function ($verb, $path, $data) use ($agreementIntent) {
         'customer' => 'cus_owner', 'link' => ['email' => 'consent@example.test']];
     throw new RuntimeException('Unexpected setup consent request: ' . $path);
 };
+$confirm = fn (array $input = []) => $gateway->confirmSetup(new Request($input
+    + ['intent' => 'seti_consent', 'confirmation_token' => 'ctoken_consent', 'consent' => true, 'version' => 'off_session_v3']));
 $before = count(Http::$calls);
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent'])), 'HTTP 422');
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => false])), 'HTTP 422');
+rejects(fn () => $gateway->confirmSetup(new Request(['intent' => 'seti_consent', 'confirmation_token' => 'ctoken_consent'])), 'HTTP 422');
+rejects(fn () => $confirm(['consent' => false]), 'HTTP 422');
 check(count(Http::$calls) === $before, 'Missing or false consent cannot reach Stripe');
 $agreementIntent->status = 'succeeded';
 $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
@@ -33,31 +43,26 @@ check($gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']))[
     'Add card without recorded consent returns to the payment methods page refused');
 $agreementIntent->status = 'requires_payment_method';
 Auth::$id = 99;
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 403');
+rejects(fn () => $confirm(), 'HTTP 403');
 Auth::$id = 7;
 $agreementIntent->customer = 'cus_other';
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 403');
+rejects(fn () => $confirm(), 'HTTP 403');
 $agreementIntent->customer = 'cus_owner';
-$gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']));
+$answer = $confirm()['data'];
 check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v3'
     && $agreementIntent->metadata->ae_stripe_setup_consent_user === '7'
     && preg_match('/^[0-9]+$/D', $agreementIntent->metadata->ae_stripe_setup_consent_at) === 1, 'Consent records terms, authenticated user and server timestamp');
-$agreementIntent->status = 'requires_action';
-$before = count(Http::$calls);
-$recordedMetadata = clone $agreementIntent->metadata;
-check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']))['data']['ok'] === true
-    && count(Http::$calls) === $before + 1 && end(Http::$calls)[0] === 'get'
-    && $agreementIntent->metadata == $recordedMetadata, 'Setup authentication retry preserves recorded consent without metadata writes');
-foreach (['ae_stripe_setup_consent' => 'unknown', 'ae_stripe_setup_consent_at' => '', 'ae_stripe_setup_consent_user' => '99'] as $key => $invalid) {
-    $saved = $agreementIntent->metadata->$key;
-    $agreementIntent->metadata->$key = $invalid;
-    rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
-    $agreementIntent->metadata->$key = $saved;
-}
+$writes = array_values(array_filter(Http::$calls, fn ($call) => $call[0] === 'post'));
+same('Consent is recorded before the card is confirmed', ['/setup_intents/seti_consent', '/setup_intents/seti_consent/confirm'],
+    array_column(array_slice($writes, -2), 1));
+same('The server confirms the card the page collected', ['confirmation_token' => 'ctoken_consent',
+    'return_url' => 'https://paymenter.example.com/extensions/ae-stripe/setup-agreement', 'use_stripe_sdk' => 'true'], end($confirmations));
+same('A bank check gets the client secret Stripe.js needs to open it', ['status' => 'requires_action', 'client_secret' => 'seti_consent_secret_fixture'], $answer);
+$confirmedAs = 'succeeded';
+same('A setup left at its bank check takes the next card, and a saved card gets no client secret',
+    ['status' => 'succeeded', 'client_secret' => null], $confirm(['confirmation_token' => 'ctoken_next'])['data']);
 $agreementIntent->status = 'requires_payment_method';
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'unknown'])), 'HTTP 422');
-$gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']));
-check($agreementIntent->metadata->ae_stripe_setup_consent === 'off_session_v3', 'New setup forms record the v3 version of the Add card dialog');
+rejects(fn () => $confirm(['version' => 'unknown']), 'HTTP 422');
 $agreementIntent->status = 'succeeded';
 $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
 $gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']));
@@ -73,9 +78,9 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
 }
 $agreementIntent->metadata->ae_stripe_setup_consent_user = '99';
 check(invoke($gateway, 'setupBillingAgreement', $agreementIntent) === false, 'Consent recorded for another user cannot persist');
-rejects(fn () => $gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3'])), 'HTTP 409');
+rejects(fn () => $confirm(), 'HTTP 409');
 Gateway::$enabled = false;
-check($gateway->setupConsent(new Request(['intent' => 'seti_consent', 'consent' => true, 'version' => 'off_session_v3']))['status'] === 409, 'Setup consent is refused while the gateway is off');
+check($confirm()['status'] === 409, 'Add card is refused while the gateway is off');
 Http::$handler = $previousHandler;
 clearCardRecords($user);
 ExtensionHelper::$agreements = $consentAgreements;

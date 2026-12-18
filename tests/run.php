@@ -203,7 +203,7 @@ check(isset(Event::$listeners[App\Events\Invoice\Updated::class], Event::$listen
     && !isset(Event::$listeners[App\Events\Service\Updated::class]) && !isset(Event::$listeners[App\Events\ServiceCancellation\Created::class]),
     'Boot listens only for invoice cancellation and new-service defaults');
 check(Route::$routes === ['/extensions/ae-stripe/webhook', '/extensions/ae-stripe/setup-agreement',
-    '/extensions/ae-stripe/setup-consent', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default',
+    '/extensions/ae-stripe/setup-confirm', '/extensions/ae-stripe/confirm', '/extensions/ae-stripe/payment-return', '/extensions/ae-stripe/auto-pay-default',
     '/extensions/ae-stripe/move', '/extensions/ae-stripe/move/undo'], 'Distinct routes are still registered');
 Gateway::$bundled = false;
 $gateway->boot();
@@ -314,9 +314,9 @@ check($gateway->setupAgreement(new Request(['setup_intent' => $disabledSetupId])
     && count(Http::$calls) === $before, 'Disabled setup redirect says payments are paused and makes no HTTP requests');
 $disabledSetupIntent->status = 'requires_payment_method';
 $before = count(Http::$calls);
-$response = $gateway->setupConsent(new Request(['intent' => $disabledSetupId, 'consent' => true]));
+$response = $gateway->confirmSetup(new Request(['intent' => $disabledSetupId, 'confirmation_token' => 'ctoken_disabled', 'consent' => true]));
 check($response['status'] === 409 && $response['data']['message'] === Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::PAUSED && count(Http::$calls) === $before,
-    'Disabled setup consent says payments are paused and makes no HTTP requests');
+    'Disabled Add card says payments are paused and makes no HTTP requests');
 Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/webhook-continuity.php';
