@@ -86,6 +86,28 @@ $reset = function () use ($owner) {
     }
 })();
 
+(function () use ($gateway, $owner, $nativeGateway) {
+    require __DIR__ . '/Support/receipt-return-fixture.php';
+    foreach (['refund', 'allocation'] as $kind) {
+        [$invoice, $stripe] = $setup(2000, 20);
+        $deliver($stripe);
+        if ($kind === 'allocation') {
+            $stripe->status = 'failed';
+            $gateway->allocateReceiptReturn($invoice, $stripe->intent->id, 'return', 500);
+            $refund = current($stripe->refunds);
+        } else {
+            $refund = $stripe->refunds['outside'] = (object) ['id' => 're_outside', 'payment_intent' => $stripe->intent->id,
+                'currency' => 'usd', 'amount' => 500, 'status' => 'succeeded'];
+        }
+        $request = eventRequest($refund, type: 'refund.updated');
+        $gateway->webhook($request);
+        $gateway->webhook($request);
+        $note = $invoice->adjustmentNotes()->sole();
+        $entry = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', $stripe->intent->id)->where('kind', $kind)->sole();
+        check(($entry->note_id ?? null) === $note->id, 'A return links its one credit note to the posting entry across replay');
+    }
+})();
+
 // Native settlement listens to fee-only transaction updates as well as gross receipts.
 $settlementEvents = 0;
 foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {

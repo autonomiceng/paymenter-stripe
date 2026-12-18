@@ -202,7 +202,8 @@ final class Settlement
         $id = $receipt['payment_intent_id'];
         $payment = Ledger::receiptPayment($invoice, $id, $receipt['received_minor']);
         abort_unless($payment, 409);
-        $entries = ExtensionLocks::currentRead(Ledger::receiptEntries()->where('payment_intent_id', $id)->orderBy('allocation_key'))->get();
+        $receiptEntries = Ledger::receiptEntries()->where('payment_intent_id', $id);
+        $entries = ExtensionLocks::currentRead((clone $receiptEntries)->orderBy('allocation_key'))->get();
         $plan = Ledger::receiptPostingPlan($id, $receipt['received_minor'], $entries);
         if ($plan['invalid']) abort(409, Ledger::DISAGREE);
         $refunded = $plan['refunded'];
@@ -215,12 +216,18 @@ final class Settlement
                 'refunded_amount' => Money::fromMinorUnits($refunded, $receipt['currency']),
             ]);
         }
-        if ($note) self::refundNote($invoice, $payment->id, $note, $receipt['currency'], 'to the payment method');
+        if ($note) {
+            $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], 'to the payment method');
+            (clone $receiptEntries)->where('allocation_key', $changed)->update(['note_id' => $noteId]);
+        }
         foreach ($plan['movements'] as $key => [$minor, $credit]) {
             if ($minor === null || !self::postReceiptMovement($invoice, $receipt, $key, $minor, $credit) || !$credit) continue;
             // A return settled as account credit takes the same note once, when its credit transfer is first posted.
             $allocation = array_key_first(array_filter($plan['credit_allocations'], fn ($a) => $a['key'] === $key));
-            if ($credited = self::noteMinor($invoice, $allocation, -$minor, 0)) self::refundNote($invoice, $payment->id, $credited, $receipt['currency'], 'as account credit');
+            if ($credited = self::noteMinor($invoice, $allocation, -$minor, 0)) {
+                $noteId = self::refundNote($invoice, $payment->id, $credited, $receipt['currency'], 'as account credit');
+                (clone $receiptEntries)->where('allocation_key', $allocation)->update(['note_id' => $noteId]);
+            }
         }
         return $plan;
     }
@@ -230,11 +237,12 @@ final class Settlement
      * refundLocally writes the same row but saves the payment through model events that the payment's other owners refuse.
      * Customers can see note descriptions, so the Stripe refund stays in the ledger: the description names only the local payment.
      */
-    private static function refundNote(Invoice $invoice, int $paymentId, int $minor, string $currency, string $how): void
+    private static function refundNote(Invoice $invoice, int $paymentId, int $minor, string $currency, string $how): int
     {
-        $invoice->adjustmentNotes()->create(['type' => 'credit', 'amount' => -Money::fromMinorUnits($minor, $currency),
+        $note = $invoice->adjustmentNotes()->create(['type' => 'credit', 'amount' => -Money::fromMinorUnits($minor, $currency),
             'description' => 'Refund for transaction #' . $paymentId . ', ' . $how]);
         $invoice->setRelation('adjustmentNotes', $invoice->adjustmentNotes()->orderBy('id')->lockForUpdate()->get());
+        return $note->id;
     }
 
     /** The Stripe refund the entry just written confirms, when it raised the refunded amount. */
