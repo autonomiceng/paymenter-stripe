@@ -310,7 +310,7 @@ $run('confirm-processing-refusal', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use ($stripe) {
         if (str_ends_with($path, '/confirm')) { $stripe->intents['pi_test1']->status = 'processing'; throw new RequestException(400, ['error' => ['code' => 'payment_intent_unexpected_state']]); }
     };
-    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending'), 'A confirm refusal re-reads Stripe and shows its processing status');
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing'), 'A confirm refusal re-reads Stripe and shows its processing status');
     $attempt = checkoutCommand($invoice);
     same('Processing after confirm refusal remains polled as funds pending', 'funds', $attempt['state']);
 });
@@ -323,7 +323,7 @@ $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
             throw new RequestException(402, ['error' => ['payment_intent' => json_decode(json_encode($stale), true)]]);
         }
     };
-    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending') && !ExtensionHelper::$payments,
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing') && !ExtensionHelper::$payments,
         'A stale 402 body cannot override a fresh processing status or send a failure notice');
 });
 

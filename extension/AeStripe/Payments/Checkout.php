@@ -89,7 +89,7 @@ final class Checkout
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
-                ? 'Payment received. Refresh the invoice to check its status.' : Rules::PENDING]);
+                ? 'Payment received. Refresh the invoice to check its status.' : Rules::PROCESSING]);
         }
         // The form opens beside a saved card's bank check that passed: its submit cancels that payment first.
         if ($outcome === Outcome::Pending && $attempt->step !== null && !Attempt::authenticated($attempt, $fact)) {
@@ -284,7 +284,8 @@ final class Checkout
                     Outcome::Paid => 'Payment received. Open the invoice to check its status.',
                     Outcome::Action, Outcome::Pending => 'This payment is not finished. Open the invoice to continue.',
                     Outcome::Declined, Outcome::Released => self::CHOOSE_ANOTHER,
-                    default => 'Payment pending. Open the invoice to check its status.',
+                    Outcome::Funds => 'Payment processing. Open the invoice to check its status.',
+                    default => 'Checking payment. Open the invoice to check its status.',
                 });
             }
             $outcome = $this->intents->observeIntent($invoice, $fact);

@@ -13,7 +13,8 @@ final class Rules
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
-    public const PENDING = 'Payment pending. Refresh the invoice to check its status.';
+    public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
+    public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
     public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
     public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
     public const UNAVAILABLE = 'Stripe is unavailable. We will check this payment automatically.';
