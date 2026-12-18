@@ -1,11 +1,10 @@
 # Contributing
 
-Requires PHP 8.3+; Python 3 is needed only to build release archives. The offline
-tests use local fakes and need no dependency installation or network access, except a
-paymenter-domains checkout in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`:
-the Domains renewal fake implements that commit's published contract, never a copy.
-Suites listed in `tests/native-suites.php` run on a pristine copy of the Paymenter release that
-[`paymenter.version`](paymenter.version) pins, with its Composer dependencies and in-memory SQLite.
+Use PHP 8.3+ and a pristine copy of the Paymenter release pinned in [`paymenter.version`](paymenter.version)
+with its Composer dependencies installed. Set `PAYMENTER_TEST_APP` to that copy. The offline tests load its
+Brick Math alongside local fakes and use the published renewal contract from a paymenter-domains checkout
+in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`. They run without network access.
+Suites listed in `tests/native-suites.php` use the same Paymenter release with in-memory SQLite.
 Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
 The `--receipt-returns` shortcut runs both `receipt-return-guards` and

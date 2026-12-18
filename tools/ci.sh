@@ -5,7 +5,7 @@
 # tests/native-ci-selection.php checks .github/workflows/ci.yml against that list. Inputs:
 #   PAY_CI_ENTERED        directory for the loaded test file lists (every phase but lint)
 #   DOMAINS_SRC           paymenter-domains checkout holding tests/fixtures/domains.pin (offline)
-#   PAYMENTER_TEST_APP    pristine Paymenter release with vendor installed (native, browser, mariadb)
+#   PAYMENTER_TEST_APP    pristine Paymenter release with vendor installed (offline, native, browser, mariadb)
 #   PLAYWRIGHT_MODULE     Playwright module directory (browser)
 #   PAY_MARIADB_PORT, PAY_MARIADB_PASSWORD   the MariaDB database (mariadb)
 #   PAY_CI_JOBS           the jobs this run selected (coverage); empty means all four

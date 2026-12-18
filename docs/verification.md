@@ -10,7 +10,7 @@ calls and local finalization; database transactions remain short. File and array
 
 ## Offline checks
 
-Offline, with PHP 8.3+ and Python 3:
+Offline, with PHP 8.3+, Python 3 and the [test dependencies](../CONTRIBUTING.md):
 
 ```sh
 php -n tests/run.php
