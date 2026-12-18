@@ -37,7 +37,7 @@ try {
     check($status === 0, 'Release entry safety regression tests: ' . $output);
     [$status, $output] = $uploadProcess(['python3', '-c',
         'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])',
-        __DIR__ . '/../tools/stripe-php-23.1.0.zip', $uploadDirectory . '/unscoped']);
+        __DIR__ . '/../tools/stripe-php.zip', $uploadDirectory . '/unscoped']);
     check($status === 0, 'The original SDK extracts offline: ' . $output);
     $unscoped = glob($uploadDirectory . '/unscoped/*/lib', GLOB_ONLYDIR)[0];
     // The uploaded candidate always comes from the current checkout.

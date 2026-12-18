@@ -43,7 +43,7 @@
     },
     {
       "area": "release packaging",
-      "paths": [".gitattributes", "tools/build_release.py", "tools/stripe-php-*.zip", "tests/build-release.py"],
+      "paths": [".gitattributes", "tools/build_release.py", "tools/stripe-php.zip", "tools/stripe-php.pin.json", "tests/build-release.py"],
       "offline": ["all"],
       "jobs": []
     },

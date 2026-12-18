@@ -3,37 +3,54 @@
 """Build an offline, deterministic native Paymenter uploader ZIP."""
 import argparse
 import hashlib
+import io
+import json
 import re
 from pathlib import Path
 import subprocess
+from urllib.request import urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ('extension/AeStripe', 'LICENSE', 'UPSTREAM.md', 'NOTICES.md', 'README.md', 'docs')
 
-SDK = 'tools/stripe-php-23.1.0.zip'
-SDK_COMMIT = b'6694b4d8826927896c9a1e57a26a8dbffb69f732'
-SDK_SHA256 = 'f40fea6c9b90a42babcc28ecb9a14b7290b4392501dbbef1e56c5990d2ae3cb2'
+SDK = 'tools/stripe-php.zip'
+SDK_PIN = 'tools/stripe-php.pin.json'
 SDK_RUNTIME = 'extension/AeStripe/vendor/stripe-php'
 SDK_NAMESPACE = rb'Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib'
+SDK_UPSTREAM = 'https://api.github.com/repos/stripe/stripe-php'
+SDK_UPDATE_COMMAND = 'python3 tools/build_release.py --update-sdk'
 
 
-def sdk_files():
-    source = ROOT / SDK
-    if hashlib.sha256(source.read_bytes()).hexdigest() != SDK_SHA256:
+def sdk_pin():
+    return json.loads((ROOT / SDK_PIN).read_text())
+
+
+def sdk_archive(source, pin):
+    if hashlib.sha256(source).hexdigest() != pin['sha256']:
         raise SystemExit('Unexpected stripe-php archive digest')
-    with zipfile.ZipFile(source) as archive:
-        if archive.comment != SDK_COMMIT:
-            raise SystemExit('Unexpected stripe-php commit')
-        for name in archive.namelist():
-            path = name.partition('/')[2]
-            if path in ('LICENSE', 'data/ca-certificates.crt'):
-                yield path, archive.read(name)
-            elif path.startswith('lib/') and path.endswith('.php') and path != 'lib/version_check.php':
-                source = archive.read(name)
-                scoped = re.sub(rb'(?<![\w])Stripe(?=\\)|(?<=namespace )Stripe(?=;)',
-                                lambda match: SDK_NAMESPACE, source)
-                yield 'Lib/' + path.removeprefix('lib/'), scoped
+    archive = zipfile.ZipFile(io.BytesIO(source))
+    if archive.comment.decode('ascii') != pin['commit']:
+        archive.close()
+        raise SystemExit('Unexpected stripe-php commit')
+    return archive
+
+
+def sdk_files(archive):
+    for name in archive.namelist():
+        path = name.partition('/')[2]
+        if path in ('LICENSE', 'data/ca-certificates.crt'):
+            yield path, archive.read(name)
+        elif path.startswith('lib/') and path.endswith('.php') and path != 'lib/version_check.php':
+            source = archive.read(name)
+            scoped = re.sub(rb'(?<![\w])Stripe(?=\\)|(?<=namespace )Stripe(?=;)',
+                            lambda match: SDK_NAMESPACE, source)
+            yield 'Lib/' + path.removeprefix('lib/'), scoped
+
+
+def pinned_sdk():
+    with sdk_archive((ROOT / SDK).read_bytes(), sdk_pin()) as archive:
+        return dict(sdk_files(archive))
 
 
 def prepare_sdk(files, update=False):
@@ -44,6 +61,67 @@ def prepare_sdk(files, update=False):
             path.write_bytes(data)
         elif not path.is_file() or path.read_bytes() != data:
             raise SystemExit(f'Bundled stripe-php differs at {name}')
+
+
+def upstream(path):
+    with urlopen(SDK_UPSTREAM + path, timeout=30) as reply:
+        return reply.read()
+
+
+def stable_version(tag):
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+        raise SystemExit(f'Expected a stable stripe-php tag, got {tag!r}')
+    return tuple(map(int, tag[1:].split('.')))
+
+
+def check_sdk():
+    latest = json.loads(upstream('/releases/latest'))['tag_name']
+    if stable_version(latest) > stable_version(sdk_pin()['tag']):
+        raise SystemExit(f'stripe-php {latest} is available: run {SDK_UPDATE_COMMAND} {latest}')
+
+
+def update_sdk(tag):
+    stable_version(tag)
+    release = json.loads(upstream(f'/releases/tags/{tag}'))
+    if release['tag_name'] != tag or release['draft'] or release['prerelease']:
+        raise SystemExit(f'Expected a published stable stripe-php release for {tag}')
+    commit = json.loads(upstream(f'/commits/{tag}'))
+    tree = json.loads(upstream(f'/git/trees/{commit["commit"]["tree"]["sha"]}?recursive=1'))
+    if tree['truncated']:
+        raise SystemExit('Incomplete upstream stripe-php tree')
+
+    previous = sdk_pin()
+    old = pinned_sdk()
+    source = upstream(f'/zipball/{tag}')
+    pin = dict(tag=tag, commit=commit['sha'], sha256=hashlib.sha256(source).hexdigest())
+    if tag == previous['tag'] and pin != previous:
+        raise SystemExit('The archive for the pinned stripe-php tag changed')
+
+    # GitHub-generated source ZIPs have no published asset digest. Verify each file
+    # against the pinned commit's Git blob digest before recording the ZIP's SHA-256.
+    blobs = {entry['path']: entry['sha'] for entry in tree['tree'] if entry['type'] == 'blob'}
+    with sdk_archive(source, pin) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir():
+                continue
+            path = entry.filename.partition('/')[2]
+            data = archive.read(entry)
+            digest = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
+            if blobs.get(path) != digest:
+                raise SystemExit(f'Archive file differs from stripe-php {tag}: {path}')
+        runtime = dict(sdk_files(archive))
+    if not {'LICENSE', 'data/ca-certificates.crt', 'Lib/StripeClient.php'} <= runtime.keys():
+        raise SystemExit(f'Incomplete stripe-php runtime for {tag}')
+
+    for name in old.keys() - runtime.keys():
+        (ROOT / SDK_RUNTIME / name).unlink(missing_ok=True)
+    prepare_sdk(runtime.items(), update=True)
+    (ROOT / SDK).write_bytes(source)
+    (ROOT / SDK_PIN).write_text(json.dumps(pin, indent=2) + '\n')
+    changed = sum(old[name] != runtime[name] for name in old.keys() & runtime.keys())
+    print(f'stripe-php {previous["tag"]} -> {tag} ({pin["commit"]}, SHA-256 {pin["sha256"]})')
+    print(f'Runtime diff: {len(runtime.keys() - old.keys())} added, {changed} changed, '
+          f'{len(old.keys() - runtime.keys())} removed.')
 
 
 def tracked_files():
@@ -66,7 +144,7 @@ def build(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     entries = {}
     files = tracked_files()
-    sdk = dict(sdk_files())
+    sdk = pinned_sdk()
     expected_sdk = {f'{SDK_RUNTIME}/{name}' for name in sdk}
     if {name for name in files if name.startswith(SDK_RUNTIME + '/')} != expected_sdk:
         raise SystemExit('Tracked stripe-php runtime does not match the pinned archive')
@@ -91,9 +169,16 @@ def build(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', default='dist/AeStripe.zip')
-    parser.add_argument('--refresh-sdk', action='store_true')
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument('--refresh-sdk', action='store_true', help='Regenerate from the pinned archive')
+    commands.add_argument('--update-sdk', metavar='TAG', help='Verify and install a published stripe-php release')
+    commands.add_argument('--check-sdk', action='store_true', help='Check for a newer stable stripe-php release')
     args = parser.parse_args()
     if args.refresh_sdk:
-        prepare_sdk(sdk_files(), update=True)
+        prepare_sdk(pinned_sdk().items(), update=True)
+    elif args.update_sdk:
+        update_sdk(args.update_sdk)
+    elif args.check_sdk:
+        check_sdk()
     else:
         build(args.output)
