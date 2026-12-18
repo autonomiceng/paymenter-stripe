@@ -326,10 +326,11 @@ final class Commands
             throw new DisplayException(Rules::NOT_COMPLETED);
         }
         // A refusal is this intent's own outcome: it ends the command, and the intent is never confirmed again.
-        $reason = Rules::paymentFailureReason($refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error), $invoice);
+        $error = $refusal?->withPayment($fact->error) ?? ErrorRead::ofPayment($fact->error);
+        $reason = Rules::paymentFailureReason($error, $invoice);
         if ($outcome === Outcome::Declined) {
             if ($recovering && !$renewing) $this->refusals->notifyUnpaidInvoice($invoice, $reason, $command->key);
-            throw new PaymentDeclinedException($reason);
+            throw new PaymentDeclinedException($reason, $error->code);
         }
         if ($refusal === null || $outcome !== Outcome::Pending) return new CommandIntent($command, $result, $outcome);
         // Stripe refused the send itself and took nothing: retire the command with that reason.

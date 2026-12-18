@@ -158,7 +158,7 @@ final class Checkout
         $save = $request->boolean('save');
         $token = $request->input('confirmation_token');
         $noticeToken = $request->input('saved_notice');
-        $reserved = false;
+        $reserved = $reread = false;
         try {
             if (!$token) $intent = $this->client->request('get', '/payment_intents/' . $request->input('intent'));
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
@@ -190,6 +190,8 @@ final class Checkout
                 $fact = IntentFact::of($intent);
                 $outcome = $this->intents->observeIntent($invoice, $fact);
                 if ($outcome === Outcome::Declined) {
+                    // A decline Stripe already reported, read again on a retry or reload: its own confirmation counted it.
+                    $reread = true;
                     throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
                         Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice));
                 }
@@ -207,7 +209,7 @@ final class Checkout
                 'client_secret' => $outcome === Outcome::Action ? $intent->client_secret : null]);
         } catch (DisplayException $e) {
             $declined = $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException;
-            if ($declined) CardLimits::failed($request);
+            if ($declined && !$reread && !CardLimits::bankCheck($e->stripeCode)) CardLimits::failed($request);
             return response()->json(['message' => $e->getMessage(), 'intent' => $intent->id ?? null, 'declined' => $declined], 409);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {
             if (!$token || !$reserved && !PaymentLock::lockConflict($e)) throw $e;

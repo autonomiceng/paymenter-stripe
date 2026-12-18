@@ -42,7 +42,16 @@ final class CardLimits
     }
 
     /**
-     * Count a failed bank check on Add card, which Stripe reports by webhook, against its owner's account. The webhook
+     * Whether Stripe's error code is a failed bank check rather than a card decline. Stripe reports every failed bank
+     * check by webhook, even one run during a server confirm, so the webhooks count these and the routes count declines.
+     */
+    public static function bankCheck(?string $code): bool
+    {
+        return in_array($code, ['payment_intent_authentication_failure', 'setup_intent_authentication_failure'], true);
+    }
+
+    /**
+     * Count a failed bank check on Add card or Pay, which Stripe reports by webhook, against its owner's account. The webhook
      * does not know the customer's network.
      */
     public static function bankCheckFailed(string $userId): void

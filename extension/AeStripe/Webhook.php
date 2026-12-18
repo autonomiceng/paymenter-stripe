@@ -13,7 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 
 use App\Exceptions\DisplayException;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Support\Facades\{Cache, DB, Log};
 
 /** The Stripe webhook: checks the signature, the gateway state and the API version, then sends each event to its owner. */
 final class Webhook
@@ -110,6 +110,12 @@ final class Webhook
             case 'intentFailed':
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
                 $this->intents->recordIntentPayment($object, 'failed');
+                // A failed bank check happens in Stripe.js, so the confirm route, which counts the declines, never sees it.
+                if (($object->metadata->ae_stripe_gateway ?? null) === '1'
+                    && CardLimits::bankCheck($object->last_payment_error->code ?? null)) {
+                    $owner = \App\Models\Invoice::findOrFail($object->metadata->invoice_id)->user_id;
+                    if ($this->firstReport($event)) CardLimits::bankCheckFailed((string) $owner);
+                }
                 break;
             case EntryKind::Refund->value:
                 if (!$this->returns->advanceReturnOnRefund($object)) $this->observations->recordReceiptReversalEvent($object, EntryKind::Refund);
@@ -135,12 +141,19 @@ final class Webhook
                 // Only a failed bank check: it happens in Stripe.js, so setup-confirm never sees it. setup-confirm counts
                 // the declines. Only AE Stripe's own Add card setups count, not a bundled Stripe one reported after a Move.
                 if (($object->metadata->ae_stripe_gateway ?? null) === '1' && ($object->metadata->is_billing_agreement ?? null) === '1'
-                    && ($object->last_setup_error->code ?? null) === 'setup_intent_authentication_failure' && isset($object->metadata->user_id)) {
+                    && CardLimits::bankCheck($object->last_setup_error->code ?? null) && isset($object->metadata->user_id)
+                    && $this->firstReport($event)) {
                     CardLimits::bankCheckFailed((string) $object->metadata->user_id);
                 }
                 break;
         }
 
         return response()->json(['received' => true]);
+    }
+
+    /** Whether this is the first delivery of the event: Stripe redelivers an event for up to three days. */
+    private function firstReport(object $event): bool
+    {
+        return isset($event->id) && Cache::add('ae_stripe_bank_check_failed:' . $event->id, true, now()->addDays(4));
     }
 }
