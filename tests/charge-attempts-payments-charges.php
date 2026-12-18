@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
 
 $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
@@ -325,6 +325,20 @@ $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
     };
     check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing') && !ExtensionHelper::$payments,
         'A stale 402 body cannot override a fresh processing status or send a failure notice');
+});
+
+$run('pending-reasons', function ($invoice, $stripe) use ($gateway) {
+    ExtensionHelper::$payments['920:pi_legacy'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing'),
+        'Pay beside a recorded processing transaction says the payment is processing');
+    ExtensionHelper::$payments = [];
+    seedRenewalSchedule($invoice, ['state' => RenewalState::Waiting, 'due_at' => $due = time() + 3 * 86400]);
+    same('A renewal waiting for its retry names the date Auto Pay charges it', 'Auto Pay will charge this invoice on ' . date('M j, Y', $due) . '.',
+        paymentStops(fn () => invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Renewal, 'cus_owner', 4))));
+    DB::$tables['ae_stripe_renewals'] = [];
+    $GLOBALS['fakeConsole'] = true; $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
+    check(str_starts_with(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Auto Pay is charging this invoice.'),
+        'Cron leaves a domain renewal invoice to Domains and says Auto Pay is charging it');
 });
 
 $run('lock-timeout', function ($invoice, $stripe) use ($gateway) {

@@ -181,7 +181,7 @@ class Charges
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         $payer = self::chargePayer($acceptedAmount);
-        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(); // Domains owns first dispatch.
+        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(Rules::AUTO_PAY_CHARGING); // Domains owns first dispatch.
         $reserved = false;
         $customer = Customers::id($invoice->user);
         if (!$customer) {
