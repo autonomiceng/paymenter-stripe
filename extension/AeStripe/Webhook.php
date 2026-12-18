@@ -132,9 +132,11 @@ final class Webhook
                 }
                 break;
             case 'setupFailed':
-                // A failed bank check happens in Stripe.js, so setup-confirm cannot count it.
-                if (($object->metadata->is_billing_agreement ?? null) === '1' && isset($object->latest_attempt, $object->metadata->user_id)) {
-                    CardLimits::accountFailed((string) $object->metadata->user_id, $object->latest_attempt);
+                // Only a failed bank check: it happens in Stripe.js, so setup-confirm never sees it. setup-confirm counts
+                // the declines. Only AE Stripe's own Add card setups count, not a bundled Stripe one reported after a Move.
+                if (($object->metadata->ae_stripe_gateway ?? null) === '1' && ($object->metadata->is_billing_agreement ?? null) === '1'
+                    && ($object->last_setup_error->code ?? null) === 'setup_intent_authentication_failure' && isset($object->metadata->user_id)) {
+                    CardLimits::bankCheckFailed((string) $object->metadata->user_id);
                 }
                 break;
         }

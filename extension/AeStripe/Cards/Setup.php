@@ -123,7 +123,7 @@ final class Setup
             ]);
         } catch (RequestException $e) {
             if ($e->response->json('error.type') !== 'card_error') throw $e;
-            CardLimits::failed($request, $e->response->json('error.setup_intent.latest_attempt'));
+            CardLimits::failed($request);
             // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.
             return response()->json(['message' => $e->response->json('error.message') ?: 'Could not save your payment method. Try again.'], 409);
         }

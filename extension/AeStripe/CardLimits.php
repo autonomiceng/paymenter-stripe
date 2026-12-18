@@ -19,8 +19,6 @@ final class CardLimits
     // Failed cards from one network, so a tester cannot reset the count with new accounts.
     public const IP_FAILURES_PER_HOUR = 10;
     private const FAILED = 'ae_stripe_card_failed';
-    // Stripe's id of a failed attempt that was counted, so the route and the webhook count it once between them.
-    private const COUNTED = 'ae-stripe-counted-attempt:';
 
     public static function register(): void
     {
@@ -37,22 +35,20 @@ final class CardLimits
         });
     }
 
-    /** Count this request as a failed card attempt: with Stripe's attempt id, only if the webhook has not counted it. */
-    public static function failed(Request $request, ?string $attempt = null): void
+    /** Count this request as a failed card attempt. */
+    public static function failed(Request $request): void
     {
-        if ($attempt === null || self::firstCount($attempt)) $request->attributes->set(self::FAILED, true);
+        $request->attributes->set(self::FAILED, true);
     }
 
-    /** Count a failed attempt the webhook reports against its owner's account, once. The webhook does not know the customer's network. */
-    public static function accountFailed(string $userId, string $attempt): void
+    /**
+     * Count a failed bank check on Add card, which Stripe reports by webhook, against its owner's account. The webhook
+     * does not know the customer's network.
+     */
+    public static function bankCheckFailed(string $userId): void
     {
         // The throttle middleware keys a named limit as md5(limiter name . limit key).
-        if (self::firstCount($attempt)) RateLimiter::hit(md5(self::NAME . 'failed-account:' . $userId), 3600);
-    }
-
-    private static function firstCount(string $attempt): bool
-    {
-        return RateLimiter::hit(self::COUNTED . $attempt, 3600) === 1;
+        RateLimiter::hit(md5(self::NAME . 'failed-account:' . $userId), 3600);
     }
 
     /** A 429 with Retry-After: JSON for the card forms, a notification on the payment methods page for the Add card return. */
