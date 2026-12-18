@@ -380,6 +380,24 @@ $run('saved-card-authentication-auto-pay', function ($invoice, $stripe) use ($ga
         'A plain Pay after a refused Pay and turn on Auto Pay is its own payment, and its bank check sends no Auto Pay opt-in');
 });
 
+$run('turn-on-and-pay-bank-check', function ($invoice, $stripe) use ($gateway) {
+    foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = \App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+    unset($row);
+    $service = \App\Models\Service::$row; \App\Models\Service::$row = null; // Auto Pay is off, with no service paying by card.
+    $turnOn = fn () => $gateway->turnOnAutoPayAndPay($invoice->user, new BillingAgreement(['ulid' => '01CARD']), [[$invoice, '20.00']],
+        \Paymenter\Extensions\Gateways\AeStripe\AeStripe::AUTO_PAY_CONSENT);
+    $stripe->status = 'requires_action';
+    $check = $turnOn()['invoices'][0]['bank_check'] ?? [];
+    same('Pay and turn on Auto Pay gives its customer the bank check of its payment, with its Auto Pay choice',
+        ['pi_test1_secret', '01CARD', 'pi_test1', true], [$check['secret'] ?? null, $check['card'] ?? null, $check['body']['intent'] ?? null, $check['body']['auto_pay'] ?? null]);
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
+    $again = $turnOn();
+    check($again['enabled'] && count($stripe->intents) === 1 && $stripe->charges === [['pi_test1', 2000, 'pm_test']]
+        && ($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4,
+        'After the check passes, the same request pays that payment once and turns Auto Pay on: ' . json_encode($again));
+    \App\Models\Service::$row = $service;
+});
+
 // Pay with the same card while its bank check is open resumes it only as the same payment (Commands::samePay).
 foreach (['amount' => [1000, 'usd'], 'currency' => [2000, 'eur']] as $mismatch => [$amount, $currency]) {
     $run('saved-card-authentication-stale-' . $mismatch, function ($invoice, $stripe) use ($gateway, $amount, $currency, $mismatch) {

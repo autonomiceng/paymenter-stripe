@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money};
-use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, CardLimits};
+use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, BundledGateway, CardLimits};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -29,27 +29,28 @@ final class Checkout
     public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
 
     /**
-     * A saved-card Pay whose bank asks the customer to confirm it. Every caller gets this refusal. When the invoice's
-     * customer sent the Pay from a Livewire page, its response instead opens the bank check on the same payment
-     * (resources/js/bank-check.js), which keeps every message beside the card, and the confirm route then sends the
-     * Confirm the check allows or records the refusal, as it does for the card form.
+     * A saved-card Pay whose bank asks the customer to confirm it. Only the invoice's customer paying now gets the check
+     * on the same payment (resources/js/bank-check.js). A Livewire page's response opens it, which keeps every message
+     * beside the card; a JSON caller such as Pay and turn on Auto Pay gets it in the refusal (BankCheckException), opens it
+     * and then sends the same request again, which continues that payment (Commands::samePay). The confirm route sends
+     * the Confirm the check allows or records the refusal, as it does for the card form. Anyone else gets the refusal alone.
      */
-    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): DisplayException
+    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): BankCheckException
     {
-        if (Commands::ownerPays($invoice, $request) && $page = \Livewire\Livewire::current()) {
-            \Livewire\store($page)->set('aeStripeBankCheck', true);
-            $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
-                'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
-                'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
-                // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
-                'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
-                    'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
-            // Livewire runs this after the response.
-            $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
-                . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
-                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
-        }
-        return new DisplayException(self::BANK_CHECK);
+        if (!Commands::ownerPays($invoice, $request)) return new BankCheckException(self::BANK_CHECK);
+        $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
+            'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
+            'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
+            // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
+            'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
+                'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
+        if (!$page = \Livewire\Livewire::current()) return new BankCheckException(self::BANK_CHECK, $check);
+        \Livewire\store($page)->set('aeStripeBankCheck', true);
+        // Livewire runs this after the response.
+        $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
+            . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
+            . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
+        return new BankCheckException(self::BANK_CHECK);
     }
 
     /** The bank's own prompt asks for the check, so the Pay that opens it drops core's toast of this refusal (AeStripe page hooks). */

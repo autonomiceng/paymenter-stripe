@@ -21,10 +21,11 @@ final class TurnOn
      * the transaction that records that payment's success, never from the invoice's status, so a processing payment
      * turns it on once it goes through, and a choice made since the dialog opened stays. Once it is on, the other
      * invoices are paid as Auto Pay payments, each under the gateway's Auto Pay card check. The caller checks that each
-     * invoice is the customer's own, open, and at the amount shown.
+     * invoice is the customer's own, open, and at the amount shown. When the bank asks to confirm the first payment, its
+     * result carries `bank_check` (Checkout::bankCheck) and the message says so.
      *
      * @param  array<int, array{0: Invoice, 1: string}>  $invoices  invoice and accepted amount, oldest first
-     * @return array{enabled: bool, invoices: array<int, array{id: int, status: string, message?: string}>, message: ?string}
+     * @return array{enabled: bool, invoices: array<int, array{id: int, status: string, message?: string, bank_check?: array}>, message: ?string}
      */
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
     {
@@ -47,6 +48,8 @@ final class TurnOn
                 $autoPay ? $this->charges->chargeAutoPayAccepted($invoice, $amount, $agreement) : $this->charges->chargeAccepted($invoice, $amount, $agreement, false, $consent);
             } catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {
                 return ['id' => (int) $invoice->id, 'status' => 'processing'];
+            } catch (\Paymenter\Extensions\Gateways\AeStripe\BankCheckException $e) {
+                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()] + array_filter(['bank_check' => $e->check]);
             } catch (\App\Exceptions\DisplayException $e) {
                 return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
             } catch (\Throwable $e) {
@@ -56,7 +59,9 @@ final class TurnOn
             return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];
         };
         $paid = $pay($first, $amount, false, Account::autoPayIntentConsent($user, true));
-        $result['invoices'][] = ['id' => $paid['id'], 'status' => $paid['status']];
+        // A first payment the bank asks the customer to confirm carries its check. The caller opens it, then sends this same
+        // request again, which continues that payment and turns Auto Pay on only with the choice it carries (Commands::samePay).
+        $result['invoices'][] = array_intersect_key($paid, array_flip(['id', 'status', 'bank_check']));
         if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
         // Settlement turned Auto Pay on with this card, unless a newer choice, a card being removed or a pause refused it.
         if ((Account::autoPayDefault($user)['agreement_id'] ?? null) === (int) $agreement->id) {

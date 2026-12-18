@@ -32,8 +32,8 @@ final class Commands
      * first. Funds or success settle it. An unanswered send, or a customer's bank check to anyone else, keeps a competing
      * Pay pending. The invoice's customer gets their own bank check back, open or passed with its Confirm still owed, only
      * from the same payment (samePay); a quoted Pay for a balance no longer due is refused and changes nothing. A visible
-     * decline ends it, and an unsent command or a bank check the customer's other Pay replaces ends only after Stripe
-     * confirms it canceled with no funds.
+     * decline ends it. An unsent command, or any pending check the customer started (saved card or card form) that their
+     * newer Pay replaces, ends only after Stripe confirms it canceled with no funds.
      * $resume continues that command only (recovery or a Domains renewal) and needs no $request. $reserved: whether this
      * round's reservation committed, still set when a later step throws, which a returned result cannot be.
      */
@@ -99,8 +99,9 @@ final class Commands
             }
             if ($resume !== null) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) continue;
-            // The customer's own bank check, open or passed with the Confirm Stripe asks for again never sent, is theirs alone:
-            // the same Pay gets it back (Charges sends that Confirm), and their other Pay cancels it first.
+            // A bank check the customer started, from a saved card or the card form, open or passed with the Confirm Stripe asks
+            // for again never sent, is theirs alone: the same saved-card Pay gets it back (Charges sends that Confirm), and any
+            // newer Pay of theirs replaces it, canceling it first.
             $checking = self::ownerPays($invoice, $request) && $attempt->by_customer
                 && ($outcome === Outcome::Action || $outcome === Outcome::Pending && Attempt::authenticated($attempt, $fact));
             if ($checking && self::quoteChanged($request, $reservation->due, $reservation->currency)) throw new DisplayException(self::AMOUNT_CHANGED);

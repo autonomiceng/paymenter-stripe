@@ -45,7 +45,15 @@ not turn it on. While the first payment is processing, the other open invoices w
 customer `message` when the first payment or the switch failed; keep the dialog open and
 show that message. Later invoice results have an optional `message` when a payment
 fails. A `processing` result means the payment is pending and may have no message;
-show it as processing, not as a failure. Themes must require `turnOnAutoPayAndPay()`
+show it as processing, not as a failure. When the customer's bank asks them to confirm the
+first payment, that invoice's result also has `bank_check`: open it with Stripe.js
+`handleNextAction({clientSecret: bank_check.secret})` under `bank_check.key`. If the check
+passes, send the same request again: it continues that one payment, sends the Confirm the
+check allows and turns Auto Pay on only with the choice it carries; a request with another
+card, amount or choice replaces the payment instead. If the check fails, post
+`bank_check.body` to `bank_check.url` with the `bank_check.csrf` token, which records the
+refusal and returns its `message`. Only the invoice's customer gets `bank_check`. A newer Pay
+of theirs replaces any check they left pending. Themes must require `turnOnAutoPayAndPay()`
 before offering to pay open invoices from the Turn on dialog.
 
 Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an open
