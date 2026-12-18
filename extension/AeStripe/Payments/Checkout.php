@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money};
-use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, CardLimits};
+use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, BundledGateway, CardLimits};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -29,27 +29,28 @@ final class Checkout
     public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
 
     /**
-     * A saved-card Pay whose bank asks the customer to confirm it. Every caller gets this refusal. When the invoice's
-     * customer sent the Pay from a Livewire page, its response instead opens the bank check on the same payment
-     * (resources/js/bank-check.js), which keeps every message beside the card, and the confirm route then sends the
-     * Confirm the check allows or records the refusal, as it does for the card form.
+     * A saved-card Pay whose bank asks the customer to confirm it. Only the invoice's customer paying now gets the check
+     * on the same payment (resources/js/bank-check.js). A Livewire page's response opens it, which keeps every message
+     * beside the card, and the confirm route then sends the Confirm the check allows or records the refusal, as it does
+     * for the card form. A JSON caller such as Pay and turn on Auto Pay gets it in the refusal (BankCheckException), opens
+     * it and then continues that payment by its intent (continueBankCheck). Anyone else gets the refusal alone.
      */
-    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): DisplayException
+    public function bankCheck($invoice, object $intent, PaymentRequest $request, BillingAgreement $card): BankCheckException
     {
-        if (Commands::ownerPays($invoice, $request) && $page = \Livewire\Livewire::current()) {
-            \Livewire\store($page)->set('aeStripeBankCheck', true);
-            $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
-                'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
-                'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
-                // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
-                'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
-                    'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
-            // Livewire runs this after the response.
-            $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
-                . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
-                . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
-        }
-        return new DisplayException(self::BANK_CHECK);
+        if (!Commands::ownerPays($invoice, $request)) return new BankCheckException(self::BANK_CHECK);
+        $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
+            'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
+            'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
+            // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
+            'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
+                'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];
+        if (!$page = \Livewire\Livewire::current()) return new BankCheckException(self::BANK_CHECK, $check);
+        \Livewire\store($page)->set('aeStripeBankCheck', true);
+        // Livewire runs this after the response.
+        $page->js("(async () => {\n" . file_get_contents(\Paymenter\Extensions\Gateways\AeStripe\AeStripe::FORM_SCRIPT)
+            . file_get_contents(self::BANK_CHECK_SCRIPT) . "\nawait finishBankCheck("
+            . json_encode($check, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ', () => $wire.selectedMethod);' . "\n})()");
+        return new BankCheckException(self::BANK_CHECK);
     }
 
     /** The bank's own prompt asks for the check, so the Pay that opens it drops core's toast of this refusal (AeStripe page hooks). */
@@ -184,25 +185,12 @@ final class Checkout
                     $payment = $this->commands->confirmAttempt($invoice, $intent->id, $params + ['confirmation_token' => $token,
                         'payment_method_options' => ['card' => $options, 'link' => $options]], $payment->command->key);
                 }
+                [$intent, $outcome] = [$payment->intent, $payment->outcome];
             } else {
-                abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id
-                    && $intent->customer === $customer && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
-                $fact = IntentFact::of($intent);
-                $outcome = $this->intents->observeIntent($invoice, $fact);
-                if ($outcome === Outcome::Declined) {
-                    // A decline Stripe already reported, read again on a retry or reload: its own confirmation counted it.
-                    $reread = true;
-                    throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
-                        Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice));
-                }
-                // Only a saved card's own Confirm after authentication is still owed here.
-                $owed = $outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual';
-                if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException(Rules::NOT_COMPLETED);
                 abort_unless($save === (($intent->metadata->ae_stripe_consent ?? null) === '1')
                     && $autoPay === (($intent->metadata->ae_stripe_auto_pay ?? '') !== ''), 409);
-                if ($owed) $payment = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: (int) $request->input('amount'), expectedCurrency: $intent->currency);
+                [$intent, $outcome] = $this->continuePayment($invoice, $intent, (int) $request->input('amount'), $params, $reread);
             }
-            if (isset($payment)) [$intent, $outcome] = [$payment->intent, $payment->outcome];
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
@@ -217,6 +205,54 @@ final class Checkout
             return response()->json(['message' => $reserved ? Rules::CHECKING : self::NOT_PREPARED], 409);
         } catch (RequestException | ConnectionException $e) {
             return response()->json(['message' => Rules::UNAVAILABLE], 503);
+        }
+    }
+
+    /**
+     * The payment the invoice's customer confirmed in the browser, named by its intent and read fresh. Only that intent
+     * moves: a decline Stripe reported refuses with its reason ($reread: its own confirmation counted it), a saved
+     * card's bank check that passed gets the Confirm it owes at $amount, and a released or replaced payment refuses.
+     *
+     * @return array{0: object, 1: Outcome}
+     */
+    public function continuePayment($invoice, object $intent, int $amount, array $params, ?bool &$reread = null): array
+    {
+        abort_unless((int) ($intent->metadata->invoice_id ?? 0) === (int) $invoice->id && $intent->customer === Customers::id($invoice->user)
+            && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 403);
+        $fact = IntentFact::of($intent);
+        $outcome = $this->intents->observeIntent($invoice, $fact);
+        if ($outcome === Outcome::Declined) {
+            $reread = true;
+            throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException(
+                Rules::paymentFailureReason(ErrorRead::ofPayment($fact->error), $invoice));
+        }
+        // Only a saved card's own Confirm after authentication is still owed here.
+        $owed = $outcome === Outcome::Pending && ($intent->confirmation_method ?? null) === 'manual';
+        if ($outcome === Outcome::Released || $outcome === Outcome::Pending && !$owed) throw new DisplayException(Rules::NOT_COMPLETED);
+        if (!$owed) return [$intent, $outcome];
+        $payment = $this->commands->confirmAttempt($invoice, $intent->id, $params, expectedAmount: $amount, expectedCurrency: $intent->currency);
+        return [$payment->intent, $payment->outcome];
+    }
+
+    /**
+     * Turn on and pay's first payment after its bank check (TurnOn): the named intent only, which must be that request's
+     * own payment on this card with its Auto Pay consent. It never starts a payment or carries newer consent, so a later
+     * Off still wins at settlement. A check still open is returned again; one that failed refuses with its reason.
+     */
+    public function continueBankCheck(Invoice $invoice, string $amount, BillingAgreement $card, string $id): void
+    {
+        if (!preg_match('/\Api_[a-zA-Z0-9]+\z/', $id)) throw new DisplayException(Rules::NOT_COMPLETED);
+        $intent = $this->client->request('get', '/payment_intents/' . $id);
+        if (($intent->payment_method ?? null) !== $card->external_reference || !Account::autoPayOptIn((array) $intent->metadata)) {
+            throw new DisplayException(Rules::NOT_COMPLETED);
+        }
+        [$intent, $outcome] = $this->continuePayment($invoice, $intent, Money::toMinorUnits($amount, $invoice->currency_code),
+            ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']);
+        if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
+        // An owed Confirm Stripe has not decided yet is still in flight, like funds on the way.
+        if ($outcome === Outcome::Funds || $outcome === Outcome::Pending) Rules::paymentPending();
+        if ($outcome === Outcome::Action) {
+            throw $this->bankCheck($invoice, $intent, new PaymentRequest(Payer::SavedCard, metadata: (array) $intent->metadata), $card);
         }
     }
 
