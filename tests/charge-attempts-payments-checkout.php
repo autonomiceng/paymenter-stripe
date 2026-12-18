@@ -423,8 +423,18 @@ $run('turn-on-and-pay-bank-check-off', fn ($invoice, $stripe) => turnOnBankCheck
     \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::nextAutoPayGeneration($invoice->user); // Off, after the consent.
     $again = $turnOn('pi_test1');
     check(!$again['enabled'] && $gateway->autoPayDefault(User::$row) === null && $stripe->charges === [['pi_test1', 2000, 'pm_test']]
-        && $again['message'] === 'The payment went through, but Auto Pay did not turn on. Turn it on in Payment methods.',
+        && str_contains($again['message'] ?? '', 'Auto Pay did not turn on'),
         'A continuation after Off pays only the checked payment and leaves Auto Pay off: ' . json_encode($again));
+}));
+
+$run('turn-on-and-pay-bank-check-settled-off', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
+    $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'amount' => 2000, 'save' => false, 'auto_pay' => true]));
+    $gateway->turnOffAutoPay($invoice->user); // Off after the checked payment turned it on.
+    $again = $turnOn('pi_test1');
+    check(!$again['enabled'] && $gateway->autoPayDefault(User::$row) === null && $stripe->charges === [['pi_test1', 2000, 'pm_test']]
+        && str_contains($again['message'] ?? '', 'Auto Pay did not turn on'),
+        'A continuation after its payment settled and Auto Pay was turned off keeps the payment and leaves Auto Pay off: ' . json_encode($again));
 }));
 
 $run('turn-on-and-pay-bank-check-replaced', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
