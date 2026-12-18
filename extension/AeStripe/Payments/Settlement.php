@@ -258,14 +258,16 @@ final class Settlement
      * The credit note, in minor units, for $minor of a return that now leaves a paid invoice by card refund or account
      * credit: it takes those charges off the bill, as core's refunds do. The note covers only what the invoice would
      * otherwise owe ($unposted is the part its balance does not show yet), so a note already crediting this money (a
-     * cancellation or a waived line) or an overpayment absorbs it first, and returns still reserved count as gone. An
-     * overpayment return, a payment returned on an open invoice and a cancelled invoice post none.
+     * cancellation or a waived line) or an overpayment absorbs it first, and returns still reserved count as gone.
+     * The note is capped at the invoice total. An overpayment return, a payment returned on an open invoice and a
+     * cancelled invoice post none.
      */
     private static function noteMinor(Invoice $invoice, ?string $allocation, int $minor, int $unposted): int
     {
         if ($invoice->status !== 'paid' || $allocation === null || $allocation === 'excess') return 0;
         $owed = Money::toMinorUnits(Ledger::invoiceFunding($invoice)['remaining'], $invoice->currency_code) + $unposted;
-        return max(0, min($minor, $owed));
+        $total = Money::toMinorUnits($invoice->total, $invoice->currency_code);
+        return max(0, min($minor, $owed, $total));
     }
 
     /** True when this posts the movement's row for the first time. */

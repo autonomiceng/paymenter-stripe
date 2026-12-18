@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use App\Listeners\InvoiceSettlementListener;
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
 // Each native payment write, as ExtensionHelper::addPayment saves one transaction per call.
 $applications = 0;
@@ -110,6 +111,23 @@ $reset = function () use ($owner) {
         $note->update(['status' => 'voided']);
         same('A voided refund note drops out of the receipt facts', 0, $facts()['cash_notes_minor']);
     }
+
+    // Staff waive the sole line and reserve a return, then refund directly in Stripe before the return sends.
+    [$invoice, $stripe] = $setup(780, 7.80);
+    $deliver($stripe);
+    $intentId = $stripe->intent->id;
+    invoke($gateway, 'withPaymentLock', $invoice, function ($user, $current) use ($intentId) {
+        $current->adjustmentNotes()->create(['type' => 'credit', 'amount' => -7.80]);
+        $receipt = Ledger::readReceipt($user, $intentId);
+        Ledger::reserveReceiptReturn($receipt, 'return', 780);
+        Ledger::writeAllocation($user, $intentId, $receipt, 'return');
+    });
+    $refund = $stripe->refunds['outside'] = (object) ['id' => 're_after_waiver', 'payment_intent' => $intentId,
+        'currency' => 'usd', 'amount' => 680, 'status' => 'succeeded'];
+    $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
+    same('The outside refund records the cash returned', 6.80, $refunded());
+    same('A refund after the sole line was waived keeps the invoice total at zero', 0.0, $invoice->fresh()->total);
+    check($invoice->adjustmentNotes()->count() === 1, 'A fully waived invoice needs no refund note');
 })();
 
 // Native settlement listens to fee-only transaction updates as well as gross receipts.
