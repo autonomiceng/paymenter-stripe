@@ -165,7 +165,7 @@ final class Disputes
         $bill = Invoice::create(['user_id' => $current->user_id, 'currency_code' => $current->currency_code,
             'status' => Invoice::STATUS_PENDING, 'due_at' => now()->addDays((int) config('settings.cronjob_invoice'))]);
         $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($minor, $current->currency_code),
-            'description' => 'Payment for invoice ' . Staff::invoiceLabel($current) . ' reversed by your bank after a dispute']);
+            'description' => 'Bank reversed payment for invoice ' . Staff::invoiceLabel($current) . ' after a dispute']);
         return $bill;
     }
 

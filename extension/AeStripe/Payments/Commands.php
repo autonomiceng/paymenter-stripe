@@ -136,7 +136,7 @@ final class Commands
                 if (!Attempt::same($attempt, $resume)) Rules::paymentPending();
                 return new Reservation($attempt, true, Attempt::automatic($attempt, $renewal), $amount, $current->currency_code);
             }
-            if ($request->payer === Payer::Renewal && $renewal) Rules::paymentPending();
+            if ($request->payer === Payer::Renewal && $renewal) Rules::autoPayScheduled($renewal->due_at ?? null);
             if ($attempt?->state === AttemptState::Hold) Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
@@ -144,7 +144,7 @@ final class Commands
             if ($held) Rules::paymentPending(self::RETURN_HOLD);
             // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
-                if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentPending();
+                if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentProcessing();
             }
             if (self::quoteChanged($request, $amount, $current->currency_code)) throw new DisplayException(self::AMOUNT_CHANGED);
             if ($request->needsAutoPay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $request->agreementId) {

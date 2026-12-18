@@ -181,7 +181,7 @@ class Charges
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
         $payer = self::chargePayer($acceptedAmount);
-        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(); // Domains owns first dispatch.
+        if ($payer === Payer::Renewal && Renewals::retainedRenewalInvoice($invoice)) Rules::paymentPending(Rules::AUTO_PAY_CHARGING); // Domains owns first dispatch.
         $reserved = false;
         $customer = Customers::id($invoice->user);
         if (!$customer) {
@@ -213,7 +213,7 @@ class Charges
             $outcome = $payment->outcome;
             if ($outcome === Outcome::Paid) return true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-            if ($outcome === Outcome::Funds) Rules::paymentPending();
+            if ($outcome === Outcome::Funds) Rules::paymentProcessing();
             if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request, $billingAgreement);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {

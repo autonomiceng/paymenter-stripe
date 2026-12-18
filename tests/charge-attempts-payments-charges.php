@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
 
 $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
@@ -310,7 +310,7 @@ $run('confirm-processing-refusal', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use ($stripe) {
         if (str_ends_with($path, '/confirm')) { $stripe->intents['pi_test1']->status = 'processing'; throw new RequestException(400, ['error' => ['code' => 'payment_intent_unexpected_state']]); }
     };
-    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending'), 'A confirm refusal re-reads Stripe and shows its processing status');
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing'), 'A confirm refusal re-reads Stripe and shows its processing status');
     $attempt = checkoutCommand($invoice);
     same('Processing after confirm refusal remains polled as funds pending', 'funds', $attempt['state']);
 });
@@ -323,8 +323,25 @@ $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
             throw new RequestException(402, ['error' => ['payment_intent' => json_decode(json_encode($stale), true)]]);
         }
     };
-    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'pending') && !ExtensionHelper::$payments,
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing') && !ExtensionHelper::$payments,
         'A stale 402 body cannot override a fresh processing status or send a failure notice');
+});
+
+$run('pending-reasons', function ($invoice, $stripe) use ($gateway) {
+    ExtensionHelper::$payments['920:pi_legacy'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
+    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing'),
+        'Pay beside a recorded processing transaction says the payment is processing');
+    ExtensionHelper::$payments = [];
+    seedRenewalSchedule($invoice, ['state' => RenewalState::Waiting, 'due_at' => $due = time() + 3 * 86400]);
+    $stop = paymentStops(fn () => invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Renewal, 'cus_owner', 4)));
+    // The retry date in any presentation: short or long month name, padded or unpadded day.
+    check(str_contains($stop, 'Auto Pay') && str_contains($stop, date('M', $due)) && str_contains($stop, date('Y', $due))
+        && preg_match('/\\b0?' . date('j', $due) . '\\b/', $stop) === 1,
+        'A renewal waiting for its retry names Auto Pay and the date it charges');
+    DB::$tables['ae_stripe_renewals'] = [];
+    $GLOBALS['fakeConsole'] = true; $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
+    check(str_starts_with(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Auto Pay is charging this invoice.'),
+        'Cron leaves a domain renewal invoice to Domains and says Auto Pay is charging it');
 });
 
 $run('lock-timeout', function ($invoice, $stripe) use ($gateway) {

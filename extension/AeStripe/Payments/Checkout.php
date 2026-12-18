@@ -89,7 +89,7 @@ final class Checkout
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
-                ? 'Payment received. Refresh the invoice to check its status.' : Rules::PENDING]);
+                ? 'Payment received. Refresh the invoice to check its status.' : Rules::PROCESSING]);
         }
         // The form opens beside a saved card's bank check that passed: its submit cancels that payment first.
         if ($outcome === Outcome::Pending && $attempt->step !== null && !Attempt::authenticated($attempt, $fact)) {
@@ -249,8 +249,9 @@ final class Checkout
         [$intent, $outcome] = $this->continuePayment($invoice, $intent, Money::toMinorUnits($amount, $invoice->currency_code),
             ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']);
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-        // An owed Confirm Stripe has not decided yet is still in flight, like funds on the way.
-        if ($outcome === Outcome::Funds || $outcome === Outcome::Pending) Rules::paymentPending();
+        if ($outcome === Outcome::Funds) Rules::paymentProcessing();
+        // An owed Confirm Stripe has not decided yet: its outcome is still being checked.
+        if ($outcome === Outcome::Pending) Rules::paymentPending();
         if ($outcome === Outcome::Action) {
             throw $this->bankCheck($invoice, $intent, new PaymentRequest(Payer::SavedCard, metadata: (array) $intent->metadata), $card);
         }
@@ -284,7 +285,8 @@ final class Checkout
                     Outcome::Paid => 'Payment received. Open the invoice to check its status.',
                     Outcome::Action, Outcome::Pending => 'This payment is not finished. Open the invoice to continue.',
                     Outcome::Declined, Outcome::Released => self::CHOOSE_ANOTHER,
-                    default => 'Payment pending. Open the invoice to check its status.',
+                    Outcome::Funds => 'Payment processing. Open the invoice to check its status.',
+                    default => 'Checking payment. Open the invoice to check its status.',
                 });
             }
             $outcome = $this->intents->observeIntent($invoice, $fact);

@@ -13,7 +13,9 @@ final class Rules
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
-    public const PENDING = 'Payment pending. Refresh the invoice to check its status.';
+    public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
+    public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
+    public const AUTO_PAY_CHARGING = 'Auto Pay is charging this invoice. Refresh the invoice to check its status.';
     public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
     public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
     public const UNAVAILABLE = 'Stripe is unavailable. We will check this payment automatically.';
@@ -74,6 +76,18 @@ final class Rules
     public static function paymentPending(string $message = self::PENDING): never
     {
         throw new PaymentPendingException($message);
+    }
+
+    /** A payment known to be processing (Outcome::Funds), as against one whose outcome is still being checked. */
+    public static function paymentProcessing(): never
+    {
+        throw new PaymentPendingException(self::PROCESSING, processing: true);
+    }
+
+    /** A scheduled renewal owns the invoice: its next charge date (epoch seconds) when one is set. */
+    public static function autoPayScheduled(?int $due): never
+    {
+        self::paymentPending($due !== null && $due > time() ? 'Auto Pay will charge this invoice on ' . date('M j, Y', $due) . '.' : self::AUTO_PAY_CHARGING);
     }
 
     public static function paymentReconcileMessage(): never

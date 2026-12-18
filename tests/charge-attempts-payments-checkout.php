@@ -423,8 +423,17 @@ $run('turn-on-and-pay-bank-check-pending', fn ($invoice, $stripe) => turnOnBankC
     $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'requires_confirmation';
     $again = $turnOn('pi_test1');
     check(!$again['enabled'] && $again['invoices'] === [['id' => 920, 'status' => 'processing']] && $gateway->autoPayDefault(User::$row) === null
-        && $again['message'] === 'The payment is processing. Auto Pay turns on once it goes through.',
-        'A continuation whose Confirm is undecided reports the payment as processing: ' . json_encode($again));
+        && $again['message'] === 'Checking payment. Auto Pay turns on once it goes through.',
+        'A continuation whose Confirm is undecided reports the payment as being checked: ' . json_encode($again));
+}));
+
+$run('turn-on-and-pay-bank-check-processing', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $stripe) {
+    // The owed Confirm comes back processing: funds are on the way.
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'processing';
+    $again = $turnOn('pi_test1');
+    check(!$again['enabled'] && $again['invoices'] === [['id' => 920, 'status' => 'processing']] && $gateway->autoPayDefault(User::$row) === null
+        && $again['message'] === 'Payment processing. Auto Pay turns on once it goes through.',
+        'A continuation whose Confirm is processing reports the payment as processing: ' . json_encode($again));
 }));
 
 $run('turn-on-and-pay-bank-check-off', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {

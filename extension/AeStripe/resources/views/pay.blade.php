@@ -260,7 +260,9 @@ async function initializePaymentForm() {
                                 return;
                             }
                             const next = await stripe.handleNextAction({clientSecret: result.client_secret});
-                            authFailed = Boolean(next.error);
+                            // A card that passed the check can still be declined; the server then names that decline.
+                            const declined = next.error?.type === 'card_error' && next.error.code !== 'payment_intent_authentication_failure';
+                            authFailed = Boolean(next.error) && !declined;
                             token = null;
                             continue;
                         }
