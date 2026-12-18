@@ -20,6 +20,7 @@ mode: set them up in test mode first, then again in live mode.
 | --- | --- |
 | `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed` | Marks the invoice paid, pending or failed; saves the card if the customer chose to |
 | `setup_intent.succeeded` | Saves a card added in **Account > Payment methods** |
+| `setup_intent.setup_failed` | Counts a failed bank check when adding a card toward the card limits |
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |

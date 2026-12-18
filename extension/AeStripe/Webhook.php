@@ -29,6 +29,7 @@ final class Webhook
         'payment_intent.payment_failed' => ['intentFailed', true],
         'payment_intent.processing' => ['intentProcessing', true],
         'setup_intent.succeeded' => ['setupSucceeded', true],
+        'setup_intent.setup_failed' => ['setupFailed', true],
         'charge.updated' => ['chargeFee', false],
         'charge.succeeded' => ['chargeFee', false],
         'refund.failed' => [EntryKind::Refund->value, false],
@@ -128,6 +129,12 @@ final class Webhook
                     } catch (DisplayException $e) {
                         Log::warning('AeStripe saved method refused', ['user_id' => $setupIntent->metadata->user_id ?? null, 'reason' => $e->getMessage()]);
                     }
+                }
+                break;
+            case 'setupFailed':
+                // A failed bank check happens in Stripe.js, so setup-confirm cannot count it.
+                if (($object->metadata->is_billing_agreement ?? null) === '1' && isset($object->latest_attempt, $object->metadata->user_id)) {
+                    CardLimits::accountFailed((string) $object->metadata->user_id, $object->latest_attempt);
                 }
                 break;
         }

@@ -25,16 +25,20 @@ $addCard = fn () => $send('POST', '/extensions/ae-stripe/setup-confirm', ['inten
     'consent' => true, 'version' => 'off_session_v3']);
 $methods = ['pm_new' => nativeCard('pm_new')];
 $cards = nativeMethodHandler($methods, $setup);
-// Whether Stripe declines the card the next Add card confirms.
-$declines = true;
-$addCardStripe = function ($verb, $path, $data) use ($setup, $cards, &$declines) {
+// Whether Stripe declines the card the next Add card confirms, or asks for a bank check.
+[$declines, $bankCheck] = [true, false];
+$addCardStripe = function ($verb, $path, $data) use ($setup, $cards, &$declines, &$bankCheck) {
     if ($verb === 'post' && $path === '/setup_intents/' . $setup->id) {
         foreach ($data['metadata'] as $key => $value) $setup->metadata->$key = $value;
         return $setup;
     }
     if ($path === '/setup_intents/' . $setup->id . '/confirm') {
-        if ($declines) throw new StripeFixtureError(402, ['error' => ['type' => 'card_error', 'code' => 'card_declined', 'message' => 'Your card was declined.']]);
-        $setup->status = 'succeeded';
+        // Stripe names each confirmation as the setup's latest attempt, and returns the setup with a card error.
+        $setup->latest_attempt = 'setatt_' . bin2hex(random_bytes(6));
+        if ($declines) throw new StripeFixtureError(402, ['error' => ['type' => 'card_error', 'code' => 'card_declined',
+            'message' => 'Your card was declined.', 'setup_intent' => $setup]]);
+        $setup->status = $bankCheck ? 'requires_action' : 'succeeded';
+        $setup->client_secret = $setup->id . '_secret_fixture';
         return $setup;
     }
     return $cards($verb, $path, $data);
@@ -93,3 +97,24 @@ $pay = $send('POST', '/extensions/ae-stripe/confirm', ['intent' => 'pi_throttleD
 check($pay->getStatusCode() === 409 && ($pay->getData(true)['declined'] ?? false) === true, 'The declined payment is answered as declined: ' . $pay->getContent());
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the declined payment is answered");
 same('The declined payment counted toward the limit', 429, $addCard()->getStatusCode());
+
+// A failed bank check happens in Stripe.js. Stripe reports it, and the declined card, by webhook; the bank check counts once.
+Cache::store('array')->flush();
+$GLOBALS['stripeHandler'] = $addCardStripe;
+[$setup->status, $declines] = ['requires_payment_method', true];
+$declinedAnswer($addCard(), 'A declined card is answered');
+$declined = clone $setup;
+[$declines, $bankCheck] = [false, true];
+same('A card that needs a bank check gets the client secret', ['status' => 'requires_action', 'client_secret' => $setup->id . '_secret_fixture'],
+    $addCard()->getData(true));
+$setup->status = 'requires_payment_method';
+$failed = clone $setup;
+$report = fn (object $object) => $gateway->webhook(eventRequest($object, type: 'setup_intent.setup_failed'))->getStatusCode();
+same('Stripe\'s report of the declined card, and two of the failed bank check, are acknowledged', [200, 200, 200],
+    [$report($declined), $report($failed), $report($failed)]);
+$bankCheck = false;
+same('The customer adds a card again at once', ['status' => 'succeeded', 'client_secret' => null], $addCard()->getData(true));
+// The declined card and the failed bank check counted once each: three more failures are answered, then the limit refuses.
+[$setup->status, $declines] = ['requires_payment_method', true];
+for ($attempt = 3; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed bank check is answered");
+same('The failed bank check counted toward the limit', 429, $addCard()->getStatusCode());

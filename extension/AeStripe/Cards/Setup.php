@@ -123,10 +123,12 @@ final class Setup
             ]);
         } catch (RequestException $e) {
             if ($e->response->json('error.type') !== 'card_error') throw $e;
-            CardLimits::failed($request);
+            CardLimits::failed($request, $e->response->json('error.setup_intent.latest_attempt'));
             // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.
             return response()->json(['message' => $e->response->json('error.message') ?: 'Could not save your payment method. Try again.'], 409);
         }
+        // A failed bank check is counted by the setup_intent.setup_failed webhook. The secret cannot confirm other cards:
+        // Stripe refuses a publishable-key confirm once the setup was confirmed with the secret key and a confirmation token.
         return response()->json(['status' => $intent->status,
             'client_secret' => $intent->status === 'requires_action' ? $intent->client_secret : null]);
     }
