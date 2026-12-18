@@ -289,7 +289,7 @@ $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key'
         public function __construct(private AeStripe $payer) {}
         public function chargeAccepted(...$args) { return $this->payer->chargeAccepted(...$args); }
         public function chargeAutoPayAccepted(...$args) { return $this->payer->chargeAutoPayAccepted(...$args); }
-    }));
+    }, (new ReflectionProperty(AeStripe::class, 'checkout'))->getValue($payer)));
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 Service::$row = $existing; $existing->billing_agreement_id = 55;
 ExtensionHelper::$agreements['pm_turn_on'] = ['id' => 94, 'user_id' => 7, 'gateway_id' => $gatewayId,

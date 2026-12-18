@@ -380,23 +380,63 @@ $run('saved-card-authentication-auto-pay', function ($invoice, $stripe) use ($ga
         'A plain Pay after a refused Pay and turn on Auto Pay is its own payment, and its bank check sends no Auto Pay opt-in');
 });
 
-$run('turn-on-and-pay-bank-check', function ($invoice, $stripe) use ($gateway) {
+/**
+ * Turn on and pay whose first payment the bank asks to confirm: returns its bank check, then runs $then with a resend
+ * that names the checked payment (the theme's continuation), over the invoice and a second open invoice.
+ */
+function turnOnBankCheck($gateway, $invoice, $stripe, callable $then): void
+{
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = \App\Models\Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
     $service = \App\Models\Service::$row; \App\Models\Service::$row = null; // Auto Pay is off, with no service paying by card.
-    $turnOn = fn () => $gateway->turnOnAutoPayAndPay($invoice->user, new BillingAgreement(['ulid' => '01CARD']), [[$invoice, '20.00']],
-        \Paymenter\Extensions\Gateways\AeStripe\AeStripe::AUTO_PAY_CONSENT);
+    $second = new Invoice(User::$row); $second->id = 922; Invoice::$rows[922] = $second;
+    $turnOn = fn (?string $intent = null) => $gateway->turnOnAutoPayAndPay($invoice->user, new BillingAgreement(['ulid' => '01CARD']),
+        [[$invoice, '20.00'], [$second, '20.00']], \Paymenter\Extensions\Gateways\AeStripe\AeStripe::AUTO_PAY_CONSENT, $intent);
     $stripe->status = 'requires_action';
     $check = $turnOn()['invoices'][0]['bank_check'] ?? [];
     same('Pay and turn on Auto Pay gives its customer the bank check of its payment, with its Auto Pay choice',
         ['pi_test1_secret', '01CARD', 'pi_test1', true], [$check['secret'] ?? null, $check['card'] ?? null, $check['body']['intent'] ?? null, $check['body']['auto_pay'] ?? null]);
+    try { $then($turnOn, $second); }
+    finally { \App\Models\Service::$row = $service; unset(Invoice::$rows[922]); }
+}
+
+$run('turn-on-and-pay-bank-check', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn, $second) use ($gateway, $stripe) {
     $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
-    $again = $turnOn();
-    check($again['enabled'] && count($stripe->intents) === 1 && $stripe->charges === [['pi_test1', 2000, 'pm_test']]
+    $again = $turnOn('pi_test1');
+    check($again['enabled'] && $stripe->charges === [['pi_test1', 2000, 'pm_test'], ['pi_test2', 2000, 'pm_test']]
         && ($gateway->autoPayDefault(User::$row)['agreement_id'] ?? null) === 4,
-        'After the check passes, the same request pays that payment once and turns Auto Pay on: ' . json_encode($again));
-    \App\Models\Service::$row = $service;
-});
+        'After the check passes, its continuation pays that payment once, turns Auto Pay on and pays the next invoice: ' . json_encode($again));
+}));
+
+$run('turn-on-and-pay-bank-check-settled', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
+    // The checked payment settles first, here through the confirm route, which turns Auto Pay on with its consent.
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
+    $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'amount' => 2000, 'save' => false, 'auto_pay' => true]));
+    $again = $turnOn('pi_test1');
+    check($again['enabled'] && count($again['invoices']) === 2 && !isset($again['invoices'][1]['message'])
+        && $stripe->charges === [['pi_test1', 2000, 'pm_test'], ['pi_test2', 2000, 'pm_test']],
+        'A continuation after its payment settled still pays the other invoices: ' . json_encode($again));
+}));
+
+$run('turn-on-and-pay-bank-check-off', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
+    $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';
+    \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::nextAutoPayGeneration($invoice->user); // Off, after the consent.
+    $again = $turnOn('pi_test1');
+    check(!$again['enabled'] && $gateway->autoPayDefault(User::$row) === null && $stripe->charges === [['pi_test1', 2000, 'pm_test']]
+        && $again['message'] === 'The payment went through, but Auto Pay did not turn on. Turn it on in Payment methods.',
+        'A continuation after Off pays only the checked payment and leaves Auto Pay off: ' . json_encode($again));
+}));
+
+$run('turn-on-and-pay-bank-check-replaced', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
+    $page = payPage(); // A plain Pay replaces the checked payment with its own bank check.
+    try { paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement)); }
+    finally { \Livewire\Livewire::$component = null; }
+    $confirms = count($stripe->confirms);
+    $again = $turnOn('pi_test1');
+    check(($again['message'] ?? null) === \Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::NOT_COMPLETED && !$again['enabled']
+        && count($stripe->intents) === 2 && $stripe->intents['pi_test2']->status === 'requires_action' && count($stripe->confirms) === $confirms,
+        'A continuation of a replaced payment refuses and leaves the current payment alone: ' . json_encode($again));
+}));
 
 // Pay with the same card while its bank check is open resumes it only as the same payment (Commands::samePay).
 foreach (['amount' => [1000, 'usd'], 'currency' => [2000, 'eur']] as $mismatch => [$amount, $currency]) {

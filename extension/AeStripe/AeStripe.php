@@ -94,7 +94,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
         $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout);
-        $this->turnOn = new AutoPay\TurnOn($this->charges);
+        $this->turnOn = new AutoPay\TurnOn($this->charges, $this->checkout);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
         $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
     }
@@ -304,9 +304,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Account::autoPayCoversInvoice($invoice);
     }
 
-    public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version): array
+    public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version, ?string $intent = null): array
     {
-        return $this->turnOn->turnOnAutoPayAndPay($user, $agreement, $invoices, $version);
+        return $this->turnOn->turnOnAutoPayAndPay($user, $agreement, $invoices, $version, $intent);
     }
 
     public function withReceiptScope(int $ownerId, callable $callback): mixed
