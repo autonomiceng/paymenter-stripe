@@ -208,7 +208,8 @@ $cases = [
         }, 'b' => fn () => User::where('id', 7)->update(['first_name' => 'Updated']),
         'check' => fn () => $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && (float) DB::table('credits')->where('user_id', 7)->value('amount') === 10.0
-            && DB::table('notifications')->where('title', 'Refund added as credit')->count() === 1 && User::find(7)->first_name === 'Updated'],
+            && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_receipt_return:credited:customer')->where('state', 'sent')->pluck('recipient_id')->all() === [7]
+            && User::find(7)->first_name === 'Updated'],
     'outbox-reversal-http' => ['seed' => function () use ($gateway) { customerInvoice(7, 561); settle($gateway, 561); },
         'pause' => '#^GET /refunds/re_561$#', 'a' => function ($gateway) {
             $handler = $GLOBALS['stripeHandler'];
@@ -532,7 +533,8 @@ $cases = [
         'check' => fn () => $rows(601) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]] && $rows(602) === [[30.0, 'succeeded', false], [-10.0, 'succeeded', true]]
             && DB::table('credits')->orderBy('user_id')->get(['user_id', 'amount'])->map(fn ($c) => [$c->user_id, (float) $c->amount])->all() === [[7, 10.0], [8, 10.0]]
             && DB::table('ae_stripe_receipt_entries')->whereIn('payment_intent_id', ['pi_601', 'pi_602'])->orderBy('payment_intent_id')->pluck('state')->all() === ['credited', 'credited']
-            && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 2 && DB::table('notifications')->where('title', 'Refund added as credit')->count() === 2],
+            && DB::table('audits')->where('event', 'ae_stripe_receipt_return')->count() === 2
+            && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_receipt_return:credited:customer')->where('state', 'sent')->orderBy('recipient_id')->pluck('recipient_id')->all() === [7, 8]],
     // The same webhook is delivered twice at once: B waits for the customer, then finds the payment settled.
     'same-payment-duplicate' => ['seed' => fn () => customerInvoice(7, 521), 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/',
         'a' => fn ($gateway) => settle($gateway, 521), 'b' => fn ($gateway) => settle($gateway, 521),
@@ -1192,7 +1194,7 @@ function resetFixtureTables(): void
 {
     $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
         'ae_stripe_customer_claims', 'ae_stripe_setup_claims',
-        'ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
+        'ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'adjustment_notes', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
     $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
         ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
     DB::statement('set foreign_key_checks = 0');

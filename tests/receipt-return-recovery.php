@@ -384,12 +384,14 @@ check($a['state'] === 'refunded' && $a['refund_id'] === 're_after_win' && count(
     && count(payments()) === 1 && $net() === 0.0,
     'After a won dispute, one Stripe refund of the whole receipt completes the refused return');
 
-// A refund does not itself forgive a live charge. Native manual actions cannot alter owned receipts.
+// A caller that waives a line before returning its money keeps one credit note. Native manual actions cannot alter owned receipts.
 [$i, $s] = $setup(10000, 100); $deliver($s);
+$waiver = $i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -30]);
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:waive', 3000);
 $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
-check($i->fresh()->remaining === 30.0 && $i->fresh()->status === 'paid' && !$gateway->supportsRefunds(),
-    'Cash refund leaves live debt and native gateway refund disabled');
+check($i->fresh()->total === 70.0 && $i->fresh()->remaining === 0.0 && $refunded() === 30.0 && $i->adjustmentNotes()->count() === 1
+    && $i->fresh()->status === 'paid' && !$gateway->supportsRefunds(),
+    'One waiver and one confirmed refund close the live share without a second note, and native gateway refund stays disabled');
 rejects(fn () => ExtensionHelper::refundLocally($payment, 1), 'HTTP 403');
 try { ExtensionHelper::refund($payment, 1); throw new LogicException('Gateway refund accepted'); }
 catch (RuntimeException) { check($refunded() === 30.0 && count($s->posts) === 1, 'Native gateway refund fails without changing the receipt'); }
@@ -403,13 +405,9 @@ check($gate->allows('update', $other) && $gate->allows('delete', $other)
     && $gate->denies('update', $payment), 'Unmanaged invoices retain native transaction authorization');
 Filament\Facades\Filament::setCurrentPanel($panel);
 $staffRole->update(['permissions' => $permissions]);
-$note = ['type' => 'credit', 'amount' => -30];
 $calls = count($GLOBALS['stripeCalls']);
 try { $gateway->pay($i, 30); throw new LogicException('Paid invoice was chargeable'); }
-catch (App\Exceptions\DisplayException) { check(count($GLOBALS['stripeCalls']) === $calls, 'Positive paid balance cannot start another payment'); }
-$waiver = $i->adjustmentNotes()->create($note);
-check($i->fresh()->total === 70.0 && $i->fresh()->remaining === 0.0 && $refunded() === 30.0 && $i->adjustmentNotes()->count() === 1,
-    'One waiver and one confirmed refund close the live share without duplicating debt or cash');
+catch (App\Exceptions\DisplayException) { check(count($GLOBALS['stripeCalls']) === $calls, 'A paid invoice cannot start another payment'); }
 $waiver->update(['status' => 'voided']);
 $waiver->delete();
 check($i->fresh()->total === 100.0 && $refunded() === 30.0, 'Native note changes do not change the cash record');
@@ -544,7 +542,8 @@ foreach (['succeeded', 'failed'] as $later) {
     invoke($gateway, 'retryReceiptReturns');
     $gateway->retryChargeAttempts();
     $sent = notices();
-    check(count($sent) === 2 && str_contains(end($sent)['body'], $later === 'failed' ? 'account credit' : 'to your payment method'),
+    check(count($sent) === 2 && DB::table('ae_stripe_outbox')->where('source', current($s->refunds)->id)->where('state', 'sent')
+        ->where('kind', 'ae_stripe_receipt_return:' . ($later === 'failed' ? 'credited' : 'refunded') . ':customer')->exists(),
         'A pending notice cannot hide a completion notice after settlement crashes; sweep alone recovers it');
 }
 
@@ -747,9 +746,11 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     $baseline = count(notices());
     current($s->refunds)->status = 'requires_action';
     invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
+    $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated'));
     $sent = array_slice(notices(), $baseline);
-    check(array_column($sent, 'user_id') === [99],
-        'Changed same-state return instructions reach staff once per detail without repeating the customer notice');
+    check(array_column($sent, 'user_id') === [$owner->id, 99]
+        && DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_receipt_return:review:customer')->where('recipient_id', $owner->id)->count() === 1,
+        'A pending refund that needs staff action tells the customer once that it needs review and staff once per detail, even when replayed');
     check(count($s->posts) === 1 && !credits() && $status($i)['state'] === 'pending',
         'Instruction notices cannot change the return money or state');
 }

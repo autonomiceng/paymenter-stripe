@@ -48,7 +48,10 @@ staff to review the payment. Check Transactions, account credit and the invoice
 Audit Log before moving money. A Stripe Dashboard refund can overlap a pending or
 automatic refund. Once AE Stripe records a Dashboard refund it blocks further
 refunds on that payment, even if the Dashboard refund fails. A refund leaves the
-invoice paid and does not waive the bill. Use a separate credit note to reduce it.
+invoice paid. Once Stripe confirms it, or the money goes to account credit instead,
+AE Stripe adds one credit note for that amount, unless an existing credit note or an
+overpayment already covers it
+([details](docs/receipt-returns.md#shared-receipt-returns)).
 
 Keep invoices with AE Stripe payments, their customers and their currencies for
 payment history and refunds. Keep the original owner and currency on the invoice:

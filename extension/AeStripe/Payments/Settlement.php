@@ -191,8 +191,11 @@ final class Settlement
         Attempt::end($user, $invoice, $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0);
     }
 
-    /** Native record of one receipt, returning its posting plan. Allocation workflow state is not proof of cash movement. */
-    public static function project(Invoice $invoice, array $receipt): array
+    /**
+     * Native record of one receipt, returning its posting plan. Allocation workflow state is not proof of cash movement.
+     * $changed is the ledger entry just written; a refund it confirms, or a return posted as credit, may post a credit note (noteMinor).
+     */
+    public static function project(Invoice $invoice, array $receipt, ?string $changed = null): array
     {
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
             && $receipt['currency'] === strtolower($invoice->currency_code), 409);
@@ -203,18 +206,62 @@ final class Settlement
         $plan = Ledger::receiptPostingPlan($id, $receipt['received_minor'], $entries);
         if ($plan['invalid']) abort(409, Ledger::DISAGREE);
         $refunded = $plan['refunded'];
-        if (Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']) !== $refunded) {
+        $posted = Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']);
+        $refund = $refunded > $posted ? self::confirmedRefund($plan, $entries, $changed) : null;
+        // Posting once per refund rests on this: the refunded amount and its note commit together, so a replay finds no increase.
+        $note = $refund ? self::noteMinor($invoice, $changed, $refunded - $posted, $refunded - $posted) : 0;
+        if ($posted !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([
                 'refunded_amount' => Money::fromMinorUnits($refunded, $receipt['currency']),
             ]);
         }
+        if ($note) self::refundNote($invoice, $payment->id, $note, $receipt['currency'], 'to the payment method');
         foreach ($plan['movements'] as $key => [$minor, $credit]) {
-            if ($minor !== null) self::postReceiptMovement($invoice, $receipt, $key, $minor, $credit);
+            if ($minor === null || !self::postReceiptMovement($invoice, $receipt, $key, $minor, $credit) || !$credit) continue;
+            // A return settled as account credit takes the same note once, when its credit transfer is first posted.
+            $allocation = array_key_first(array_filter($plan['credit_allocations'], fn ($a) => $a['key'] === $key));
+            if ($credited = self::noteMinor($invoice, $allocation, -$minor, 0)) self::refundNote($invoice, $payment->id, $credited, $receipt['currency'], 'as account credit');
         }
         return $plan;
     }
 
-    private static function postReceiptMovement(Invoice $invoice, array $receipt, string $key, int $minor, bool $credit): void
+    /**
+     * The credit note for $minor of payment #$paymentId returned $how ("to the payment method" or "as account credit"). Core's
+     * refundLocally writes the same row but saves the payment through model events that the payment's other owners refuse.
+     * Customers can see note descriptions, so the Stripe refund stays in the ledger: the description names only the local payment.
+     */
+    private static function refundNote(Invoice $invoice, int $paymentId, int $minor, string $currency, string $how): void
+    {
+        $invoice->adjustmentNotes()->create(['type' => 'credit', 'amount' => -Money::fromMinorUnits($minor, $currency),
+            'description' => 'Refund for transaction #' . $paymentId . ', ' . $how]);
+        $invoice->setRelation('adjustmentNotes', $invoice->adjustmentNotes()->orderBy('id')->lockForUpdate()->get());
+    }
+
+    /** The Stripe refund the entry just written confirms, when it raised the refunded amount. */
+    private static function confirmedRefund(array $plan, iterable $entries, ?string $changed): ?string
+    {
+        foreach ($entries as $row) {
+            if ($row->allocation_key === $changed && $row->refund_id && isset($plan['confirmed_refunds']['refund:' . $row->refund_id])) return $row->refund_id;
+        }
+        return null;
+    }
+
+    /**
+     * The credit note, in minor units, for $minor of a return that now leaves a paid invoice by card refund or account
+     * credit: it takes those charges off the bill, as core's refunds do. The note covers only what the invoice would
+     * otherwise owe ($unposted is the part its balance does not show yet), so a note already crediting this money (a
+     * cancellation or a waived line) or an overpayment absorbs it first, and returns still reserved count as gone. An
+     * overpayment return, a payment returned on an open invoice and a cancelled invoice post none.
+     */
+    private static function noteMinor(Invoice $invoice, ?string $allocation, int $minor, int $unposted): int
+    {
+        if ($invoice->status !== 'paid' || $allocation === null || $allocation === 'excess') return 0;
+        $owed = Money::toMinorUnits(Ledger::invoiceFunding($invoice)['remaining'], $invoice->currency_code) + $unposted;
+        return max(0, min($minor, $owed));
+    }
+
+    /** True when this posts the movement's row for the first time. */
+    private static function postReceiptMovement(Invoice $invoice, array $receipt, string $key, int $minor, bool $credit): bool
     {
         $row = Ledger::receiptMovement($invoice, $key, $credit);
         abort_if($row === false, 409);
@@ -226,7 +273,9 @@ final class Settlement
         } elseif ($minor !== 0) {
             self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
                 Money::fromMinorUnits($minor, $receipt['currency']), null, $key, isCreditTransaction: $credit), $receipt['closed_invoice']);
+            return true;
         }
+        return false;
     }
 
     /** Adds a return's amount to the customer's account credit in the receipt's currency; $credit is the locked row, if there is one. */
