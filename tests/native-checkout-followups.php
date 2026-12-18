@@ -228,7 +228,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
         $consent = $gateway->autoPayConsent()['version'];
         $words = [
             [$rules::ONE_TIME_ONLY, fn () => $gateway->createBillingAgreement($user)],
-            [$rules::ONE_TIME_ONLY, fn () => $gateway->setupConsent($post(['intent' => $setupId, 'consent' => true, 'version' => 'off_session_v3']))],
+            [$rules::ONE_TIME_ONLY, fn () => $gateway->confirmSetup($post(['intent' => $setupId, 'confirmation_token' => 'ctoken_fixture', 'consent' => true, 'version' => 'off_session_v3']))],
             [$rules::ONE_TIME_PAYMENT, fn () => $gateway->confirmPayment($post(['invoice' => $invoice->id, 'confirmation_token' => 'ctoken_fixture',
                 'amount' => 2000, 'currency' => 'usd', 'save' => true]))],
             [$rules::ONE_TIME_PAYMENT, fn () => $gateway->chargeAccepted($invoice, 20, $old)],

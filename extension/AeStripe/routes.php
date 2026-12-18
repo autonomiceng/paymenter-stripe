@@ -9,9 +9,9 @@ Route::get('/extensions/ae-stripe/setup-agreement', [AeStripe::class, 'setupAgre
     ->middleware(['web', 'auth', 'throttle:' . CardLimits::NAME])
     ->name('extensions.gateways.ae-stripe.setup-agreement');
 
-Route::post('/extensions/ae-stripe/setup-consent', [AeStripe::class, 'setupConsent'])
+Route::post('/extensions/ae-stripe/setup-confirm', [AeStripe::class, 'confirmSetup'])
     ->middleware(['web', 'auth', 'throttle:' . CardLimits::NAME])
-    ->name('extensions.gateways.ae-stripe.setup-consent');
+    ->name('extensions.gateways.ae-stripe.setup-confirm');
 
 Route::post('/extensions/ae-stripe/confirm', [AeStripe::class, 'confirmPayment'])
     ->middleware(['web', 'auth', 'throttle:' . CardLimits::NAME])

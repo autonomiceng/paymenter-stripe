@@ -13,6 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Auth;
 use App\Exceptions\DisplayException;
 
@@ -42,8 +43,10 @@ final class Setup
             'allowed_payment_method_types' => ['card', 'link'],
         ]);
 
-        // Return the client secret to the frontend to complete the setup
-        return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
+        // The page gets the setup's id only: the card is confirmed on the server (confirmSetup), never with a client secret in the page.
+        return view('gateways.ae-stripe::billing-agreement', ['intent' => $setupIntent->id, 'type' => 'setup', 'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
+            // Stripe Elements needs a currency even to save a card; the shop's default keeps its card brands and Link offer.
+            'currency' => strtolower((string) config('settings.default_currency', 'usd')),
             'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
             'saveConsentVersion' => Saving::SAVE_CONSENT,
             'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
@@ -62,10 +65,7 @@ final class Setup
             'type' => 'danger',
             'message' => 'Could not add your payment method. Try again.',
         ]);
-        if ($setupIntent->status !== 'succeeded') {
-            CardLimits::failed($request);
-            return $failed();
-        }
+        if ($setupIntent->status !== 'succeeded') return $failed();
         // Validate if user id matches
         if (Auth::id() != $setupIntent->metadata->user_id) {
             abort(403, 'Unauthorized');
@@ -89,11 +89,17 @@ final class Setup
         ]);
     }
 
-    public function setupConsent(Request $request)
+    /**
+     * Add card's one submit, so every card attempt passes the card limits: records the versioned consent, confirms the
+     * setup with the card the browser collected as a confirmation token, and answers with its status. A card Stripe
+     * declines counts as one failed attempt. Only a bank check gets the client secret, which Stripe.js needs to open it.
+     */
+    public function confirmSetup(Request $request)
     {
         if (!BundledGateway::takesPayments()) return response()->json(['message' => Rules::PAUSED], 409);
         $request->validate([
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
+            'confirmation_token' => 'required|string|regex:/^ctoken_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',
         ]);
         abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
@@ -103,22 +109,26 @@ final class Setup
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
             && Customers::owns($user, $intent), 403);
-        // Each Add card attempt records consent first, so an error left on the setup means the last card failed.
-        if (!empty($intent->last_setup_error)) CardLimits::failed($request);
-        if ($intent->status === 'requires_action') {
-            abort_unless(($intent->metadata->ae_stripe_setup_consent ?? null) === Saving::SAVE_CONSENT
-                && !empty($intent->metadata->ae_stripe_setup_consent_at)
-                && ($intent->metadata->ae_stripe_setup_consent_user ?? null) == Auth::id(), 409);
-            return response()->json(['ok' => true]);
-        }
-        abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation']), 409);
+        abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
         // Record the versioned terms and authenticated acceptance before confirmation.
         $this->client->request('post', '/setup_intents/' . $intent->id, ['metadata' => [
             'ae_stripe_setup_consent' => Saving::SAVE_CONSENT,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),
         ]]);
-        return response()->json(['ok' => true]);
+        try {
+            $intent = $this->client->request('post', '/setup_intents/' . $intent->id . '/confirm', [
+                'confirmation_token' => $request->input('confirmation_token'),
+                'return_url' => route('extensions.gateways.ae-stripe.setup-agreement'), 'use_stripe_sdk' => 'true',
+            ]);
+        } catch (RequestException $e) {
+            if ($e->response->json('error.type') !== 'card_error') throw $e;
+            CardLimits::failed($request);
+            // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.
+            return response()->json(['message' => $e->response->json('error.message') ?: 'Could not save your payment method. Try again.'], 409);
+        }
+        return response()->json(['status' => $intent->status,
+            'client_secret' => $intent->status === 'requires_action' ? $intent->client_secret : null]);
     }
 
     private function accountSetupIntent($user, array $data)

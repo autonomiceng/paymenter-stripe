@@ -223,9 +223,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->setup->setupAgreement($request);
     }
 
-    public function setupConsent(Request $request)
+    public function confirmSetup(Request $request)
     {
-        return $this->setup->setupConsent($request);
+        return $this->setup->confirmSetup($request);
     }
 
     public function deduplicateCards(bool $apply, callable $report): int

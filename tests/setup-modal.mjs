@@ -23,8 +23,8 @@ let view = readFileSync(`${root}extension/AeStripe/resources/views/billing-agree
     .replace(/@js\(route\('([^']+)'\)\)/g, (_, name) => `'/${name}'`)
     .replace(/@js\(csrf_token\(\)\)/g, "'fixture-csrf'")
     .replace(/@js\(\$stripePublishableKey\)/g, "'fixture-key'")
-    .replace(/@js\(\$intent->client_secret\)/g, "'fixture-secret'")
-    .replace(/@js\(\$intent->id\)/g, "'fixture-intent'")
+    .replace('@js($currency)', "'usd'")
+    .replace('@js($intent)', "'fixture-intent'")
     .replace(/\{\{ \\Illuminate\\Support\\Js::from\(auth\(\)->user\(\)->name\) \}\}/g, "'Test'")
     .replace(/\{\{ \\Illuminate\\Support\\Js::from\(auth\(\)->user\(\)->email\) \}\}/g, "'user@example.test'");
 const script = view.match(/@script\s*(<script>[\s\S]*?<\/script>)\s*@endscript/);
@@ -87,7 +87,7 @@ try {
                     };
                 } };
             },
-            async confirmSetup() { probe.confirms++; return { error: { type: 'card_error', message: 'Test decline. Try again.' } }; },
+            async createConfirmationToken() { return { confirmationToken: { id: 'ctoken_fixture' } }; },
         }); };
         function assertTarget(target) { if (!target?.isConnected) throw new Error('Stripe mounted into a detached form'); }
     });
@@ -109,11 +109,12 @@ try {
             });
             return route.fulfill({ json: { components, assets: [] } });
         }
-        if (url.pathname.endsWith('setup-consent')) {
-            assert.deepEqual(route.request().postDataJSON(), { intent: 'fixture-intent', consent: true, version: 'off_session_v3' });
-            const ok = await page.evaluate(() => { probe.consent++; return !probe.failConsent; });
+        if (url.pathname.endsWith('setup-confirm')) {
+            assert.deepEqual(route.request().postDataJSON(), { intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', consent: true, version: 'off_session_v3' });
+            // The server confirms the card, and Stripe declines it.
+            const ok = await page.evaluate(() => { probe.consent++; if (!probe.failConsent) probe.confirms++; return !probe.failConsent; });
             if (holdConsent) await new Promise((resolve) => pendingConsent.push(resolve));
-            return route.fulfill({ status: ok ? 200 : 503, json: { ok } });
+            return route.fulfill(ok ? { status: 409, json: { message: 'Test decline. Try again.' } } : { status: 503, json: { ok } });
         }
         assert.equal(url.pathname, '/', 'Unexpected request');
         return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html class="dark"><head><meta name="csrf-token" content="offline"></head><body>
