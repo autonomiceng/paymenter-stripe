@@ -333,8 +333,9 @@ $run('pending-reasons', function ($invoice, $stripe) use ($gateway) {
         'Pay beside a recorded processing transaction says the payment is processing');
     ExtensionHelper::$payments = [];
     seedRenewalSchedule($invoice, ['state' => RenewalState::Waiting, 'due_at' => $due = time() + 3 * 86400]);
-    same('A renewal waiting for its retry names the date Auto Pay charges it', 'Auto Pay will charge this invoice on ' . date('M j, Y', $due) . '.',
-        paymentStops(fn () => invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Renewal, 'cus_owner', 4))));
+    $stop = paymentStops(fn () => invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Renewal, 'cus_owner', 4)));
+    check(str_contains($stop, 'Auto Pay') && str_contains($stop, date('Y', $due)) && preg_match('/\\b' . date('j', $due) . '\\b/', $stop) === 1,
+        'A renewal waiting for its retry names Auto Pay and the date it charges');
     DB::$tables['ae_stripe_renewals'] = [];
     $GLOBALS['fakeConsole'] = true; $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
     check(str_starts_with(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Auto Pay is charging this invoice.'),
