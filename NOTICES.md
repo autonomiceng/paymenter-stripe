@@ -6,7 +6,7 @@ hashes are in UPSTREAM.md. Modifications copyright (c) 2026 Autonomic Engineerin
 also MIT. Paymenter and Stripe are separate projects.
 
 AE Stripe bundles [stripe-php](https://github.com/stripe/stripe-php/releases) (MIT).
-Its license and CA bundle ship in `vendor/stripe-php/`. The [SDK pin](tools/stripe-php.pin.json)
+Its license and CA bundle ship in `vendor/stripe-php/`. The [SDK pin](https://github.com/autonomiceng/paymenter-stripe/blob/main/tools/stripe-php.pin.json)
 records the release tag, commit and source ZIP SHA-256. The offline builder checks the
 pin and the generated private-namespace runtime.
 
