@@ -121,6 +121,8 @@ final class Ledger
     public static function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
     {
         abort_if($locked && DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
+        $notes = $invoice->adjustmentNotes()->where('type', 'credit')->where('status', 'active')->orderBy('id');
+        $noteAmounts = ($locked ? $notes->lockForUpdate() : $notes)->pluck('amount', 'id');
         $native = !ExtensionLocks::holdsUser($invoice->user_id);
         $transactions = self::receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
         if ($locked) $invoice->setRelation('transactions', collect($transactions));
@@ -129,9 +131,15 @@ final class Ledger
         $receipts = []; $hold = false; $invalid = false;
         foreach (self::receiptGroups($invoice, $locked) as [$header, $entries]) {
             $id = $header->intent_id; $gross = (int) $header->received_minor;
+            $cashNotes = 0;
+            foreach ($entries as $entry) {
+                if (isset($entry->note_id, $noteAmounts[$entry->note_id])) {
+                    $cashNotes -= Money::toMinorUnits($noteAmounts[$entry->note_id], $invoice->currency_code);
+                }
+            }
             $payment = self::receiptPayment($invoice, $id, $gross, $native, $locked);
             if (!$payment || strtolower($header->currency_code) !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
-                $receipts[$id] = ['receipt_id' => null, 'invalid' => true, 'hold' => true,
+                $receipts[$id] = ['receipt_id' => null, 'cash_notes_minor' => $cashNotes, 'invalid' => true, 'hold' => true,
                     'reason' => 'The original payment is missing or does not match the invoice. Check the transaction against Stripe before recording another payment or return.'];
                 $invalid = true; continue;
             }
@@ -146,7 +154,7 @@ final class Ledger
             $plan['final'] = $plan['final'] && !$plan['hold'];
             $reason = $plan['invalid'] ? 'Payment records do not agree. Check Transactions and the Audit Log on the invoice against Stripe before recording another payment or return.'
                 : ($plan['hold'] ? 'A payment return, refund or dispute is unresolved. Check Transactions and the Audit Log on the invoice against Stripe.' : null);
-            $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'reason' => $reason] + $plan;
+            $receipts[$id] = ['receipt_id' => $payment->id, 'gross' => $gross, 'cash_notes_minor' => $cashNotes, 'reason' => $reason] + $plan;
             $invalid = $invalid || $plan['invalid'];
             $hold = $hold || $plan['hold'];
         }

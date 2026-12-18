@@ -87,6 +87,7 @@ return new class extends Migration
             $table->string('cash_status', 10)->nullable();
             $table->unsignedBigInteger('provider_created_at')->nullable();
             $table->unsignedBigInteger('credit_id')->nullable();
+            $table->unsignedBigInteger('note_id')->nullable();
             $table->unsignedBigInteger('sent_at')->nullable();
             $table->unsignedBigInteger('due_at')->nullable()->index();
             $table->text('reason')->nullable();
