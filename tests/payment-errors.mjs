@@ -124,8 +124,29 @@ async function recordReturns(page) {
 const savedReturn = ['https://example.com/return?setup_intent=fixture-intent'];
 const setupBody = {intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', consent: true, version: 'off_session_v3'};
 const browser = await chromium.launch({ headless: true });
+const mobile = {width: 390, height: 844};
+const desktop = {width: 1280, height: 720};
 let activePage;
 try {
+    const page = activePage = await browser.newPage({viewport: mobile});
+    page.setDefaultTimeout(5000);
+    let captures;
+    await page.exposeFunction('capture', (event, ...args) => captures[event](...args));
+
+    // Navigation resets fixture globals, event listeners and form state on the shared page.
+    async function openFixture({viewport = mobile, url = 'https://example.com/checkout', body = '', capture = {}} = {}) {
+        await page.unrouteAll({behavior: 'wait'});
+        captures = capture;
+        const current = page.viewportSize();
+        if (current.width !== viewport.width || current.height !== viewport.height) await page.setViewportSize(viewport);
+        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
+        await page.route(url, route => route.fulfill({contentType: 'text/html', body}), {times: 1});
+        await page.goto(url);
+    }
+
+    // Activate the HTML button directly except where the check needs pointer scrolling.
+    const submitButton = page.locator('#submit');
+    const submitForm = () => submitButton.evaluate(button => button.click());
     const forms = process.argv.slice(2).length ? process.argv.slice(2) : ['pay', 'billing-agreement'];
     const cases = forms.flatMap(name => [
         [name, 'above_card', 'create'],
@@ -135,10 +156,7 @@ try {
         [name, 'above_card', false, null],
     ]);
     for (const [name, linkDisplay, expressThrows, businessName = 'Fixture Hosting'] of cases) {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        await page.route('**/*', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
-        page.setDefaultTimeout(5000);
-        await page.setContent('<html><body></body></html>');
+        await openFixture();
         await installStripe(page, expressThrows);
         await page.setContent(render(name, linkDisplay, businessName));
         if (name === 'pay') {
@@ -207,7 +225,8 @@ try {
             await page.evaluate(value => { window.failure = value; }, failure);
             const before = await page.evaluate(() => confirms);
             const clearsBefore = await page.evaluate(() => clears);
-            await page.locator('#submit').click();
+            if (failure === 'server-decline') await submitButton.click();
+            else await submitForm();
             const expected = failure === 'decline' ? 'Your card was declined.' : failure === 'server-decline' ? 'Server decline wording.' : failure === 'consent'
                 ? 'Could not record payment preferences. Refresh the invoice.' : fallback; // Both forms show the server's sentence.
             await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
@@ -338,15 +357,14 @@ try {
                 assert.equal(await page.locator('#save-card').isEnabled(), false, 'A bank method alone cannot opt into card saving');
             }
             const requests = [], actions = [];
-            await page.exposeFunction('onRequest', body => requests.push(body));
-            await page.exposeFunction('onAction', options => actions.push(options));
+            captures = {request: body => requests.push(body), action: options => actions.push(options)};
             await page.route('https://example.com/return**', route => route.fulfill({contentType: 'text/html', body: 'Returned'}));
             await page.evaluate(() => {
-                const base = document.createElement('base'); base.href = 'https://example.com/'; document.head.append(base);
                 window.failure = 'action-success';
+                window.onAction = options => capture('action', options);
                 let calls = 0;
                 window.fetch = async (_, options) => {
-                    await onRequest(JSON.parse(options.body));
+                    await capture('request', JSON.parse(options.body));
                     return {ok: true, async json() { return ++calls === 1
                         ? {intent: 'fixture-intent', status: 'requires_action', client_secret: 'fixture-secret'} : {status: 'succeeded', saved_notice: 'a'.repeat(32)}; }};
                 };
@@ -359,7 +377,7 @@ try {
                     }});
                 });
             } else {
-                await page.locator('#submit').click();
+                await submitForm();
             }
             await page.waitForURL(url => url.origin === 'https://example.com' && url.pathname === '/return');
             assert.equal(page.url(), 'https://example.com/return?checkPayment=true&saved_notice=' + 'a'.repeat(32),
@@ -380,16 +398,11 @@ try {
             assert.equal(await page.locator('[role=alert]').textContent(), '', 'Card setup confirms after Express creation fails');
             assert.deepEqual([...returns], savedReturn);
         }
-        await page.close();
     }
     // A resumed manual intent has no new token. After a proven decline the customer must
     // refresh into a new checkout before a different card can be submitted.
     for (const decline of ['response', 'status', 'sdk-error']) {
-        const page = activePage = await browser.newPage();
-        page.setDefaultTimeout(5000);
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.route('https://example.com/resume', route => route.fulfill({contentType: 'text/html', body: '<html><body></body></html>'}));
-        await page.goto('https://example.com/resume');
+        await openFixture({viewport: desktop, url: 'https://example.com/resume'});
         await page.evaluate(decline => {
             window.requests = []; window.tokens = 0; window.handlers = {}; window.actions = 0;
             window.$wire = {on() {}};
@@ -438,7 +451,6 @@ try {
         await page.route('https://example.com/resume', route => route.fulfill({contentType: 'text/html', body: 'Fresh payment checkout'}));
         await page.locator('#refresh-payment').click();
         await page.getByText('Fresh payment checkout').waitFor();
-        await page.close();
     }
     // A new card's failed or cancelled bank check reads as a decline from the server, never as an unknown outcome.
     // While it runs, Pay stays in place reading Processing... An unfinished card shows field errors with no request.
@@ -449,11 +461,7 @@ try {
             'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'],
         [{type: 'card_error', code: 'card_declined', decline_code: 'generic_decline', message: 'Raw'}, bankDeclined],
     ]) {
-        const page = activePage = await browser.newPage();
-        page.setDefaultTimeout(5000);
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.route('https://example.com/bank', route => route.fulfill({contentType: 'text/html', body: '<html><body></body></html>'}));
-        await page.goto('https://example.com/bank');
+        await openFixture({viewport: desktop, url: 'https://example.com/bank'});
         await page.evaluate(([nextError, bankDeclined]) => {
             window.requests = []; window.handlers = {}; window.actions = 0; window.clears = 0; window.failedEvents = 0;
             window.submitError = null; window.labels = [];
@@ -495,14 +503,10 @@ try {
         assert.deepEqual(await page.evaluate(() => labels), ['Processing...:disabled', 'Processing...:disabled'], 'Pay stays in place reading Processing...');
         assert.equal((await page.locator('#submit').textContent()).trim(), "'Fixture'", 'Pay reads its amount again');
         assert.equal(await page.locator('#submit').isEnabled(), true, 'The form is ready for another card');
-        await page.close();
     }
     // Add card offers two choices under one consent line: the Link wallet, or a card. Each saves at once, phone and desktop.
     for (const viewport of [{width: 390, height: 844}, {width: 1440, height: 900}]) {
-        const page = activePage = await browser.newPage({viewport});
-        await page.route('**/*', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
-        page.setDefaultTimeout(5000);
-        await page.setContent('<html><body></body></html>');
+        await openFixture({viewport});
         await installStripe(page, false);
         await page.setContent(render('billing-agreement'));
         await page.evaluate(async () => {
@@ -545,32 +549,24 @@ try {
         assert.deepEqual([...returns], savedReturn, `${at}: ${choice} saves at once`);
         assert.deepEqual(await page.evaluate(() => linkFailures), [], `${at}: ${choice} never fails for consent`);
         assert.equal(await page.locator('[role=alert]').textContent(), '', `${at}: ${choice} shows no error`);
-        await page.close();
     }
     // auto-pay-*: the dialog offers Turn on Auto Pay (Auto Pay is off). Ticking it ticks Save this card, unticking Save
     // unticks it, and the choice goes to the server, which turns Auto Pay on only once the payment succeeds. Only a ticked
     // box sends the terms version; auto-pay-unticked saves the card with the box left off.
     for (const scenario of ['decline', 'save-card', 'once-card', 'save-link', 'once-link', 'auto-pay-card', 'auto-pay-link', 'auto-pay-unticked']) {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        const sent = [];
-        page.setDefaultTimeout(5000);
-        await page.exposeFunction('captureNewCard', request => sent.push(request));
-        const paid = [];
-        await page.exposeFunction('capturePaid', count => paid.push(count));
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.route('https://example.com/new-card', route => route.fulfill({contentType: 'text/html', body: '<html><body></body></html>'}));
+        const sent = [], paid = [];
+        await openFixture({url: 'https://example.com/new-card', capture: {request: value => sent.push(value), paid: count => paid.push(count)}});
         await page.route('https://example.com/return**', route => route.fulfill({contentType: 'text/html', body: 'Payment received'}));
-        await page.goto('https://example.com/new-card');
         await page.evaluate(scenario => {
             window.handlers = {}; window.order = []; window.$wire = {on() {}};
             window.tokens = 0; window.cardEntered = true; window.paid = 0; window.requestCount = 0;
             window.fetch = async (_, options) => {
                 const declined = scenario === 'decline' && ++requestCount === 1;
-                await captureNewCard({body: JSON.parse(options.body), tokenOptions, order});
+                await capture('request', {body: JSON.parse(options.body), tokenOptions, order});
                 if (scenario === 'decline' && !declined) {
                     await new Promise(resolve => { window.finishRetry = resolve; });
                 }
-                if (!declined) await capturePaid(++paid);
+                if (!declined) await capture('paid', ++paid);
                 return {ok: !declined, async json() { return declined
                     ? {declined: true, message: 'Your bank declined this card. Try a different card, or contact your bank.'}
                     : {status: 'succeeded'}; }};
@@ -579,8 +575,13 @@ try {
                 elements: options => {
                     window.currentOptions = {...options};
                     return {on(name, fn) {handlers[name] = fn;}, update(changes) {
-                        // Stripe.js v3 returns void; the options reach the iframe later.
-                        setTimeout(() => {Object.assign(currentOptions, changes); order.push('updated'); handlers['update-end']?.();}, 20);
+                        // Stripe.js v3 returns void; the fixture releases the iframe event after submit starts.
+                        window.applyOptions = () => {
+                            delete window.applyOptions;
+                            Object.assign(currentOptions, changes);
+                            order.push('updated');
+                            handlers['update-end']?.();
+                        };
                     }, async submit() {order.push('submit'); return {};},
                         create(type) {
                             const events = handlers[type] = {};
@@ -613,9 +614,14 @@ try {
             assert.equal(await page.locator('#auto-pay').isEnabled(), true, 'Neither box locks the other');
             await page.locator(autoPay ? '#auto-pay' : '#save-card').check();
         } else await page.locator('#save-card').setChecked(scenario.startsWith('save'));
+        const updateOptions = async () => {
+            await page.waitForFunction(() => typeof applyOptions === 'function');
+            await page.evaluate(() => applyOptions());
+        };
         if (scenario.endsWith('link')) {
-            await page.evaluate(() => handlers.expressCheckout.confirm({paymentFailed() {}}));
-        } else await page.locator('#submit').click();
+            await page.evaluate(() => { handlers.expressCheckout.confirm({paymentFailed() {}}); });
+        } else await submitForm();
+        await updateOptions();
         if (scenario === 'decline') {
             await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.includes('Your bank declined'));
             assert.equal(await page.locator('#refresh-payment').isVisible(), true,
@@ -634,7 +640,8 @@ try {
         if (scenario === 'decline') {
             assert.equal(await page.evaluate(() => cardEntered), true, 'A declined card stays filled inside Elements');
             assert.deepEqual(paid, [], 'The declined attempt does not charge');
-            await page.locator('#submit').click();
+            await submitForm();
+            await updateOptions();
             await page.waitForFunction(() => typeof finishRetry === 'function');
             // A second submit while the retry is pending cannot confirm or tokenize again.
             await page.evaluate(() => document.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})));
@@ -646,35 +653,39 @@ try {
             await page.getByText('Payment received', {exact: true}).waitFor();
             assert.deepEqual(paid, [1], 'The decline and retry produce only one successful payment');
         }
-        await page.close();
     }
-    // A missing iframe update event must release the form without creating a token or payment.
-    for (const choice of ['card', 'Link']) for (const updateFailure of ['missing-event', 'throw', 'reject']) {
-        const page = activePage = await browser.newPage();
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.setContent('<html><body></body></html>');
-        await page.clock.install();
-        await installStripe(page, false);
-        await page.evaluate(updateFailure => {
-            window.updates = 0; window.submits = 0; window.tokens = 0; window.requests = 0; window.linkFailures = [];
-            window.failure = 'action-success';
-            window.fetch = async () => {requests++; return {ok: false, async json() {return {message: 'Try again.'};}};};
-            const makeStripe = window.Stripe;
-            window.Stripe = () => {
-                const stripe = makeStripe(); const makeElements = stripe.elements;
-                stripe.elements = options => {
-                    const elements = makeElements(options);
-                    elements.update = () => {updates++; if (updateFailure === 'throw') throw new Error('Update failed'); if (updateFailure === 'reject') return Promise.reject(new Error('Update failed'));};
-                    elements.submit = async () => {submits++; return {};};
-                    return elements;
+    await page.clock.install();
+    // Exercise every failed update on the same form. Each failure must leave it ready to try again.
+    await openFixture({viewport: desktop});
+    await installStripe(page, false);
+    await page.evaluate(() => {
+        window.failure = 'action-success';
+        window.fetch = async () => {requests++; return {ok: false, async json() {return {message: 'Try again.'};}};};
+        const makeStripe = window.Stripe;
+        window.Stripe = () => {
+            const stripe = makeStripe(); const makeElements = stripe.elements;
+            stripe.elements = options => {
+                const elements = makeElements(options);
+                elements.update = () => {
+                    updates++;
+                    if (updateFailure === 'throw') throw new Error('Update failed');
+                    if (updateFailure === 'reject') return Promise.reject(new Error('Update failed'));
                 };
-                stripe.createConfirmationToken = async () => {tokens++; return {confirmationToken: {id: 'ctoken_fixture'}};};
-                return stripe;
+                elements.submit = async () => {submits++; return {};};
+                return elements;
             };
+            stripe.createConfirmationToken = async () => {tokens++; return {confirmationToken: {id: 'ctoken_fixture'}};};
+            return stripe;
+        };
+    });
+    await page.setContent(render('pay'));
+    await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
+    for (const choice of ['card', 'Link']) for (const updateFailure of ['missing-event', 'throw', 'reject']) {
+        await page.evaluate(value => {
+            window.updateFailure = value;
+            window.updates = 0; window.submits = 0; window.tokens = 0; window.requests = 0; window.linkFailures = [];
+            elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}});
         }, updateFailure);
-        await page.setContent(render('pay'));
-        await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
-        await page.evaluate(() => elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
         const submit = () => page.evaluate(choice => {
             if (choice === 'Link') elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)});
             else document.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
@@ -694,12 +705,9 @@ try {
         assert.equal(await page.locator('[role=alert]').textContent(), message, 'The timeout error stays visible until another customer action');
         assert.deepEqual(await page.evaluate(() => [submits, tokens, requests]), [0, 0, 0], `${choice}: unresolved options cannot reach payment`);
         if (choice === 'Link') assert.deepEqual(await page.evaluate(() => linkFailures), Array.from({length: updateFailure === 'missing-event' ? 2 : 1}, () => ({reason: 'fail'})), 'Overlapping Link and unresolved options each dismiss their own payment UI');
-        await page.close();
     }
     for (const destination of ['https://example.com/invoices/fixture', 'https://example.com/account/billing/invoices/fixture?tab=history']) {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.goto('https://example.com/checkout');
+        await openFixture();
         await installStripe(page, false);
         await page.evaluate(() => {
             window.fetch = async () => ({ok: true, async json() { return {status: 'succeeded', saved_notice: 'b'.repeat(32)}; }});
@@ -710,15 +718,11 @@ try {
         const expected = new URL(destination);
         expected.searchParams.set('checkPayment', 'true'); expected.searchParams.set('saved_notice', 'b'.repeat(32));
         await page.waitForURL(expected.toString());
-        await page.close();
     }
     // A Payment Element load error keeps its Try again through edits; the retry starts without the old Link state
     // and ignores late events from the released Elements.
     for (const name of forms) {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        page.setDefaultTimeout(5000);
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
-        await page.setContent('<html><body></body></html>');
+        await openFixture();
         await installStripe(page, false);
         await page.setContent(render(name));
         if (name === 'pay') await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
@@ -779,7 +783,6 @@ try {
             window.failure = 'action-success';
             window.fetch = async url => { lateRequests.push(url); return {ok: true, async json() { return {status: 'succeeded'}; }}; };
             await oldHandlers.expressCheckout.confirm({expressPaymentType: 'link', paymentFailed: value => lateFailures.push(value)});
-            await new Promise(resolve => requestAnimationFrame(resolve));
         });
         assert.deepEqual(await page.evaluate(() => [tokenCalls, lateRequests]), [[], []], `${name}: the old Link confirmation reaches neither Stripe nor the server`);
         assert.deepEqual(await page.evaluate(() => lateFailures), [{reason: 'fail'}], `${name}: the old Link confirmation is dismissed`);
@@ -790,23 +793,18 @@ try {
         await page.evaluate(() => oldHandlers.payment.loaderror({error: {message: 'Late failure'}}));
         assert.equal(await page.locator('[role=alert]').textContent(), '', `${name}: a late load error from the old form is ignored`);
         assert.equal(await page.locator('#submit').isEnabled(), true, `${name}: the new form stays ready`);
-        await page.close();
     }
     // Stripe.js that fails or never loads shows the error with Try again; a Stripe.js tag already on the page is reused.
     if (forms.includes('pay')) for (const scenario of ['timeout', 'error', 'existing']) {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        page.setDefaultTimeout(5000);
-        await page.clock.install();
+        await openFixture();
         const requests = [];
         let requested = null;
-        await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
         await page.route('https://js.stripe.com/**', route => { requests.push(route); requested?.(); });
         const nextRequest = async count => {
             while (requests.length < count) await new Promise(resolve => { requested = resolve; });
             return requests[count - 1];
         };
         const load = route => route.fulfill({contentType: 'text/javascript', body: 'window.Stripe = window.stripeFixture;'});
-        await page.setContent('<html><body></body></html>');
         await installStripe(page, false);
         await page.evaluate(() => { window.stripeFixture = window.Stripe; delete window.Stripe; });
         const existing = scenario === 'existing'
@@ -840,7 +838,6 @@ try {
         assert.equal(await page.locator('[role=alert]').textContent(), '', `${scenario}: no error once Stripe.js loads`);
         assert.equal(requests.length, scenario === 'existing' ? 1 : 2, `${scenario}: one Stripe.js request per attempt`);
         if (scenario === 'existing') assert.equal(await page.evaluate(() => window.existingLoaded), true, 'The existing tag keeps its own load handler');
-        await page.close();
     }
     // A saved-card Pay that needs the bank: Payments/Checkout.php sends this expression in the Livewire response, and
     // Livewire runs it with the component's $wire in scope, as below (the fixture page's $wire is window.wire).
@@ -863,24 +860,24 @@ try {
         actionable: 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.',
         unchecked: 'Payment status unknown. Refresh the invoice.'};
     // moved: the customer picks 4242 while the server reads a declined payment; moved-core: the same in core's theme.
-    for (const outcome of ['paid', 'cancelled', 'unavailable', 'actionable', 'unchecked', 'moved', 'moved-core']) {
+    const calls = [];
+    await openFixture({url: 'https://example.com/invoices/12', capture: {record: (...call) => calls.push(call)}});
+    // Draw the same dialog again between outcomes. Run the successful check last because it leaves for the invoice.
+    for (const outcome of ['cancelled', 'unavailable', 'actionable', 'unchecked', 'moved', 'moved-core', 'paid']) {
         const core = ['unchecked', 'moved-core'].includes(outcome), moved = outcome.startsWith('moved');
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        const calls = [];
-        await page.exposeFunction('record', (...call) => { calls.push(call); });
-        await page.route('**/*', route => route.fulfill({contentType: 'text/html', body: `<html><body>${core ? coreRows : dialog}</body></html>`}));
-        await page.goto('https://example.com/invoices/12');
-        await page.evaluate(([outcome, reason]) => {
+        calls.length = 0;
+        await page.evaluate(([outcome, reason, markup]) => {
+            document.body.innerHTML = markup;
             window.notices = []; window.wire = {selectedMethod: '01CARD'};
             // Paymenter's toasts take Livewire's notify events; a bank check sends none.
             window.Livewire = {dispatch: (name, params) => notices.push([name, ...params])};
             window.Stripe = key => ({async handleNextAction(options) {
-                await record('action', key, options.clientSecret, document.querySelectorAll('[data-ae-stripe-bank-check]').length);
+                await capture('record', 'action', key, options.clientSecret, document.querySelectorAll('[data-ae-stripe-bank-check]').length);
                 if (outcome === 'unavailable') throw new TypeError('Failed to load Stripe.js');
                 return outcome === 'cancelled' ? {error: {type: 'card_error', code: 'payment_intent_authentication_failure'}} : {};
             }});
             window.fetch = async (url, options) => {
-                await record('fetch', url, options.headers['X-CSRF-TOKEN'], JSON.parse(options.body));
+                await capture('record', 'fetch', url, options.headers['X-CSRF-TOKEN'], JSON.parse(options.body));
                 if (outcome === 'moved') document.querySelector('input[value="01OTHER"]').click();
                 if (outcome === 'moved-core') wire.selectedMethod = '01OTHER';
                 if (outcome === 'unchecked') throw new TypeError('Failed to fetch');
@@ -888,7 +885,7 @@ try {
                     : outcome === 'actionable' ? {ok: true, async json() { return {status: 'requires_action'}; }}
                     : {ok: false, async json() { return {message: reason, declined: true}; }};
             };
-        }, [outcome, reasons.cancelled]);
+        }, [outcome, reasons.cancelled, core ? coreRows : dialog]);
         const run = runBankCheck(page, check);
         // A paid check leaves for the invoice, which ends this evaluation.
         if (outcome === 'paid') await Promise.all([run.catch(() => {}), page.waitForURL(check.paid)]);
@@ -898,10 +895,7 @@ try {
         if (outcome !== 'unavailable') {
             assert.deepEqual(calls[1], ['fetch', '/confirm', 'fixture-csrf', check.body], `${outcome}: the server reads the payment after the check`);
         }
-        if (outcome === 'paid') {
-            await page.close();
-            continue;
-        }
+        if (outcome === 'paid') continue;
         const [notices, open, lines] = await page.evaluate(() => [notices, window.aeStripeBankCheck,
             [...document.querySelectorAll('[data-ae-stripe-bank-check]')].map(line => [line.textContent, line.getAttribute('role'),
                 document.getElementById('card').contains(line) || document.getElementById('card').nextElementSibling === line])]);
@@ -915,14 +909,11 @@ try {
             await page.locator(`input[value="${outcome === 'actionable' ? '01OTHER' : 'gateway-1'}"]`).check();
             assert.equal(await page.locator('[data-ae-stripe-bank-check]').count(), 0, `${outcome}: another choice clears the reason`);
         }
-        await page.close();
     }
     // One check at a time. A Pay sent again for the open check is that check; a Pay for another payment says so under its
     // card, and its next Pay opens that payment's check once the first ends.
     {
-        const page = activePage = await browser.newPage({viewport: {width: 390, height: 844}});
-        await page.route('**/*', route => route.fulfill({contentType: 'text/html', body: `<html><body>${dialog}</body></html>`}));
-        await page.goto('https://example.com/invoices/12');
+        await openFixture({url: 'https://example.com/invoices/12', body: dialog});
         await page.evaluate(() => {
             window.wire = {selectedMethod: '01CARD'}; window.prompts = [];
             window.Stripe = () => ({handleNextAction: options => new Promise(resolve => { prompts.push(options.clientSecret); window.closePrompt = () => resolve({}); })});
@@ -947,7 +938,6 @@ try {
         assert.deepEqual(await state(), [['fixture-secret', 'other-secret'], []], 'The next Pay opens the other payment\'s check');
         await page.evaluate(() => closePrompt());
         await second;
-        await page.close();
     }
     console.log('Pay and setup network failures, retry and card declines passed.');
 } catch (error) {
