@@ -394,6 +394,27 @@ final class Returns
         abort(409); // Truncated history cannot prove it is safe to send.
     }
 
+    /**
+     * The mail names what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
+     * A return records no invoice lines, so a partial return, or any payment that differs from the items (debit note,
+     * partial payment, overpayment), names nothing.
+     */
+    private static function forWholeInvoice(Invoice $invoice, array $receipt, string $key): string
+    {
+        // The items' total: the invoice total also counts the credit note this refund has already posted.
+        $issued = 0; $named = [];
+        foreach ($invoice->items as $item) {
+            $issued += Money::toMinorUnits($item->price, $receipt['currency']) * (int) $item->quantity;
+            if ($item->price > 0 && trim((string) $item->description) !== '') $named[] = rtrim(trim($item->description), '.');
+        }
+        // Only a return of everything this payment received, when that payment was exactly the items, covers every item.
+        if ($key === 'excess' || !$named || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']
+            || $receipt['received_minor'] !== $issued) return '';
+        $others = count($named) - 1;
+        return ' for ' . $named[0]
+            . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
+    }
+
     /** $needsAction: Stripe asks for a step on the refund, so staff are told while the return is still pending. */
     private function queueReceiptReturn($user, $current, array $receipt, string $key, bool $needsAction = false): void
     {
@@ -425,6 +446,7 @@ final class Returns
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
                 $number = (string) ($current->number ?: $current->id);
                 $notice['link_label'] = __('Open invoice :number', ['number' => preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number]);
+                if ($for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
                 Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key']], $notice);
             }
         }

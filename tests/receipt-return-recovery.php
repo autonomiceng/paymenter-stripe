@@ -644,6 +644,23 @@ foreach ([['usd', 1050, 10, '$0.50'], ['usd', 2000, 10, '$10.00'], ['jpy', 20, 1
         'Refund notice uses currency display precision for ' . $display);
 }
 
+$returnMail = fn () => json_decode(DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_return_mail:refunded:customer')->orderByDesc('id')->value('payload'))->body;
+[$i, $s] = $setup(1500, 15); $i->items()->update(['description' => 'example.com registration']); $deliver($s);
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:whole', 1500);
+check(str_contains($returnMail(), 'example.com registration') && !str_contains(collect(notices())->firstWhere('title', 'Refund sent')['body'], 'example.com'),
+    'A whole-invoice refund mail names the refunded item; the bell stays short');
+[$i, $s] = $setup(1500, 15); $i->items()->update(['description' => 'example.com registration', 'price' => 10]);
+$i->items()->create(['quantity' => 1, 'price' => 5, 'description' => 'example.net registration']); $deliver($s);
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:one-line', 500);
+check($status($i, 'domains:one-line')['state'] === 'refunded' && !preg_match('/example\.(com|net)/', $returnMail()),
+    'A refund of one line of a multi-item invoice names no item, since the return does not record its lines');
+[$i, $s] = $setup(4500, 45); $i->items()->update(['description' => 'example.com registration', 'price' => 20]);
+$i->items()->create(['quantity' => 1, 'price' => 10, 'description' => 'example.net registration']);
+$i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 15, 'description' => 'Fixture debit', 'status' => 'active']); $deliver($s);
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:items-sum', 3000);
+check($status($i, 'domains:items-sum')['state'] === 'refunded' && !preg_match('/example\.(com|net)/', $returnMail()),
+    'A refund equal to the items but not the whole payment names no item when a debit note was also paid');
+
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $header = (array) DB::table('ae_stripe_receipts')->first();
 DB::table('ae_stripe_receipts')->delete(); // A native payment with no AE Stripe receipt.
