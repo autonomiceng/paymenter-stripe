@@ -13,7 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Http\Client\RequestException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\Auth;
 use App\Exceptions\DisplayException;
 
@@ -123,10 +123,10 @@ final class Setup
             ]);
         } catch (RequestException $e) {
             $code = ErrorRead::ofRequest($e)->code;
-            if ($e->response->json('error.type') !== 'card_error' && !CardLimits::bankCheck($code)) throw $e;
+            if ($e->error->unknown || ($e->error->type !== 'card_error' && !CardLimits::bankCheck($code))) throw $e;
             if (!CardLimits::bankCheck($code)) CardLimits::failed($request);
             // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.
-            return response()->json(['message' => $e->response->json('error.message') ?: 'Could not save your payment method. Try again.'], 409);
+            return response()->json(['message' => $e->error->cardMessage() ?: 'Could not save your payment method. Try again.'], 409);
         }
         // A failed bank check is counted by the setup_intent.setup_failed webhook. The secret cannot confirm other cards:
         // Stripe refuses a publishable-key confirm once the setup was confirmed with the secret key and a confirmation token.

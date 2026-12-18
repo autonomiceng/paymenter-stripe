@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
@@ -113,15 +113,17 @@ final class AfterPayment
                 $readable = is_object($intent) && is_string($intent->id ?? null) && is_string($intent->status ?? null);
                 $this->savedNotices->deferSavedNotice($notice, consumeAttempt: $readable && !$confirmed);
                 if (!$readable) $this->savedNotices->savedNoticeAccessWarning('intent response unavailable', $notice, 'intent');
-            } catch (\Illuminate\Http\Client\RequestException $e) {
-                $status = $e->response->status();
-                $missing = !$saving && $status === 404 && $e->response->json('error.code') === 'resource_missing';
+            } catch (RequestException $e) {
+                $status = $e->error->status;
+                $missing = !$saving && $status === 404 && $e->error->code === 'resource_missing';
                 $this->savedNotices->deferSavedNotice($notice, $missing ? 86400 : null, consumeAttempt: $missing, missingIntent: $missing);
-                $this->savedNotices->savedNoticeAccessWarning(in_array($status, [401, 403, 404], true) ? 'check Stripe account and mode; resource access unavailable' : 'provider HTTP ' . $status, $notice, $saving ? 'saving' : 'intent');
-                if (in_array($status, [401, 403, 429], true) || $status >= 500) break;
-            } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                $this->savedNotices->deferSavedNotice($notice);
-                $this->savedNotices->savedNoticeAccessWarning('provider connection unavailable', $notice, $saving ? 'saving' : 'intent'); break;
+                $reason = match ($status) {
+                    null => 'provider connection unavailable',
+                    401, 403, 404 => 'check Stripe account and mode; resource access unavailable',
+                    default => 'provider HTTP ' . $status,
+                };
+                $this->savedNotices->savedNoticeAccessWarning($reason, $notice, $saving ? 'saving' : 'intent');
+                if (in_array($status, [null, 401, 403, 429], true) || $status >= 500) break;
             } catch (\Throwable $e) {
                 $this->savedNotices->deferSavedNotice($notice);
                 $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $notice, $saving ? 'saving' : 'intent');

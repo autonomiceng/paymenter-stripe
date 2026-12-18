@@ -72,18 +72,8 @@ namespace Illuminate\Database { class UniqueConstraintViolationException extends
 namespace Illuminate\Http\Client {
     class ConnectionException extends \RuntimeException {}
     class RequestException extends \RuntimeException {
-        public $response;
-        public function __construct($status, $error = []) {
+        public function __construct(public int $status, public array $body = []) {
             parent::__construct('sensitive request payload');
-            $this->response = new class($status, $error) {
-                public function __construct(private $code, private $error) {}
-                public function status() { return $this->code; }
-                public function json($key) {
-                    $value = $this->error;
-                    foreach (explode('.', $key) as $part) $value = $value[$part] ?? null;
-                    return $value;
-                }
-            };
         }
     }
 }
@@ -466,7 +456,7 @@ namespace App\Helpers {
     }
     class ExtensionHelper {
         public static function charge($gateway, $invoice, $agreement): bool {
-            return self::getExtension('gateway', $gateway->extension)->charge($invoice, $invoice->total, $agreement);
+            return self::getExtension('gateway', $gateway->extension, ['stripe_secret_key' => 'fake-secret'])->charge($invoice, $invoice->total, $agreement);
         }
         public static function getExtension($type, $extension, $config = []) {
             $class = '\\Paymenter\\Extensions\\' . ucfirst($type) . 's\\' . $extension . '\\' . $extension;
@@ -655,24 +645,7 @@ namespace Illuminate\Support\Facades {
     class Http {
         public static $calls = [];
         public static $handler;
-        private $headers = [];
-        private $timeoutSeconds = null;
-        public static function withHeaders($headers) { $http = new self; $http->headers = $headers; return $http; }
-        public function asForm() { return $this; }
-        public function timeout($seconds) { $this->timeoutSeconds = $seconds; return $this; }
-        public function connectTimeout($seconds) { return $this; }
-        public function __call($verb, $args) {
-            [$url, $data] = $args;
-            $path = substr($url, strlen('https://api.stripe.com/v1'));
-            self::$calls[] = [$verb, $path, $data, $this->headers, $this->timeoutSeconds];
-            $value = (self::$handler)($verb, $path, $data);
-            return new class($value) {
-                public function __construct(private $value) {}
-                public function throw() { return $this; }
-                public function json() { return (array) $this->value; }
-                public function object() { return json_decode(json_encode($this->value)); }
-            };
-        }
+
     }
 }
 namespace Carbon {

@@ -64,7 +64,7 @@ if ($case === 'followup-staff-race') {
         $factory = Http::getFacadeRoot(); Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
         Http::fake(function () use ($assert) { $assert(DB::transactionLevel() === 0, 'Failed saving HTTP is outside owner transactions.'); return Http::response(['error' => ['code' => 'api_error']], 503); });
         $failed = false;
-        try { $gateway->webhook($request); } catch (Illuminate\Http\Client\RequestException $e) { $failed = $e->response->status() === 503; }
+        try { $gateway->webhook($request); } catch (Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) { $failed = $e->error->status === 503; }
         $assert($failed, 'An actual transient saving failure remains retryable by the webhook sender.');
         Http::swap($factory);
         $assert($gateway->webhook($request)->getStatusCode() === 200 && App\Models\InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->count() === 1, 'Retried saving completes without another settlement.');

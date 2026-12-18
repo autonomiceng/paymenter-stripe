@@ -547,7 +547,7 @@ $run('authentication', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) use ($stripe, &$once) {
         if (str_ends_with($path, '/confirm') && $once) {
             $once = false; $intent = $stripe->intents['pi_test1']; $intent->status = 'requires_action';
-            throw new RequestException(402, ['error' => ['payment_intent' => json_decode(json_encode($intent), true)]]);
+            throw new RequestException(402, ['error' => ['type' => 'card_error', 'payment_intent' => json_decode(json_encode($intent), true)]]);
         }
     };
     $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));

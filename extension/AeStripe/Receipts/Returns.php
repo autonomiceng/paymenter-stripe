@@ -14,7 +14,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\{Auth, DB};
 use Illuminate\Support\Str;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 
 /** Money going back from a receipt: each return reserved, sent, checked and recorded. */
 final class Returns
@@ -213,8 +213,8 @@ final class Returns
             };
             while (PaymentLock::withPaymentLock($invoice, $pass, fn () => true, withCredit: RefundRead::classify($refund)->failed())) {}
         } catch (\Throwable $e) {
-            if ($e instanceof ConnectionException || $e instanceof RequestException
-                && (in_array($e->response->status(), [401, 403], true) || $e->response->status() >= 500)) $this->receiptStripeUnavailable = true;
+            if ($e instanceof RequestException
+                && ($e->error->status === null || $e->error->accessRefused() || $e->error->status >= 500)) $this->receiptStripeUnavailable = true;
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = Ledger::readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];

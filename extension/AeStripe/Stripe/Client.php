@@ -14,9 +14,8 @@ final class Client
         return $returned !== [] && array_diff($returned, $requested) === [];
     }
 
-    public function request($method, $url, $data = [], ?string $idempotencyKey = null)
+    public function request($method, #[\SensitiveParameter] $url, #[\SensitiveParameter] $data = [], #[\SensitiveParameter] ?string $idempotencyKey = null)
     {
-        $response = StripeRequest::send($this->settings->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);
-        return $response->object();
+        return StripeRequest::send($this->settings->config('stripe_secret_key'), $method, $url, $data, $idempotencyKey);
     }
 }

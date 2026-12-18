@@ -80,7 +80,7 @@ final class Fees
                 $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
                 abort_unless(($intent->id ?? null) === $paymentId, 409);
                 $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
-            } catch (\Illuminate\Http\Client\RequestException | \Illuminate\Http\Client\ConnectionException $e) {
+            } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
                 Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + ErrorRead::ofRequest($e)->context());
             }
         }

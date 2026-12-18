@@ -1,7 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
-use Illuminate\Http\Client\RequestException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 
 nativeSharedCache();
 $setup = nativeSetupIntent('candidates');
@@ -37,7 +37,7 @@ foreach (['setup', 'cleanup', 'server failure', 'receipt'] as $case) {
             setupReturn($gateway, $setup);
             throw new RuntimeException('A candidate server failure must propagate');
         } catch (RequestException $e) {
-            check($e->response->status() === 503 && agreements() === $before,
+            check($e->error->status === 503 && agreements() === $before,
                 'A candidate server failure propagates without changing agreements');
         }
         check(!array_filter(array_slice($GLOBALS['stripeCalls'], $start), fn ($call) => $call[0] !== 'get'),

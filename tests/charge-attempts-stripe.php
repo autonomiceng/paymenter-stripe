@@ -38,5 +38,5 @@ $run('business-name', function ($invoice) use ($gateway) {
 
 $run('bounded-http', function ($invoice, $stripe) use ($gateway) {
     $gateway->charge($invoice, 20, new BillingAgreement);
-    check(end(Http::$calls)[4] === 5, 'Stripe calls have a short explicit timeout while locks are held');
+    check(end(Http::$calls)[4] === 0, 'Stripe sends never retry while locks are held');
 });

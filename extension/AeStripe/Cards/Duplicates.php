@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, User};
-use Illuminate\Http\Client\RequestException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\Log;
 
 /** Removing saved cards that repeat an older saved copy of the same card, after moving their bindings. */
@@ -116,7 +116,7 @@ final class Duplicates
             try {
                 $remote = $this->client->request('get', '/payment_methods/' . $kept->external_reference);
             } catch (RequestException $e) {
-                if ($e->response->status() !== 404 || $e->response->json('error.code') !== 'resource_missing') throw $e;
+                if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
                 Log::warning('AeStripe duplicate card survivor skipped: method missing in Stripe', ['error' => get_class($e)]);
                 continue;
             }

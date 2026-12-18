@@ -186,7 +186,7 @@ function eventRequest($object, $time = null, $type = 'payment_intent.succeeded',
     return ConsumerFixtures::signedEvent($type, $object, 'whsec_test', $time, $id);
 }
 
-/** A Stripe API error response; the client raises a real RequestException for it. */
+/** A Stripe API error response. */
 class StripeFixtureError extends RuntimeException
 {
     public function __construct(public int $status, public array $body = []) { parent::__construct('Stripe fixture HTTP ' . $status); }
@@ -198,7 +198,8 @@ Http::fake(function ($request) {
     $path = substr(strtok($request->url(), '?'), strlen('https://api.stripe.com/v1'));
     $verb = strtolower($request->method());
     $data = $request->data();
-    if (!$data && ($query = parse_url($request->url(), PHP_URL_QUERY))) parse_str($query, $data);
+    if ($verb === 'post') parse_str($request->body(), $data);
+    elseif ($query = parse_url($request->url(), PHP_URL_QUERY)) parse_str($query, $data);
     // Stripe parses form integers; metadata values stay strings.
     $typed = function ($value, $key = null) use (&$typed) {
         if ($key === 'metadata') return $value;
@@ -209,7 +210,7 @@ Http::fake(function ($request) {
     $headers = array_map(fn ($values) => $values[0] ?? null, $request->headers());
     $GLOBALS['stripeCalls'][] = [$verb, $path, $data, $headers];
     try { $value = ($GLOBALS['stripeHandler'])($verb, $path, $data, $request); }
-    catch (StripeFixtureError $e) { return Http::response($e->body, $e->status); }
+    catch (StripeFixtureError $e) { return Http::response($e->body ?: ['error' => ['type' => 'api_error']], $e->status); }
     catch (ConnectionException $e) { return Http::failedConnection($e->getMessage())($request); }
     // Encode the body directly so empty Stripe objects stay objects.
     return Http::response(json_encode($value, JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);
@@ -274,6 +275,8 @@ $staff = App\Models\User::forceCreate(['id' => 99, 'first_name' => 'Staff', 'las
 $nativeGateway = App\Models\Gateway::create(['name' => 'AE Stripe', 'extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
 // Webhook endpoint continuity is covered by its own suite; mark it current so sweeps make no account calls.
 require_once __DIR__ . '/../extension/AeStripe/AeStripe.php';
+require_once __DIR__ . '/Support/StripeHttp.php';
+StripeHttp::installNative();
 require_once __DIR__ . '/Support/ConsumerFixtures.php';
 $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']);
 $gateway->boot();

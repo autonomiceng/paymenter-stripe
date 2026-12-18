@@ -13,7 +13,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
 
 use App\Exceptions\DisplayException;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use App\Models\{BillingAgreement, Invoice};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -74,7 +74,7 @@ final class Checkout
             if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(Commands::RETURN_HOLD);
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
-        } catch (RequestException | ConnectionException $e) {
+        } catch (RequestException $e) {
             $error = ErrorRead::ofRequest($e);
             Rules::paymentPending($error->accessRefused() ? Rules::paymentFailureReason($error, $invoice)
                 : Rules::CHECKING_EARLIER);
@@ -126,7 +126,7 @@ final class Checkout
                     ],
                 ]],
             ]);
-        } catch (RequestException | ConnectionException $e) {
+        } catch (RequestException $e) {
             \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', ['invoice_id' => $invoice->id] + ErrorRead::ofRequest($e)->context());
         }
 
@@ -203,7 +203,7 @@ final class Checkout
             if (!$token || !$reserved && !PaymentLock::lockConflict($e)) throw $e;
             report($e);
             return response()->json(['message' => $reserved ? Rules::CHECKING : self::NOT_PREPARED], 409);
-        } catch (RequestException | ConnectionException $e) {
+        } catch (RequestException $e) {
             return response()->json(['message' => Rules::UNAVAILABLE], 503);
         }
     }
@@ -304,7 +304,7 @@ final class Checkout
             return redirect()->to($this->afterPayment->savedMethodDestination($invoice, $noticeToken));
         } catch (DisplayException $e) {
             $message = $e->getMessage();
-        } catch (RequestException | ConnectionException $e) {
+        } catch (RequestException $e) {
             $message = 'We are checking this payment automatically. Open the invoice for its status.';
         } catch (\Throwable $e) {
             if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;

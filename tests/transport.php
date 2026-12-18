@@ -22,3 +22,80 @@ $mismatchedVersion = eventRequest((object) [], type: 'customer.updated', apiVers
 check($gateway->webhook($mismatchedVersion)['status'] === 503 && count(Log::$warnings) === $warningCount + 1,
     'A signed event with an unsupported API version is refused with a warning so Stripe retries');
 array_pop(Log::$warnings);
+
+(function () {
+    $marker = 'provider-only-fixture';
+    $key = 'fixture-recovery-key';
+    $sent = [];
+    $error = ['type' => 'card_error', 'code' => 'card_declined', 'decline_code' => 'insufficient_funds',
+        'advice_code' => 'do_not_try_again', 'message' => 'The currency provided: ' . $marker];
+    $replies = [
+        null,
+        ['{"latest_charge":{"balance_transaction":{"fee":30}}}', 200],
+        ['{}', 200],
+        [json_encode(['error' => $error]), 402],
+        ['{"error":{"type":"invalid_request_error","code":"resource_missing"}}', 404],
+        [json_encode(['error' => $error]), 409],
+        [json_encode(['error' => $error]), 429],
+        [json_encode(['error' => $error]), 503],
+        [$marker, 404],
+        ['{"error":{"message":["invalid"]}}', 404],
+        [$marker, 200],
+    ];
+    $GLOBALS['stripeWireReply'] = function ($verb, $url, $headers, $data, $retries) use (&$replies, &$sent, $marker) {
+        $sent[] = [$verb, $url, $headers, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util::encodeParameters($data), $retries];
+        $reply = array_shift($replies);
+        if ($reply === null) {
+            throw new \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiConnectionException($marker . ' ' . $url);
+        }
+        return [...$reply, ['Stripe-Notice' => $marker, 'Request-Id' => $marker]];
+    };
+    $providerWarnings = [];
+    set_error_handler(function ($level, $message) use (&$providerWarnings) { $providerWarnings[] = $message; return true; }, E_USER_WARNING);
+    try {
+        $send = fn ($verb, $path, $data = [], $idempotencyKey = null, $secret = 'checkout-fixture') =>
+            \Paymenter\Extensions\Gateways\AeStripe\StripeRequest::send($secret, $verb, $path, $data, $idempotencyKey);
+        $failure = function ($send) use ($marker) {
+            try { $send(); } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+                \Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead::report($e, 'transport fixture');
+                check($e->getPrevious() === null && !str_contains((string) $e, $marker) && !str_contains((string) $e, 'https://api.stripe.com'),
+                    'Transport errors do not carry the provider body or URL into the exception log');
+                return $e->error;
+            }
+            throw new RuntimeException('Expected a Stripe request failure');
+        };
+        $post = fn () => $send('post', '/payment_intents', ['automatic_payment_methods' => ['enabled' => true],
+            'payment_method_types' => ['card', 'link']], $key);
+        check($failure($post)->unknown && count($sent) === 1, 'A lost reply stays unknown without an SDK retry');
+        check($post()->latest_charge->balance_transaction->fee === 30 && $sent[0] === $sent[1]
+            && $sent[1][2]['Idempotency-Key'] === $key && $sent[1][4] === 0,
+            'Recovery sends the same request and persisted key and reads nested objects');
+        same('POST encodes nested fields, booleans and indexed lists', 'automatic_payment_methods[enabled]=true&payment_method_types[0]=card&payment_method_types[1]=link', $sent[1][3]);
+        $send('get', '/refunds', ['expand' => ['data.balance_transaction'], 'starting_after' => 'cursor+1'], secret: 'settings-fixture');
+        same('GET carries expand and cursor in the query with no body',
+            ['https://api.stripe.com/v1/refunds?expand[0]=data.balance_transaction&starting_after=cursor%2B1', ''], [$sent[2][1], $sent[2][3]]);
+        check($sent[1][2]['Authorization'] === 'Bearer checkout-fixture' && $sent[2][2]['Authorization'] === 'Bearer settings-fixture'
+            && $sent[2][2]['Stripe-Version'] === \Paymenter\Extensions\Gateways\AeStripe\StripeRequest::API_VERSION
+            && !isset($sent[2][2]['X-Stripe-Client-Telemetry']), 'Runtime and settings requests use their own key with the pinned API and telemetry disabled');
+        $read = fn () => $send('get', '/payment_intents/' . $marker);
+        $refusal = $failure($read);
+        same('402 retains refusal facts', [402, false, 'card_declined', 'insufficient_funds', 'do_not_try_again', true],
+            [$refusal->status, $refusal->unknown, $refusal->code, $refusal->decline, $refusal->advice, $refusal->currency]);
+        $missing = $failure($read);
+        same('A valid 404 retains missing-resource evidence', [404, false, 'resource_missing'], [$missing->status, $missing->unknown, $missing->code]);
+        foreach ([409, 429, 503] as $status) {
+            $reply = $failure($read);
+            check($reply->status === $status && $reply->unknown, 'An HTTP ' . $status . ' reply leaves the outcome unknown');
+        }
+        for ($malformed = 0; $malformed < 3; ++$malformed) {
+            $reply = $failure($read);
+            check($reply->status === null && $reply->unknown, 'A malformed reply never proves payment state or absence');
+        }
+        $logged = array_splice(Log::$warnings, -9);
+        check($providerWarnings === [] && !str_contains(json_encode($logged), $marker)
+            && !str_contains(json_encode($logged), 'https://api.stripe.com'), 'Provider message, URL and Stripe-Notice stay out of logs');
+    } finally {
+        restore_error_handler();
+        unset($GLOBALS['stripeWireReply']);
+    }
+})();

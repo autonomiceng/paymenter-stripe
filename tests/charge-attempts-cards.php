@@ -98,7 +98,7 @@ $run('customer-claim-expiry', function () use ($gateway) {
             if ($age === 24 * 3600) $remote[$pending->id] = $pending;
             $blocked[] = $attempt();
         }
-        check($first instanceof ConnectionException && $posts === 1 && $lists === 0 && $reads === 0
+        check($first instanceof \Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException && $first->error->unknown && $posts === 1 && $lists === 0 && $reads === 0
             && count(array_filter($blocked, fn ($result) => $result instanceof \Throwable)) === 4
             && DB::table('ae_stripe_customer_claims')->where('user_id', $owner->id)->first()->key === $claim['key'],
             'A 22h59 POST finishing at 24h is not duplicated or looked up before 25h: ' . json_encode(['posts' => $posts, 'lists' => $lists, 'reads' => $reads]));

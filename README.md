@@ -31,7 +31,7 @@ sandbox checks are pending. Complete them before accepting live payments.
 Follow [Contributing](CONTRIBUTING.md) to run the offline tests with the pinned Domains checkout and Paymenter’s
 Brick Math. Build with `python3 tools/build_release.py --output dist/AeStripe.zip`.
 
-Requires Paymenter 1.6.0 and PHP 8.3+. Build the native ZIP above, then upload it
+Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. Build the native ZIP above, then upload it
 through Paymenter's extension uploader; follow [installation](docs/install.md)
 before configuring or enabling the gateway.
 

@@ -163,7 +163,13 @@ use Illuminate\Support\Facades\{DB, Http, Log};
         $before = count(Http::$calls);
         $caught = null;
         try { invoke($gateway, 'createOrGetStripeCustomer', $user, false); } catch (Throwable $e) { $caught = $e; }
-        check($caught === $failure, 'Customer lookup propagates the original failure: ' . get_class($failure));
+        if ($failure instanceof ConnectionException || $failure instanceof RequestException) {
+            $expectedStatus = $failure instanceof RequestException ? $failure->status : null;
+            check($caught instanceof \Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException
+                && $caught->error->status === $expectedStatus, 'Customer lookup preserves the provider status for recovery');
+        } else {
+            check($caught === $failure, 'Customer lookup propagates a local failure');
+        }
         check($user->props->customer === 'cus_owner' && count(Http::$calls) === $before + 1,
             'Failed lookup preserves customer binding and makes no creation request');
     }

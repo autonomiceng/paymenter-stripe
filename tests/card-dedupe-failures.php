@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
 use App\Models\BillingAgreement;
-use Illuminate\Http\Client\{ConnectionException, RequestException};
+use Illuminate\Http\Client\ConnectionException;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use Illuminate\Support\Facades\DB;
 
 nativeSharedCache();

@@ -740,7 +740,12 @@ check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count()
     'A completed return sends its first completion email');
 $normal = $GLOBALS['stripeHandler'];
 $GLOBALS['stripeHandler'] = fn () => throw new ConnectionException('Provider temporarily unreachable');
-rejects(fn () => $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated')), 'Provider temporarily unreachable');
+try {
+    $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated'));
+    throw new RuntimeException('A refund webhook returns a retryable error during a provider outage');
+} catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+    check($e->error->unknown && $e->error->status === null, 'A refund webhook defers when the provider did not answer');
+}
 $duringOutage = $status($i)['state'];
 $GLOBALS['stripeHandler'] = $normal;
 invoke($gateway, 'retryReceiptReturns'); $drainReturnMail();

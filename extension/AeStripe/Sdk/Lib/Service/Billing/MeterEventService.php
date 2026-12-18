@@ -1,0 +1,28 @@
+<?php
+
+// File generated from our OpenAPI spec
+
+namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service\Billing;
+
+/**
+ * @phpstan-import-type RequestOptionsArray from \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions
+ *
+ * @psalm-import-type RequestOptionsArray from \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions
+ */
+class MeterEventService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service\AbstractService
+{
+    /**
+     * Creates a billing meter event.
+     *
+     * @param null|array{event_name: string, expand?: string[], identifier?: string, payload: array<string, string>, timestamp?: int} $params
+     * @param null|RequestOptionsArray|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions $opts
+     *
+     * @return \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Billing\MeterEvent
+     *
+     * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
+     */
+    public function create($params = null, $opts = null)
+    {
+        return $this->request('post', '/v1/billing/meter_events', $params, $opts);
+    }
+}

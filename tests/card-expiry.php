@@ -16,7 +16,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         Gateway::$deleted = false;
         Auth::$id = 7;
         BillingAgreement::$snapshot = null;
-        $gateway = new AeStripe([]);
+        $gateway = new AeStripe(['stripe_secret_key' => 'fake-secret']);
         $setup = (object) ['id' => 'seti_expiry', 'status' => 'succeeded', 'customer' => 'cus_owner',
             'payment_method' => 'pm_new', 'metadata' => (object) [
                 'user_id' => '7', 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
@@ -56,7 +56,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
             try {
                 $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
                 check(in_array($case, ['month', 'year'], true), 'Expected Stripe failure was exercised');
-            } catch (\Illuminate\Http\Client\ConnectionException | \Illuminate\Http\Client\RequestException $error) {
+            } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $error) {
                 check(in_array($case, ['lost update', 'refused update', 'older attached', 'retained update'], true), 'Only the configured failure propagates');
                 check(count(ExtensionHelper::$agreements) === 1 && ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-05-31',
                     'A Stripe failure retains one agreement and rolls back the local expiry');
