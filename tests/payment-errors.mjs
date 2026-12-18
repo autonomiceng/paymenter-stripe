@@ -442,13 +442,19 @@ try {
     }
     // A new card's failed or cancelled bank check reads as a decline from the server, never as an unknown outcome.
     // While it runs, Pay stays in place reading Processing... An unfinished card shows field errors with no request.
-    {
+    // A card that passes the check and is then declined shows the server's decline reason instead.
+    const bankDeclined = 'Your bank declined this card. Try a different card, or contact your bank.';
+    for (const [nextError, shown] of [
+        [{type: 'invalid_request_error', code: 'payment_intent_authentication_failure', message: 'Raw'},
+            'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'],
+        [{type: 'card_error', code: 'card_declined', decline_code: 'generic_decline', message: 'Raw'}, bankDeclined],
+    ]) {
         const page = activePage = await browser.newPage();
         page.setDefaultTimeout(5000);
         await page.route('**/*', route => route.fulfill({contentType: 'text/javascript', body: ''}));
         await page.route('https://example.com/bank', route => route.fulfill({contentType: 'text/html', body: '<html><body></body></html>'}));
         await page.goto('https://example.com/bank');
-        await page.evaluate(() => {
+        await page.evaluate(([nextError, bankDeclined]) => {
             window.requests = []; window.handlers = {}; window.actions = 0; window.clears = 0; window.failedEvents = 0;
             window.submitError = null; window.labels = [];
             window.$wire = {on() {}};
@@ -459,8 +465,7 @@ try {
                     return {intent: 'fixture-intent', status: 'requires_action', client_secret: 'fixture-secret'};
                 }};
                 // The failure webhook can retire the intent before this request, so the server reason may be generic.
-                return {ok: false, async json() { return {intent: 'fixture-intent', declined: true,
-                    message: 'Your bank declined this card. Try a different card, or contact your bank.'}; }};
+                return {ok: false, async json() { return {intent: 'fixture-intent', declined: true, message: bankDeclined}; }};
             };
             window.Stripe = () => ({
                 elements: () => ({on() {}, async update() {}, async submit() { return submitError ? {error: submitError} : {}; }, create(type) {
@@ -468,10 +473,10 @@ try {
                     return {on(name, fn) {own[name] = fn;}, mount() {own.ready?.({availablePaymentMethods: null});},
                         clear() {clears++; handlers.change?.({empty: true, complete: false});}, destroy() {}};
                 }}),
-                async handleNextAction() { actions++; return {error: {type: 'invalid_request_error', code: 'payment_intent_authentication_failure', message: 'Raw'}}; },
+                async handleNextAction() { actions++; return {error: nextError}; },
                 async createConfirmationToken() { return {confirmationToken: {id: 'ctoken_new'}}; },
             });
-        });
+        }, [nextError, bankDeclined]);
         await page.setContent(render('pay', 'above_card', 'Fixture Hosting'));
         // Writing the page drops earlier listeners, so this one goes on after it.
         await page.evaluate(() => window.addEventListener('ae-stripe:payment-failed', () => failedEvents++));
@@ -484,8 +489,7 @@ try {
         await page.evaluate(() => { submitError = null; handlers.change({empty: false, complete: true, value: {type: 'card'}}); });
         await page.locator('#submit').click();
         await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
-        assert.equal(await page.locator('[role=alert]').textContent(),
-            'Your bank did not confirm this payment. You were not charged. Try again or use a different card.', 'A failed bank check shows the decline');
+        assert.equal(await page.locator('[role=alert]').textContent(), shown, `A ${nextError.code} bank check shows its reason`);
         assert.deepEqual(await page.evaluate(() => [requests.length, actions, clears, failedEvents]), [2, 1, 0, 1],
             'The server reads the refusal once, retains the card and the page can show the failed row');
         assert.deepEqual(await page.evaluate(() => labels), ['Processing...:disabled', 'Processing...:disabled'], 'Pay stays in place reading Processing...');
