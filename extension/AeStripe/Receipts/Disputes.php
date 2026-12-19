@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\{Fees, PaymentLock, Settleme
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
-use App\Models\{Invoice, Service};
+use App\Models\{Credit, Invoice, Service};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -157,6 +157,22 @@ final class Disputes
         };
         self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill?->id]);
         return $bill ? ['bill' => Staff::invoiceLabel($bill)] : [];
+    }
+
+    /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */
+    public static function retireBill($user, int $billId, array $receipt, ?Credit $credit): array
+    {
+        $bill = Invoice::whereKey($billId)->lockForUpdate()->first();
+        if (!$bill) return [];
+        abort_unless($bill->user_id === $user->id && $bill->currency_code === $receipt['currency_code'], 409);
+        $facts = ['bill' => Staff::invoiceLabel($bill)];
+        $bill->setRelation('transactions', $bill->transactions()->orderBy('id')->lockForUpdate()->get());
+        $restored = Settlement::restoreBillCredit($user, $bill, $receipt, $credit);
+        if ($restored) $facts['restored_credit'] = Money::display($restored, $bill->currency_code, $bill);
+        if ($bill->status === Invoice::STATUS_PENDING) {
+            abort_unless($bill->update(['status' => Invoice::STATUS_CANCELLED, 'cancellation_reason' => 'Dispute won']), 409);
+        }
+        return $facts;
     }
 
     /** A plain invoice for the lost amount, due after the configured invoice notice. No service line, so paying it renews nothing. */

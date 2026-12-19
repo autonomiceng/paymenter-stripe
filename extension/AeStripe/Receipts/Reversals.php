@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 
-use App\Models\{Audit, Credit, Invoice};
+use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\Auth;
 
 /** Refunds and disputes recorded on a receipt as staff see them: history, cash summary, review decisions and their resolution. */
@@ -245,9 +245,9 @@ final class Reversals
             }
         }
         if (array_sum($refunds) > (int) $receipt['received_minor']) $safe = false;
-        $payments = $invoice->transactions();
+        $payments = $locked ? PaymentLock::lockedTransactions($invoice->transactions()) : $invoice->transactions()->get();
         $creditEvidence = [];
-        foreach (($locked ? PaymentLock::lockedTransactions($payments) : $payments->get()) as $payment) {
+        foreach ($payments as $payment) {
             if ($payment->is_credit_transaction ?? false) {
                 $safe = false;
                 $creditEvidence[$payment->transaction_id ?? $payment->id] = [$payment->amount, $payment->status];
@@ -258,10 +258,27 @@ final class Reversals
         // Its review covers only that refund, so later payment evidence never reopens a resolved review.
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
+        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss.
+        $billPaid = 0;
+        if ($row->state === 'won' && ($billId = (int) ($row->bill_invoice_id ?? 0))) {
+            if ($billId === (int) $invoice->id) {
+                $bill = $locked ? clone $invoice : $invoice->withoutRelations();
+                $bill->setRelation('transactions', collect($payments));
+                $billPaid = max(0, min((int) $row->amount_minor, -Money::toMinorUnits($bill->remaining, $receipt['currency'])));
+            } else {
+                $query = InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
+                    ->whereHas('invoice', fn ($q) => $q->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code));
+                foreach (($locked ? PaymentLock::lockedTransactions($query, current: true) : $query->get()) as $payment) {
+                    $billPaid += Money::toMinorUnits($payment->amount, $receipt['currency']) - Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']);
+                }
+            }
+            $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
+        }
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
         $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        if ($billPaid > 0) $cleared = false;
         $resolution = ($row->resolved_key ?? null) === $reviewKey;
-        return ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
+        return ($billPaid > 0 ? ['bill_paid_minor' => $billPaid] : []) + ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
             'review_status' => $cleared ? 'cleared' : ($resolution ? 'resolved' : 'needs_review')];
     }
 }

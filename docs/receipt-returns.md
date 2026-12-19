@@ -360,8 +360,21 @@ and propagates a non-2xx response so Stripe can retry; the original payment stay
 recorded. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above; lost disputes post a keyed negative
-cash transaction for the unreturned share, recomputed when overlap changes. No
-invoice status or account credit changes are made by observation.
+cash transaction for the unreturned share, recomputed when overlap changes.
+
+If a loss becomes a win, AE Stripe reverses the loss on the original invoice.
+If that invoice was still pending when the dispute was lost, any legitimate
+balance remains due. Staff see only the overpayment to check.
+For a separate replacement, AE Stripe cancels any unpaid balance and restores
+credit used on that bill. A paid replacement stays paid so staff can refund its
+card payment. The notice names the replacement and its net payment.
+
+Check Transactions and Stripe for prior refunds before returning any duplicate
+payment. A full refund clears the review. For a return handled elsewhere,
+record the outcome on the original dispute with **Mark resolved**.
+For a win recorded before bill reconciliation was available, redeliver the
+dispute event after checking for manual adjustments. The next verified win
+reconciles that bill once. Further deliveries move no money.
 
 A dispute hold belongs to the customer's account, not to one dispute. An open
 dispute, or a lost one whose opening was never recorded, suspends the active hosting
@@ -423,9 +436,10 @@ never proof that no reversal exists in Stripe. Each result has:
 | --- | --- |
 | `kind`, `id` | `refund`/`dispute` and its Stripe ID; deduplicate consumers on receipt/kind/ID. |
 | `status` | Refund: `open`, `refunded`, `failed`. Dispute: `open`, `won`, `lost`, `cleared` (closed warning), `inquiry` (`warning_needs_response` / `warning_under_review`, no money taken). |
-| `needs_review` | False for proved clean completed refunds, failed/canceled refunds, won disputes, closed warnings and a current audited staff resolution. |
+| `needs_review` | False for proved clean completed refunds, failed/canceled refunds, won disputes with no payment left to check, closed warnings and a current audited staff resolution. |
 | `invoice_id`, `user_id`, `customer`, `payment_intent_id`, `currency` | Verified local and Stripe receipt identity. |
 | `amount_minor` | Refund/dispute amount, not an amount to debit. |
+| `bill_paid_minor` | On a late win, the remaining payment on a separate replacement or the overpayment on the original invoice. Omitted when zero. |
 | `credited_minor` | Completed credit allocations for this receipt in this ledger. |
 | `credit_balance_minor` | Current pooled customer credit in the invoice currency. |
 | `next_step` | Staff action line from the last observed status change. |
@@ -438,11 +452,10 @@ Finance work uses the invoice Audit Log (`ae_stripe_receipt_reversal`) and the
 existing native staff inbox, with an invoice link and one next-step line. Open
 disputes ask staff to submit evidence in Stripe before its deadline; lost disputes
 and uncertain external refunds ask staff to reconcile Stripe with invoice/credit history.
-The line includes the reversal amount, customer, receipt credit and current
-account balance, including zero after credit has been spent. A won dispute clears
-`needs_review` and posts one resolution audit/alert; older inbox messages remain
-history. The caller must read current status rather than treating an old alert as
-an open work item.
+The audit includes the reversal amount, customer, receipt credit and current
+account balance, including zero after credit has been spent. A win posts one audit
+and alert. A duplicate payment keeps `needs_review` open until refunded or
+resolved. Read current status before acting on an older alert.
 
 Pooled credit cannot identify which receipt's credit was spent. These amounts are
 context, never an inferred debit or recoverable debt. Credits made outside this
