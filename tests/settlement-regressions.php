@@ -112,6 +112,23 @@ $reset = function () use ($owner) {
         same('A voided refund note drops out of the receipt facts', 0, $facts()['cash_notes_minor']);
     }
 
+    [$invoice, $stripe] = $setup(10000, 100);
+    $deliver($stripe);
+    $intentId = $stripe->intent->id;
+    $gateway->allocateReceiptReturn($invoice, $intentId, 'first', 2000);
+    $note = $invoice->adjustmentNotes()->sole();
+    $stripe->status = 'pending';
+    $gateway->allocateReceiptReturn($invoice, $intentId, 'second', 3000);
+    [$first, $second] = array_values($stripe->refunds);
+    $first->status = 'failed';
+    $gateway->webhook(eventRequest($first, type: 'refund.failed'));
+    $facts = $gateway->receiptPostingFacts($invoice)['receipts'][$intentId];
+    same('Credit replaces the first refund without taking another note while the second is pending',
+        [2000, 3000, 1, $note->id], [$facts['credit'], $facts['reservation'], $invoice->adjustmentNotes()->count(), $returns()[$intentId . ':first']['note_id']]);
+    $second->status = 'succeeded';
+    $gateway->webhook(eventRequest($second, type: 'refund.updated'));
+    same('Both returns keep their full notes on the receipt', 5000, $gateway->receiptPostingFacts($invoice)['receipts'][$intentId]['cash_notes_minor']);
+
     // Staff waive the sole line and reserve a return, then refund directly in Stripe before the return sends.
     [$invoice, $stripe] = $setup(780, 7.80);
     $deliver($stripe);
