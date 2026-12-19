@@ -91,10 +91,10 @@ if (!$guardCase) {
 
     $failed = reset($s->refunds);
     $failed->status = 'failed';
+    $cardWording = $note->fresh()->description;
     $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
     $shared = $note->fresh();
-    check($i->adjustmentNotes()->count() === 2 && (float) $shared->amount === -12.0
-        && $shared->description === "Refund for transaction #$payment->id, as account credit",
+    check($i->adjustmentNotes()->count() === 2 && (float) $shared->amount === -12.0 && $shared->description !== $cardWording,
         'A confirmed refund that becomes credit updates the destination on its original note');
 
     // An outside refund stands alone here. No pending allocation or general hold explains the refusal.

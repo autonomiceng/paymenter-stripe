@@ -226,9 +226,7 @@ final class Settlement
             $invoice->adjustmentNotes->find($entry->note_id)?->fill([
                 'description' => self::refundNoteDescription($payment->id, true),
             ])->saveQuietly();
-        } elseif ($increase > 0 && $entry && !isset($entry->note_id) && (isset($plan['credit_allocations'][$changed])
-            || $entry->refund_id && isset($plan['confirmed_refunds']['refund:' . $entry->refund_id]))
-            && ($note = self::noteMinor($invoice, $increase))) {
+        } elseif ($increase > 0 && self::needsNote($plan, $entry) && ($note = self::noteMinor($invoice, $increase))) {
             $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], $credited !== 0);
             $receiptEntries->where('allocation_key', $changed)->update(['note_id' => $noteId]);
         }
@@ -244,6 +242,13 @@ final class Settlement
             'description' => self::refundNoteDescription($paymentId, $credit)]);
         $invoice->setRelation('adjustmentNotes', $invoice->adjustmentNotes()->orderBy('id')->lockForUpdate()->get());
         return $note->id;
+    }
+
+    /** A confirmed refund or a credit for the changed allocation gets a note, unless its first outcome already did. */
+    private static function needsNote(array $plan, ?object $entry): bool
+    {
+        return $entry && !isset($entry->note_id) && (isset($plan['credit_allocations'][$entry->allocation_key])
+            || $entry->refund_id && isset($plan['confirmed_refunds']['refund:' . $entry->refund_id]));
     }
 
     /** Customers can see the description, so it names only the local payment. */
