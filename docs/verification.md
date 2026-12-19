@@ -19,12 +19,15 @@ python3 tools/build_release.py --output dist/AeStripe.zip
 (cd dist && sha256sum -c AeStripe.zip.sha256)
 ```
 
-Upgrade through the native admin upload over an installed copy; root PHP files must declare only classes for Paymenter 1.6.0 `getExtensionType()`.
+Before using the native admin uploader, check [upload compatibility](install.md#upload-compatibility).
+Paymenter's `getExtensionType()` loads root PHP files during discovery. Keep those files limited
+to class declarations.
 
 The CI native matrix (`PAY_PENDING_MATRIX=1`, see [contributing](../CONTRIBUTING.md)) runs the native
 suites against a pristine Paymenter release's dependencies. A final CI job fails if any test file was
 not loaded by the offline, native or browser job. `tests/native-transaction-method.php`
-verifies migration, unique key, foreign key and rollback on SQLite.
+calls `installed()` and then `upgraded()` on the schema it just created. It checks the migration
+count, keys and rollback on SQLite. It does not exercise the uploader or convert an older schema.
 `tests/native-receipt-returns.php` covers independent allocation rows beyond the old aggregate
 TEXT limit, due-work indexing, native closed-invoice event suppression and cash/credit
 classification. The matrix also runs every suite in `tests/native-suites.php`; the receipt return and reversal suites use real Paymenter models, listeners and invoice transactions.
@@ -45,6 +48,42 @@ Missing dependencies or an explicitly selected missing theme fail. The public jo
 public default theme, synthetic credentials and fake HTTP with stray requests forbidden. An
 authorized private integration run can additionally set `PAY_NOTICE_THEME` to its pinned theme;
 private theme source and credentials never enter the public workflow.
+
+## Native invoice bindings
+
+[`NativeMoneyGuard::boot()`](../extension/AeStripe/NativeMoneyGuard.php) binds two Paymenter
+classes in Laravel. Both affect native invoices across gateways. A zero native balance can
+still include money reserved for a return or subject to a dispute.
+
+- `App\Listeners\InvoiceSettlementListener` handles creation and updates of invoice transactions
+  and adjustment notes. The guard locks the invoice, items, notes and transactions before calling
+  the native listener. It skips paid or cancelled invoices and requires `Settlement::funded()`.
+  For pending invoices, negative AE Stripe transactions schedule a funding recheck after commit.
+  They record returns or reversals.
+- `App\Http\Controllers\Api\Admin\InvoiceController` wraps `update()` in a transaction, locks
+  and reloads the invoice and rejects a conflicting stale status with HTTP 409. The native update
+  then runs against the locked invoice. The `Invoice::updating` hook blocks an unfunded change to
+  Paid and prevents reopening a cancelled invoice that owes nothing. Filament's Edit invoice
+  page uses the same hook inside a transaction.
+
+With the [native test dependencies](../CONTRIBUTING.md), run both suites on each Paymenter upgrade.
+
+```sh
+PAY_NATIVE_SUITE=receipt-return-guards php tests/run.php
+PAY_NATIVE_SUITE=settlement-regressions php tests/run.php
+```
+
+[`receipt-return-guards.php`](../tests/receipt-return-guards.php) checks payment and note events,
+staff edits and the admin API. A held payment or note stays recorded, a refused API update
+returns 409 and a funded invoice activates once. [`settlement-regressions.php`](../tests/settlement-regressions.php)
+checks closed invoices and verifies that `ReceiptPresence::settlementGuardActive()` detects a
+replaced listener, a missing event registration or a missing invoice hook. That check does
+not cover the controller.
+
+Retire each binding when the pinned Paymenter release or a supported hook provides equivalent
+locking and funding checks on that path, including stale status protection for API updates.
+Verify the same cases without the binding. When replacing the listener, update the presence
+check and its tests to verify the replacement.
 
 ## Consent
 
@@ -286,7 +325,7 @@ explicit customer Pay takes over immediately.
 
 ## Webhook continuity
 
-The first credential save after upgrade, credential changes and explicit secret
+The first credential save, credential changes and explicit secret
 revocation verify `GET /v1/account` and the paginated webhook list. Other setting
 changes make no Stripe requests or credential changes. After the first successful
 save, keep the same Stripe account and test/live mode. API-key replacement is allowed
@@ -363,8 +402,8 @@ Matching copies, removal, cleanup and checkout save notices are in
 Fee recovery requires read access to Charges, PaymentIntents and Balance Transactions. Check the full [Stripe API permissions](settings.md#stripe-api-permissions)
 with the configured restricted key in the sandbox.
 
-Fee recovery uses the `ae_stripe_payment_fees` extension table, created on install
-or upgrade. Keep Paymenter's scheduler running every minute. A row is a fee not yet
+Fee recovery uses the `ae_stripe_payment_fees` extension table, created on install.
+Keep Paymenter's scheduler running every minute. A row is a fee not yet
 on the native transaction: it holds only the PaymentIntent and when the fee was first
 seen. A fee on the native transaction, zero included, is final and ends the row.
 The hourly recovery task checks the oldest 100 pending fees. Each check reads the
@@ -404,7 +443,7 @@ Stripe.js/API compatibility. Validate these in a separate Paymenter/Stripe test-
   the chosen card. Turning it off must unlink every service, including ones linked before
   the account switch, and stop any waiting renewal retry.
 - Reject bad/stale signatures; disable the fork and confirm 503/no effects.
-  Rehearse migration end to end.
+  Rehearse the [move from bundled Stripe](migrating-from-bundled.md) end to end.
 
 ## Checks run
 
