@@ -89,6 +89,14 @@ if (!$guardCase) {
     check($afterWin['state'] === 'refunded' && count($s->posts) === 2 && $s->posts[1][1]['amount'] === 800 && $facts()['final'],
         'Staff can send the remaining refund after a win while the charge still has its disputed flag, and no refund applies after it');
 
+    $failed = reset($s->refunds);
+    $failed->status = 'failed';
+    $cardWording = $note->fresh()->description;
+    $gateway->webhook(eventRequest($failed, type: 'refund.failed'));
+    $shared = $note->fresh();
+    check($i->adjustmentNotes()->count() === 2 && (float) $shared->amount === -12.0 && $shared->description !== $cardWording,
+        'A confirmed refund that becomes credit updates the destination on its original note');
+
     // An outside refund stands alone here. No pending allocation or general hold explains the refusal.
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $payment = $i->transactions()->sole();
