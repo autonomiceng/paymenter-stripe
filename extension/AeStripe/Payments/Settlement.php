@@ -208,26 +208,22 @@ final class Settlement
         if ($plan['invalid']) abort(409, Ledger::DISAGREE);
         $refunded = $plan['refunded'];
         $posted = Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']);
-        $refund = $refunded > $posted ? self::confirmedRefund($plan, $entries, $changed) : null;
-        // Posting once per refund rests on this: the refunded amount and its note commit together, so a replay finds no increase.
-        $note = $refund ? self::noteMinor($invoice, $changed, $refunded - $posted, $refunded - $posted) : 0;
         if ($posted !== $refunded) {
             DB::table('invoice_transactions')->where('id', $payment->id)->update([
                 'refunded_amount' => Money::fromMinorUnits($refunded, $receipt['currency']),
             ]);
         }
-        if ($note) {
-            $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], 'to the payment method');
-            (clone $receiptEntries)->where('allocation_key', $changed)->update(['note_id' => $noteId]);
-        }
+        $credited = 0;
         foreach ($plan['movements'] as $key => [$minor, $credit]) {
             if ($minor === null || !self::postReceiptMovement($invoice, $receipt, $key, $minor, $credit) || !$credit) continue;
-            // A return settled as account credit takes the same note once, when its credit transfer is first posted.
-            $allocation = array_key_first(array_filter($plan['credit_allocations'], fn ($a) => $a['key'] === $key));
-            if ($credited = self::noteMinor($invoice, $allocation, -$minor, 0)) {
-                $noteId = self::refundNote($invoice, $payment->id, $credited, $receipt['currency'], 'as account credit');
-                (clone $receiptEntries)->where('allocation_key', $allocation)->update(['note_id' => $noteId]);
-            }
+            if ($key === ($plan['credit_allocations'][$changed]['key'] ?? null)) $credited = -$minor;
+        }
+        // Credit replacing a failed card refund leaves the amount returned unchanged, even with other returns pending.
+        $increase = $refunded - $posted + $credited;
+        if ($increase > 0 && self::needsNote($plan, $entries, $changed) && ($note = self::noteMinor($invoice, $increase))) {
+            $how = $credited ? 'as account credit' : 'to the payment method';
+            $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], $how);
+            $receiptEntries->where('allocation_key', $changed)->update(['note_id' => $noteId]);
         }
         return $plan;
     }
@@ -245,27 +241,30 @@ final class Settlement
         return $note->id;
     }
 
-    /** The Stripe refund the entry just written confirms, when it raised the refunded amount. */
-    private static function confirmedRefund(array $plan, iterable $entries, ?string $changed): ?string
+    /** A confirmed refund and its fallback credit share one note, even if the return went through review. */
+    private static function needsNote(array $plan, iterable $entries, ?string $changed): bool
     {
+        if ($changed === null || $changed === 'excess') return false;
         foreach ($entries as $row) {
-            if ($row->allocation_key === $changed && $row->refund_id && isset($plan['confirmed_refunds']['refund:' . $row->refund_id])) return $row->refund_id;
+            if ($row->allocation_key !== $changed) continue;
+            return !isset($row->note_id) && (isset($plan['credit_allocations'][$changed])
+                || $row->refund_id && isset($plan['confirmed_refunds']['refund:' . $row->refund_id]));
         }
-        return null;
+        return false;
     }
 
     /**
      * The credit note, in minor units, for $minor of a return that now leaves a paid invoice by card refund or account
      * credit: it takes those charges off the bill, as core's refunds do. The note covers only what the invoice would
-     * otherwise owe ($unposted is the part its balance does not show yet), so a note already crediting this money (a
-     * cancellation or a waived line) or an overpayment absorbs it first, and returns still reserved count as gone.
+     * otherwise owe after posting the return, so a cancellation, a waived line or an overpayment absorbs it first,
+     * and returns still reserved count as gone.
      * The note is capped at the invoice total. An overpayment return, a payment returned on an open invoice and a
      * cancelled invoice post none.
      */
-    private static function noteMinor(Invoice $invoice, ?string $allocation, int $minor, int $unposted): int
+    private static function noteMinor(Invoice $invoice, int $minor): int
     {
-        if ($invoice->status !== 'paid' || $allocation === null || $allocation === 'excess') return 0;
-        $owed = Money::toMinorUnits(Ledger::invoiceFunding($invoice)['remaining'], $invoice->currency_code) + $unposted;
+        if ($invoice->status !== 'paid') return 0;
+        $owed = Money::toMinorUnits(Ledger::invoiceFunding($invoice)['remaining'], $invoice->currency_code);
         $total = Money::toMinorUnits($invoice->total, $invoice->currency_code);
         return max(0, min($minor, $owed, $total));
     }
