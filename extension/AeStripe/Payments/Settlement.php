@@ -220,37 +220,36 @@ final class Settlement
         }
         // Credit replacing a failed card refund leaves the amount returned unchanged, even with other returns pending.
         $increase = $refunded - $posted + $credited;
-        if ($increase > 0 && self::needsNote($plan, $entries, $changed) && ($note = self::noteMinor($invoice, $increase))) {
-            $how = $credited ? 'as account credit' : 'to the payment method';
-            $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], $how);
+        $entry = $changed !== null && $changed !== 'excess' ? $entries->firstWhere('allocation_key', '===', $changed) : null;
+        if ($credited && isset($entry->note_id)) {
+            // The credit replaces the refund on the same note, without changing the bill.
+            $invoice->adjustmentNotes->find($entry->note_id)?->fill([
+                'description' => self::refundNoteDescription($payment->id, true),
+            ])->saveQuietly();
+        } elseif ($increase > 0 && $entry && !isset($entry->note_id) && (isset($plan['credit_allocations'][$changed])
+            || $entry->refund_id && isset($plan['confirmed_refunds']['refund:' . $entry->refund_id]))
+            && ($note = self::noteMinor($invoice, $increase))) {
+            $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], $credited !== 0);
             $receiptEntries->where('allocation_key', $changed)->update(['note_id' => $noteId]);
         }
         return $plan;
     }
 
     /**
-     * The credit note for $minor of payment #$paymentId returned $how ("to the payment method" or "as account credit"). Core's
-     * refundLocally writes the same row but saves the payment through model events that the payment's other owners refuse.
-     * Customers can see note descriptions, so the Stripe refund stays in the ledger: the description names only the local payment.
+     * Core's refundLocally writes the same row but saves the payment through model events that its other owners refuse.
      */
-    private static function refundNote(Invoice $invoice, int $paymentId, int $minor, string $currency, string $how): int
+    private static function refundNote(Invoice $invoice, int $paymentId, int $minor, string $currency, bool $credit): int
     {
         $note = $invoice->adjustmentNotes()->create(['type' => 'credit', 'amount' => -Money::fromMinorUnits($minor, $currency),
-            'description' => 'Refund for transaction #' . $paymentId . ', ' . $how]);
+            'description' => self::refundNoteDescription($paymentId, $credit)]);
         $invoice->setRelation('adjustmentNotes', $invoice->adjustmentNotes()->orderBy('id')->lockForUpdate()->get());
         return $note->id;
     }
 
-    /** A confirmed refund and its fallback credit share one note, even if the return went through review. */
-    private static function needsNote(array $plan, iterable $entries, ?string $changed): bool
+    /** Customers can see the description, so it names only the local payment. */
+    private static function refundNoteDescription(int $paymentId, bool $credit): string
     {
-        if ($changed === null || $changed === 'excess') return false;
-        foreach ($entries as $row) {
-            if ($row->allocation_key !== $changed) continue;
-            return !isset($row->note_id) && (isset($plan['credit_allocations'][$changed])
-                || $row->refund_id && isset($plan['confirmed_refunds']['refund:' . $row->refund_id]));
-        }
-        return false;
+        return 'Refund for transaction #' . $paymentId . ', ' . ($credit ? 'as account credit' : 'to the payment method');
     }
 
     /**
