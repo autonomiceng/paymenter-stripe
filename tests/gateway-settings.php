@@ -62,6 +62,10 @@ $page = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
 $html = $page->html();
 check(!array_diff(array_keys($page->get('data.settings')), array_column($gateway->getConfig(), 'name')) && !str_contains($html, 'acct_fixture'),
     'The editor sends only its own fields, not the internal webhook state');
+preg_match("/const VERSION = '([^']+)'/", file_get_contents(__DIR__ . '/../extension/AeStripe/vendor/stripe-php/Lib/Stripe.php'), $sdk);
+check(str_contains($html, $sdk[1]) && str_contains($html, StripeRequest::API_VERSION)
+    && str_contains($html, 'href="https://github.com/stripe/stripe-php/releases/tag/v' . $sdk[1] . '" target="_blank"'),
+    'The editor shows the bundled stripe-php version and Stripe API version, linked to that release');
 foreach (['stripe_secret_key', 'stripe_webhook_secret'] as $key) {
     $field = $page->instance()->form->getComponentByStatePath('settings.' . $key);
     check($page->get('data.settings.' . $key) === null && !str_contains($html, $credentials[$key]),
