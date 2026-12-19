@@ -13,11 +13,14 @@ the AE Stripe files have been removed. Compare the installed tables, columns and
 the [migrations in this build](../extension/AeStripe/database/migrations).
 
 - **First install.** If this database has never run AE Stripe, upload the ZIP and configure the gateway.
-- **Repeat upload.** Upload over an installed copy only if it already uses the current AE Stripe
-  schema. Keep the existing gateway row and settings.
-- **Earlier schema.** There is no upgrade from an incompatible earlier build. Stop collection
-  and recover from a backup taken before AE Stripe was installed. Account for later transactions
-  before restoring any backup. If the schema is unknown or no such backup exists, do not upload.
+- **Repeat upload.** Check that the schema matches this build and that the `migrations` table
+  records both migration filenames without `.php`. Laravel skips recorded migrations and
+  attempts any missing ones, even if the tables already exist. If either check fails, stop.
+  Keep the existing gateway row and settings.
+- **Earlier schema.** There is no upgrade from an incompatible earlier build. Keep writers
+  paused and locate a backup taken before AE Stripe was installed. Preserve and reconcile all
+  later changes, including users, services and payments, before restoring it. If you cannot
+  recover those changes or verify the schema and backup, do not restore or upload.
 
 Paymenter's uploader can report success even if a migration failed. Check that migrations
 completed before enabling collection. If a migration failed, keep writers paused. Check for
