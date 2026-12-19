@@ -6,7 +6,9 @@ Complete [test-mode verification](verification.md) before accepting live payment
 
 ## Upload compatibility
 
-Back up the database and extension files before uploading. Check the database history even if
+Before the backup, pause checkout, scheduled charges and other writers, including the bundled
+Stripe gateway. Drain in-flight work and hold incoming events for reconciliation. Back up the
+database and extension files together. Check the database history even if
 the AE Stripe files have been removed. Compare the installed tables, columns and keys with
 the [migrations in this build](../extension/AeStripe/database/migrations).
 
@@ -18,8 +20,10 @@ the [migrations in this build](../extension/AeStripe/database/migrations).
   before restoring any backup. If the schema is unknown or no such backup exists, do not upload.
 
 Paymenter's uploader can report success even if a migration failed. Check that migrations
-completed before enabling collection. If a migration failed, keep collection paused and
-restore the pre-upload backup before retrying.
+completed before enabling collection. If a migration failed, keep writers paused. Check for
+payments and other changes since the backup. Restore only if no later changes would be lost.
+Otherwise preserve the current data and reconcile it with Stripe before recovering. A database
+restore cannot reverse a payment. Verify held events and payment history before reopening.
 
 ## Upload and configure
 
