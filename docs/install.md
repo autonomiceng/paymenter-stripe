@@ -1,27 +1,42 @@
 # Install
 
-Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. The upload includes
-its own Stripe SDK and CA bundle. Test-mode sandbox validation is required
-before accepting live payments; see [verification](verification.md).
+Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. See [paymenter.version](../paymenter.version)
+for the release used in native tests. The upload includes its own Stripe SDK and CA bundle.
+Complete [test-mode verification](verification.md) before accepting live payments.
 
-1. Build: `python3 tools/build_release.py --output dist/AeStripe.zip`.
-2. Verify: `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
-3. Back up the database and extension files first. There is one schema and no
-   upgrade from earlier builds: a database that ran an earlier build is restored
-   from a backup taken before that install. Paymenter's uploader can report success
-   even if a migration failed. If that happens, keep collection paused and restore
-   the backup before retrying.
-4. Upload through Paymenter's native extension uploader. The archive has one
+## Upload compatibility
+
+Back up the database and extension files before uploading. Check the database history even if
+the AE Stripe files have been removed. Compare the installed tables, columns and keys with
+the [migrations in this build](../extension/AeStripe/database/migrations).
+
+- **First install.** If this database has never run AE Stripe, upload the ZIP and configure the gateway.
+- **Repeat upload.** Upload over an installed copy only if it already uses the current AE Stripe
+  schema. Keep the existing gateway row and settings.
+- **Earlier schema.** There is no upgrade from an incompatible earlier build. Stop collection
+  and recover from a backup taken before AE Stripe was installed. Account for later transactions
+  before restoring any backup. If the schema is unknown or no such backup exists, do not upload.
+
+Paymenter's uploader can report success even if a migration failed. Check that migrations
+completed before enabling collection. If a migration failed, keep collection paused and
+restore the pre-upload backup before retrying.
+
+## Upload and configure
+
+1. Build the ZIP with `python3 tools/build_release.py --output dist/AeStripe.zip`.
+2. Verify it with `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
+3. Upload through Paymenter's native extension uploader. The archive has one
    `AeStripe/` directory, installed at `extensions/Gateways/AeStripe/`.
-5. Create the **AE Stripe** gateway, configure keys, then enable it.
-   Enabling creates a Stripe webhook unless its signing secret is already set.
-6. Verify `/extensions/ae-stripe/webhook` is reachable over HTTPS. Subscribe
-   to the events automatically registered by the gateway; do not reuse the
-   bundled endpoint's signing secret for a newly created Stripe endpoint.
-7. AE Stripe takes no payments and saves no cards while bundled Stripe is installed, even disabled, because
-   Paymenter still runs a disabled gateway. Press **Move to AE Stripe** on the admin banner to switch existing
-   users: see [Move from Stripe Gateway](migrating-from-bundled.md).
+4. On first install, create one **AE Stripe** gateway, configure keys, then enable it.
+   Paymenter reads the first matching gateway row. Follow [webhook setup](stripe-setup.md#webhook)
+   to create an endpoint or use an existing one.
+5. Verify `/extensions/ae-stripe/webhook` is reachable over HTTPS. Subscribe to the events
+   automatically registered by the gateway. Each new endpoint needs its own signing secret.
 
-Both extensions can be installed together: class, routes, views and payment
-records use distinct gateway identities. Create exactly one gateway row per extension;
-Paymenter's configuration lookup selects the first matching row.
+## Move from bundled Stripe
+
+The two gateways have distinct identities and can be installed together during setup.
+Paymenter still runs a disabled gateway, so AE Stripe takes no payments and saves no cards
+while bundled Stripe is installed. Follow [Move from Stripe Gateway](migrating-from-bundled.md)
+to check the account, mode and webhook before pressing **Move to AE Stripe**. Move transfers
+saved cards and removes the bundled gateway. It does not upgrade the AE Stripe schema.

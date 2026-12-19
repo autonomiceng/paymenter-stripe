@@ -7,6 +7,9 @@ Before gateway lifecycle changes, read
 Use [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and archive validation.
 
 Keep Paymenter application files and root Composer dependencies upstream.
+The two [native invoice bindings](docs/verification.md#native-invoice-bindings) in `NativeMoneyGuard::boot()`
+guard `InvoiceSettlementListener` and the admin API's `InvoiceController`. Review both against each
+Paymenter upgrade and follow the linked regression and retirement checks.
 AE may add indexes and keys on native tables; never alter or drop native columns or data.
 Preserve invoice ownership, customer binding, explicit saving consent, idempotency
 and settled-payment status. Changes to those guarantees require meaningful regression tests.
