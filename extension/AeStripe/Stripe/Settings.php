@@ -177,14 +177,25 @@ final class Settings
                 'description' => 'If a secret leaked, save its replacement and select this to stop accepting old secrets immediately. Clears after saving.',
                 'required' => false,
             ],
+            // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.
+            ['name' => 'stripe_library', 'type' => 'placeholder', 'label' => fn () => self::libraryLine()],
         ];
     }
 
-    private static function externalLink(string $href, string $text): string
+    /** The bundled stripe-php version and the Stripe API version it sends, read from the code. */
+    public static function libraryLine(): \Illuminate\Support\HtmlString
+    {
+        $version = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Stripe::VERSION;
+        return new \Illuminate\Support\HtmlString('stripe-php ' . e($version) . ' with Stripe API version '
+            . e(\Paymenter\Extensions\Gateways\AeStripe\StripeRequest::API_VERSION) . '. '
+            . self::externalLink('https://github.com/stripe/stripe-php/releases/tag/v' . rawurlencode($version), 'Release notes', arrow: false));
+    }
+
+    private static function externalLink(string $href, string $text, bool $arrow = true): string
     {
         return '<a class="domains-link font-medium" style="text-decoration: underline" href="' . $href . '" target="_blank" rel="noopener noreferrer">' . $text
-            . '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
-            . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>'
+            . (!$arrow ? '' : '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"'
+            . ' style="display: inline; margin-inline-start: 3px; vertical-align: -1px"><path d="M7 17 17 7M8 7h9v9"/></svg>')
             . '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">'
             . ' (opens in a new tab)</span></a>';
     }
