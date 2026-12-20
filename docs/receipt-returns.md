@@ -370,11 +370,11 @@ its own audit entry. Earlier notices show the balance at the time of the win.
 For a separate replacement invoice, AE Stripe cancels any unpaid balance and
 restores the account credit used on that bill. Check Transactions and Stripe
 for completed or pending returns before refunding any amount still owed.
-On a paid replacement, use **Refund** on the card payment. If a cancelled
-replacement has a partial card payment, have staff with Stripe access refund
-it in the Stripe Dashboard. Keep the invoice closed. Confirm the result in
-Transactions. For a return handled elsewhere, record the outcome on the
-original dispute with **Mark resolved**.
+For a paid replacement, use the panel’s [AE Stripe refund action](#staff-refunds)
+if available. On stock Paymenter, or for a partial card payment on a cancelled
+bill, have staff with Stripe access refund the payment in the Stripe Dashboard.
+Keep the invoice closed. Confirm the result in Transactions. If the panel offers
+**Mark resolved**, record any return handled elsewhere on the original dispute.
 
 If losses on a single charge exceed its captured amount, a later win can
 change how much of another loss is covered by that charge. AE Stripe leaves
