@@ -299,6 +299,24 @@ final class Settlement
         return $credit;
     }
 
+    /** Reverse only the account credit applied to a lost dispute's own bill. Preserve each original payment as evidence. */
+    public static function restoreBillCredit($user, Invoice $bill, array $receipt, ?Credit $credit): int
+    {
+        $currency = $bill->currency_code;
+        $used = 0;
+        foreach ($bill->transactions as $payment) {
+            if (!$payment->is_credit_transaction || $payment->gateway_id || $payment->status->value !== 'succeeded') continue;
+            $used += Money::toMinorUnits($payment->amount, $currency) - Money::toMinorUnits($payment->refunded_amount ?? 0, $currency);
+        }
+        if ($used <= 0 || !self::postReceiptMovement($bill, $receipt, 'ae-win-' . $bill->id, -$used, true)) return 0;
+        $amount = Money::fromMinorUnits($used, $currency);
+        self::credit($user, $receipt, $used, $credit);
+        // Cancelling an unpaid bill already gives it a credit note for the full amount.
+        if ($bill->status === Invoice::STATUS_PAID) $bill->adjustmentNotes()->create([
+            'type' => 'credit', 'amount' => -$amount, 'description' => 'Account credit restored after a dispute win']);
+        return $used;
+    }
+
     /** Fees do not change the balance, including a reopened invoice with a held receipt. */
     public static function fee($invoice, string $payment, float $fee): void
     {

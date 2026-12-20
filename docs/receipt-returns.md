@@ -360,8 +360,30 @@ and propagates a non-2xx response so Stripe can retry; the original payment stay
 recorded. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above; lost disputes post a keyed negative
-cash transaction for the unreturned share, recomputed when overlap changes. No
-invoice status or account credit changes are made by observation.
+cash transaction for the unreturned share, recomputed when overlap changes.
+
+If a loss becomes a win, AE Stripe reverses the loss on the original invoice.
+Any remaining balance on that invoice stays due. Several wins on the same
+original invoice share one review of the current overpayment. Each win keeps
+its own audit entry. Earlier notices show the balance at the time of the win.
+
+For a separate replacement invoice, AE Stripe cancels any unpaid balance and
+restores the account credit used on that bill. Check Transactions and Stripe
+for completed or pending returns before refunding any amount still owed.
+For a paid replacement, use the panel’s [AE Stripe refund action](#staff-refunds)
+if available. On stock Paymenter, or for a partial card payment on a cancelled
+bill, have staff with Stripe access refund the payment in the Stripe Dashboard.
+Keep the invoice closed. Confirm the result in Transactions. If the panel offers
+**Mark resolved**, record any return handled elsewhere on the original dispute.
+
+If losses on a single charge exceed its captured amount, a later win can
+change how much of another loss is covered by that charge. AE Stripe leaves
+other issued bills unchanged. Compare all linked bills with the settlement
+before making any separate correction.
+
+For a win recorded before bill reconciliation was available, redeliver the
+dispute event after checking for manual adjustments. The next verified win
+reconciles that bill once. Further deliveries move no money.
 
 A dispute hold belongs to the customer's account, not to one dispute. An open
 dispute, or a lost one whose opening was never recorded, suspends the active hosting
@@ -423,9 +445,10 @@ never proof that no reversal exists in Stripe. Each result has:
 | --- | --- |
 | `kind`, `id` | `refund`/`dispute` and its Stripe ID; deduplicate consumers on receipt/kind/ID. |
 | `status` | Refund: `open`, `refunded`, `failed`. Dispute: `open`, `won`, `lost`, `cleared` (closed warning), `inquiry` (`warning_needs_response` / `warning_under_review`, no money taken). |
-| `needs_review` | False for proved clean completed refunds, failed/canceled refunds, won disputes, closed warnings and a current audited staff resolution. |
+| `needs_review` | False for proved clean completed refunds, failed/canceled refunds, won disputes with no payment left to check, closed warnings and a current audited staff resolution. |
 | `invoice_id`, `user_id`, `customer`, `payment_intent_id`, `currency` | Verified local and Stripe receipt identity. |
 | `amount_minor` | Refund/dispute amount, not an amount to debit. |
+| `bill_paid_minor` | On a late win, the remaining payment on a separate replacement or the overpayment on the original invoice. Omitted when zero. |
 | `credited_minor` | Completed credit allocations for this receipt in this ledger. |
 | `credit_balance_minor` | Current pooled customer credit in the invoice currency. |
 | `next_step` | Staff action line from the last observed status change. |
@@ -438,11 +461,10 @@ Finance work uses the invoice Audit Log (`ae_stripe_receipt_reversal`) and the
 existing native staff inbox, with an invoice link and one next-step line. Open
 disputes ask staff to submit evidence in Stripe before its deadline; lost disputes
 and uncertain external refunds ask staff to reconcile Stripe with invoice/credit history.
-The line includes the reversal amount, customer, receipt credit and current
-account balance, including zero after credit has been spent. A won dispute clears
-`needs_review` and posts one resolution audit/alert; older inbox messages remain
-history. The caller must read current status rather than treating an old alert as
-an open work item.
+The audit includes the reversal amount, customer, receipt credit and current
+account balance, including zero after credit has been spent. A win posts one audit
+and alert. A duplicate payment keeps `needs_review` open until refunded or
+resolved. Read current status before acting on an older alert.
 
 Pooled credit cannot identify which receipt's credit was spent. These amounts are
 context, never an inferred debit or recoverable debt. Credits made outside this
@@ -466,8 +488,10 @@ Review is separate from canonical Stripe status and every money-return guard.
 Completed refunds clear automatically when stored receipt evidence has no credit,
 unsettled return, unresolved dispute, conflicting refund amount or over-return.
 Receipt credit remains a conflict even after its pooled balance reaches zero.
-Native invoice credit transactions also prevent automatic clearance. Failed/cancelled
-refunds, won disputes and closed inquiries continue to clear themselves.
+Native invoice credit transactions also prevent automatic clearance. Closed
+inquiries clear automatically. A failed refund after a voided return can
+require its own review. A won dispute stays open for review while a linked
+bill has an unresolved overpayment.
 
 `invoiceReversalReviews($invoice)` is an unlocked, local-only display read, keyed by
 `refund:<id>` / `dispute:<id>`. Authorize the invoice before calling it. It returns
@@ -480,7 +504,9 @@ with invoice view and update permissions may call
 The required note (at most 1,000 bytes), actor and complete Stripe ID are stored in
 `ae_stripe_reversal_resolved` on the invoice Audit Log. Duplicate submissions are
 idempotent. A stale key returns 409; reload and check the changed evidence.
-New receipt/allocation/dispute or invoice-credit evidence reopens review.
+New receipt, allocation, dispute or invoice credit evidence can reopen a refund
+review. For a win, a change in the amount still owed can reopen review.
+Check any failed refund separately, even after resolving the dispute.
 Allocation retry/notification timestamps alone do not reopen an unchanged case.
 The refund or dispute entry stores the resolved review key without changing its recorded
 time. No refund, debit, invoice status, canonical reversal state or receipt hold changes.

@@ -53,7 +53,7 @@ same('A later canonical status change never moves the original provider date', 1
 $reviewer = Role::create(['name' => 'Refund reviewer', 'permissions' => ['admin.invoices.view', 'admin.invoices.update']]);
 $resolve = function ($i, $work, $note) use ($gateway, $owner, $reviewer) {
     $owner->forceFill(['role_id' => $reviewer->id])->save(); $owner->unsetRelation('role');
-    $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], 'refund', $work['review_key'], $note);
+    $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], $note);
     $owner->forceFill(['role_id' => null])->save(); $owner->unsetRelation('role');
 };
 $resolve($i, $failedWork, 'Retried the refund in Stripe.');
@@ -408,6 +408,126 @@ $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $bill = Invoice::where('id', '!=', $i->id)->sole(); $bill->update(['status' => 'cancelled']);
 check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and resumes the service with its paid days');
+
+// A bank can reverse its loss decision after the customer has started or completed payment of the replacement bill.
+foreach (['unpaid', 'some credit', 'retained win', 'credit', 'card and credit', 'card'] as $payment) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+    $s->dispute = (object) ['id' => 'du_late', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    $bill = Invoice::where('id', '!=', $i->id)->sole();
+    $used = match ($payment) { 'some credit', 'retained win', 'card and credit' => 701, 'credit' => 2000, default => 0 };
+    if ($used) {
+        Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 3]);
+        App\Helpers\ExtensionHelper::addPayment($bill, null, $used / 100, isCreditTransaction: true);
+    }
+    $cash = str_starts_with($payment, 'card') ? 2000 - $used : 0;
+    if ($cash) {
+        $original = $s->intent;
+        $replacement = $s->intent = (object) (['id' => 'pi_replacement', 'amount' => $cash, 'amount_received' => $cash,
+            'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
+        $deliver($s);
+        $s->intent = $original;
+    }
+    if ($payment === 'retained win') {
+        // Older versions cleared the loss, leaving a payable bill, its credit payment and the link to the dispute.
+        $setReturn('pi_return:stripe:dispute:du_late', ['state' => 'won']);
+        InvoiceTransaction::whereKey($loss('du_late')->id)->update(['amount' => 0]);
+    }
+    $s->dispute->status = 'won';
+    $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($won); $gateway->webhook($won);
+    $s->dispute->status = 'lost';
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    $s->dispute->status = 'won';
+    $bill->refresh();
+    $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
+    $review = $gateway->invoiceReversalReviews($i)['dispute:du_late'];
+    $alerts = notices(); $alert = end($alerts);
+    check($bill->status === ($cash + $used === 2000 ? 'paid' : 'cancelled') && $bill->remaining === 0.0
+        && $i->fresh()->status === 'paid' && $i->fresh()->remaining === 0.0 && $kept->fresh()->status === 'active' && !$marked($kept)
+        && $gateway->accountDisputes($owner)[0]['state'] === 'won' && count($alerts) === 2 && count(audits()) === 2 && !$s->posts,
+        "Late win ($payment) closes collection, releases hosting and notifies staff once without sending money");
+    check(($used ? credits() === ['7:usd' => 3 + $used / 100.0] : !credits()) && $net() === 20 + $cash / 100.0
+        && $review['needs_review'] === (bool) $cash && $work['needs_review'] === $review['needs_review'],
+        "Late win ($payment) restores only the credit spent and flags any collected cash");
+    if (!$cash) continue;
+    check(str_contains($alert['body'], Paymenter\Extensions\Gateways\AeStripe\Notices\Staff::invoiceLabel($bill)) && str_contains($work['next_step'], number_format($cash / 100, 2))
+        && $alert['user_id'] === 99 && $review['review_key'] === $work['review_key'], 'Staff can identify the second payment and its bill');
+    if ($used) {
+        $s->intent = $replacement;
+        $permissions = $reviewer->permissions;
+        $reviewer->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
+        $owner->forceFill(['role_id' => $reviewer->id])->save();
+        $charge = $bill->transactions()->where('transaction_id', $replacement->id)->sole();
+        $refundKey = 'staff:' . Illuminate\Support\Str::uuid();
+        $refund = fn () => $gateway->refundPayment($bill, $charge->id, $refundKey, $cash, 'Dispute won');
+        $result = $refund();
+        check($result['state'] === 'refunded' && $refund() === $result && count($s->posts) === 1 && $net() === 20.0
+            && $bill->fresh()->remaining === 0.0 && !$gateway->invoiceReversalReviews($i)['dispute:du_late']['needs_review'],
+            'Refunding the replacement card charge once clears the review and balances both invoices');
+        $reviewer->update(['permissions' => $permissions]);
+        continue;
+    }
+    $resolve($i, $work, 'Checked the return with billing.');
+    $gateway->webhook($won);
+    check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'resolved'
+        && count(notices()) === 2 && count(audits()) === 3, 'Replaying a late win preserves the staff resolution');
+}
+
+// A partial payment was lost on a pending invoice. Only collections above the original $100 need review.
+foreach ([20 => 0, 75 => 3500, 100 => 6000] as $collected => $excess) {
+    [$i, $s] = $setup(6000, 100); $deliver($s);
+    $s->dispute = (object) ['id' => 'du_same', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 6000, 'status' => 'lost'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    App\Helpers\ExtensionHelper::addPayment($i, null, $collected);
+    $s->dispute->status = 'won';
+    $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($won); $gateway->webhook($won);
+    $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
+    $alerts = notices(); $alert = end($alerts);
+    check(Invoice::count() === 1 && $i->fresh()->remaining === 40.0 - $collected && $i->fresh()->status === ($excess ? 'paid' : 'pending')
+        && ($work['bill_paid_minor'] ?? 0) === $excess && $work['needs_review'] === (bool) $excess
+        && (!$excess || str_contains($alert['body'], number_format($excess / 100, 2))) && count($alerts) === 2 && !$s->posts,
+        "A win after collecting $collected on the original bill flags only the overpayment and keeps any balance due");
+}
+
+// Two receipts restore one invoice balance. The surplus can exceed either win.
+foreach ([60 => 2000, 100 => 6000] as $collected => $excess) {
+    [$i, $s] = $setup(3000, 100);
+    $cards = [$s->intent->id, $s->intent->id . '2'];
+    foreach ($cards as $payment) {
+        $s->intent->id = $payment;
+        $deliver($s);
+    }
+    foreach (['lost', 'won'] as $state) {
+        if ($state === 'won') App\Helpers\ExtensionHelper::addPayment($i, null, $collected);
+        foreach ($cards as $index => $payment) {
+            $s->intent->id = $payment;
+            $s->dispute = (object) ['id' => 'du_pair' . $index, 'payment_intent' => $payment,
+                'currency' => 'usd', 'amount' => 3000, 'status' => $state];
+            $event = eventRequest($s->dispute, type: 'charge.dispute.closed');
+            $gateway->webhook($event); $gateway->webhook($event);
+        }
+    }
+    $reviews = $gateway->invoiceReversalReviews($i);
+    $projections = array_map(fn ($payment) => $gateway->receiptReversalProjection($i, $payment)[0], $cards);
+    $events = array_column(audits(), 'new_values');
+    check(count($events) === 4 && array_column($events, 'status') === ['lost', 'lost', 'won', 'won']
+        && array_column($events, 'bill_paid_minor') === ($collected === 60 ? [2000] : [3000, 6000])
+        && count(notices()) === 4 && !$s->posts, 'Each win records its invoice surplus and alerts staff once on replay');
+    check($i->fresh()->status === 'paid' && array_column($reviews, 'bill_paid_minor') === [$excess]
+        && array_sum(array_column($reviews, 'needs_review')) === 1 && array_column($projections, 'bill_paid_minor') === [$excess]
+        && array_sum(array_column($projections, 'needs_review')) === 1, 'Two wins on different cards leave one review for the full invoice surplus');
+    foreach ($cards as $index => $payment) {
+        $s->intent->id = $payment;
+        $s->refunds[$index] = (object) ['id' => 're_pair' . $index, 'payment_intent' => $payment,
+            'currency' => 'usd', 'amount' => $excess / 2, 'status' => 'succeeded'];
+        $gateway->webhook(eventRequest($s->refunds[$index], type: 'refund.created'));
+    }
+    check($i->fresh()->remaining === 0.0 && !array_column($gateway->invoiceReversalReviews($i), 'bill_paid_minor')
+        && !$s->posts, 'Confirmed returns clear the shared surplus without another payout');
+}
 
 // Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
 [$i, $s] = $setup(2000, 20); $deliver($s);

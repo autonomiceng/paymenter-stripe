@@ -116,16 +116,20 @@ final class Observations
         $key = 'stripe:' . $kind->value . ':' . $id;
         $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind->value)->where('allocation_key', $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
+        $billId = $state === 'won' ? (int) ($previous->bill_invoice_id ?? 0) : 0;
         $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
         if ($previous) {
             abort_unless((int) $previous->amount_minor === $latest->amount, 409);
             if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
             if ($kind === EntryKind::Dispute && $previous->state === 'open' && $state === 'inquiry') return false;
+            // A delayed read of the loss must not undo the bank's subsequent win.
+            if ($previous->state === 'won' && $state === 'lost') return false;
             if ($kind === EntryKind::Dispute && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return false;
             // A succeeded refund can later fail; neither outcome can become pending again.
             if ($kind === EntryKind::Refund && ($previous->state === 'failed'
                 || $previous->state === 'refunded' && $state === 'open')) return false;
-            if ($previous->state === $state) {
+            // Older wins kept the bill link but never reconciled the bill. Repair one on its next verified delivery.
+            if ($previous->state === $state && (!$billId || $previous->notice_key)) {
                 if ($kind === EntryKind::Dispute && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
                 return false;
             }
@@ -133,6 +137,18 @@ final class Observations
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind->value,
             'amount_minor' => $latest->amount, 'state' => $state, 'updated_at' => time(),
             'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null];
+        $bill = [];
+        if ($billId) {
+            $values['bill_invoice_id'] = $billId;
+            $values['notice_key'] = hash('sha256', 'won_bill:' . $billId);
+            if ($billId === (int) $current->id) {
+                // The original invoice can still have a balance. Reverse its loss before measuring any surplus.
+                $entry->update(['state' => $state]);
+                $plan = Settlement::project($current, $receipt, $key);
+            } else {
+                $bill = Disputes::retireBill($user, $billId, $receipt, $credit);
+            }
+        }
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $amount = Money::display($latest->amount, $receipt['currency'], $current);
         // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
@@ -157,9 +173,19 @@ final class Observations
         }) . Staff::invoiceLabel($current) . '.';
         $failedReview = $state === 'failed' && $details['needs_review'];
         if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($current, $receipt, $latest->amount);
+        if ($billId) {
+            $auditStep = $bellText;
+            if (isset($bill['restored_credit'])) $auditStep .= ' Restored ' . $bill['restored_credit'] . ' in account credit.';
+            if ($details['needs_review']) {
+                $paid = Money::display($details['bill_paid_minor'], $receipt['currency'], $current);
+                $bellText = $paid . ' overpayment on invoice ' . ($bill['bill'] ?? Staff::invoiceLabel($current)) . '.';
+                $auditStep .= isset($bill['bill']) ? " Check invoice {$bill['bill']} and refund up to $paid if still owed."
+                    : " Check the $paid overpayment and refund any amount still owed.";
+            }
+        }
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        $plan = Settlement::project($current, $receipt, $key);
+        $plan ??= Settlement::project($current, $receipt, $key);
         $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key] ?? null) : [];
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
@@ -167,8 +193,9 @@ final class Observations
         }
         Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state] : [],
-            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $facts]);
-        $identity = ['kind' => 'ae_stripe_receipt_reversal:' . ($failedReview ? 'failed_review' : $state), 'source' => $id];
+            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $bill + $facts]);
+        $notice = $billId ? 'won_bill' : ($failedReview ? 'failed_review' : $state);
+        $identity = ['kind' => 'ae_stripe_receipt_reversal:' . $notice, 'source' => $id];
         Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
             'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === EntryKind::Refund && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
