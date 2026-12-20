@@ -123,12 +123,12 @@ final class Reversals
         $credit = Credit::where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->first();
         $result = [];
         foreach ($rows->whereIn('kind', [EntryKind::Refund->value, EntryKind::Dispute->value]) as $row) {
-            $result[] = self::receiptReversalDetails($invoice->user, $invoice, $receipt, $row, $credit, false) + ['next_step' => $row->reason];
+            $result[] = self::receiptReversalDetails($invoice->user, $invoice, $receipt, $row, $credit, recording: false) + ['next_step' => $row->reason];
         }
         return $result;
     }
 
-    public static function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, bool $locked = true): array
+    public static function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, bool $recording = true): array
     {
         return ['kind' => $row->kind, 'id' => Ledger::stripeId($row), 'status' => $row->state,
             'invoice_id' => $invoice->id, 'user_id' => $user->id, 'customer' => $receipt['customer'],
@@ -136,7 +136,7 @@ final class Reversals
             'amount_minor' => (int) $row->amount_minor,
             'credited_minor' => array_sum(array_map(fn ($a) => $a['state'] === 'credited' ? $a['amount_minor'] : 0, $receipt['allocations'])),
             'credit_balance_minor' => $credit ? Money::toMinorUnits($credit->amount, $receipt['currency']) : 0]
-            + self::reversalReview($invoice, $row, $receipt, $locked);
+            + self::reversalReview($invoice, $row, $receipt, locked: $recording, recording: $recording);
     }
 
     /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
@@ -209,7 +209,20 @@ final class Reversals
         });
     }
 
-    private static function reversalReview(Invoice $invoice, object $row, array $receipt, bool $locked = true): array
+    /** Each win records the surplus at the time. Only the most recent win carries the live invoice review. */
+    private static function originalInvoiceSurplus(Invoice $invoice, object $row, iterable $payments, bool $locked, bool $recording): int
+    {
+        $query = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', $invoice->id)
+            ->where('kind', EntryKind::Dispute->value)->where('state', 'won')->orderByDesc('updated_at')->orderBy('allocation_key');
+        $wins = ($locked ? ExtensionLocks::currentRead($query) : $query)->get(['allocation_key', 'amount_minor']);
+        if (!$recording && $wins->first()?->allocation_key !== $row->allocation_key) return 0;
+
+        $bill = $locked ? clone $invoice : $invoice->withoutRelations();
+        $bill->setRelation('transactions', collect($payments));
+        return max(0, min($wins->sum('amount_minor'), -Money::toMinorUnits($bill->remaining, $invoice->currency_code)));
+    }
+
+    private static function reversalReview(Invoice $invoice, object $row, array $receipt, bool $locked = true, bool $recording = false): array
     {
         $query = Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id);
         $rows = [];
@@ -262,9 +275,7 @@ final class Reversals
         $billPaid = 0;
         if ($row->state === 'won' && ($billId = (int) ($row->bill_invoice_id ?? 0))) {
             if ($billId === (int) $invoice->id) {
-                $bill = $locked ? clone $invoice : $invoice->withoutRelations();
-                $bill->setRelation('transactions', collect($payments));
-                $billPaid = max(0, min((int) $row->amount_minor, -Money::toMinorUnits($bill->remaining, $receipt['currency'])));
+                $billPaid = self::originalInvoiceSurplus($invoice, $row, $payments, $locked, $recording);
             } else {
                 $query = InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
                     ->whereHas('invoice', fn ($q) => $q->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code));

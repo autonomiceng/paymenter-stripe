@@ -363,15 +363,24 @@ their credit note as above; lost disputes post a keyed negative
 cash transaction for the unreturned share, recomputed when overlap changes.
 
 If a loss becomes a win, AE Stripe reverses the loss on the original invoice.
-If that invoice was still pending when the dispute was lost, any legitimate
-balance remains due. Staff see only the overpayment to check.
-For a separate replacement, AE Stripe cancels any unpaid balance and restores
-credit used on that bill. A paid replacement stays paid so staff can refund its
-card payment. The notice names the replacement and its net payment.
+Any remaining balance on that invoice stays due. Several wins on the same
+original invoice share one review of the current overpayment. Each win keeps
+its own audit entry. Earlier notices show the balance at the time of the win.
 
-Check Transactions and Stripe for prior refunds before returning any duplicate
-payment. A full refund clears the review. For a return handled elsewhere,
-record the outcome on the original dispute with **Mark resolved**.
+For a separate replacement invoice, AE Stripe cancels any unpaid balance and
+restores the account credit used on that bill. Check Transactions and Stripe
+for completed or pending returns before refunding any amount still owed.
+On a paid replacement, use **Refund** on the card payment. If a cancelled
+replacement has a partial card payment, have staff with Stripe access refund
+it in the Stripe Dashboard. Keep the invoice closed. Confirm the result in
+Transactions. For a return handled elsewhere, record the outcome on the
+original dispute with **Mark resolved**.
+
+If losses on a single charge exceed its captured amount, a later win can
+change how much of another loss is covered by that charge. AE Stripe leaves
+other issued bills unchanged. Compare all linked bills with the settlement
+before making any separate correction.
+
 For a win recorded before bill reconciliation was available, redeliver the
 dispute event after checking for manual adjustments. The next verified win
 reconciles that bill once. Further deliveries move no money.
@@ -479,8 +488,10 @@ Review is separate from canonical Stripe status and every money-return guard.
 Completed refunds clear automatically when stored receipt evidence has no credit,
 unsettled return, unresolved dispute, conflicting refund amount or over-return.
 Receipt credit remains a conflict even after its pooled balance reaches zero.
-Native invoice credit transactions also prevent automatic clearance. Failed/cancelled
-refunds, won disputes and closed inquiries continue to clear themselves.
+Native invoice credit transactions also prevent automatic clearance. Closed
+inquiries clear automatically. A failed refund after a voided return can
+require its own review. A won dispute stays open for review while a linked
+bill has an unresolved overpayment.
 
 `invoiceReversalReviews($invoice)` is an unlocked, local-only display read, keyed by
 `refund:<id>` / `dispute:<id>`. Authorize the invoice before calling it. It returns
@@ -493,7 +504,9 @@ with invoice view and update permissions may call
 The required note (at most 1,000 bytes), actor and complete Stripe ID are stored in
 `ae_stripe_reversal_resolved` on the invoice Audit Log. Duplicate submissions are
 idempotent. A stale key returns 409; reload and check the changed evidence.
-New receipt/allocation/dispute or invoice-credit evidence reopens review.
+New receipt, allocation, dispute or invoice credit evidence can reopen a refund
+review. For a win, a change in the amount still owed can reopen review.
+Check any failed refund separately, even after resolving the dispute.
 Allocation retry/notification timestamps alone do not reopen an unchanged case.
 The refund or dispute entry stores the resolved review key without changing its recorded
 time. No refund, debit, invoice status, canonical reversal state or receipt hold changes.

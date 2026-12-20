@@ -492,6 +492,43 @@ foreach ([20 => 0, 75 => 3500, 100 => 6000] as $collected => $excess) {
         "A win after collecting $collected on the original bill flags only the overpayment and keeps any balance due");
 }
 
+// Two receipts restore one invoice balance. The surplus can exceed either win.
+foreach ([60 => 2000, 100 => 6000] as $collected => $excess) {
+    [$i, $s] = $setup(3000, 100);
+    $cards = [$s->intent->id, $s->intent->id . '2'];
+    foreach ($cards as $payment) {
+        $s->intent->id = $payment;
+        $deliver($s);
+    }
+    foreach (['lost', 'won'] as $state) {
+        if ($state === 'won') App\Helpers\ExtensionHelper::addPayment($i, null, $collected);
+        foreach ($cards as $index => $payment) {
+            $s->intent->id = $payment;
+            $s->dispute = (object) ['id' => 'du_pair' . $index, 'payment_intent' => $payment,
+                'currency' => 'usd', 'amount' => 3000, 'status' => $state];
+            $event = eventRequest($s->dispute, type: 'charge.dispute.closed');
+            $gateway->webhook($event); $gateway->webhook($event);
+        }
+    }
+    $reviews = $gateway->invoiceReversalReviews($i);
+    $projections = array_map(fn ($payment) => $gateway->receiptReversalProjection($i, $payment)[0], $cards);
+    $events = array_column(audits(), 'new_values');
+    check(count($events) === 4 && array_column($events, 'status') === ['lost', 'lost', 'won', 'won']
+        && array_column($events, 'bill_paid_minor') === ($collected === 60 ? [2000] : [3000, 6000])
+        && count(notices()) === 4 && !$s->posts, 'Each win records its invoice surplus and alerts staff once on replay');
+    check($i->fresh()->status === 'paid' && array_column($reviews, 'bill_paid_minor') === [$excess]
+        && array_sum(array_column($reviews, 'needs_review')) === 1 && array_column($projections, 'bill_paid_minor') === [$excess]
+        && array_sum(array_column($projections, 'needs_review')) === 1, 'Two wins on different cards leave one review for the full invoice surplus');
+    foreach ($cards as $index => $payment) {
+        $s->intent->id = $payment;
+        $s->refunds[$index] = (object) ['id' => 're_pair' . $index, 'payment_intent' => $payment,
+            'currency' => 'usd', 'amount' => $excess / 2, 'status' => 'succeeded'];
+        $gateway->webhook(eventRequest($s->refunds[$index], type: 'refund.created'));
+    }
+    check($i->fresh()->remaining === 0.0 && !array_column($gateway->invoiceReversalReviews($i), 'bill_paid_minor')
+        && !$s->posts, 'Confirmed returns clear the shared surplus without another payout');
+}
+
 // Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
