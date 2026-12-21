@@ -12,7 +12,7 @@ mode: set them up in test mode first, then again in live mode.
 ## Webhook
 
 - [ ] Enable the gateway, then check that the **Webhooks** tab in Workbench (**Developers > Workbench > Webhooks**) lists
-  `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-11-18.endive` and the
+  `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-12-16.endive` and the
   events below. The site must answer over HTTPS. Without these events, payments finished after a bank check, Auto Pay
   renewals, and refunds or disputes made in the Dashboard never reach Paymenter.
 

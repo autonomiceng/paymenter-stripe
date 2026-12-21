@@ -79,8 +79,9 @@ array_pop(Log::$warnings);
             && !isset($sent[2][2]['X-Stripe-Client-Telemetry']), 'Runtime and settings requests use their own key with the pinned API and telemetry disabled');
         $read = fn () => $send('get', '/payment_intents/' . $marker);
         $refusal = $failure($read);
-        same('402 retains refusal facts', [402, false, 'card_declined', 'insufficient_funds', 'do_not_try_again', true],
-            [$refusal->status, $refusal->unknown, $refusal->code, $refusal->decline, $refusal->advice, $refusal->currency]);
+        same('402 retains refusal facts and the message without its request ID',
+            [402, false, 'card_declined', 'insufficient_funds', 'do_not_try_again', true, $error['message']],
+            [$refusal->status, $refusal->unknown, $refusal->code, $refusal->decline, $refusal->advice, $refusal->currency, $refusal->cardMessage()]);
         $missing = $failure($read);
         same('A valid 404 retains missing-resource evidence', [404, false, 'resource_missing'], [$missing->status, $missing->unknown, $missing->code]);
         foreach ([409, 429, 503] as $status) {
