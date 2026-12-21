@@ -13,5 +13,5 @@ pin and the generated private-namespace runtime.
 Run `python3 tools/build_release.py --update-sdk vX.Y.Z` to update the SDK. The
 command verifies the archive against the upstream commit, records its SHA-256,
 regenerates the runtime and prints the file changes. The SDK update leaves the API
-version in `StripeRequest::API_VERSION`. The weekly `stripe-sdk-check` job reports
-new stable releases.
+version in `StripeRequest::API_VERSION`. Run it with `--check-sdk` instead to print the
+pinned and latest stable releases as JSON.

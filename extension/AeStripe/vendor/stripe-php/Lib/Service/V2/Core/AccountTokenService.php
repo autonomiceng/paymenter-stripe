@@ -25,8 +25,13 @@ class AccountTokenService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\RateLimitException
      */
-    public function create($params = null, $opts = null)
-    {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v2/core/account_tokens', $params, $opts, [
             'request_schema' => [
                 'kind' => 'object',
@@ -65,8 +70,14 @@ class AccountTokenService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\RateLimitException
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v2/core/account_tokens/%s', $id), $params, $opts);
     }
 }

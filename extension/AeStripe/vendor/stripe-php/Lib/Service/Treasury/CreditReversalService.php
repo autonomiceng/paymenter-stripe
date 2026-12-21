@@ -21,8 +21,13 @@ class CreditReversalService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function all($params = null, $opts = null)
-    {
+    public function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->requestCollection('get', '/v1/treasury/credit_reversals', $params, $opts);
     }
 
@@ -36,8 +41,13 @@ class CreditReversalService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function create($params = null, $opts = null)
-    {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v1/treasury/credit_reversals', $params, $opts);
     }
 
@@ -54,8 +64,14 @@ class CreditReversalService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v1/treasury/credit_reversals/%s', $id), $params, $opts);
     }
 }

@@ -15,7 +15,9 @@ interface ClientInterface
      * @param null|int $maxNetworkRetries
      *
      * @return array an array whose first element is raw request body, second
-     *    element is HTTP status code and third array of HTTP headers
+     *    element is HTTP status code and third array of HTTP headers. An
+     *    optional fourth element is the number of retries made, reported in
+     *    client telemetry
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiConnectionException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\UnexpectedValueException

@@ -11,7 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, HttpClient, Reques
 
 final class StripeRequest
 {
-    public const API_VERSION = '2026-11-18.endive';
+    public const API_VERSION = '2026-12-16.endive';
 
     public static function send(
         #[\SensitiveParameter] ?string $key,

@@ -11,8 +11,13 @@ class V1BillingMeterNoMeterFoundEvent extends \Paymenter\Extensions\Gateways\AeS
 {
     const LOOKUP_TYPE = 'v1.billing.meter.no_meter_found';
 
-    public static function constructFrom($values, $opts = null, $apiMode = 'v2')
-    {
+    public static function constructFrom(
+        $values,
+        #[\SensitiveParameter]
+        $opts = null,
+        $apiMode = 'v2'
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $evt = parent::constructFrom($values, $opts, $apiMode);
         if (null !== $evt->data) {
             $evt->data = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\EventData\V1BillingMeterNoMeterFoundEventData::constructFrom($evt->data, $opts, $apiMode);

@@ -21,8 +21,13 @@ class OutboundPaymentService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function all($params = null, $opts = null)
-    {
+    public function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->requestCollection('get', '/v2/money_management/outbound_payments', $params, $opts);
     }
 
@@ -38,8 +43,14 @@ class OutboundPaymentService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\AlreadyCanceledException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\NotCancelableException
      */
-    public function cancel($id, $params = null, $opts = null)
-    {
+    public function cancel(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/money_management/outbound_payments/%s/cancel', $id), $params, $opts);
     }
 
@@ -58,8 +69,13 @@ class OutboundPaymentService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\RecipientNotNotifiableException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\FeatureNotEnabledException
      */
-    public function create($params = null, $opts = null)
-    {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v2/money_management/outbound_payments', $params, $opts);
     }
 
@@ -75,8 +91,14 @@ class OutboundPaymentService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v2/money_management/outbound_payments/%s', $id), $params, $opts);
     }
 }

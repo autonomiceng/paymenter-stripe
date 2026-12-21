@@ -21,8 +21,13 @@ class AssociationService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function find($params = null, $opts = null)
-    {
+    public function find(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', '/v1/tax/associations/find', $params, $opts);
     }
 }

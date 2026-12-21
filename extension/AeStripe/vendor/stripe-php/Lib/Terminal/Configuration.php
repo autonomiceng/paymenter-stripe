@@ -14,7 +14,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal;
  * @property null|(object{splashscreen?: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $bbpos_wisepos_e
  * @property null|(object{enabled: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $cellular
  * @property null|bool $is_account_default Whether this Configuration is the default for your account
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|string $name String indicating the name of the Configuration object, set by the user
  * @property null|(object{enabled: null|bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $offline
  * @property null|(object{admin_menu_passcode: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $reader_security
@@ -46,8 +46,12 @@ class Configuration extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiR
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -68,8 +72,12 @@ class Configuration extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiR
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function delete($params = null, $opts = null)
-    {
+    public function delete(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
 
         $url = $this->instanceUrl();
@@ -89,8 +97,12 @@ class Configuration extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiR
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -106,8 +118,12 @@ class Configuration extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiR
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();
@@ -126,8 +142,13 @@ class Configuration extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiR
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function update($id, $params = null, $opts = null)
-    {
+    public static function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
         $url = static::resourceUrl($id);
 

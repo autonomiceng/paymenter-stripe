@@ -22,8 +22,14 @@ class CustomerService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Se
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function fundCashBalance($id, $params = null, $opts = null)
-    {
+    public function fundCashBalance(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v1/test_helpers/customers/%s/fund_cash_balance', $id), $params, $opts);
     }
 }

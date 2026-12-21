@@ -21,8 +21,13 @@ class SettingsService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Se
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($params = null, $opts = null)
-    {
+    public function retrieve(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', '/v1/tax/settings', $params, $opts);
     }
 
@@ -39,8 +44,13 @@ class SettingsService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Se
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function update($params = null, $opts = null)
-    {
+    public function update(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v1/tax/settings', $params, $opts);
     }
 }

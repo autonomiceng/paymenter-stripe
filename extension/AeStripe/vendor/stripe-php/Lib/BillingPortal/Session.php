@@ -28,7 +28,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\BillingPortal;
  * @property string $customer The ID of the customer for this session.
  * @property null|string $customer_account The ID of the account for this session.
  * @property null|(object{after_completion: (object{hosted_confirmation: null|(object{custom_message: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), redirect: null|(object{return_url: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), customer_update: null|(object{}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), subscription_cancel: null|(object{retention: null|(object{coupon_offer: null|(object{coupon: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), subscription: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), subscription_pause: null|(object{subscription: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), subscription_update: null|(object{subscription: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), subscription_update_confirm: null|(object{discounts: null|((object{coupon: null|string, promotion_code: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[], items: ((object{id: null|string, price: null|string, quantity?: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[], subscription: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $flow Information about a specific flow for the customer to go through. See the <a href="https://docs.stripe.com/customer-management/portal-deep-links">docs</a> to learn more about using customer portal deep links and flows.
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|string $locale The IETF language tag of the locale Customer Portal is displayed in. If blank or auto, the customer’s <code>preferred_locales</code> or browser’s locale is used.
  * @property null|string $on_behalf_of The account for which the session was created on behalf of. When specified, only subscriptions and invoices with this <code>on_behalf_of</code> account appear in the portal. For more information, see the <a href="https://docs.stripe.com/connect/separate-charges-and-transfers#settlement-merchant">docs</a>. Use the <a href="https://docs.stripe.com/api/accounts/object#account_object-settings-branding">Accounts API</a> to modify the <code>on_behalf_of</code> account's branding settings, which the portal displays.
  * @property null|string $return_url The URL to redirect customers to when they click on the portal's link to return to your website.
@@ -48,8 +48,12 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 

@@ -16,7 +16,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Issuing;
  * @property int $created Time at which the object was created. Measured in seconds since the Unix epoch.
  * @property string $currency The currency the <code>transaction</code> was made in.
  * @property (object{canceled?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, canceled_at: null|int, cancellation_policy_provided: null|bool, cancellation_reason: null|string, expected_at: null|int, explanation: null|string, product_description: null|string, product_type: null|string, return_status: null|string, returned_at: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), duplicate?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, card_statement: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, cash_receipt: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, check_image: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, explanation: null|string, original_transaction: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), fraudulent?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, explanation: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), merchandise_not_as_described?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, explanation: null|string, received_at: null|int, return_description: null|string, return_status: null|string, returned_at: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), no_valid_authorization?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, explanation: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), not_received?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, expected_at: null|int, explanation: null|string, product_description: null|string, product_type: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), other?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, explanation: null|string, product_description: null|string, product_type: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), reason: string, service_not_as_described?: (object{additional_documentation: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File, canceled_at: null|int, cancellation_reason: null|string, explanation: null|string, received_at: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $evidence
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|string $loss_reason The enum that describes the dispute loss outcome. If the dispute is not lost, this field will be absent. New enum values may be added in the future, so be sure to handle unknown values.
  * @property \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject $metadata Set of <a href="https://docs.stripe.com/api/metadata">key-value pairs</a> that you can attach to an object. This can be useful for storing additional information about the object in a structured format.
  * @property string $status Current status of the dispute.
@@ -70,8 +70,12 @@ class Dispute extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -94,8 +98,12 @@ class Dispute extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -111,8 +119,12 @@ class Dispute extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();
@@ -134,8 +146,13 @@ class Dispute extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function update($id, $params = null, $opts = null)
-    {
+    public static function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
         $url = static::resourceUrl($id);
 
@@ -154,8 +171,12 @@ class Dispute extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function submit($params = null, $opts = null)
-    {
+    public function submit(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/submit';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);

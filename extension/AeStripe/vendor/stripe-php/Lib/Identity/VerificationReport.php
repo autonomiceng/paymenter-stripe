@@ -24,7 +24,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Identity;
  * @property null|(object{address: null|(object{city: null|string, country: null|string, line1: null|string, line2: null|string, postal_code: null|string, state: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), dob?: null|(object{day: null|int, month: null|int, year: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), error: null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), expiration_date?: null|(object{day: null|int, month: null|int, year: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), files: null|string[], first_name: null|string, issued_date: null|(object{day: null|int, month: null|int, year: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), issuing_country: null|string, last_name: null|string, number?: null|string, sex?: null|string, status: string, type: null|string, unparsed_place_of_birth?: null|string, unparsed_sex?: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $document Result from a document check
  * @property null|(object{email: null|string, error: null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), status: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $email Result from a email check
  * @property null|(object{dob?: null|(object{day: null|int, month: null|int, year: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), error: null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), first_name: null|string, id_number?: null|string, id_number_type: null|string, last_name: null|string, status: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $id_number Result from an id_number check
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|(object{document?: (object{allowed_types?: string[], require_id_number?: bool, require_live_capture?: bool, require_matching_selfie?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), id_number?: (object{}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $options
  * @property null|(object{error: null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), phone: null|string, status: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $phone Result from a phone check
  * @property null|(object{document: null|string, error: null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), selfie: null|string, status: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $selfie Result from a selfie check
@@ -50,8 +50,12 @@ class VerificationReport extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -67,8 +71,12 @@ class VerificationReport extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();

@@ -23,8 +23,14 @@ class FinancialAddressService extends \Paymenter\Extensions\Gateways\AeStripe\Sd
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\FeatureNotEnabledException
      */
-    public function credit($id, $params = null, $opts = null)
-    {
+    public function credit(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/money_management/test_helpers/financial_addresses/%s/credit', $id), $params, $opts);
     }
 }

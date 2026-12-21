@@ -27,6 +27,7 @@ final class Staff
             'invoice' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update'],
             'audit' => ['admin.audit.viewAny'],
             'gateway' => ['admin.gateways.viewAny', 'admin.gateways.update'],
+            'customer' => ['admin.users.viewAny', 'admin.users.update'],
         };
         return $staff->role_id !== null && !array_filter($permissions, fn ($permission) => !$staff->hasPermission($permission));
     }

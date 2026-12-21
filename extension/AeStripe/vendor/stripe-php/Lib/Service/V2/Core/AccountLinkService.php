@@ -23,8 +23,13 @@ class AccountLinkService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\RateLimitException
      */
-    public function create($params = null, $opts = null)
-    {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v2/core/account_links', $params, $opts);
     }
 }

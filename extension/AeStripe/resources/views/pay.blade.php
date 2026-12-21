@@ -148,7 +148,7 @@ async function initializePaymentForm() {
             });
             const {elements, paymentElement, expressCheckout} = created;
             let finishOptionsUpdate = null;
-            elements.on('update-end', () => finishOptionsUpdate?.());
+            elements.on('update-end', event => finishOptionsUpdate?.(event));
             function handleDeclinedPayment() {
                 // Keep the entered card in Elements; the next submit creates a fresh confirmation token.
                 // The theme can show the new failed row without reloading the open dialog.
@@ -190,6 +190,7 @@ async function initializePaymentForm() {
                 }
                 clearMessage();
                 setLoading(true);
+                let sent = false;
 
                 try {
                     // An unfinished card shows its field errors from Stripe.js, with no server request and no second
@@ -205,13 +206,14 @@ async function initializePaymentForm() {
                         // Deferred Elements and confirmation must agree on the customer's saving choice.
                         // Current releases return a Promise; older releases signal update-end.
                         await new Promise((resolve, reject) => {
-                            const finish = (error = null) => {
+                            // Both report a failed update as an error on the result instead of rejecting.
+                            const finish = (result) => {
                                 if (finishOptionsUpdate !== finish) return;
                                 finishOptionsUpdate = null;
                                 clearTimeout(timer);
-                                error ? reject(error) : resolve();
+                                result?.error ? reject(new Error('Payment options did not update.')) : resolve();
                             };
-                            const timer = setTimeout(() => finish(new Error('Payment options did not update.')), 5000);
+                            const timer = setTimeout(() => finish({error: true}), 5000);
                             finishOptionsUpdate = finish;
                             try {
                                 const updating = elements.update({paymentMethodOptions: {
@@ -219,9 +221,9 @@ async function initializePaymentForm() {
                                     link: {setup_future_usage: save ? 'off_session' : 'none'},
                                 }});
                                 if (typeof updating?.then === 'function') {
-                                    updating.then(() => finish(), error => finish(error || new Error('Payment options did not update.')));
+                                    updating.then(finish, () => finish({error: true}));
                                 }
-                            } catch (error) { finish(error); }
+                            } catch { finish({error: true}); }
                         });
                         const submitted = await elements.submit();
                         if (submitted.error) throw submitted.error;
@@ -232,6 +234,7 @@ async function initializePaymentForm() {
                     // The first confirmation checks the balance. Automatic 3DS completes at that amount;
                     // the next server call reads its result. Native manual payments may need reconfirmation.
                     for (let step = 0; step < 3; step++) {
+                        sent = true;
                         const response = await fetch(@js(route('extensions.gateways.ae-stripe.confirm')), {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json', 'Accept': 'application/json',
@@ -288,7 +291,8 @@ async function initializePaymentForm() {
                     }
                     failPayment(refreshRequired ? 'This payment was declined. Refresh the payment form to try another card.'
                         : ['card_error', 'validation_error'].includes(error?.type) && error.message
-                        ? error.message : 'Could not check the payment. Refresh the invoice for its status.');
+                        ? error.message : sent ? 'Could not check the payment. Refresh the invoice for its status.'
+                        : 'Could not start this payment. You were not charged. Try again.');
                 } finally {
                     setLoading(false);
                 }

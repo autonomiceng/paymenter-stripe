@@ -75,9 +75,9 @@ def stable_version(tag):
 
 
 def check_sdk():
-    latest = json.loads(upstream('/releases/latest'))['tag_name']
-    if stable_version(latest) > stable_version(sdk_pin()['tag']):
-        raise SystemExit(f'stripe-php {latest} is available: run {SDK_UPDATE_COMMAND} {latest}')
+    pinned, latest = sdk_pin()['tag'], json.loads(upstream('/releases/latest'))['tag_name']
+    newer = stable_version(latest) > stable_version(pinned)
+    print(json.dumps(dict(pinned=pinned, latest=latest, update=f'{SDK_UPDATE_COMMAND} {latest}' if newer else None)))
 
 
 def update_sdk(tag):
@@ -172,7 +172,7 @@ if __name__ == '__main__':
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument('--refresh-sdk', action='store_true', help='Regenerate from the pinned archive')
     commands.add_argument('--update-sdk', metavar='TAG', help='Verify and install a published stripe-php release')
-    commands.add_argument('--check-sdk', action='store_true', help='Check for a newer stable stripe-php release')
+    commands.add_argument('--check-sdk', action='store_true', help='Print the pinned and latest stable stripe-php as JSON; update is null when current')
     args = parser.parse_args()
     if args.refresh_sdk:
         prepare_sdk(pinned_sdk().items(), update=True)

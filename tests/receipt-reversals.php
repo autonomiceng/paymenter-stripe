@@ -128,14 +128,15 @@ Carbon::setTestNow(now()->startOfSecond()); $paidThrough = now()->addDays(10)->s
 $lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => $paidThrough]);
 $noExpiry = nativeService(); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
 config(['settings.cronjob_invoice' => 5]);
+$noticesTo = fn (int $id) => array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === $id));
 $marked = fn ($service) => DB::table('ae_stripe_service_holds')->where('service_id', $service->id)->exists();
 $s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
     'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1200,
     'status' => 'needs_response', 'created' => 1793400001, 'evidence_details' => (object) ['due_by' => 1794182399], 'metadata' => (object) []];
 unset($s->dispute->payment_intent); // Stripe can identify a dispute through its charge alone.
 $event = eventRequest($s->dispute, type: 'charge.dispute.created');
-$before = [count(audits()), count(notices()), count($s->posts), payments(), $i->refresh()->status, moneyRows()];
-$callCount = count($GLOBALS['stripeCalls']);
+$before = [count(audits()), count($noticesTo(99)), count($s->posts), payments(), $i->refresh()->status, moneyRows()];
+$callCount = count($GLOBALS['stripeCalls']); $shown = count($noticesTo(7));
 $gateway->webhook($event); $gateway->webhook($event);
 check(!array_filter(array_slice($GLOBALS['stripeCalls'], $callCount), fn ($call) => $call[0] !== 'get'),
     'Dispute observation makes no provider money writes');
@@ -143,14 +144,15 @@ $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
 check($work['status'] === 'open' && $work['needs_review'] && $work['credited_minor'] === 1000
     && $work['credit_balance_minor'] === 0 && $work['user_id'] === 7 && $work['customer'] === 'cus_owner'
     && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
-    && count(notices()) === $before[1] + 1,
+    && count($noticesTo(99)) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
+same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
 $disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
 check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && $gateway::evidenceDue()[$i->id] === 1794182399 && count(audits()) === $before[0] + 1
-    && count(notices()) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
-$audits = audits(); $audit = end($audits)['new_values']; $notices = notices();
+    && count($noticesTo(99)) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
+$audits = audits(); $audit = end($audits)['new_values']; $notices = $noticesTo(99);
 check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
     'Invoice reversal audits retain the full Stripe ID without the native integer ID cast, while receipt readers keep id');
 check(!str_contains(end($notices)['body'], 'cus_owner')
@@ -168,7 +170,7 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $gateway->webhook($closed); $gateway->webhook($closed);
 }
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0 && $gateway->receiptPostingFacts($i)['receipts']['pi_return']['final']
-    && count(audits()) === $before[0] + 2 && count(notices()) === $before[1] + 2
+    && count(audits()) === $before[0] + 2 && count($noticesTo(99)) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
     'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status, and no refund applies');
 same('Dispute provider creation date survives a later loss', 1793400001, $returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at']);
@@ -443,7 +445,7 @@ foreach (['unpaid', 'some credit', 'retained win', 'credit', 'card and credit', 
     $bill->refresh();
     $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $review = $gateway->invoiceReversalReviews($i)['dispute:du_late'];
-    $alerts = notices(); $alert = end($alerts);
+    $alerts = $noticesTo(99); $alert = end($alerts);
     check($bill->status === ($cash + $used === 2000 ? 'paid' : 'cancelled') && $bill->remaining === 0.0
         && $i->fresh()->status === 'paid' && $i->fresh()->remaining === 0.0 && $kept->fresh()->status === 'active' && !$marked($kept)
         && $gateway->accountDisputes($owner)[0]['state'] === 'won' && count($alerts) === 2 && count(audits()) === 2 && !$s->posts,
@@ -472,7 +474,7 @@ foreach (['unpaid', 'some credit', 'retained win', 'credit', 'card and credit', 
     $resolve($i, $work, 'Checked the return with billing.');
     $gateway->webhook($won);
     check($gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status'] === 'resolved'
-        && count(notices()) === 2 && count(audits()) === 3, 'Replaying a late win preserves the staff resolution');
+        && count($noticesTo(99)) === 2 && count(audits()) === 3, 'Replaying a late win preserves the staff resolution');
 }
 
 // A partial payment was lost on a pending invoice. Only collections above the original $100 need review.
@@ -485,7 +487,7 @@ foreach ([20 => 0, 75 => 3500, 100 => 6000] as $collected => $excess) {
     $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
     $gateway->webhook($won); $gateway->webhook($won);
     $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
-    $alerts = notices(); $alert = end($alerts);
+    $alerts = $noticesTo(99); $alert = end($alerts);
     check(Invoice::count() === 1 && $i->fresh()->remaining === 40.0 - $collected && $i->fresh()->status === ($excess ? 'paid' : 'pending')
         && ($work['bill_paid_minor'] ?? 0) === $excess && $work['needs_review'] === (bool) $excess
         && (!$excess || str_contains($alert['body'], number_format($excess / 100, 2))) && count($alerts) === 2 && !$s->posts,
@@ -515,7 +517,7 @@ foreach ([60 => 2000, 100 => 6000] as $collected => $excess) {
     $events = array_column(audits(), 'new_values');
     check(count($events) === 4 && array_column($events, 'status') === ['lost', 'lost', 'won', 'won']
         && array_column($events, 'bill_paid_minor') === ($collected === 60 ? [2000] : [3000, 6000])
-        && count(notices()) === 4 && !$s->posts, 'Each win records its invoice surplus and alerts staff once on replay');
+        && count($noticesTo(99)) === 4 && !$s->posts, 'Each win records its invoice surplus and alerts staff once on replay');
     check($i->fresh()->status === 'paid' && array_column($reviews, 'bill_paid_minor') === [$excess]
         && array_sum(array_column($reviews, 'needs_review')) === 1 && array_column($projections, 'bill_paid_minor') === [$excess]
         && array_sum(array_column($projections, 'needs_review')) === 1, 'Two wins on different cards leave one review for the full invoice surplus');
@@ -627,7 +629,7 @@ foreach (['refund' => 're_notice', 'dispute' => 'du_notice'] as $kind => $id) {
     else $s->dispute = $object;
     $gateway->webhook(eventRequest($object, type: $kind === 'refund' ? 'refund.created' : 'charge.dispute.created'));
 }
-$links = array_column(notices(), 'url');
+$links = array_column($noticesTo(99), 'url');
 [$i, $s] = $setup();
 $s->intent->latest_charge->disputed = true; $deliver($s);
 invoke($gateway, 'withPaymentLock', $i, function ($user, $invoice) use ($gateway, $s) {

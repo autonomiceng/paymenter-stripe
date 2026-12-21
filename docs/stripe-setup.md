@@ -12,7 +12,7 @@ mode: set them up in test mode first, then again in live mode.
 ## Webhook
 
 - [ ] Enable the gateway, then check that the **Webhooks** tab in Workbench (**Developers > Workbench > Webhooks**) lists
-  `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-11-18.endive` and the
+  `https://<your site>/extensions/ae-stripe/webhook`. Enabling creates it with API version `2026-12-16.endive` and the
   events below. The site must answer over HTTPS. Without these events, payments finished after a bank check, Auto Pay
   renewals, and refunds or disputes made in the Dashboard never reach Paymenter.
 
@@ -80,5 +80,5 @@ host that must lower that rate; otherwise contest disputes with evidence.
   disputes on payments not yet refunded, and disputes opened after you enroll.
 
   AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
-  and emails the customer once. The service keeps its paid-through date, so Paymenter terminates it by your
-  termination setting unless staff unsuspend it.
+  and tells the customer once, by email and on their dashboard. The service keeps its paid-through date, so
+  Paymenter terminates it by your termination setting unless staff unsuspend it.

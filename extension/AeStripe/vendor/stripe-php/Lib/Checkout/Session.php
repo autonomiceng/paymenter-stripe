@@ -54,7 +54,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Checkout;
  * @property null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Invoice $invoice ID of the invoice created by the Checkout Session, if it exists.
  * @property null|(object{enabled: bool, invoice_data: (object{account_tax_ids: null|(string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\TaxId)[], custom_fields: null|(object{name: string, value: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)[], description: null|string, footer: null|string, issuer: null|(object{account?: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Account, type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), metadata: null|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject, rendering_options: null|(object{amount_tax_display: null|string, template: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $invoice_creation Details on the state of invoice creation for the Checkout Session.
  * @property null|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection<\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\LineItem> $line_items The line items purchased by the customer.
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|string $locale The IETF language tag of the locale Checkout is displayed in. If blank or <code>auto</code>, the browser's locale is used.
  * @property null|(object{enabled: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $managed_payments Settings for Managed Payments for this Checkout Session and resulting <a href="/api/payment_intents/object">PaymentIntents</a>, <a href="/api/invoices/object">Invoices</a>, and <a href="/api/subscriptions/object">Subscriptions</a>.
  * @property null|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject $metadata Set of <a href="https://docs.stripe.com/api/metadata">key-value pairs</a> that you can attach to an object. This can be useful for storing additional information about the object in a structured format.
@@ -81,7 +81,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Checkout;
  * @property null|(object{amount_subtotal: int, amount_tax: int, amount_total: int, shipping_rate: null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ShippingRate, taxes?: ((object{amount: int, rate: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\TaxRate, taxability_reason: null|string, taxable_amount: null|int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[]}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $shipping_cost The details of the customer cost of shipping, including the customer chosen ShippingRate.
  * @property ((object{shipping_amount: int, shipping_rate: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ShippingRate}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[] $shipping_options The shipping rate options applied to this Session.
  * @property null|string $status The status of the Checkout Session, one of <code>open</code>, <code>complete</code>, or <code>expired</code>.
- * @property null|string $submit_type Describes the type of transaction being performed by Checkout in order to customize relevant text on the page, such as the submit button. <code>submit_type</code> can only be specified on Checkout Sessions in <code>payment</code> mode. If blank or <code>auto</code>, <code>pay</code> is used.
+ * @property null|string $submit_type Describes the type of transaction being performed by Checkout in order to customize relevant text on the page, such as the submit button. <code>submit_type</code> can only be specified on Checkout Sessions in <code>payment</code> or <code>subscription</code> mode. If blank or <code>auto</code>, <code>pay</code> is used for <code>payment</code> mode sessions and <code>subscribe</code> for <code>subscription</code> mode sessions.
  * @property null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Subscription $subscription The ID of the <a href="https://docs.stripe.com/api/subscriptions">Subscription</a> for Checkout Sessions in <code>subscription</code> mode.
  * @property null|string $success_url The URL the customer will be directed to after the payment or subscription creation is successful.
  * @property null|(object{enabled: bool, required: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $tax_id_collection
@@ -150,8 +150,12 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -172,8 +176,12 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -189,8 +197,12 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();
@@ -201,7 +213,7 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
     /**
      * Updates a Checkout Session object.
      *
-     * Related guide: <a href="/payments/advanced/dynamic-updates">Dynamically update a
+     * Related guide: <a href="/payments/checkout/dynamic-updates">Dynamically update a
      * Checkout Session</a>
      *
      * @param string $id the ID of the resource to update
@@ -212,8 +224,13 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function update($id, $params = null, $opts = null)
-    {
+    public static function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
         $url = static::resourceUrl($id);
 
@@ -232,8 +249,12 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function expire($params = null, $opts = null)
-    {
+    public function expire(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/expire';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -250,8 +271,13 @@ class Session extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResourc
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function allLineItems($id, $params = null, $opts = null)
-    {
+    public static function allLineItems(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::resourceUrl($id) . '/line_items';
         list($response, $opts) = static::_staticRequest('get', $url, $params, $opts);
         $obj = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util::convertToStripeObject($response->json, $opts);

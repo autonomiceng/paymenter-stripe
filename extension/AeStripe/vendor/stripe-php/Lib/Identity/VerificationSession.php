@@ -24,7 +24,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Identity;
  * @property int $created Time at which the object was created. Measured in seconds since the Unix epoch.
  * @property null|(object{code: null|string, reason: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $last_error If present, this property tells you the last error encountered when processing the verification.
  * @property null|string|VerificationReport $last_verification_report ID of the most recent VerificationReport. <a href="https://docs.stripe.com/identity/verification-sessions#results">Learn more about accessing detailed verification results.</a>
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject $metadata Set of <a href="https://docs.stripe.com/api/metadata">key-value pairs</a> that you can attach to an object. This can be useful for storing additional information about the object in a structured format.
  * @property null|(object{document?: (object{allowed_types?: string[], require_id_number?: bool, require_live_capture?: bool, require_matching_selfie?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), email?: (object{require_verification?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), id_number?: (object{}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), matching?: (object{dob?: string, name?: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), phone?: (object{require_verification?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $options A set of options for the session’s verification checks.
  * @property null|(object{email?: string, phone?: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $provided_details Details provided about the user being verified. These details may be shown to the user.
@@ -60,8 +60,8 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      * session <code>client_secret</code> or send your users to the session’s
      * <code>url</code>.
      *
-     * If your API key is in test mode, verification checks won’t actually process,
-     * though everything else will occur as if in live mode.
+     * If you use a sandbox API key, verification checks don’t process, though
+     * everything else occurs as if in live mode.
      *
      * Related guide: <a href="/docs/identity/verify-identity-documents">Verify your
      * users’ identity documents</a>
@@ -73,8 +73,12 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -95,8 +99,12 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -116,8 +124,12 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();
@@ -139,8 +151,13 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function update($id, $params = null, $opts = null)
-    {
+    public static function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
         $url = static::resourceUrl($id);
 
@@ -159,8 +176,12 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function cancel($params = null, $opts = null)
-    {
+    public function cancel(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/cancel';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -176,8 +197,12 @@ class VerificationSession extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function redact($params = null, $opts = null)
-    {
+    public function redact(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/redact';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);

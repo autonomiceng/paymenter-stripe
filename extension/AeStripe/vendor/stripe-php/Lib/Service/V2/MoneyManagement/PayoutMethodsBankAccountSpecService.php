@@ -24,8 +24,13 @@ class PayoutMethodsBankAccountSpecService extends \Paymenter\Extensions\Gateways
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($params = null, $opts = null)
-    {
+    public function retrieve(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', '/v2/money_management/payout_methods_bank_account_spec', $params, $opts);
     }
 }

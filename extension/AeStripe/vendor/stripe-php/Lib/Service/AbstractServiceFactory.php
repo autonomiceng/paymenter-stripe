@@ -14,6 +14,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service;
  */
 abstract class AbstractServiceFactory
 {
+    use SdkNamespaceTrait;
     use ServiceNavigatorTrait;
 
     /**

@@ -11,7 +11,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Reporting;
  * where you can retrieve your results. For an overview, see
  * <a href="https://docs.stripe.com/reporting/statements/api">API Access to Reports</a>.
  *
- * Note that certain report types can only be run based on your live-mode data (not test-mode
+ * Certain report types can only be run based on your live-mode data (not sandbox
  * data), and will error when queried without a <a href="https://docs.stripe.com/keys#test-live-modes">live-mode API key</a>.
  *
  * @property string $id Unique identifier for the object.
@@ -40,8 +40,12 @@ class ReportRun extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResou
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -62,8 +66,12 @@ class ReportRun extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResou
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -79,8 +87,12 @@ class ReportRun extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResou
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();

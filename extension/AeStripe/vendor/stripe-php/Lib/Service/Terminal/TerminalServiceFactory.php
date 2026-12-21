@@ -9,6 +9,10 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service\Terminal;
  *
  * @property ConfigurationService $configurations
  * @property ConnectionTokenService $connectionTokens
+ * @property DeployPlanService $deployPlans
+ * @property DeviceAssetService $deviceAssets
+ * @property DeviceAssetVersionService $deviceAssetVersions
+ * @property DeviceDeployGroupService $deviceDeployGroups
  * @property LocationService $locations
  * @property OnboardingLinkService $onboardingLinks
  * @property ReaderService $readers
@@ -21,6 +25,10 @@ class TerminalServiceFactory extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
     private static $classMap = [
         'configurations' => ConfigurationService::class,
         'connectionTokens' => ConnectionTokenService::class,
+        'deployPlans' => DeployPlanService::class,
+        'deviceAssets' => DeviceAssetService::class,
+        'deviceAssetVersions' => DeviceAssetVersionService::class,
+        'deviceDeployGroups' => DeviceDeployGroupService::class,
         'locations' => LocationService::class,
         'onboardingLinks' => OnboardingLinkService::class,
         'readers' => ReaderService::class,
