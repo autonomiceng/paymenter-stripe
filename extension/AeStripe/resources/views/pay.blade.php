@@ -190,6 +190,7 @@ async function initializePaymentForm() {
                 }
                 clearMessage();
                 setLoading(true);
+                let sent = false;
 
                 try {
                     // An unfinished card shows its field errors from Stripe.js, with no server request and no second
@@ -233,6 +234,7 @@ async function initializePaymentForm() {
                     // The first confirmation checks the balance. Automatic 3DS completes at that amount;
                     // the next server call reads its result. Native manual payments may need reconfirmation.
                     for (let step = 0; step < 3; step++) {
+                        sent = true;
                         const response = await fetch(@js(route('extensions.gateways.ae-stripe.confirm')), {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json', 'Accept': 'application/json',
@@ -289,7 +291,8 @@ async function initializePaymentForm() {
                     }
                     failPayment(refreshRequired ? 'This payment was declined. Refresh the payment form to try another card.'
                         : ['card_error', 'validation_error'].includes(error?.type) && error.message
-                        ? error.message : 'Could not check the payment. Refresh the invoice for its status.');
+                        ? error.message : sent ? 'Could not check the payment. Refresh the invoice for its status.'
+                        : 'Could not start this payment. You were not charged. Try again.');
                 } finally {
                     setLoading(false);
                 }

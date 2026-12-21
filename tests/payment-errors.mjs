@@ -66,11 +66,7 @@ async function installStripe(page, expressThrows) {
         window.Alpine = { data: (_, factory) => { window.setupFactory = factory; } };
         window.Stripe = () => ({
             elements: (options) => { window.elementOptions = options; let updated; return window.elementsInstance = {
-                on(name, fn) { if (name === 'update-end') updated = fn; }, update() {
-                    const result = failure.startsWith('options') ? {error: {type: 'invalid_request_error', message: 'Raw option detail'}} : {};
-                    if (failure === 'options-result') return Promise.resolve(result);
-                    updated?.(result);
-                }, async submit() {
+                on(name, fn) { if (name === 'update-end') updated = fn; }, update() { updated?.(); }, async submit() {
                 if (failure === 'updates') return { error: { type: 'api_connection_error' } };
                 return {};
             }, async fetchUpdates() {
@@ -225,7 +221,9 @@ try {
             await page.locator('#payment-element').evaluate(element => { element.style.minHeight = '900px'; });
         }
         const fallback = name === 'pay' ? 'Could not check the payment. Refresh the invoice for its status.' : 'Could not save your payment method. Try again.';
-        for (const failure of ['network', 'confirmation', ...(name === 'pay' ? ['options-event', 'options-result', 'updates', 'server-decline'] : []), 'consent', 'decline']) {
+        // These fail before the payment is sent, so the message must not send the customer to check its status.
+        const unsent = name === 'pay' ? ['updates', 'confirmation'] : [];
+        for (const failure of ['network', 'confirmation', ...(name === 'pay' ? ['updates', 'server-decline'] : []), 'consent', 'decline']) {
             await page.evaluate(value => { window.failure = value; }, failure);
             const before = await page.evaluate(() => confirms);
             const clearsBefore = await page.evaluate(() => clears);
@@ -235,7 +233,9 @@ try {
                 ? 'Could not record payment preferences. Refresh the invoice.' : fallback; // Both forms show the server's sentence.
             await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
             await page.evaluate(() => window.clearChange);
-            assert.equal(await page.locator('[role=alert]').textContent(), expected, `${name}: ${failure}`);
+            const shown = await page.locator('[role=alert]').textContent();
+            if (unsent.includes(failure)) assert(shown !== fallback && !/tokenize/.test(shown), `${name}: ${failure} asks for a retry, not a status check`);
+            else assert.equal(shown, expected, `${name}: ${failure}`);
             assert.equal(await page.locator('#submit').isEnabled(), true, `${name}: retry stays available after ${failure}`);
             // Errors retain the entered details so the customer can correct and resubmit them.
             assert.equal(await page.evaluate(() => clears) - clearsBefore, 0, `${name}: ${failure} retains the card form for retry`);
@@ -250,7 +250,7 @@ try {
                 assert.equal(await page.locator('[role=alert]').textContent(), '',
                     'Entering another card clears the decline');
             }
-            if (['network', 'consent', 'updates', 'options-event', 'options-result'].includes(failure)) assert.equal(await page.evaluate(() => confirms), before, 'Failed preparation cannot confirm');
+            if (['network', 'consent', ...unsent].includes(failure)) assert.equal(await page.evaluate(() => confirms), before, 'Failed preparation cannot confirm');
         }
         if (name === 'billing-agreement' && linkDisplay === 'above_card' && !expressThrows) {
             assert.equal(await page.locator('#express-checkout').isVisible(), true);
@@ -670,8 +670,14 @@ try {
             const stripe = makeStripe(); const makeElements = stripe.elements;
             stripe.elements = options => {
                 const elements = makeElements(options);
+                let updateEnd;
+                elements.on = (name, handler) => {if (name === 'update-end') updateEnd = handler;};
                 elements.update = () => {
                     updates++;
+                    // Stripe.js reports a failed update on the result, not as a rejection.
+                    const failed = {error: {type: 'invalid_request_error', message: 'Update failed'}};
+                    if (updateFailure === 'event-error') return void updateEnd(failed);
+                    if (updateFailure === 'result-error') return Promise.resolve(failed);
                     if (updateFailure === 'throw') throw new Error('Update failed');
                     if (updateFailure === 'reject') return Promise.reject(new Error('Update failed'));
                 };
@@ -684,7 +690,7 @@ try {
     });
     await page.setContent(render('pay'));
     await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
-    for (const choice of ['card', 'Link']) for (const updateFailure of ['missing-event', 'throw', 'reject']) {
+    for (const choice of ['card', 'Link']) for (const updateFailure of ['missing-event', 'throw', 'reject', 'event-error', 'result-error']) {
         await page.evaluate(value => {
             window.updateFailure = value;
             window.updates = 0; window.submits = 0; window.tokens = 0; window.requests = 0; window.linkFailures = [];
@@ -703,8 +709,8 @@ try {
         // Rejected updates release the form immediately, without advancing the timeout clock.
         assert.equal(await page.locator('#submit').isEnabled(), true, `${choice}: ${updateFailure} releases the form`);
         assert.equal(await page.locator('#submit').isVisible(), true, `${choice}: ${updateFailure} restores Pay`);
-        assert.match(await page.locator('[role=alert]').textContent(), /Could not check the payment/);
         const message = await page.locator('[role=alert]').textContent();
+        assert(message && !/status|Update failed/.test(message), `${choice}: ${updateFailure} asks for a retry, not a status check`);
         await page.clock.fastForward(30000);
         assert.equal(await page.locator('[role=alert]').textContent(), message, 'The timeout error stays visible until another customer action');
         assert.deepEqual(await page.evaluate(() => [submits, tokens, requests]), [0, 0, 0], `${choice}: unresolved options cannot reach payment`);
