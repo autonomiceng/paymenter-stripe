@@ -213,7 +213,7 @@ final class Enrollment
     private static function queueAutoPayMail(User $user, string $kind, int $generation, string $title, string $body): void
     {
         $identity = ['kind' => 'ae_stripe_auto_pay_mail:' . $kind, 'source' => 'user_' . $user->id . '_' . $kind . '_' . $generation];
-        Outbox::queueMail($identity, [
+        Outbox::queueNoticeAndMail($identity, [
             'user_id' => (int) $user->id, 'title' => $title, 'body' => $body,
             'url' => route('account.payment-methods'), 'link_label' => __('Open Payment methods'),
         ]);

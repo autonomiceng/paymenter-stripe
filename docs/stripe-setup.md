@@ -80,5 +80,5 @@ host that must lower that rate; otherwise contest disputes with evidence.
   disputes on payments not yet refunded, and disputes opened after you enroll.
 
   AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
-  and emails the customer once. The service keeps its paid-through date, so Paymenter terminates it by your
-  termination setting unless staff unsuspend it.
+  and tells the customer once, by email and on their dashboard. The service keeps its paid-through date, so
+  Paymenter terminates it by your termination setting unless staff unsuspend it.

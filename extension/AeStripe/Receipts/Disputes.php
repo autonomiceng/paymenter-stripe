@@ -95,7 +95,7 @@ final class Disputes
         Enrollment::disableAutoPay($user);
         if ($autoPay) $stopped[] = 'turned off Auto Pay';
         $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);
-        Outbox::queueMail(['kind' => 'ae_stripe_dispute_mail:' . $kind, 'source' => $key], [
+        Outbox::queueNoticeAndMail(['kind' => 'ae_stripe_dispute_mail:' . $kind, 'source' => $key], [
             'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $title,
             'body' => sprintf($what, $amount) . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
             'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);

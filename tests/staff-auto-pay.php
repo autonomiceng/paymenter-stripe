@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Staff set the Auto Pay card: only a card of that customer, never turning Auto Pay on, keeping the customer's consent.
 use App\Helpers\ExtensionHelper;
-use App\Models\{BillingAgreement, Gateway, Service};
+use App\Models\{BillingAgreement, Gateway, Notification, Service};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth, DB};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
@@ -57,6 +57,8 @@ check($after['accepted_at'] === $before['accepted_at'] && $after['version'] === 
 $cardMail = $mails('card');
 check(count($cardMail) === 1 && str_contains(json_decode($cardMail[0]['payload'], true)['body'], 'Our team changed your Auto Pay card to')
     && count($mails('on')) === $onBefore + 1, 'A staff card change sends one card-changed email, not another Auto Pay is on email');
+same('A staff card change shows the customer one dashboard notice', 1, count(array_filter(Notification::$rows,
+    fn ($notice) => $notice['user_id'] === 7 && $notice['title'] === 'Auto Pay card changed')));
 rejects(fn () => $gateway->staffSetAutoPayCard($user, $agreement(83), 5), 'HTTP 403');
 check($gateway->autoPayDefault($user)['agreement_id'] === 82 && $service->billing_agreement_id === 82,
     'A refused card leaves Auto Pay on the current card');
