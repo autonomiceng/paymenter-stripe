@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.4.27'
+          php-version: '8.4.29'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.4.27'
+          php-version: '8.4.29'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none
@@ -154,7 +154,7 @@ jobs:
       # one pull, so the start is tried three times before the job fails.
       - name: Start MariaDB
         env:
-          IMAGE: mariadb:11.4.5@sha256:49117dcc565cf51aa57ac5fca59ab31213402ff0eae6ffc13c46a37b938f7e4b
+          IMAGE: mariadb:11.4.14@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
         run: |
           for attempt in 1 2 3; do
             docker run --detach --name mariadb --publish 127.0.0.1:3306:3306 \
@@ -168,7 +168,7 @@ jobs:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.4.27'
+          php-version: '8.4.29'
           extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
           tools: composer:v2
           coverage: none

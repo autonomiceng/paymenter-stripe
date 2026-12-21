@@ -41,7 +41,7 @@ the account default with the gateway enabled or paused. This exercises the real 
 validator and native property deletion; the ordinary offline Request fake skips validation.
 
 Native pending integration is provisioned in public CI by `.github/actions/paymenter` from the Paymenter
-commit that [`paymenter.version`](../paymenter.version) pins, with its locked Composer dependencies, PHP 8.4.27
+commit that [`paymenter.version`](../paymenter.version) pins, with its locked Composer dependencies, PHP 8.4.29
 and SQLite. Run `PAYMENTER_TEST_APP=/path/to/release PAY_PENDING_MATRIX=1 php tests/run.php`
 to select the same isolated cases locally. `PAYMENTER_TEST_PHP` can select a local PHP wrapper.
 Missing dependencies or an explicitly selected missing theme fail. The public job uses only the
