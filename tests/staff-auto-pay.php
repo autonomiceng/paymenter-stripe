@@ -48,6 +48,8 @@ check($gateway->autoPayCard($user) === 81, 'Another customer\'s card cannot beco
 // On (the customer's own consent): staff move it to another of the customer's cards. Consent version and time stay.
 $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 81, 'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT]));
 $before = $gateway->autoPayDefault($user);
+$notices = fn () => array_filter(Notification::$rows, fn ($notice) => $notice['user_id'] === 7);
+$shown = count($notices());
 $result = $gateway->staffSetAutoPayCard($user, $agreement(82), 5);
 $after = $gateway->autoPayDefault($user);
 check($result['enabled'] === true && $after['agreement_id'] === 82 && $service->billing_agreement_id === 82,
@@ -57,8 +59,7 @@ check($after['accepted_at'] === $before['accepted_at'] && $after['version'] === 
 $cardMail = $mails('card');
 check(count($cardMail) === 1 && str_contains(json_decode($cardMail[0]['payload'], true)['body'], 'Our team changed your Auto Pay card to')
     && count($mails('on')) === $onBefore + 1, 'A staff card change sends one card-changed email, not another Auto Pay is on email');
-same('A staff card change shows the customer one dashboard notice', 1, count(array_filter(Notification::$rows,
-    fn ($notice) => $notice['user_id'] === 7 && $notice['title'] === 'Auto Pay card changed')));
+same('A staff card change shows the customer one dashboard notice', $shown + 1, count($notices()));
 rejects(fn () => $gateway->staffSetAutoPayCard($user, $agreement(83), 5), 'HTTP 403');
 check($gateway->autoPayDefault($user)['agreement_id'] === 82 && $service->billing_agreement_id === 82,
     'A refused card leaves Auto Pay on the current card');

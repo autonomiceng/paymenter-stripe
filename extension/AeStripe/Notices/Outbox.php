@@ -63,7 +63,7 @@ final class Outbox
                 'title' => 'Customer email failed',
                 'url' => $invoice ? Staff::adminInvoiceUrl($invoice) : url('/admin/users/' . $customer->id . '/edit'),
                 'body' => ($invoice ? 'Invoice ' . Staff::invoiceLabel($invoice) . '. ' : '') . 'We could not email "' . $notice['title'] . '" to '
-                    . (trim((string) $customer->name) ?: $customer->email) . '. Check the mail settings, then contact the customer.',
+                    . (trim((string) $customer->name) ?: $customer->email) . '.',
             ]));
     }
 

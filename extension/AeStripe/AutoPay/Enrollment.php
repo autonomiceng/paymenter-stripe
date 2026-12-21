@@ -198,7 +198,7 @@ final class Enrollment
     {
         // One source per Off-to-On transition, so the outbox keeps one email even if the turn-on is retried.
         self::queueAutoPayMail($user, 'on', $generation, __('Auto Pay is on'),
-            __('Auto Pay is on. We charge :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
+            __('We charge :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
                 ['card' => Account::autoPayCardLabel($agreement)]));
     }
 

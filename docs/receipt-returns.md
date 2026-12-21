@@ -310,7 +310,8 @@ updates its refunded amount; credit fallback posts one keyed negative credit
 transaction. The native record and completion commit atomically. Audit entries and
 customer notices show progress, completion or a problem. The outcome commits
 with its notices in the outbox, which retries failed deliveries. After eight failed
-attempts at a customer email, staff get one notice naming the customer and the email.
+attempts at a customer email, staff get one notice naming the customer and the email. Check whether it
+arrived before contacting the customer: a failure can come after the mail server accepted it.
 Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
 

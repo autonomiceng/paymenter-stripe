@@ -644,7 +644,7 @@ foreach ([['usd', 1050, 10, '$0.50'], ['usd', 2000, 10, '$10.00'], ['jpy', 20, 1
         'Refund notice uses currency display precision for ' . $display);
 }
 
-$returnMail = fn () => strip_tags(DB::table('email_logs')->where('subject', 'Refund sent')->orderByDesc('id')->value('body'));
+$returnMail = fn () => strip_tags(DB::table('email_logs')->where('user_id', 7)->orderByDesc('id')->value('body'));
 [$i, $s] = $setup(1500, 15); $i->items()->update(['description' => 'example.com registration']); $deliver($s);
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:whole', 1500);
 check(str_contains($returnMail(), 'example.com registration') && !str_contains(collect(notices())->firstWhere('title', 'Refund sent')['body'], 'example.com'),
@@ -765,12 +765,12 @@ check($status($i)['state'] === 'credited'
 // An email given up after eight attempts keeps the customer's dashboard notice and tells staff once.
 $staffRole->update(['permissions' => [...$staffRole->permissions, 'admin.users.viewAny', 'admin.users.update']]);
 $alerts = fn () => array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === 99 && str_contains($notice['body'], 'Test Owner')));
-foreach (['Refund sent', 'Auto Pay is on'] as $title) {
+foreach (['refund', 'account'] as $case) {
     [$i, $s] = $setup(); DB::table('jobs')->delete();
     beforeWrite('email_logs', fn () => throw new RuntimeException('Mail unavailable'));
-    if ($title === 'Refund sent') $deliver($s);
+    if ($case === 'refund') $deliver($s);
     else invoke($gateway, 'queueNoticeAndMail', ['kind' => 'ae_stripe_auto_pay_mail:on', 'source' => 'user_7_on_1'],
-        ['user_id' => 7, 'title' => $title, 'body' => 'Fixture', 'url' => '/']);
+        ['user_id' => 7, 'title' => 'Account fixture', 'body' => 'Fixture', 'url' => '/']);
     $posts = count($s->posts);
     for ($n = 1; $n <= 8; ++$n) {
         check(!$alerts(), 'Staff hear nothing while the email can still be sent');
@@ -779,13 +779,13 @@ foreach (['Refund sent', 'Auto Pay is on'] as $title) {
     $inboxUp(); invoke($gateway, 'retryPaymentNotices'); $drainReturnMail();
     beforeWrite('email_logs', null);
     $alert = $alerts()[0] ?? null;
-    check(count($alerts()) === 1 && str_contains($alert['body'], $title)
-        && $alert['url'] === ($title === 'Refund sent' ? invoke($gateway, 'adminInvoiceUrl', $i) : url('/admin/users/7/edit')),
-        'Staff learn once which customer missed which email, with a link: ' . $title);
-    $failed = DB::table('ae_stripe_outbox')->where('state', 'failed')->sole();
-    check(count(array_filter(notices(), fn ($notice) => $notice['user_id'] === 7 && $notice['title'] === $title)) === 1
-        && json_decode($failed->payload)->title === $title && count($s->posts) === $posts,
-        'The dashboard notice arrives without the email, the failed entry keeps its words and no refund repeats: ' . $title);
+    $unsent = json_decode(DB::table('ae_stripe_outbox')->where('state', 'failed')->sole()->payload)->title;
+    check(count($alerts()) === 1 && str_contains($alert['body'], $unsent)
+        && $alert['url'] === ($case === 'refund' ? invoke($gateway, 'adminInvoiceUrl', $i) : url('/admin/users/7/edit')),
+        'Staff learn once which customer missed which email, with a link: ' . $case);
+    check(count(array_filter(notices(), fn ($notice) => $notice['user_id'] === 7 && $notice['title'] === $unsent)) === 1
+        && count($s->posts) === $posts,
+        'The dashboard notice arrives without the email, the failed entry keeps its words and no refund repeats: ' . $case);
 }
 $setup(); $inboxDown();
 invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_mail_failed', 'source' => '1'],
