@@ -16,7 +16,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Sigma;
  * @property int $data_load_time When the query was run, Sigma contained a snapshot of your Stripe data at this time.
  * @property null|(object{message: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $error
  * @property null|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\File $file The file object representing the results of the query.
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property int $result_available_until Time at which the result expires and is no longer available for download.
  * @property string $sql SQL for the query.
  * @property string $status The query's execution status, which will be <code>completed</code> for successful runs, and <code>canceled</code>, <code>failed</code>, or <code>timed_out</code> otherwise.
@@ -36,8 +36,12 @@ class ScheduledQueryRun extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -53,8 +57,12 @@ class ScheduledQueryRun extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();

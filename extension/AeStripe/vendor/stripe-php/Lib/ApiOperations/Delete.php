@@ -17,8 +17,12 @@ trait Delete
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function delete($params = null, $opts = null)
-    {
+    public function delete(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
 
         $url = $this->instanceUrl();

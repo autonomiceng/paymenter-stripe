@@ -21,8 +21,13 @@ class PayoutMethodService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function all($params = null, $opts = null)
-    {
+    public function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->requestCollection('get', '/v2/money_management/payout_methods', $params, $opts);
     }
 
@@ -42,8 +47,14 @@ class PayoutMethodService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\InvalidPayoutMethodException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ControlledByAlternateResourceException
      */
-    public function archive($id, $params = null, $opts = null)
-    {
+    public function archive(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/money_management/payout_methods/%s/archive', $id), $params, $opts);
     }
 
@@ -58,8 +69,14 @@ class PayoutMethodService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\InvalidPayoutMethodException
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v2/money_management/payout_methods/%s', $id), $params, $opts);
     }
 
@@ -77,8 +94,14 @@ class PayoutMethodService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Li
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\InvalidPayoutMethodException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ControlledByAlternateResourceException
      */
-    public function unarchive($id, $params = null, $opts = null)
-    {
+    public function unarchive(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/money_management/payout_methods/%s/unarchive', $id), $params, $opts);
     }
 }

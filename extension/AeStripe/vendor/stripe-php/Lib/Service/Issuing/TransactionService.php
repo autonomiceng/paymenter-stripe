@@ -23,8 +23,13 @@ class TransactionService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function all($params = null, $opts = null)
-    {
+    public function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->requestCollection('get', '/v1/issuing/transactions', $params, $opts);
     }
 
@@ -39,8 +44,14 @@ class TransactionService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v1/issuing/transactions/%s', $id), $params, $opts);
     }
 
@@ -57,8 +68,14 @@ class TransactionService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function update($id, $params = null, $opts = null)
-    {
+    public function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v1/issuing/transactions/%s', $id), $params, $opts);
     }
 }

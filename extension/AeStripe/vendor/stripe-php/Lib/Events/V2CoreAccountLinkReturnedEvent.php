@@ -11,8 +11,13 @@ class V2CoreAccountLinkReturnedEvent extends \Paymenter\Extensions\Gateways\AeSt
 {
     const LOOKUP_TYPE = 'v2.core.account_link.returned';
 
-    public static function constructFrom($values, $opts = null, $apiMode = 'v2')
-    {
+    public static function constructFrom(
+        $values,
+        #[\SensitiveParameter]
+        $opts = null,
+        $apiMode = 'v2'
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $evt = parent::constructFrom($values, $opts, $apiMode);
         if (null !== $evt->data) {
             $evt->data = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\EventData\V2CoreAccountLinkReturnedEventData::constructFrom($evt->data, $opts, $apiMode);

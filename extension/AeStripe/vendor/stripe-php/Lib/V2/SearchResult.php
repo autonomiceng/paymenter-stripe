@@ -19,6 +19,7 @@ class SearchResult extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Strip
     const OBJECT_NAME = 'v2.search_result';
 
     use \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiOperations\Request;
+    use \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiOperations\SdkUsage;
 
     /**
      * @return string the base URL for the given class
@@ -67,7 +68,7 @@ class SearchResult extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Strip
                 $next_page_url,
                 $params,
                 null,
-                [],
+                $this->sdkUsage,
                 'v2'
             );
             $obj = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util::convertToStripeObject($response, $opts, 'v2');

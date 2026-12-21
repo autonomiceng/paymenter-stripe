@@ -22,8 +22,13 @@ class GbBankAccountService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\L
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function all($params = null, $opts = null)
-    {
+    public function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->requestCollection('get', '/v2/core/vault/gb_bank_accounts', $params, $opts);
     }
 
@@ -40,8 +45,14 @@ class GbBankAccountService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\L
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\CannotProceedException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ControlledByAlternateResourceException
      */
-    public function archive($id, $params = null, $opts = null)
-    {
+    public function archive(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/core/vault/gb_bank_accounts/%s/archive', $id), $params, $opts);
     }
 
@@ -58,8 +69,13 @@ class GbBankAccountService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\L
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\InvalidVaultedCredentialException
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\QuotaExceededException
      */
-    public function create($params = null, $opts = null)
-    {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v2/core/vault/gb_bank_accounts', $params, $opts);
     }
 
@@ -74,8 +90,14 @@ class GbBankAccountService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\L
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($id, $params = null, $opts = null)
-    {
+    public function retrieve(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', $this->buildPath('/v2/core/vault/gb_bank_accounts/%s', $id), $params, $opts);
     }
 
@@ -90,8 +112,14 @@ class GbBankAccountService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\L
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ControlledByAlternateResourceException
      */
-    public function unarchive($id, $params = null, $opts = null)
-    {
+    public function unarchive(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', $this->buildPath('/v2/core/vault/gb_bank_accounts/%s/unarchive', $id), $params, $opts);
     }
 }

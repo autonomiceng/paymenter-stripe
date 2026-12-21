@@ -22,8 +22,14 @@ class EphemeralKeyService extends AbstractService
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function delete($id, $params = null, $opts = null)
-    {
+    public function delete(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('delete', $this->buildPath('/v1/ephemeral_keys/%s', $id), $params, $opts);
     }
 
@@ -37,9 +43,13 @@ class EphemeralKeyService extends AbstractService
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function create($params = null, $opts = null)
-    {
-        if (!$opts || !isset($opts['stripe_version'])) {
+    public function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+        if (!$opts || $opts instanceof \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Secret || !isset($opts['stripe_version'])) {
             throw new \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\InvalidArgumentException('stripe_version must be specified to create an ephemeral key');
         }
 

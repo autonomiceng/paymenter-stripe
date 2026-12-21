@@ -146,6 +146,10 @@ class ObjectTypes
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\TaxRate::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\TaxRate::class,
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Configuration::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Configuration::class,
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\ConnectionToken::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\ConnectionToken::class,
+            \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeployPlan::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeployPlan::class,
+            \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceAsset::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceAsset::class,
+            \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceAssetVersion::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceAssetVersion::class,
+            \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceDeployGroup::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\DeviceDeployGroup::class,
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Location::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Location::class,
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\OnboardingLink::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\OnboardingLink::class,
             \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Reader::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal\Reader::class,
@@ -204,6 +208,9 @@ class ObjectTypes
         \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\RecipientVerification::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\RecipientVerification::class,
         \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\Transaction::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\Transaction::class,
         \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\TransactionEntry::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\MoneyManagement\TransactionEntry::class,
+        \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountActivity::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountActivity::class,
+        \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountEvaluation::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountEvaluation::class,
+        \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountSignal::OBJECT_NAME => \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\V2\Signals\AccountSignal::class,
         // v2 object classes: The end of the section generated from our OpenAPI spec
     ];
 }

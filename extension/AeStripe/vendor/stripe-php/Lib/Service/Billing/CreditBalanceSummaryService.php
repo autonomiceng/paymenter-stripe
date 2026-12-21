@@ -21,8 +21,13 @@ class CreditBalanceSummaryService extends \Paymenter\Extensions\Gateways\AeStrip
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function retrieve($params = null, $opts = null)
-    {
+    public function retrieve(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('get', '/v1/billing/credit_balance_summary', $params, $opts);
     }
 }

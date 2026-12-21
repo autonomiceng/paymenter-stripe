@@ -12,15 +12,19 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Terminal;
  * @property string $id Unique identifier for the object.
  * @property string $object String representing the object's type. Objects of the same type share the same value.
  * @property null|(object{api_error: null|(object{advice_code?: string, charge?: string, code?: string, decline_code?: string, doc_url?: string, message?: string, network_advice_code?: string, network_decline_code?: string, param?: string, payment_intent?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentIntent, payment_method?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentMethod, payment_method_type?: string, request_log_url?: string, setup_intent?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\SetupIntent, source?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Account|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\BankAccount|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Card|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Source, type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), collect_inputs?: (object{inputs: ((object{custom_text: null|(object{description: null|string, skip_button: null|string, submit_button: null|string, title: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), email?: (object{value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), numeric?: (object{value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), phone?: (object{value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), required: null|bool, selection?: (object{choices: ((object{id: null|string, style: null|string, text: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[], id: null|string, text: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), signature?: (object{value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), skipped?: bool, text?: (object{value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), toggles: null|((object{default_value: null|string, description: null|string, title: null|string, value: null|string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[], type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject))[], metadata: null|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), collect_payment_method?: (object{collect_config?: (object{enable_customer_cancellation?: bool, skip_tipping?: bool, tipping?: (object{amount_eligible?: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), payment_intent: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentIntent, payment_method?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentMethod}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), confirm_payment_intent?: (object{confirm_config?: (object{return_url?: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), payment_intent: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentIntent}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), failure_code: null|string, failure_message: null|string, print_content?: (object{image?: (object{created_at: int, filename: string, size: int, type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), process_payment_intent?: (object{payment_intent: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentIntent, process_config?: (object{enable_customer_cancellation?: bool, return_url?: string, skip_tipping?: bool, tipping?: (object{amount_eligible?: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), process_setup_intent?: (object{generated_card?: string, process_config?: (object{enable_customer_cancellation?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), setup_intent: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\SetupIntent}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), refund_payment?: (object{amount?: int, charge?: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Charge, metadata?: \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject, payment_intent?: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\PaymentIntent, reason?: string, refund?: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Refund, refund_application_fee?: bool, refund_payment_config?: (object{enable_customer_cancellation?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), reverse_transfer?: bool}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), set_reader_display?: (object{cart: null|(object{currency: string, line_items: (object{amount: int, description: string, quantity: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject)[], tax: null|int, total: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), status: string, type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $action The most recent action performed by the reader.
+ * @property null|(object{completion_status: string, latest_deploy_plan: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $deployment_details Details about the last deployment for this Reader.
+ * @property null|DeviceDeployGroup|string $device_deploy_group The DeviceDeployGroup which this reader belongs to.
  * @property null|string $device_sw_version The current software version of the reader.
  * @property string $device_type Device type of the reader.
  * @property null|string $ip_address The local IP address of the reader.
  * @property string $label Custom label given to the reader for easier identification.
+ * @property null|int $last_reported_at The last time this reader reported to Stripe backend. Measured in seconds since the Unix epoch.
  * @property null|int $last_seen_at The last time this reader reported to Stripe backend. Timestamp is measured in milliseconds since the Unix epoch. Unlike most other Stripe timestamp fields which use seconds, this field uses milliseconds.
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|Location|string $location The location identifier of the reader.
  * @property \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject $metadata Set of <a href="https://docs.stripe.com/api/metadata">key-value pairs</a> that you can attach to an object. This can be useful for storing additional information about the object in a structured format.
  * @property string $serial_number Serial number of the reader.
+ * @property null|(object{device_asset_versions?: (DeviceAssetVersion|string)[], version: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $software A description of software versions on this reader.
  * @property null|string $status The networking status of the reader. This value is <code>null</code> for mobile readers. We do not recommend using this field in flows that may block taking payments.
  */
 class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
@@ -69,8 +73,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function create($params = null, $options = null)
-    {
+    public static function create(
+        $params = null,
+        #[\SensitiveParameter]
+        $options = null
+    ) {
+        $options = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($options);
         self::_validateParams($params);
         $url = static::classUrl();
 
@@ -91,8 +99,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function delete($params = null, $opts = null)
-    {
+    public function delete(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
 
         $url = $this->instanceUrl();
@@ -105,15 +117,19 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
     /**
      * Returns a list of <code>Reader</code> objects.
      *
-     * @param null|array{device_type?: string, ending_before?: string, expand?: string[], limit?: int, location?: string, serial_number?: string, starting_after?: string, status?: string} $params
+     * @param null|array{deployment_details?: array{completion_statuses: string[]}, device_deploy_group?: string, device_type?: string, ending_before?: string, expand?: string[], limit?: int, location?: string, serial_number?: string, starting_after?: string, status?: string} $params
      * @param null|array|string $opts
      *
      * @return \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection<Reader> of ApiResources
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -129,8 +145,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();
@@ -150,8 +170,13 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function update($id, $params = null, $opts = null)
-    {
+    public static function update(
+        $id,
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         self::_validateParams($params);
         $url = static::resourceUrl($id);
 
@@ -170,8 +195,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function cancelAction($params = null, $opts = null)
-    {
+    public function cancelAction(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/cancel_action';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -187,8 +216,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function collectInputs($params = null, $opts = null)
-    {
+    public function collectInputs(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/collect_inputs';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -204,8 +237,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function collectPaymentMethod($params = null, $opts = null)
-    {
+    public function collectPaymentMethod(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/collect_payment_method';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -221,8 +258,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function confirmPaymentIntent($params = null, $opts = null)
-    {
+    public function confirmPaymentIntent(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/confirm_payment_intent';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -238,8 +279,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function processPaymentIntent($params = null, $opts = null)
-    {
+    public function processPaymentIntent(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/process_payment_intent';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -255,8 +300,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function processSetupIntent($params = null, $opts = null)
-    {
+    public function processSetupIntent(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/process_setup_intent';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -272,8 +321,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function refundPayment($params = null, $opts = null)
-    {
+    public function refundPayment(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/refund_payment';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);
@@ -289,8 +342,12 @@ class Reader extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\ApiResource
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function setReaderDisplay($params = null, $opts = null)
-    {
+    public function setReaderDisplay(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = $this->instanceUrl() . '/set_reader_display';
         list($response, $opts) = $this->_request('post', $url, $params, $opts);
         $this->refreshFrom($response, $opts);

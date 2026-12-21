@@ -14,7 +14,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Billing;
  * @property CreditGrant|string $credit_grant The credit grant associated with this credit balance transaction.
  * @property null|(object{amount: (object{monetary: null|(object{currency: string, value: int}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), credits_applied: null|(object{invoice: string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Invoice, invoice_line_item: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject), type: string}&\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\StripeObject) $debit Debit details for this credit balance transaction. Only present if type is <code>debit</code>.
  * @property int $effective_at The effective time of this credit balance transaction.
- * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. If the object exists in test mode, the value is <code>false</code>.
+ * @property bool $livemode If the object exists in live mode, the value is <code>true</code>. Otherwise, the value is <code>false</code>, including for objects in a sandbox.
  * @property null|string|\Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\TestHelpers\TestClock $test_clock ID of the test clock this credit balance transaction belongs to.
  * @property null|string $type The type of credit balance transaction (credit or debit).
  */
@@ -35,8 +35,12 @@ class CreditBalanceTransaction extends \Paymenter\Extensions\Gateways\AeStripe\S
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function all($params = null, $opts = null)
-    {
+    public static function all(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $url = static::classUrl();
 
         return static::_requestPage($url, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Collection::class, $params, $opts);
@@ -52,8 +56,12 @@ class CreditBalanceTransaction extends \Paymenter\Extensions\Gateways\AeStripe\S
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public static function retrieve($id, $opts = null)
-    {
+    public static function retrieve(
+        $id,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::parse($opts);
         $instance = new static($id, $opts);
         $instance->refresh();

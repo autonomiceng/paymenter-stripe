@@ -11,6 +11,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service\V2;
  * @property Commerce\CommerceServiceFactory $commerce
  * @property Core\CoreServiceFactory $core
  * @property MoneyManagement\MoneyManagementServiceFactory $moneyManagement
+ * @property Signals\SignalsServiceFactory $signals
  * @property TestHelpers\TestHelpersServiceFactory $testHelpers
  */
 class V2ServiceFactory extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Service\AbstractServiceFactory
@@ -23,6 +24,7 @@ class V2ServiceFactory extends \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\S
         'commerce' => Commerce\CommerceServiceFactory::class,
         'core' => Core\CoreServiceFactory::class,
         'moneyManagement' => MoneyManagement\MoneyManagementServiceFactory::class,
+        'signals' => Signals\SignalsServiceFactory::class,
         'testHelpers' => TestHelpers\TestHelpersServiceFactory::class,
     ];
 

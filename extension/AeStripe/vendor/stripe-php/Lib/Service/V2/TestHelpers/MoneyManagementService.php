@@ -22,8 +22,13 @@ class MoneyManagementService extends \Paymenter\Extensions\Gateways\AeStripe\Sdk
      *
      * @throws \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiErrorException if the request fails
      */
-    public function recipientVerifications($params = null, $opts = null)
-    {
+    public function recipientVerifications(
+        $params = null,
+        #[\SensitiveParameter]
+        $opts = null
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
+
         return $this->request('post', '/v2/test_helpers/money_management/recipient_verifications', $params, $opts);
     }
 }

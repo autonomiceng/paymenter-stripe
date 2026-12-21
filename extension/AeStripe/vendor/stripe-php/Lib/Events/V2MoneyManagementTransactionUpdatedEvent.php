@@ -30,8 +30,13 @@ class V2MoneyManagementTransactionUpdatedEvent extends \Paymenter\Extensions\Gat
         return \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util::convertToStripeObject($object, $options, $apiMode);
     }
 
-    public static function constructFrom($values, $opts = null, $apiMode = 'v2')
-    {
+    public static function constructFrom(
+        $values,
+        #[\SensitiveParameter]
+        $opts = null,
+        $apiMode = 'v2'
+    ) {
+        $opts = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\RequestOptions::protect($opts);
         $evt = parent::constructFrom($values, $opts, $apiMode);
         if (null !== $evt->data) {
             $evt->data = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\EventData\V2MoneyManagementTransactionUpdatedEventData::constructFrom($evt->data, $opts, $apiMode);
