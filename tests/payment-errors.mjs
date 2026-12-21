@@ -66,7 +66,11 @@ async function installStripe(page, expressThrows) {
         window.Alpine = { data: (_, factory) => { window.setupFactory = factory; } };
         window.Stripe = () => ({
             elements: (options) => { window.elementOptions = options; let updated; return window.elementsInstance = {
-                on(name, fn) { if (name === 'update-end') updated = fn; }, update() { updated?.(); }, async submit() {
+                on(name, fn) { if (name === 'update-end') updated = fn; }, update() {
+                    const result = failure.startsWith('options') ? {error: {type: 'invalid_request_error', message: 'Raw option detail'}} : {};
+                    if (failure === 'options-result') return Promise.resolve(result);
+                    updated?.(result);
+                }, async submit() {
                 if (failure === 'updates') return { error: { type: 'api_connection_error' } };
                 return {};
             }, async fetchUpdates() {
@@ -221,7 +225,7 @@ try {
             await page.locator('#payment-element').evaluate(element => { element.style.minHeight = '900px'; });
         }
         const fallback = name === 'pay' ? 'Could not check the payment. Refresh the invoice for its status.' : 'Could not save your payment method. Try again.';
-        for (const failure of ['network', 'confirmation', ...(name === 'pay' ? ['updates', 'server-decline'] : []), 'consent', 'decline']) {
+        for (const failure of ['network', 'confirmation', ...(name === 'pay' ? ['options-event', 'options-result', 'updates', 'server-decline'] : []), 'consent', 'decline']) {
             await page.evaluate(value => { window.failure = value; }, failure);
             const before = await page.evaluate(() => confirms);
             const clearsBefore = await page.evaluate(() => clears);
@@ -246,7 +250,7 @@ try {
                 assert.equal(await page.locator('[role=alert]').textContent(), '',
                     'Entering another card clears the decline');
             }
-            if (['network', 'consent', 'updates'].includes(failure)) assert.equal(await page.evaluate(() => confirms), before, 'Failed preparation cannot confirm');
+            if (['network', 'consent', 'updates', 'options-event', 'options-result'].includes(failure)) assert.equal(await page.evaluate(() => confirms), before, 'Failed preparation cannot confirm');
         }
         if (name === 'billing-agreement' && linkDisplay === 'above_card' && !expressThrows) {
             assert.equal(await page.locator('#express-checkout').isVisible(), true);
