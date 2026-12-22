@@ -371,7 +371,8 @@ why. If Stripe kept nothing, there is no bill. Every other dispute state records
 disputed amount, which can change.
 
 If Stripe gives money back after the loss, the ledger row and its cash transaction fall
-to what it still keeps, and staff get one notice with the amount and the bill to check.
+to what it still keeps, and staff get one notice with the amount and, unless it was cancelled,
+the bill to check.
 The issued bill does not change by itself. A lost account credit top-up is billed like any
 other payment: its unused credit stays on the account, and the customer can pay the bill with it.
 
