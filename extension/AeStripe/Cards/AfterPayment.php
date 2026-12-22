@@ -123,7 +123,7 @@ final class AfterPayment
                     default => 'provider HTTP ' . $status,
                 };
                 $this->savedNotices->savedNoticeAccessWarning($reason, $notice, $saving ? 'saving' : 'intent');
-                if (in_array($status, [null, 401, 403, 429], true) || $status >= 500) break;
+                if ($e->error->unavailable || $e->error->accessRefused()) break;
             } catch (\Throwable $e) {
                 $this->savedNotices->deferSavedNotice($notice);
                 $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $notice, $saving ? 'saving' : 'intent');

@@ -273,12 +273,14 @@ remain intact; retiring the form cannot discard a pending closed-invoice return.
 Owned `refund.created`, `refund.failed` and `refund.updated` events run the sweep's step
 at once: read Stripe, then record the result under the same locks. A completed return
 changes when its own refund has failed, and goes to review when a different refund is
-recorded on its payment; an older successful read applied late changes nothing. If Stripe cannot be read, the return goes to review and due, and the
+recorded on its payment; an older successful read applied late changes nothing. If Stripe cannot answer (no reply, a rate limit or a
+server error) or refuses the key, the return stays as it is and due. Nobody is told about the return until 23 hours pass without an
+answer, then it goes to review and staff get one notice. A refused key raises the gateway's own staff notice at once. The
 webhook answers an error so Stripe sends the event again. A refund can fail after a succeeded notice: proved
 failure withdraws the cash refund and becomes credit once, posting a keyed credit transfer. Disputed outcomes are held for reconciliation. A completion notice
 is due until `notified` matches the current state/reason, even after a prior pending
 notice. The five-minute sweep reads at most 100 indexed due allocations and stops
-its batch on a connection or authentication failure.
+its batch while Stripe cannot answer or refuses the key.
 
 Recovery reconciles refund metadata before every send, with complete pagination
 (up to our 1,000-refund inspection cap). Incomplete or foreign history, disputes,
@@ -295,7 +297,7 @@ recorded in full. Each validated excess reserves an entry in the settlement
 transaction. After
 commit, AE Stripe returns the excess to the original method. The five-minute
 `ae-stripe:receipt-returns` task selects up to 100 indexed due allocations and stops
-on a connection or authentication failure. Refund read/write access is required.
+while Stripe cannot answer or refuses the key. Refund read/write access is required.
 
 Each immutable allocation has a payment/allocation/amount-bound idempotency key.
 Recovery verifies customer, currency, dispute status and complete refund history

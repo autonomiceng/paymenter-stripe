@@ -86,7 +86,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         // Core finds the settings row through the calling class, so Settings reads and caches through this class.
         $this->settings = new Stripe\Settings(fn ($key) => parent::config($key),
             function (array ...$values) { $this->config = array_replace($this->config, ...$values); });
-        $this->client = new Stripe\Client($this->settings);
+        $this->refusals = new Payments\Refusals($this->settings);
+        $this->client = new Stripe\Client($this->settings, $this->refusals);
         $this->endpoint = new Stripe\Endpoint($this->settings);
         $this->fees = new Payments\Fees($this->client);
         $this->customers = new Cards\Customers($this->client);
@@ -97,9 +98,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->duplicates = new Cards\Duplicates($this->client);
         $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
-        $this->returns = new Receipts\Returns($this->client);
+        $this->returns = new Receipts\Returns($this->client, $this->refusals);
         $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
-        $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);

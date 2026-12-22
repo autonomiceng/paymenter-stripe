@@ -72,7 +72,6 @@ final class Commands
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
-                    if (!$error->unknown) $this->refusals->notifyPaymentAccessRefusal();
                     throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: true);
                 }
             }

@@ -130,14 +130,14 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($norma
 };
 $deliver($s);
 $GLOBALS['stripeHandler'] = $normal;
-check($status($i)['state'] === 'review' && count($s->posts) === 1 && !credits() && count(payments()) === 1,
-    'A non-object refund response stops the send pass and leaves the receipt in review');
+check($status($i)['state'] === 'reserved' && count($s->posts) === 1 && !credits() && count(payments()) === 1,
+    'A non-object refund response stops the send pass and leaves the return due');
 
 // The customer has overpaid and Stripe's refund response is lost.
 [$i, $s] = $setup();
 $s->lose = true;
 $deliver($s);
-check($status($i)['state'] === 'review' && count($s->refunds) === 1 && !credits(), 'A lost refund response cannot create spendable credit');
+check($status($i)['state'] === 'reserved' && count($s->refunds) === 1 && !credits() && !notices(), 'A lost refund response waits for the next read and cannot create spendable credit');
 $setReturn('pi_return:excess', ['sent_at' => time() - 3 * 86400]);
 invoke($gateway, 'retryReceiptReturns');
 $deliver($s);
@@ -602,16 +602,25 @@ foreach (['succeeded', 'failed'] as $outcome) {
     check($outcome === 'failed' ? credits()['7:usd'] === 20.0 : !credits(), 'Closed receipt fallback credits only a proved failed refund');
 }
 
-foreach ([401, 503] as $outageStatus) {
+$returnAudits = fn () => array_filter(audits(), fn ($audit) => $audit['event'] === 'ae_stripe_receipt_return');
+// Who was told that Stripe refused the key: one entry per delivered gateway notice.
+$accessNotices = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_access_refused:staff')->where('state', 'sent')->pluck('recipient_id')->all();
+foreach ([401, 429, 503] as $outageStatus) {
     [$i, $s] = $setup(); $normal = $GLOBALS['stripeHandler'];
     $customerNotices = fn () => array_filter(notices(), fn ($n) => $n['user_id'] === $i->user_id);
     $GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $path === '/refunds'
         ? throw new StripeFixtureError($outageStatus) : $normal($verb, $path, $data, $request);
-    $deliver($s);
+    $deliver($s); invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
+    // Only a refused key tells staff, once, on the gateway notice.
+    $access = $outageStatus === 401 ? [99] : [];
+    same('HTTP ' . $outageStatus . ': the return stays due with nobody told about it', ['reserved', true, $access, count($access), 0],
+        [$status($i)['state'], $returns()['pi_return:excess']['due_at'] !== null, $accessNotices(), count(notices()), count($returnAudits())]);
+    $setReturn('pi_return:excess', ['updated_at' => time() - 86400]);
+    invoke($gateway, 'retryReceiptReturns');
     $a = $status($i);
     check($a['state'] === 'review' && $returns()['pi_return:excess']['due_at'] !== null && !$customerNotices()
-        && count(audits()) === 1 && count(notices()) === 1 && notices()[0]['user_id'] === 99,
-        'HTTP ' . $outageStatus . ': a Stripe access outage records the return audit and staff alert without a customer attention notice');
+        && count($returnAudits()) === 1 && count(notices()) === count($access) + 1 && notices()[count($access)]['user_id'] === 99,
+        'HTTP ' . $outageStatus . ': past the checking window the return audit and staff alert appear without a customer attention notice');
     $GLOBALS['stripeHandler'] = $normal; $s->intent->customer = 'cus_other'; // Access returns, but verification still holds the same review reason.
     invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
     check($status($i)['state'] === 'review' && $status($i)['reason'] === $a['reason'] && count($customerNotices()) === 1,
@@ -621,7 +630,31 @@ foreach ([401, 503] as $outageStatus) {
         'A later return state change sends its customer completion notice exactly once');
 }
 
-foreach ([new ConnectionException('Offline'), new StripeFixtureError(401), new StripeFixtureError(403)] as $outage) {
+// A rate limit on a refund already on its way changes nothing, however old the refund, and the next read settles it.
+[$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
+$setReturn('pi_return:excess', ['sent_at' => time() - 3 * 86400]);
+$before = [$status($i), count(notices()), count(audits())];
+$normal = $GLOBALS['stripeHandler']; $GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(429);
+invoke($gateway, 'retryReceiptReturns');
+same('A rate limited check leaves a pending refund as it was', $before, [$status($i), count(notices()), count(audits())]);
+$GLOBALS['stripeHandler'] = $normal; current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
+check($status($i)['state'] === 'refunded' && count($s->posts) === 1 && count($returnAudits()) === 2, 'The next read settles the refund without another send or a review');
+
+// A key that can read refunds but not send one is refused inside the payment lock.
+[$i, $s] = $setup(); $normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $verb === 'post' ? throw new StripeFixtureError(403) : $normal($verb, $path, $data, $request);
+$deliver($s); invoke($gateway, 'retryReceiptReturns');
+same('A key refused on the refund send tells staff once', ['reserved', [99], 1], [$status($i)['state'], $accessNotices(), count(notices())]);
+
+// A dispute or refund event read with a refused key raises the same single notice.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$normal = $GLOBALS['stripeHandler']; $GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(401);
+foreach (['charge.dispute.created', 'refund.updated'] as $type) rejects(fn () => $gateway->webhook(eventRequest((object) ['id' => 'du_refused',
+    'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 500, 'status' => 'needs_response'], type: $type)), 'Stripe request failed');
+same('A refused key found by events tells staff once', [[99], 1], [$accessNotices(), count(notices())]);
+$GLOBALS['stripeHandler'] = $normal;
+
+foreach ([new ConnectionException('Offline'), new StripeFixtureError(401), new StripeFixtureError(403), new StripeFixtureError(429)] as $outage) {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
     $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:outage', 1000);
     $setReturn('pi_return:excess', ['due_at' => 1]);
@@ -629,7 +662,7 @@ foreach ([new ConnectionException('Offline'), new StripeFixtureError(401), new S
     $calls = 0; $GLOBALS['stripeHandler'] = function () use (&$calls, $outage) { ++$calls; throw $outage; };
     invoke($gateway, 'retryReceiptReturns');
     check($calls === 1 && $returns()['pi_return:domains:outage']['due_at'] === 2,
-        'Receipt sweep stops its indexed due batch after the first connection or authentication failure');
+        'Receipt sweep stops its indexed due batch after the first connection, authentication or rate limit failure');
 }
 
 foreach ([['jpy', 20, 10, 10], ['ugx', 2000, 10, 1000]] as [$currency, $received, $total, $excess]) {

@@ -411,6 +411,7 @@ seen. A fee on the native transaction, zero included, is final and ends the row.
 The hourly recovery task checks the oldest 100 pending fees. Each check reads the
 PaymentIntent once, with its latest charge and balance transaction expanded.
 A missing balance transaction, missing fee data or invalid conversion rate stays pending; errors go to the application log.
+Any Stripe request refused for the API key raises the gateway's staff notice, once per key.
 Pending funds already have a final fee. No rate is estimated.
 Stripe lookups finish before user and invoice locks serialize webhook and task writes.
 After 72 hours without a fee, staff receive one native inbox notice per recipient,

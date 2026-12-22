@@ -71,6 +71,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
 - Help: tell customers to open a ticket (`Payments/Rules.php`).
 - Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to reasons.
+  `Stripe/Client.php` tells staff once when the key is refused; callers only handle their own work.
 - Amounts people see: format them in `Stripe/Money.php` with the actual currency.
 - Customer: `Cards/Customers.php` `id()` reads a user's Stripe customer; `owns()` says if an object or id is theirs.
 - Logging: a fixed message `'AeStripe <what happened>'` with local ids and exception classes as context, never a Stripe

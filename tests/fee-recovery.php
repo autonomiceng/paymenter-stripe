@@ -129,6 +129,12 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     check($deliver()['status'] === 200 && $pending() && count($GLOBALS['reportedErrors'] ?? []) === $reports
         && end(Illuminate\Support\Facades\Log::$warnings) === ['AeStripe payment fee read will retry', ['invoice_id' => 12, 'http_status' => 404, 'code' => null]],
         'Missing remote balance logs only local context and stays pending');
+    $notices = count(Notification::$rows);
+    Http::$handler = fn () => throw new \Illuminate\Http\Client\RequestException(401);
+    invoke($gateway, 'retryPaymentFees'); invoke($gateway, 'retryPaymentFees');
+    $told = array_filter(DB::$tables['ae_stripe_outbox'], fn ($row) => $row['kind'] === 'ae_stripe_access_refused:staff' && $row['state'] === 'sent');
+    same('A refused key found by fee reads tells staff once and keeps the fee pending', [[99], 1, true],
+        [array_column($told, 'recipient_id'), count(Notification::$rows) - $notices, $pending()]);
     Http::$handler = $oldHandler; $balance = ['fee' => 42, 'currency' => 'usd'];
     invoke($gateway, 'retryPaymentFees');
     check(!$pending(), 'Remote balance recovers after lookup failure');
