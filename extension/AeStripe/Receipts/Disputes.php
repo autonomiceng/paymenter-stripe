@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
-use App\Models\{Credit, Invoice, Service};
+use App\Models\{Credit, Invoice, Service, ServiceUpgrade};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -206,7 +206,7 @@ final class Disputes
         $bill = Invoice::create(['user_id' => $current->user_id, 'currency_code' => $current->currency_code,
             'status' => Invoice::STATUS_PENDING, 'due_at' => now()->addDays((int) config('settings.cronjob_invoice'))]);
         $services = implode(', ', array_map(self::serviceName(...), self::services($current)));
-        $reason = sprintf(self::returnedInFull($current) ? 'Payment on %s returned twice, by us and by the bank' : 'Bank reversed payment on %s', Staff::invoiceLabel($current));
+        $reason = 'Bank reversed payment on ' . Staff::invoiceLabel($current);
         $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($minor, $current->currency_code),
             'description' => mb_strimwidth($reason . ($services === '' ? '' : ': ' . $services), 0, 255, '…')]);
         if ($fee) $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($fee, $current->currency_code), 'description' => 'Dispute fee']);
@@ -295,14 +295,24 @@ final class Disputes
     }
 
     /**
-     * The services the disputed invoice bills that its customer still owns, locked. An upgrade line names an upgrade, not a
-     * service; a service staff moved to another customer stays theirs.
+     * The services the disputed invoice paid for that its customer still owns, locked: those on its lines, directly or by a
+     * paid upgrade, or for a dispute's own bill those of the invoice it replaced. A service staff moved to another customer
+     * stays theirs.
      */
     private static function services(Invoice $current): array
     {
+        // A bill is always newer than the invoice it replaces, so this ends.
+        while ($replaced = Ledger::receiptRows()->where('bill_invoice_id', $current->id)->where('invoice_id', '<', $current->id)->value('invoice_id')) {
+            $current = Invoice::findOrFail($replaced);
+        }
         $ids = [];
         foreach ($current->items as $item) {
-            if ($item->reference_type === (new Service)->getMorphClass() && $item->reference_id) $ids[(int) $item->reference_id] = (int) $item->reference_id;
+            $id = match ($item->reference_type) {
+                (new Service)->getMorphClass() => $item->reference_id,
+                (new ServiceUpgrade)->getMorphClass() => $item->reference?->service_id,
+                default => null,
+            };
+            if ($id) $ids[(int) $id] = (int) $id;
         }
         return array_filter(PaymentLock::lockPaymentServices(array_values($ids)), fn ($service) => (int) $service->user_id === (int) $current->user_id);
     }

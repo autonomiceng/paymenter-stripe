@@ -372,9 +372,8 @@ transaction for what Stripe kept, and its bill asks for that amount. Kept is the
 the dispute's balance transactions took less what they gave back, without fees. It can
 exceed the payment, or take a refunded payment a second time, so refunds never reduce it.
 A loss with no usable balance transaction returns 409 so Stripe retries, and the log says
-why. If Stripe kept nothing, there is no bill. When the payment had already gone back in full,
-the bill's line says it was returned twice. A bill issued before that refund was recorded keeps
-its line. Every other dispute state records Stripe's disputed amount, which can change.
+why. If Stripe kept nothing, there is no bill. Every other dispute state records Stripe's
+disputed amount, which can change.
 
 With a [dispute fee](settings.md) set, a new bill gets a second line, Dispute fee, for that
 amount when Stripe's balance transactions show a fee for the dispute: one line per dispute,

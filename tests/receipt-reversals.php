@@ -761,6 +761,32 @@ foreach ([60 => 2000, 100 => 6000] as $collected => $excess) {
         && !$s->posts, 'Confirmed returns clear the shared surplus without another payout');
 }
 
+// The payment of a replacement bill, or of a plan upgrade, pays for hosting that neither line names directly.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+$original = $s->intent;
+foreach (['first' => null, 'second' => 'pi_replacement', 'third' => 'pi_replacement2'] as $round => $payment) {
+    if ($payment) {
+        $s->intent = (object) (['id' => $payment, 'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
+        $deliver($s);
+        check($kept->fresh()->status === 'active' && !$marked($kept), "Paying the bill of the $round round's earlier loss restarts the hosting");
+    }
+    $s->dispute = (object) ['id' => 'du_' . $round, 'payment_intent' => $payment ?? 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    check($kept->fresh()->status === 'suspended' && $marked($kept) && $kept->fresh()->expires_at === null, "A dispute on the $round payment suspends the hosting it paid for");
+    $s->dispute->status = 'lost';
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    $bill = Invoice::latest('id')->first();
+    check($kept->fresh()->status === 'suspended' && $bill->status === 'pending' && str_contains($bill->items()->first()->description, $kept->product->name),
+        "Losing the $round dispute keeps the hosting suspended and its bill names the hosting");
+}
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$kept = nativeService(); $upgrade = App\Models\ServiceUpgrade::create(['service_id' => $kept->id, 'plan_id' => $kept->plan_id, 'product_id' => $kept->product_id, 'invoice_id' => $i->id, 'status' => 'completed']);
+$i->items()->update(['reference_type' => App\Models\ServiceUpgrade::class, 'reference_id' => $upgrade->id]);
+$s->dispute = (object) ['id' => 'du_upgrade', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+check($kept->fresh()->status === 'suspended' && $marked($kept), 'A dispute on a paid plan upgrade suspends the upgraded hosting');
+
 // Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
 [$i, $s] = $setup(2000, 20); $deliver($s);
 $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
