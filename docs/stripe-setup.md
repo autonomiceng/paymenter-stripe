@@ -24,8 +24,10 @@ mode: set them up in test mode first, then again in live mode.
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_reinstated` | Records disputes and money the bank gives back; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
+| `radar.early_fraud_warning.created` | Tells staff about an [early fraud warning](#early-fraud-warnings) on a payment |
 
-If you edit the endpoint, keep these events. You can keep an existing endpoint while its API version has the same release
+If you edit the endpoint, keep these events. If an update of AE Stripe adds one, add it to your existing endpoint in Stripe:
+saving the gateway with unchanged keys does not. You can keep an existing endpoint while its API version has the same release
 name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another release is
 refused when you save credentials; the message says how to replace it.
 
@@ -62,6 +64,14 @@ In the **Customer emails** settings:
 - [ ] Check **Request 3D Secure for payments over**: 200 by default, empty for off. A payment the customer makes above it is asked too.
 - Optional: a Radar rule such as `Request 3D Secure if :risk_level: != 'normal'` covers other payments, but custom rules
   need Radar Plus or Pro, billed per screened payment (stripe.com/radar/pricing).
+
+## Early fraud warnings
+
+A card issuer can report a payment as likely fraud before the customer disputes it. AE Stripe then tells staff who can
+edit invoices once, with a link to the invoice, and changes nothing else. Many of these warnings become disputes. A full
+refund before then avoids the dispute and its fee, but a registered domain cannot be returned to the registrar, so its
+cost is lost either way. The restricted key needs no extra permission. To test it, pay in test mode with the card
+[`4000 0000 0000 5423`](https://docs.stripe.com/testing#disputes).
 
 ## Dispute prevention (optional)
 

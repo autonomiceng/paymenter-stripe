@@ -766,6 +766,27 @@ $links = array_merge($links, array_column(array_filter(notices(), fn ($notice) =
 check($links === array_fill(0, 5, url('/admin/invoice/invoices/' . $i->id . '/edit')),
     'Refund, dispute, return, checkout and charge recovery notices open the native staff invoice page');
 
+// The card issuer's fraud warning tells staff once and changes nothing else about the payment.
+[$i, $s] = $setup(12000, 120); $deliver($s);
+$recorded = fn () => [payments(), moneyRows(), credits(), audits(), $returns(), $refunded(), $i->fresh()->status, count($s->posts)];
+$settled = $recorded(); $shown = count(notices());
+$warn = fn (array $values = []) => $gateway->webhook(eventRequest((object) ($values + ['id' => 'issfr_first', 'object' => 'radar.early_fraud_warning',
+    'actionable' => true, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'created' => 1793400000, 'fraud_type' => 'misc', 'livemode' => false]),
+    type: 'radar.early_fraud_warning.created'));
+$warn(['id' => 'issfr_closed', 'actionable' => false]);
+same('A warning on a payment already refunded or disputed tells staff nothing', $shown, count(notices()));
+$other = Gateway::create(['name' => 'Other', 'extension' => 'Other', 'type' => 'gateway', 'enabled' => true]);
+$ours = InvoiceTransaction::where('transaction_id', 'pi_return')->value('gateway_id');
+InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $other->id]);
+$warn(['id' => 'issfr_foreign']);
+same('A warning on another gateway\'s payment tells staff nothing', $shown, count(notices()));
+InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $ours]);
+$other->forceDelete();
+$warn(); $warn();
+same('A redelivered fraud warning is one staff notice that names the payment and opens its invoice', [['user_id' => 99, 'title' => 'Fraud warning on INV-12',
+    'body' => '$120.00 may become a dispute. Refund it or keep the payment.', 'url' => url('/admin/invoice/invoices/' . $i->id . '/edit')]], array_slice(notices(), $shown));
+same('A fraud warning changes nothing about the payment', $settled, $recorded());
+
 // A staff role without access to the destination must not receive invoice details.
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
 $restricted = [];

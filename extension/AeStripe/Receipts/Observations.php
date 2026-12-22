@@ -33,34 +33,11 @@ final class Observations
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
         // The signed event locates the receipt; only canonical state is recorded below.
-        $paymentId = $object->payment_intent ?? null;
-        if (!$paymentId && is_string($object->charge ?? null)) {
-            $charge = $this->client->request('get', '/charges/' . $object->charge);
-            abort_unless(($charge->id ?? null) === $object->charge, 409);
-            $paymentId = $charge->payment_intent ?? null;
-        }
-        if (!$paymentId) return; // Not a PaymentIntent receipt.
-        abort_unless(is_string($paymentId) && preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
-        $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
-        // A payment the bundled gateway took before the move is claimed under the lock below; another gateway's is not ours.
-        $bundled = $payment && ($payment->gateway->extension ?? null) !== 'AeStripe';
-        if ($bundled && !(BundledGateway::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return;
-        $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
-        if (!$payment && !$row) {
-            // Reuse the gateway's checkout ownership checks. A reversal can
-            // arrive before settlement; retry it rather than discarding owned money.
-            if ($this->fees->feeSettlementExpected($paymentId)) abort(409);
-            return;
-        }
-        $invoice = $payment?->invoice ?? Invoice::findOrFail($row->invoice_id);
+        if (!$owned = $this->ownedPayment($object)) return;
+        [$paymentId, $invoice, , $bundled] = $owned;
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
-        $latestPayment = $latest->payment_intent ?? null;
-        if (!$latestPayment && is_string($latest->charge ?? null)) {
-            $charge = $this->client->request('get', '/charges/' . $latest->charge);
-            abort_unless(($charge->id ?? null) === $latest->charge, 409);
-            $latestPayment = $charge->payment_intent ?? null;
-        }
+        $latestPayment = $this->paymentIntentOf($latest);
         PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
@@ -77,6 +54,55 @@ final class Observations
                 Settlement::release($current);
             }
         }, withCredit: true);
+    }
+
+    /** Tells staff once that the card issuer reported a payment as likely fraud. They refund it or keep it; nothing else changes. */
+    public function noticeFraudWarning(object $warning): void
+    {
+        // Stripe clears the flag once the payment is disputed or fully refunded.
+        if (($warning->actionable ?? null) !== true) return;
+        if (!$owned = $this->ownedPayment($warning)) return;
+        [, $invoice, $payment] = $owned;
+        abort_unless($payment && is_string($warning->id ?? null), 409);
+        // The whole payment, even after a partial refund: a bank can still dispute the full amount.
+        $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
+        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
+            'title' => 'Fraud warning on ' . Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => $amount . ' may become a dispute. Refund it or keep the payment.',
+        ]));
+    }
+
+    /** The PaymentIntent a Stripe refund, dispute or fraud warning is about. Some name only its charge. */
+    private function paymentIntentOf(object $object): ?string
+    {
+        $paymentId = $object->payment_intent ?? null;
+        if ($paymentId || !is_string($object->charge ?? null)) return $paymentId;
+        $charge = $this->client->request('get', '/charges/' . $object->charge);
+        abort_unless(($charge->id ?? null) === $object->charge, 409);
+        return $charge->payment_intent ?? null;
+    }
+
+    /**
+     * Our payment behind a Stripe refund, dispute or fraud warning, or null when it is not ours.
+     * @return ?array{string, Invoice, ?InvoiceTransaction, bool} PaymentIntent id, invoice, native payment, taken by the bundled gateway before the move
+     */
+    private function ownedPayment(object $object): ?array
+    {
+        $paymentId = $this->paymentIntentOf($object);
+        if (!$paymentId) return null; // Not a PaymentIntent receipt.
+        abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
+        $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
+        // A payment the bundled gateway took before the move is claimed under the payment lock; another gateway's is not ours.
+        $bundled = $payment && ($payment->gateway->extension ?? null) !== 'AeStripe';
+        if ($bundled && !(BundledGateway::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return null;
+        $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
+        if (!$payment && !$row) {
+            // Reuse the gateway's checkout ownership checks. The event can
+            // arrive before settlement; retry it rather than discarding owned money.
+            if ($this->fees->feeSettlementExpected($paymentId)) abort(409);
+            return null;
+        }
+        return [$paymentId, $payment?->invoice ?? Invoice::findOrFail($row->invoice_id), $payment, $bundled];
     }
 
     /**
