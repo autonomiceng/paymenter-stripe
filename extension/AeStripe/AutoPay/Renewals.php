@@ -8,6 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
+use Illuminate\Support\Facades\DB;
 
 /** Whether a renewal may still charge the Auto Pay card: native and Domains authority, and its retries. */
 final class Renewals
@@ -30,7 +31,9 @@ final class Renewals
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
-        if ($renewal?->state !== RenewalState::Waiting || self::renewalAuthority($user, $invoice, $renewal, lock: false) === false) return null;
+        // Domains answers only inside a transaction, and a page or mail has none open.
+        if ($renewal?->state !== RenewalState::Waiting
+            || DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false)) === false) return null;
         return $renewal->due_at > time() ? (int) $renewal->due_at : null; // Paused payments or a payment hold can keep the job from trying.
     }
 

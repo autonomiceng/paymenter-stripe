@@ -43,6 +43,7 @@ class TestDomainsAutoPay implements RenewalAuthority
     }
     public function renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool
     {
+        if (\Illuminate\Support\Facades\DB::transactionLevel() === 0) return false; // As Domains does: it reads only inside a transaction.
         check(self::$planned || \Illuminate\Support\Facades\DB::$userLocked, 'Domains final authority is checked under the existing payment locks');
         ++self::$checks;
         if (self::$unavailable) throw new RuntimeException('Domains authority temporarily unavailable');
