@@ -38,6 +38,20 @@ final class DomainsRenewal
         return false;
     }
 
+    /** The domain a service was ordered for, from its checkout. */
+    public static function domain(Service $service): ?string
+    {
+        return trim((string) $service->properties()->where('key', 'domain')->value('value')) ?: null;
+    }
+
+    /** The domain whose cancelled order is all this invoice charged for. Null when it charged for anything else. */
+    public static function cancelledOrder($invoice): ?string
+    {
+        $services = self::domainServices($invoice);
+        return count($services) === 1 && $services[0]->status === Service::STATUS_CANCELLED
+            && $invoice->items->filter(fn ($item) => $item->price > 0)->count() === 1 ? self::domain($services[0]) : null;
+    }
+
     /** @return list<Service> the Domains services the invoice has a line for */
     private static function domainServices($invoice): array
     {

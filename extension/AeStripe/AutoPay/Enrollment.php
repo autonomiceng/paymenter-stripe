@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
@@ -37,13 +37,14 @@ final class Enrollment
         Index::assertSavedMethodBindable($user, $agreement);
         Attempt::stopWaiting($user);
         $generation = Account::nextAutoPayGeneration($user);
-        if ((Account::autoPayDefault($user)['agreement_id'] ?? null) !== (int) $agreement->id) {
+        $current = Account::autoPayDefault($user);
+        if (($current['agreement_id'] ?? null) !== (int) $agreement->id) {
             if ($cardSetBy !== null) {
                 Account::storeStaffAutoPayCard($user, (int) $agreement->id, $generation, $cardSetBy);
                 self::queueAutoPayCardMail($user, $agreement, $generation);
             } else {
                 Account::storeAutoPayConsent($user, (int) $agreement->id, $acceptedAt ?? time(), $generation, $consentStaffId);
-                self::queueAutoPayOnMail($user, $agreement, $generation);
+                self::queueAutoPayOnMail($user, $agreement, $generation, changed: $current !== null);
             }
         }
         $services = 0;
@@ -191,23 +192,29 @@ final class Enrollment
     }
 
     /**
-     * Every turn-on sends one email that confirms it: the card, what is charged and how to stop. It joins the turn-on's
-     * transaction, so a rolled-back turn-on sends nothing, and delivery retries from the outbox.
+     * Every turn-on, and every other card the customer picks while on, sends one email that confirms it: the card, what is
+     * charged and how to stop. It joins the turn-on's transaction, so a rolled-back turn-on sends nothing, and delivery
+     * retries from the outbox.
      */
-    private static function queueAutoPayOnMail(User $user, BillingAgreement $agreement, int $generation): void
+    private static function queueAutoPayOnMail(User $user, BillingAgreement $agreement, int $generation, bool $changed): void
     {
-        // One source per Off-to-On transition, so the outbox keeps one email even if the turn-on is retried.
-        self::queueAutoPayMail($user, 'on', $generation, __('Auto Pay is on'),
-            __('We charge :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
-                ['card' => Account::autoPayCardLabel($agreement)]));
+        // One source per choice, so the outbox keeps one email even if the turn-on is retried.
+        self::queueAutoPayMail($user, 'on', $generation, $changed ? __('Auto Pay card changed') : __('Auto Pay is on'),
+            __('Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
+                ['card' => self::cardInWords($agreement)]));
     }
 
-    /** Staff moved Auto Pay to another card on the customer's request. One email per change. */
+    /** Staff moved Auto Pay to another card. One email per change. */
     private static function queueAutoPayCardMail(User $user, BillingAgreement $agreement, int $generation): void
     {
         self::queueAutoPayMail($user, 'card', $generation, __('Auto Pay card changed'),
-            __('Our team changed your Auto Pay card to :card. We charge it for every renewal invoice. To change it or turn off Auto Pay, open Payment methods.',
-                ['card' => Account::autoPayCardLabel($agreement)]));
+            __('Our team changed the card. Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
+                ['card' => self::cardInWords($agreement)]));
+    }
+
+    private static function cardInWords(BillingAgreement $agreement): string
+    {
+        return Details::endingIn($agreement->name) ?? Account::autoPayCardLabel($agreement);
     }
 
     private static function queueAutoPayMail(User $user, string $kind, int $generation, string $title, string $body): void

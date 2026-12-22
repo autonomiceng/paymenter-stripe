@@ -34,6 +34,16 @@ enum DisputeRead: string
         return ($dispute->status ?? null) === 'prevented' && ($dispute->payment_method_details->card->case_type ?? null) === 'resolution';
     }
 
+    /**
+     * When Stripe needs the reply to an inquiry or the evidence for a dispute, in epoch seconds. Null once it was sent or when
+     * Stripe names none: it sends 0 when the issuer takes no response.
+     */
+    public static function due(object $dispute): ?int
+    {
+        $due = $dispute->evidence_details->due_by ?? null;
+        return is_int($due) && $due > 0 && !in_array($dispute->status ?? null, ['under_review', 'warning_under_review'], true) ? $due : null;
+    }
+
     /** The disputed money Stripe took and did not give back, its fees aside. Null when it shows no usable balance entry. */
     public static function kept(object $dispute, string $currency): ?int { return self::total($dispute, 'amount', -1, $currency); }
 

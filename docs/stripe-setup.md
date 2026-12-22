@@ -24,8 +24,10 @@ mode: set them up in test mode first, then again in live mode.
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_reinstated` | Records disputes and money the bank gives back; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
+| `radar.early_fraud_warning.created` | Tells staff about an [early fraud warning](#early-fraud-warnings) on a payment |
 
-If you edit the endpoint, keep these events. You can keep an existing endpoint while its API version has the same release
+If you edit the endpoint, keep these events. If an update of AE Stripe adds one, save the gateway once and it is added to
+your endpoint. You can keep an existing endpoint while its API version has the same release
 name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another release is
 refused when you save credentials; the message says how to replace it.
 
@@ -40,9 +42,8 @@ In the **Customer emails** settings:
 
 - [ ] Turn off **Successful payments**. Paymenter already emails the customer when an invoice is paid, so they would
   get two receipts. AE Stripe sets no `receipt_email`, which would make Stripe send a receipt anyway.
-- [ ] Leave **Refunds** on. AE Stripe emails the customer only about refunds it sends itself (such as an automatic overpayment
-  refund or a staff refund sent through AE Stripe) and about a dispute prevention refund. A refund you make in the
-  Dashboard reaches the customer only through this email.
+- [ ] Turn off **Refunds**. AE Stripe emails the customer once about each new refund of its payments that Stripe confirms,
+  including one you make in the Dashboard.
 
 ## Statement descriptor
 
@@ -63,6 +64,14 @@ In the **Customer emails** settings:
 - Optional: a Radar rule such as `Request 3D Secure if :risk_level: != 'normal'` covers other payments, but custom rules
   need Radar Plus or Pro, billed per screened payment (stripe.com/radar/pricing).
 
+## Early fraud warnings
+
+A card issuer can report a payment as likely fraud before the customer disputes it. AE Stripe then tells staff who can
+edit invoices once, with a link to the invoice, and changes nothing else. Many of these warnings become disputes. A full
+refund before then avoids the dispute and its fee, but a registered domain cannot be returned to the registrar, so its
+cost is lost either way. The restricted key needs no extra permission. To test it, pay in test mode with the card
+[`4000 0000 0000 5423`](https://docs.stripe.com/testing#disputes).
+
 ## Dispute prevention (optional)
 
 Each resolution costs as much as a dispute fee or more ($15 Visa, $29 Mastercard on standard US pricing, against the $15
@@ -81,5 +90,5 @@ host that must lower that rate; otherwise contest disputes with evidence.
   disputes on payments not yet refunded, and disputes opened after you enroll.
 
   AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
-  and tells the customer once, by email and on their dashboard. The service keeps its paid-through date, so
+  and tells the customer once, by email and on their dashboard. The refund has its own email. The service keeps its paid-through date, so
   Paymenter terminates it by your termination setting unless staff unsuspend it.

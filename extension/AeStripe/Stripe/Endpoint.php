@@ -221,8 +221,9 @@ final class Endpoint
             $revokePrevious = (bool) $gateway->settings()->where('key', 'stripe_revoke_previous_secrets')->first()?->value;
             $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->exists();
             $submitted = $credentials;
-            // Compare persisted fields under the same scope, rather than the form snapshot.
-            if (!$pending && $state && !$revokePrevious && !array_diff_assoc($credentials, $state['credentials'] ?? [])) return null;
+            // Compare persisted fields under the same scope, rather than the form snapshot. An update can add events to subscribe to.
+            if (!$pending && $state && !$revokePrevious && !array_diff_assoc($credentials, $state['credentials'] ?? [])
+                && ($state['events'] ?? null) === $this->webhookEvents()) return null;
             $gateway->settings()->updateOrCreate(['key' => 'stripe_revoke_previous_secrets'], ['value' => false]);
             $old = $state['credentials'] ?? $submitted;
             foreach ($state['previous'] ?? [] as $entry) {
@@ -277,7 +278,7 @@ final class Endpoint
                 if ($revokePrevious || ($state && ($endpoint->id ?? null) !== ($state['endpoint'] ?? null))) $previous = [];
                 $state = ['account' => $account, 'mode' => $mode, 'endpoint' => $endpoint->id ?? null,
                     'delivery' => $endpoint ? 'endpoint' : 'stripe_cli',
-                    'credentials' => $credentials, 'previous' => $previous];
+                    'credentials' => $credentials, 'previous' => $previous, 'events' => $events];
             } catch (\Throwable $e) {
                 $failure = $e instanceof DisplayException ? $e->getMessage() : match (true) {
                     (bool) $state => 'Stripe setup could not be verified. The previous credentials were kept. Check the API key permissions and save again.',

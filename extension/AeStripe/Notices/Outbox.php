@@ -2,7 +2,6 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 
-use App\Mail\SystemMail;
 use App\Models\{EmailLog, Invoice, Notification, User};
 use Illuminate\Support\Facades\{DB, Log, Mail, Queue};
 
@@ -51,20 +50,29 @@ final class Outbox
         return str_contains($row->kind, '_mail:');
     }
 
+    /**
+     * The email and its entry in Email logs, which every delivery starts and a rolled back one loses. A template that cannot
+     * render may be why the email failed, so the failed entry falls back to the plain words.
+     */
+    private static function mail(User $recipient, array $notice, array $status = []): array
+    {
+        $mail = new NoticeMail($notice['title'], $notice['body'], $notice['url'], $notice['link_label'] ?? 'Open invoice');
+        $log = EmailLog::create($status + ['user_id' => $recipient->id, 'subject' => $notice['title'],
+            'to' => $recipient->email, 'body' => $status ? rescue(fn () => $mail->render(), $mail->mail['body']) : $mail->render()]);
+        $mail->email_log_id = $log->id;
+        return [$mail, $log];
+    }
+
     // Only an undelivered email comes here, and staff notices are never email, so a failed staff notice queues nothing.
-    private static function queueMailFailure(object $row): void
+    // Email logs keep the address and the error, so the notice opens that entry.
+    private static function queueMailFailure(object $row, string $error): void
     {
         $notice = json_decode($row->payload, true);
         $customer = User::where('id', $row->recipient_id)->first();
         if (!$notice || !$customer) return;
-        $invoice = isset($notice['invoice_id']) ? Invoice::where('id', $notice['invoice_id'])->first() : null;
+        [, $log] = self::mail($customer, $notice, ['status' => 'failed', 'error' => $error]);
         self::queuePaymentNotices(['kind' => 'ae_stripe_mail_failed', 'source' => (string) $row->id],
-            Staff::staffPaymentNotices($invoice ? 'invoice' : 'customer', [
-                'title' => 'Customer email failed',
-                'url' => $invoice ? Staff::adminInvoiceUrl($invoice) : url('/admin/users/' . $customer->id . '/edit'),
-                'body' => ($invoice ? 'Invoice ' . Staff::invoiceLabel($invoice) . '. ' : '') . 'We could not email "' . $notice['title'] . '" to '
-                    . (trim((string) $customer->name) ?: $customer->email) . '.',
-            ]));
+            Staff::staffPaymentNotices('email', ['title' => 'Email failed', 'body' => $notice['title'], 'url' => url('/admin/email-logs/' . $log->id)]));
     }
 
     public static function storePaymentNotices(array $identity, array $notices): void
@@ -108,18 +116,12 @@ final class Outbox
                 } elseif (!$isAccount) $live = $live && isset($notice['invoice_id']) && Invoice::where('id', $notice['invoice_id'])
                     ->where('user_id', $row->recipient_id)->exists();
                 if ($live) {
-                    $linkLabel = $notice['link_label'] ?? 'Open invoice';
-                    unset($notice['staff_scope'], $notice['invoice_id'], $notice['link_label']);
                     if ($isMail) {
-                        $mail = new SystemMail(['subject' => $notice['title'], 'body' => '<p>' . e($notice['body'])
-                            . '</p><p><a href="' . e($notice['url']) . '">' . e($linkLabel) . '</a></p>']);
-                        $log = EmailLog::create(['user_id' => $recipient->id, 'subject' => $notice['title'],
-                            'to' => $recipient->email, 'body' => $mail->render()]);
-                        $mail->email_log_id = $log->id;
+                        [$mail, $log] = self::mail($recipient, $notice);
                         // This already runs in a queued job. Do not create a second deferred mail job.
                         Mail::to($recipient->email)->send($mail);
                         $log->update(['status' => 'sent', 'sent_at' => now()]);
-                    } else Notification::create($notice);
+                    } else Notification::create(array_diff_key($notice, ['staff_scope' => true, 'invoice_id' => true, 'link_label' => true]));
                 }
                 DB::table('ae_stripe_outbox')->where('id', $id)->update([
                     'state' => ($live ? OutboxState::Sent : OutboxState::Skipped)->value, 'sent_at' => time(), 'payload' => '{}',
@@ -128,7 +130,7 @@ final class Outbox
         } catch (\Throwable $e) {
             report($e);
             try {
-                DB::transaction(function () use ($id) {
+                DB::transaction(function () use ($id, $e) {
                     $row = DB::table('ae_stripe_outbox')->where('id', $id)->lockForUpdate()->first();
                     if (!$row || OutboxState::from($row->state) !== OutboxState::Pending || $row->next_at > time()) return;
                     $attempts = $row->attempts + 1;
@@ -139,7 +141,7 @@ final class Outbox
                     ]);
                     if (!$failed) return;
                     Log::error('AeStripe notice delivery failed', ['outbox_id' => $id, 'kind' => $row->kind]);
-                    if (self::isMail($row)) self::queueMailFailure($row);
+                    if (self::isMail($row)) self::queueMailFailure($row, $e->getMessage());
                 });
             } catch (\Throwable $retryError) { report($retryError); }
         }

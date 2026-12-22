@@ -13,6 +13,9 @@ final class Ledger
 {
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
     public const REVIEW_REFUND = 'A refund needs review. Compare Stripe with Transactions, account credit and the invoice Audit Log. Do not send another refund or credit.';
+    private const PENDING_REFUND = 'A refund is pending. Wait for it to finish, then refresh Transactions.';
+    /** No amount: account credit given outside this ledger is not in it, so only staff can tell what is still owed. */
+    private const OUTSIDE_REFUND = 'A refund of this payment was started in Stripe, so it cannot be refunded here. Subtract any account credit under Transactions, then refund what is still owed in Stripe.';
     private const NEEDS_LOCK = 'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.';
 
     public static function receiptHeaders()
@@ -267,7 +270,7 @@ final class Ledger
     {
         $confirmed = $failed = $amounts = $pendingAllocations = $pendingCash = $disputes = $movements = [];
         $creditAllocations = $disputeLosses = [];
-        $credit = 0; $hold = $invalid = false;
+        $credit = 0; $hold = $invalid = $outside = false;
         $refusal = null;
         foreach ($entries as $row) {
             $kind = EntryKind::from($row->kind); $state = $row->state; $minor = (int) $row->amount_minor;
@@ -293,14 +296,17 @@ final class Ledger
                 $hold = $hold || $state === 'review';
                 if ($state === 'review') $refusal = self::REVIEW_REFUND;
                 elseif (in_array($state, ['reserved', 'pending'], true)) {
-                    $refusal ??= 'A refund is pending. Wait for it to finish, then refresh Transactions.';
+                    $refusal ??= self::PENDING_REFUND;
                 }
             } elseif ($kind === EntryKind::Refund) {
-                $refusal = 'Stripe recorded a separate refund. Compare Stripe with Transactions, account credit and the invoice Audit Log before moving money.';
+                $outside = true;
                 $invalid = $invalid || !$row->refund_id;
                 if ($state === 'refunded') $confirmed[$key] = $minor;
                 elseif ($state === 'failed') $failed[$key] = true;
-                else $pendingCash[$key] = $minor;
+                else {
+                    $pendingCash[$key] = $minor;
+                    $refusal ??= self::PENDING_REFUND;
+                }
             } else {
                 $disputes[] = $row;
                 if (!in_array($state, ['won', 'cleared'], true)) {
@@ -332,12 +338,13 @@ final class Ledger
         $hold = $hold || (bool) $pendingCash || (bool) $pendingAllocations;
         if ($hold) $refusal ??= self::REVIEW_REFUND;
         if ($worst >= $gross) $refusal ??= 'This payment has already been returned. Check Transactions for refunds and account credit.';
+        if ($outside) $refusal ??= self::OUTSIDE_REFUND;
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $lost, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
             'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
-            // Refused with nothing pending, in review or in disagreement, the refusal never lifts: a lost dispute, a settled
-            // or failed outside refund, a fully returned payment.
-            'final' => $refusal !== null && !$hold && !$invalid,
+            // Refused with nothing pending, in review or in disagreement, the refusal never lifts: a lost dispute or a fully
+            // returned payment. Beside an outside refund staff can still refund the rest in Stripe, so they need to read it.
+            'final' => $refusal !== null && $refusal !== self::OUTSIDE_REFUND && !$hold && !$invalid,
             'actual' => $actual, 'worst' => $worst, 'reservation' => $reservation,
             'hold' => $hold, 'invalid' => $invalid];
     }

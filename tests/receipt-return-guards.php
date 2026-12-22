@@ -105,8 +105,8 @@ if (!$guardCase) {
     $gateway->webhook(eventRequest($outside, type: 'refund.failed'));
     rejects(fn () => $gateway->refundPayment($i, $payment->id, $next, 100, 'Unused service'), 'HTTP 409');
     $blocked = $gateway->receiptPostingFacts($i)['receipts'][$payment->transaction_id];
-    check(!$blocked['hold'] && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && $blocked['final'] && !$s->posts,
-        'A failed outside refund still prevents a new staff refund, for good');
+    check(!$blocked['hold'] && $blocked['refundable_minor'] === 0 && $blocked['refund_refusal'] && !$blocked['final'] && !$s->posts,
+        'A failed outside refund still prevents a new staff refund, and staff can read why');
 
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $payment = $i->transactions()->sole();

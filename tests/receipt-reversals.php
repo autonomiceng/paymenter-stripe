@@ -120,6 +120,33 @@ foreach ([['pending', 'succeeded', 'refunded'], ['pending', 'failed', 'failed'],
         'Delayed ' . $older . ' refund response preserves the committed ' . $newer . ' observation, cash totals and single notice');
 }
 
+// A refund made in the Stripe Dashboard emails the customer once, when Stripe confirms it.
+$refundMails = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_return_mail:refunded:customer')->where('recipient_id', 7)->count();
+foreach (['failed' => 0, 'succeeded' => 1] as $outcome => $mails) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $fact = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
+    $s->refunds['dashboard'] = (object) ['id' => 're_dashboard', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 500,
+        'created' => 1793400000, 'status' => 'pending', 'metadata' => (object) []];
+    $gateway->webhook(eventRequest($s->refunds['dashboard'], type: 'refund.created'));
+    same('A pending Dashboard refund emails nobody and the payment waits for it', [0, false], [$refundMails(), $fact()['final']]);
+    $s->refunds['dashboard']->status = $outcome;
+    foreach (['refund.updated', 'refund.updated', 'refund.created'] as $type) $gateway->webhook(eventRequest($s->refunds['dashboard'], type: $type));
+    same("A $outcome Dashboard refund's emails, however often Stripe sends it", $mails, $refundMails());
+    // The rest cannot be refunded here, so staff can read why.
+    check($fact()['refundable_minor'] === 0 && !$fact()['final'] && $fact()['refund_refusal'], "After a $outcome Dashboard refund the refusal is shown");
+}
+$s->refunds['rest'] = (object) (['id' => 're_rest', 'amount' => 1500] + (array) $s->refunds['dashboard']);
+$gateway->webhook(eventRequest($s->refunds['rest'], type: 'refund.created'));
+check($refundMails() === 2 && $fact()['final'], 'Refunding the rest in Stripe emails once more and leaves nothing to refund');
+// A return the whole Dashboard refund already paid is the same refund.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$s->refunds['whole'] = (object) ['id' => 're_whole', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd', 'amount' => 2000,
+    'created' => 1793400000, 'status' => 'succeeded', 'metadata' => (object) []];
+$s->intent->latest_charge->amount_refunded = 2000;
+$gateway->webhook(eventRequest($s->refunds['whole'], type: 'refund.created'));
+$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:matched', 2000);
+same('A return matched to a Dashboard refund sends no second email', 1, $refundMails());
+
 // Captured invoice 53: a du_ dispute for 1200 USD cents, closed lost. Reuse spent-credit coverage.
 [$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
@@ -146,6 +173,7 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
     && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
     && count($noticesTo(99)) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
+same('The summary gives staff the evidence deadline', 1794182399, $gateway->invoiceReversalSummary($i)['evidence_due']);
 same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
@@ -178,6 +206,8 @@ $s->dispute->balance_transactions[0]->fee = 2000; $gateway->webhook($closed);
 check((float) DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $s->dispute->id))->value('fee') === 15.0
     && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0, 'A lost dispute records the dispute fee once, on its loss row and in the summary');
 $bill = Invoice::where('id', '!=', $i->id)->sole();
+$told = $noticesTo(99);
+check(str_contains(end($told)['body'], Paymenter\Extensions\Gateways\AeStripe\Notices\Staff::invoiceLabel($bill)), 'The loss names the invoice that bills it again');
 check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->whereNotNull('reference_type')->doesntExist()
     && $bill->due_at->toDateString() === now()->addDays(5)->toDateString() && $lostHosting->fresh()->status === 'suspended'
     && $lostHosting->fresh()->expires_at->toDateString() === $bill->due_at->toDateString(),
@@ -452,7 +482,7 @@ same('A terminal dispute never regresses to inquiry', 'won', $gateway->receiptRe
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $s->dispute = (object) ['id' => 'du_inquiry', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
-        'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry];
+        'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry, 'evidence_details' => (object) ['due_by' => 1794182399]];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
@@ -499,6 +529,7 @@ $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_i
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $opened = eventRequest($s->dispute, type: 'charge.dispute.created');
 $gateway->webhook($opened); $gateway->webhook($opened);
+same('A dispute with no known deadline claims none', null, $gateway->invoiceReversalSummary($i)['evidence_due']);
 $audits = audits();
 check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status, $moved->fresh()->status] === ['suspended', 'suspended', 'active', 'active']
     && $marked($hosting) && !$marked($held) && !$marked($domain) && end($audits)['new_values']['suspended'] === $hosting->label . ', ' . $second->label && $mails() === 1,
@@ -707,6 +738,9 @@ foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$ca
             $case === 'block' => 'A blocked dispute changes nothing: the sale stands and Auto Pay stays on',
             default => 'A prevention refund suspends the service with its paid-through date for core to terminate, turns Auto Pay off and queues one email, which a replay does not repeat',
         });
+    $s->refunds['prevention'] = (object) ['id' => 're_prevention', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'succeeded'];
+    if ($case === 'resolution') $gateway->webhook(eventRequest($s->refunds['prevention'], type: 'refund.created'));
+    same('The refund of a prevented dispute sends its one refund email', $case === 'resolution' ? 1 : 0, $refundMails());
 }
 
 [$i, $s] = $setup(2000, 20); $deliver($s);
@@ -717,7 +751,7 @@ $inboxUp();
 check(count($gateway->receiptReversalProjection($i, 'pi_return')) === 1 && count(audits()) === 1 && !notices() && DB::table('ae_stripe_outbox')->where('state', 'pending')->count() === 1
     && [payments(), moneyRows()] === $settled, 'Failed delivery preserves the reversal, original money and pending notice');
 $gateway->retryChargeAttempts(); $gateway->webhook($request); $gateway->retryChargeAttempts();
-check(count(audits()) === 1 && count(notices()) === 1 && DB::table('ae_stripe_outbox')->where('state', 'sent')->count() === 1, 'Recovery and replay deliver the committed reversal notice exactly once');
+check(count(audits()) === 1 && count(notices()) === 1 && DB::table('ae_stripe_outbox')->where('kind', 'like', '%reversal:%')->where('state', 'sent')->count() === 1, 'Recovery and replay deliver the committed reversal notice exactly once');
 
 $s->refunds['foreign']->currency = 'eur';
 rejects(fn () => $gateway->webhook($request), 'HTTP 409');
@@ -765,6 +799,35 @@ invoke($gateway, 'sendAttemptReview', $i);
 $links = array_merge($links, array_column(array_filter(notices(), fn ($notice) => $notice['user_id'] !== $i->user_id), 'url'));
 check($links === array_fill(0, 5, url('/admin/invoice/invoices/' . $i->id . '/edit')),
     'Refund, dispute, return, checkout and charge recovery notices open the native staff invoice page');
+
+// The card issuer's fraud warning tells staff once and changes nothing else about the payment.
+[$i, $s] = $setup(12000, 120); $deliver($s);
+$recorded = fn () => [payments(), moneyRows(), credits(), audits(), $returns(), $refunded(), $i->fresh()->status, count($s->posts)];
+$settled = $recorded(); $shown = count(notices());
+$warn = fn (array $values = []) => $gateway->webhook(eventRequest((object) ($values + ['id' => 'issfr_first', 'object' => 'radar.early_fraud_warning',
+    'actionable' => true, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'created' => 1793400000, 'fraud_type' => 'misc', 'livemode' => false]),
+    type: 'radar.early_fraud_warning.created'));
+$warn(['id' => 'issfr_closed', 'actionable' => false]);
+same('A warning on a payment already refunded or disputed tells staff nothing', $shown, count(notices()));
+foreach (['refunded', 'disputed'] as $since) {
+    $s->intent->latest_charge->{$since} = true;
+    $warn(['id' => 'issfr_' . $since]);
+    $s->intent->latest_charge->{$since} = false;
+}
+same('A warning delivered late, after the payment was refunded or disputed, tells staff nothing', $shown, count(notices()));
+$other = Gateway::create(['name' => 'Other', 'extension' => 'Other', 'type' => 'gateway', 'enabled' => true]);
+$ours = InvoiceTransaction::where('transaction_id', 'pi_return')->value('gateway_id');
+InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $other->id]);
+$warn(['id' => 'issfr_foreign']);
+same('A warning on another gateway\'s payment tells staff nothing', $shown, count(notices()));
+InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $ours]);
+$other->forceDelete();
+$warn(); $warn();
+$sent = array_slice(notices(), $shown);
+check(count($sent) === 1 && $sent[0]['user_id'] === 99 && $sent[0]['url'] === url('/admin/invoice/invoices/' . $i->id . '/edit')
+    && str_contains($sent[0]['body'], 'INV-12') && str_contains($sent[0]['body'], '$120.00'),
+    'A redelivered fraud warning is one staff notice that names the payment and opens its invoice');
+same('A fraud warning changes nothing about the payment', $settled, $recorded());
 
 // A staff role without access to the destination must not receive invoice details.
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
