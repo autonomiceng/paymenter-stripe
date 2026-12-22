@@ -67,8 +67,8 @@ final class Observations
         // The whole payment, even after a partial refund: a bank can still dispute the full amount.
         $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
         Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
-            'title' => 'Fraud warning on ' . Staff::invoiceLabel($invoice), 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => $amount . ' may become a dispute. Refund it or keep the payment.',
+            'title' => 'Early fraud warning', 'url' => Staff::adminInvoiceUrl($invoice),
+            'body' => 'The bank flagged the ' . $amount . ' payment on ' . Staff::invoiceLabel($invoice) . '. Review it, then refund or keep it.',
         ]));
     }
 

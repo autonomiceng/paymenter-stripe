@@ -26,8 +26,8 @@ mode: set them up in test mode first, then again in live mode.
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_reinstated` | Records disputes and money the bank gives back; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
 | `radar.early_fraud_warning.created` | Tells staff about an [early fraud warning](#early-fraud-warnings) on a payment |
 
-If you edit the endpoint, keep these events. If an update of AE Stripe adds one, add it to your existing endpoint in Stripe:
-saving the gateway with unchanged keys does not. You can keep an existing endpoint while its API version has the same release
+If you edit the endpoint, keep these events. If an update of AE Stripe adds one, save the gateway once and it is added to
+your endpoint. You can keep an existing endpoint while its API version has the same release
 name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another release is
 refused when you save credentials; the message says how to replace it.
 

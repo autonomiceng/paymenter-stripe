@@ -783,8 +783,8 @@ same('A warning on another gateway\'s payment tells staff nothing', $shown, coun
 InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $ours]);
 $other->forceDelete();
 $warn(); $warn();
-same('A redelivered fraud warning is one staff notice that names the payment and opens its invoice', [['user_id' => 99, 'title' => 'Fraud warning on INV-12',
-    'body' => '$120.00 may become a dispute. Refund it or keep the payment.', 'url' => url('/admin/invoice/invoices/' . $i->id . '/edit')]], array_slice(notices(), $shown));
+same('A redelivered fraud warning is one staff notice that names the payment and opens its invoice', [['user_id' => 99, 'title' => 'Early fraud warning',
+    'body' => 'The bank flagged the $120.00 payment on INV-12. Review it, then refund or keep it.', 'url' => url('/admin/invoice/invoices/' . $i->id . '/edit')]], array_slice(notices(), $shown));
 same('A fraud warning changes nothing about the payment', $settled, $recorded());
 
 // A staff role without access to the destination must not receive invoice details.

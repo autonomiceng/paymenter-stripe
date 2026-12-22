@@ -189,6 +189,13 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(count(Http::$calls) === $before && $extension->settingValues->values === $beforeSettings,
             'Changing only Link at checkout makes zero Stripe requests and leaves verified credentials and state untouched');
         $failure = null;
+        $older = json_decode($extension->settingValues->values[$stateKey], true);
+        $older['events'] = array_slice($older['events'] ?? [], 0, -1);
+        $extension->settingValues->values[$stateKey] = json_encode($older);
+        $added = array_pop($endpoints[0]->enabled_events);
+        $gateway->updated($extension);
+        check(in_array($added, $endpoints[0]->enabled_events, true) && $gateway->config('stripe_webhook_secret') === 'whsec_test',
+            'After an update adds an event, saving with unchanged keys subscribes the same endpoint to it');
         foreach (['stripe_secret_key' => 'rk_test_single_change', 'stripe_publishable_key' => 'pk_test_single_change',
             'stripe_webhook_secret' => 'whsec_single_change'] as $name => $value) {
             $original = $extension->settingValues->values[$name];
