@@ -237,6 +237,8 @@ final class Reversals
             $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
             // Allocation retry/notification touches are not new financial evidence.
             if (!Ledger::isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
+            // A held staff request that sent nothing ends by itself once the recorded reversals allow it. That is not new evidence either.
+            if (Ledger::isStaffReturn($key) && $sibling->state === 'review' && $sibling->sent_at === null && $sibling->refund_id === null) $evidence[$key]['state'] = 'void';
             ksort($evidence[$key]);
             if (str_starts_with($key, 'stripe:' . EntryKind::Dispute->value . ':')) {
                 if (!in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;

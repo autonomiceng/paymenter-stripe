@@ -69,3 +69,22 @@ $s->dispute->status = 'won';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 check(!array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($item) => $item['needs_review']),
     'A won dispute automatically clears both itself and an otherwise clean refund');
+
+// Staff press Refund on a payment Stripe already refunded and disputed, before either event reached us. The request sends
+// nothing and ends by itself once the dispute is recorded, which leaves the resolved refund resolved.
+$actorRole->update(['permissions' => ['admin.invoices.view', 'admin.invoices.update', 'admin.invoice_transactions.update']]);
+[$i, $s] = $setup(1099, 10.99); $deliver($s);
+$actor->forceFill(['role_id' => $actorRole->id])->save(); $actor->unsetRelation('role');
+$s->intent->latest_charge->disputed = true;
+$s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->amount = 1099; $s->refunds['foreign']->status = 'succeeded';
+$key = 'staff:' . Illuminate\Support\Str::uuid();
+$gateway->refundPayment($i, $i->transactions()->sole()->id, $key, 1099, 'Duplicate service');
+same('The recorded refund holds the staff request, and nothing is sent', ['review', []], [$status($i, $key)['state'], $s->posts]);
+$s->dispute = (object) ['id' => 'du_held', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1099, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$refund = fn () => array_values(array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($item) => $item['kind'] === 'refund'))[0];
+$work = $refund();
+$gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], 'Stripe shows one refund.');
+invoke($gateway, 'retryReceiptReturns');
+same('The held request ends without a send and its resolved refund stays resolved', ['void', 'resolved', [], false],
+    [$status($i, $key)['state'], $refund()['review_status'], $s->posts, in_array($i->id, $gateway::refundReviews())]);

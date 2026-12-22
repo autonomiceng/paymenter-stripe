@@ -3,11 +3,12 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{AttemptState, PaymentLock, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
-use App\Models\{BillingAgreement, Service, User};
+use App\Models\{BillingAgreement, Invoice, Service, User};
+use Illuminate\Support\Facades\DB;
 
 /** Whether a renewal may still charge the Auto Pay card: native and Domains authority, and its retries. */
 final class Renewals
@@ -16,21 +17,30 @@ final class Renewals
     public const RENEWAL_RETRIES = 3;
     public const RENEWAL_RETRY_DAYS = 2;
 
-    /** The delay in the refusal notice's words; a delay it cannot name fails the renewal retry tests. */
-    public static function retryDelayWords(): string
-    {
-        return match (self::RENEWAL_RETRY_DAYS) { 1 => 'one day', 2 => 'two days', 3 => 'three days', 4 => 'four days', 5 => 'five days', 6 => 'six days' };
-    }
-
     public static function retryDue(object $renewal): bool
     {
         return $renewal->state === RenewalState::Waiting && ($renewal->due_at ?? PHP_INT_MAX) <= time();
     }
 
     /**
+     * When (epoch seconds) the retry job charges this renewal invoice's card again, or null when no try will come or its
+     * time has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another way all leave the
+     * schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains answer keeps the time.
+     */
+    public static function retryAt(Invoice $invoice): ?int
+    {
+        $user = $invoice->user;
+        $renewal = $user ? Attempt::schedule($user, $invoice) : null;
+        // Domains answers only inside a transaction, and a page or mail has none open.
+        if ($renewal?->state !== RenewalState::Waiting
+            || DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false)) === false) return null;
+        return $renewal->due_at > time() ? (int) $renewal->due_at : null; // Paused payments or a payment hold can keep the job from trying.
+    }
+
+    /**
      * After a definite decline of a renewal debit: whether its card is tried again, and when the next try is due. Only a
      * temporary decline retries, while retries remain and the next try falls before the cutoff. The caller still checks
-     * Auto Pay authority before it promises the retry.
+     * Auto Pay authority before it schedules the retry.
      */
     public static function nextRetry(object $renewal, object $error, int $now): array
     {
@@ -91,20 +101,23 @@ final class Renewals
         return $ids ? array_values(array_unique($ids)) : null;
     }
 
-    /** Check consent, calendar and balance. Initial native reservations already hold the order and service locks. */
-    public static function renewalAuthority(User $user, $invoice, object $renewal, ?array $services = null): ?bool
+    /**
+     * Check consent, calendar and balance. Initial native reservations already hold the order and service locks. Only a
+     * page or mail that says when the next try is reads without locks; the debit checks again under them.
+     */
+    public static function renewalAuthority(User $user, $invoice, object $renewal, ?array $services = null, bool $lock = true): ?bool
     {
         if ($invoice->status !== 'pending') return false;
         if ($domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null) {
             try {
                 if (!is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return false;
                 $id = $domains['service_id'];
-                $services ??= PaymentLock::lockPaymentServices([$id]);
+                $services ??= self::services([$id], $lock);
                 $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal->agreement_id) return false;
-                if (Ledger::paymentBalance($invoice) <= 0) return false;
-                $agreement = BillingAgreement::where('id', $renewal->agreement_id)->lockForUpdate()->first();
+                if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
+                $agreement = self::agreement($renewal, $lock);
                 if (!$agreement || $agreement->user_id != $invoice->user_id
                     || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
                 // Revocation during an in-flight confirm may lose that race; normal refunds apply.
@@ -116,8 +129,8 @@ final class Renewals
         if ((empty($renewal->authority['overdue_once']) && $renewal->cutoff <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal->cutoff) return false;
         if (self::nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;
-        $services ??= PaymentLock::lockPaymentServices($renewal->authority['services']);
-        if (Ledger::paymentBalance($invoice) <= 0) return false;
+        $services ??= self::services($renewal->authority['services'], $lock);
+        if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
         foreach ($renewal->authority['services'] as $id) {
             $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'
@@ -126,7 +139,21 @@ final class Renewals
                 || $service->expires_at?->format('Y-m-d') !== $renewal->cutoff
                 || DomainsRenewal::isService($service)) return false;
         }
-        $agreement = BillingAgreement::where('id', $renewal->agreement_id)->lockForUpdate()->first();
+        $agreement = self::agreement($renewal, $lock);
         return $agreement && $agreement->user_id == $invoice->user_id && ($agreement->gateway->extension ?? null) === 'AeStripe';
+    }
+
+    private static function services(array $ids, bool $lock): array
+    {
+        if ($lock) return PaymentLock::lockPaymentServices($ids);
+        $services = [];
+        foreach ($ids as $id) $services[$id] = Service::where('id', $id)->first();
+        return $services;
+    }
+
+    private static function agreement(object $renewal, bool $lock): ?BillingAgreement
+    {
+        $query = BillingAgreement::where('id', $renewal->agreement_id);
+        return ($lock ? $query->lockForUpdate() : $query)->first();
     }
 }

@@ -74,7 +74,7 @@ $run('recovery-refusal-new-confirmation', function ($invoice, $stripe) use ($gat
     };
     $gateway->retryChargeAttempts();
     $attempt = checkoutCommand($invoice);
-    check($attempt['key'] === 'checkout_newer' && !Notification::$rows && count($stripe->confirms) === 1,
+    check($attempt['key'] === 'checkout_newer' && array_column(Notification::$rows, 'title') === ['Payment failed'] && count($stripe->confirms) === 1,
         'A cron refusal belongs to its own command and leaves a successor scheduled');
 });
 
@@ -233,7 +233,7 @@ $run('recovery-decline-body', function ($invoice, $stripe) use ($gateway) {
         }
     };
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-    check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'declined')
+    check(count(Notification::$rows) === 1
         && (failedPaymentRow(920, 'pi_test1')['status'] ?? null) === 'failed' && !$stripe->confirms,
         'A recovery decline with a Stripe intent body records failure and tells the customer without another debit');
 });
@@ -249,23 +249,20 @@ $run('minimum', function ($invoice, $stripe) use ($gateway) {
 
 $run('recovery-decline', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm not sent');
-    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)); [$stripe->beforeConfirm, $keys] = [null, [checkoutCommand($invoice)['key']]];
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)); $stripe->beforeConfirm = null;
     $stripe->failure = function ($verb, $path) use ($stripe) {
         if (!str_ends_with($path, '/confirm')) return;
         $stripe->intents['pi_test1']->latest_charge = 'ch_recovery_decline';
         throw new RequestException(402, ['error' => ['code' => 'card_declined']]);
     };
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-    $customer = array_filter(Notification::$rows, fn ($notice) => $notice['user_id'] == $invoice->user_id);
-    check(count($customer) === 1 && str_contains(reset($customer)['body'], 'declined'), 'Recovery decline tells the customer the reason once');
-    same('A card decline gives staff no task', 1, count(Notification::$rows));
-    check(array_column(DB::$tables['ae_stripe_outbox'], 'source') === $keys, 'A declined command supplies its natural notice identity');
+    same('Recovery decline tells the customer once and gives staff no task', [$invoice->user_id], array_column(Notification::$rows, 'user_id'));
     same('Recovery records a definite decline for the native failed-payment notice', 'failed', (failedPaymentRow(920, 'pi_test1')['status'] ?? null));
     $firstDecline = clone $stripe->intents['pi_test1'];
     $stripe->failure = null;
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Second confirm not sent');
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-    $stripe->beforeConfirm = null; $keys[] = checkoutCommand($invoice)['key'];
+    $stripe->beforeConfirm = null;
     $stripe->failure = function ($verb, $path) use ($stripe) {
         if (!str_ends_with($path, '/confirm')) return;
         $current = $stripe->intents['pi_test2'];
@@ -282,8 +279,7 @@ $run('recovery-decline', function ($invoice, $stripe) use ($gateway) {
     $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
     check(count(ExtensionHelper::$payments) === 2
         && isset(ExtensionHelper::$payments['920:pi_test1'], ExtensionHelper::$payments['920:pi_test2'])
-        && array_column(DB::$tables['ae_stripe_outbox'], 'source') === $keys
-        && count(Notification::$rows) === 2 && count(Audit::$rows) === 2
+        && count(Notification::$rows) === 2
         && [ExtensionHelper::$payments, Audit::$rows, Notification::$rows] === $beforeReplay && !$stripe->charges,
         'Two distinct declined charges each retain one failed row and notice across replays of both identities');
 
@@ -414,7 +410,7 @@ $run('decline-then-timeout', function ($invoice, $stripe) use ($gateway) {
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     check(isset($stripe->intents['pi_test2']) && !empty($stripe->intents['pi_test1']->last_payment_error), 'The next Pay gets its own intent and leaves the decline on the first');
     $stripe->beforeConfirm = null; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1 && !Notification::$rows, 'An earlier failed row cannot cancel recovery of a later unknown confirmation');
+    check(count($stripe->charges) === 1 && count(Notification::$rows) === 1, 'An earlier failed row cannot cancel recovery of a later unknown confirmation');
 });
 
 $run('decline-then-update-timeout', function ($invoice, $stripe) use ($gateway) {
@@ -424,7 +420,7 @@ $run('decline-then-update-timeout', function ($invoice, $stripe) use ($gateway) 
     $stripe->failure = function ($verb, $path) use (&$once) { if ($once && $verb === 'post' && $path === '/payment_intents') { $once = false; throw new ConnectionException('Create did not arrive'); } };
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     $stripe->failure = null; $gateway->retryChargeAttempts();
-    check(count($stripe->charges) === 1 && !Notification::$rows, 'An earlier intent\'s error cannot send a false recovery decline for its successor');
+    check(count($stripe->charges) === 1 && count(Notification::$rows) === 1, 'An earlier intent\'s error cannot send a false recovery decline for its successor');
 });
 
 $run('new-unknown-decline', function ($invoice, $stripe) use ($gateway) {

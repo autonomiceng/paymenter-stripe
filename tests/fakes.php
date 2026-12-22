@@ -196,12 +196,14 @@ namespace App\Models {
             public function __construct(private $invoiceId) {}
             public function where($key, $value) { if ($key === 'transaction_id') $this->id = $value; if ($key === 'status') $this->status = $value; return $this; }
             public function lockForUpdate() { $this->currentRead = true; return $this; }
+            public function orderBy($key) { return $this; }
             public function pluck($field) { return new PluckedIds(array_map('crc32', array_keys($this->get()->rows))); }
             public function get() {
                 $source = !$this->currentRead && \Illuminate\Support\Facades\DB::$trackPaymentSnapshot && !\Illuminate\Support\Facades\DB::$readCommitted ? (\Illuminate\Support\Facades\DB::$paymentSnapshot ??= \App\Helpers\ExtensionHelper::$payments) : \App\Helpers\ExtensionHelper::$payments;
                 $rows = array_filter($source, fn ($row, $key) => str_starts_with($key, $this->invoiceId . ':') && (!$this->id || $key === $this->invoiceId . ':' . $this->id) && (!$this->status || $row['status'] === $this->status), ARRAY_FILTER_USE_BOTH);
                 return new class($rows) implements \IteratorAggregate {
                     public function __construct(public $rows) {}
+                    public function all() { return iterator_to_array($this, false); }
                     public function getIterator(): \Traversable { foreach ($this->rows as $key => $row) yield (object) [...$row, "transaction_id" => substr($key, strpos($key, ":") + 1), "gateway" => (object) ["extension" => $row["gateway"] ?? "AeStripe"]]; }
                     public function sum($field) { return array_sum(array_column($this->rows, $field)); }
                 };
@@ -451,7 +453,7 @@ namespace App\Helpers {
         public static int $failures = 0;
         public static function invoicePaymentFailedNotification($user, $invoice) {
             ++self::$failures;
-            \App\Models\Notification::create(['user_id' => $user->id, 'title' => 'Native payment failed', 'url' => '']);
+            \App\Models\Notification::create(['user_id' => $user->id, 'title' => 'Payment failed', 'body' => '', 'url' => route('invoices.show', $invoice)]);
         }
     }
     class ExtensionHelper {
@@ -489,10 +491,15 @@ namespace App\Helpers {
         // Native helper updateOrCreate is keyed by invoice + transaction_id under an invoice lock.
         public static function addPayment($invoice, $gateway, $amount, $fee, $id, $status = 'succeeded', $isCreditTransaction = false) {
             ++self::$applications;
+            $previous = self::$payments[$invoice->id . ':' . $id]['status'] ?? null;
             self::$payments[$invoice->id . ':' . $id] = compact('gateway', 'amount', 'status') + ['is_credit_transaction' => $isCreditTransaction];
             if (self::$simulateNativeListeners && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
                 $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'] - ($row['refunded_amount'] ?? 0);
                 if ($invoice->total - $net <= 0 && !in_array($invoice->status, ['paid', 'cancelled'], true)) $invoice->status = 'paid';
+            }
+            // SendMailListener: core tells the customer when a payment row turns Failed.
+            if ($status === 'failed' && $previous !== 'failed' && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
+                NotificationHelper::invoicePaymentFailedNotification($invoice->user, $invoice);
             }
             return (object) ['id' => crc32($invoice->id . ':' . $id), 'invoice_id' => $invoice->id];
         }

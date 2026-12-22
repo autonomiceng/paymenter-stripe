@@ -75,7 +75,7 @@ final class Intents
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
             // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
             if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
-                $this->refusals->renewalRefused($user, $current, $attempt, $intent);
+                $this->refusals->renewalRefused($user, $current, $intent);
                 $this->refusals->endAttempt($user, $current);
             } elseif ($outcome === Outcome::Released && Rules::paymentMatchesAttempt($intent, $user, $current, $attempt)) {
                 $this->refusals->endAttempt($user, $current, unfunded: true);
