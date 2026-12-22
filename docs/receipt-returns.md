@@ -517,5 +517,9 @@ review. For a win, a change in the amount still owed can reopen review.
 Check any failed refund separately, even after resolving the dispute.
 Allocation retry/notification timestamps alone do not reopen an unchanged case.
 The refund or dispute entry stores the resolved review key without changing its recorded
-time. No refund, debit, invoice status, canonical reversal state or receipt hold changes.
+time. No refund, debit, invoice status or canonical reversal state changes, and no notice is sent.
+Resolving a refund also ends (`void`) each staff refund request on that payment held for review with
+no send marker and no refund ID: the recorded refund already bars its send. The audit lists them in
+`ended_requests`, and their end does not reopen the review. A request that may have been sent, an automatic
+return and another extension's allocation keep their hold.
 Existing inbox messages remain history.

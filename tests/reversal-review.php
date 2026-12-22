@@ -69,3 +69,29 @@ $s->dispute->status = 'won';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 check(!array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($item) => $item['needs_review']),
     'A won dispute automatically clears both itself and an otherwise clean refund');
+
+// Staff press Refund on a payment Stripe already refunded and disputed, before either event reached us. Resolving the
+// recorded refund ends the request it held. A request that may have been sent keeps its own review.
+$actorRole->update(['permissions' => ['admin.invoices.view', 'admin.invoices.update', 'admin.invoice_transactions.update']]);
+foreach ([false, true] as $sent) {
+    [$i, $s] = $setup(1099, 10.99); $deliver($s);
+    $actor->forceFill(['role_id' => $actorRole->id])->save(); $actor->unsetRelation('role');
+    $key = 'staff:' . Illuminate\Support\Str::uuid();
+    $press = fn () => $gateway->refundPayment($i, $i->transactions()->sole()->id, $key, 1099, 'Duplicate service');
+    if ($sent) { $s->drop = true; $press(); } // The send got no answer.
+    $s->intent->latest_charge->disputed = true;
+    $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->amount = 1099; $s->refunds['foreign']->status = 'succeeded';
+    if ($sent) $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created')); else $press();
+    $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
+    $held = $status($i, $key);
+    check($work['needs_review'] && $held['state'] === 'review' && ($held['sent_at'] !== null) === $sent && count($s->posts) === (int) $sent,
+        'The recorded refund and the staff request it holds both need review');
+    $effects = fn () => [notices(), $refunded(), $i->fresh()->remaining, credits(), moneyRows(), $s->posts];
+    $before = $effects();
+    $resolve = fn () => $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], 'Stripe shows one refund.');
+    $resolve(); $resolve();
+    $shown = array_column($gateway->invoiceReversalHistory($i), 'status'); sort($shown);
+    same('Resolving a refund ends only a held request that sent nothing', [$sent ? 'review' : 'void', $sent ? ['refunded', 'review'] : ['refunded'], $sent],
+        [$status($i, $key)['state'], $shown, $gateway->receiptPostingFacts($i)['hold']]);
+    check(!in_array($i->id, $gateway::refundReviews()) && $effects() === $before, 'The resolution stands, moves no money and sends no notice');
+}

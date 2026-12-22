@@ -199,10 +199,16 @@ final class Reversals
             abort_unless(hash_equals($review['review_key'], $reviewKey), 409);
             if (!$review['needs_review']) return; // Includes a replay of the same resolution.
             $entry->update(['resolved_key' => $reviewKey]);
+            // A recorded outside refund bars every later send on its payment, so a staff request it held unsent ends with its review.
+            $ended = $kind === EntryKind::Refund ? array_filter($receipt['allocations'], fn ($a, $key) => Ledger::isUnsentStaffHold($key, $a), ARRAY_FILTER_USE_BOTH) : [];
+            foreach ($ended as $key => $a) {
+                $receipt['allocations'][$key] = ['state' => 'void', 'reason' => null] + $a;
+                Ledger::writeAllocation($user, $paymentId, $receipt, $key);
+            }
             Audit::create(['event' => 'ae_stripe_reversal_resolved', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'user_type' => $actor->getMorphClass(), 'user_id' => $actor->id, 'old_values' => [],
                 'new_values' => ['stripe_id' => $id, 'kind' => $kind->value, 'payment_intent_id' => $paymentId,
-                    'review_key' => $reviewKey, 'note' => $note]]);
+                    'review_key' => $reviewKey, 'note' => $note] + ($ended ? ['ended_requests' => array_keys($ended)] : [])]);
         });
     }
 
@@ -237,6 +243,8 @@ final class Reversals
             $evidence[$key]['cash_status'] = $sibling->cash_status ?? null;
             // Allocation retry/notification touches are not new financial evidence.
             if (!Ledger::isReceiptObservation($key)) unset($evidence[$key]['updated_at']);
+            // Ending a staff request that sent nothing is not new evidence either.
+            if (Ledger::isUnsentStaffHold($key, (array) $sibling)) $evidence[$key]['state'] = 'void';
             ksort($evidence[$key]);
             if (str_starts_with($key, 'stripe:' . EntryKind::Dispute->value . ':')) {
                 if (!in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
