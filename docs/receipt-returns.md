@@ -382,8 +382,8 @@ amount when Stripe's balance transactions show a fee for the dispute: one line p
 however many fees they show, added only when the bill is issued. The hosting restarts once
 the whole bill is paid. No fee is added when Stripe charged none or kept nothing, or when
 the disputed invoice is still unpaid and so is its own bill: a late win could not cancel the
-fee there. The invoice audit names the fee in `billed_fee`; `dispute_fee` is what Stripe
-took.
+fee there. The invoice audit names that charge `dispute_fee`, and what Stripe took
+`stripe_fee`.
 
 If Stripe gives money back after the loss, the ledger row and its cash transaction fall
 to what it still keeps, and staff get one notice with the amount and, unless it was cancelled,
