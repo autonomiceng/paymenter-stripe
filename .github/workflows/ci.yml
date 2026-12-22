@@ -104,10 +104,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   browser:
-    # Playwright 1.60.0 has no Chromium build for ubuntu-latest (26.04).
     needs: select
     if: needs.select.outputs.browser == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,7 +126,7 @@ jobs:
       # The checks launch headless, which needs only the headless shell; the runner image has its system libraries.
       - name: Install pinned Playwright Chromium
         run: |
-          npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.60.0
+          npm install --prefix "$RUNNER_TEMP/stripe-browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
           "$RUNNER_TEMP/stripe-browser/node_modules/.bin/playwright" install --only-shell chromium
       - name: Run browser checks (payment errors, setup modal, notice polling)
         env:

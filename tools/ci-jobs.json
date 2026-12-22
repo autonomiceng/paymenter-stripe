@@ -12,7 +12,7 @@
       "phases": {"offline": ["PAY_CI_ENTERED", "DOMAINS_SRC", "PAYMENTER_TEST_APP"], "lint": []}},
     "native-pending": {"php": "8.4.29", "paymenter": true,
       "phases": {"native": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP"]}},
-    "browser": {"php": "8.4.29", "paymenter": true, "playwright": "1.60.0",
+    "browser": {"php": "8.4.29", "paymenter": true, "playwright": "1.66.1",
       "phases": {"browser": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP", "PLAYWRIGHT_MODULE"]}},
     "mariadb-locks": {"php": "8.4.29", "paymenter": true,
       "mariadb": "mariadb:11.4.14@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0",

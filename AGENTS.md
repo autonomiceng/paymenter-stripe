@@ -58,6 +58,11 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
+- Stripe API version: requests and new endpoints send `StripeRequest::API_VERSION`. An event carries the version of the
+  endpoint that sends it, or the account's default through `stripe listen`, so webhook and saved-endpoint checks use
+  `StripeRequest::sameRelease()`, never an exact match. A handler that reads a field from a newer monthly version handles
+  its absence, because older versions do not send it. Only a new release name needs a new endpoint
+  ([steps](docs/verification.md#webhook-continuity)).
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
   only `Stripe/Endpoint.php` calls `StripeRequest` with other credentials.
 - `BundledGateway.php` decides whether AE Stripe can take payments, record them or handle a webhook beside bundled Stripe.
