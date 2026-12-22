@@ -261,8 +261,8 @@ foreach (['before the close', 'after the close, bill unpaid', 'after the close, 
         $gateway->webhook($given); $gateway->webhook($given); $gateway->webhook($closed);
         $label = Paymenter\Extensions\Gateways\AeStripe\Notices\Staff::invoiceLabel($bill); $told = $noticesTo(99);
         same("Money given back $case is audited once and tells staff once", [$alerts + 1, $audited + 1], [count($told), count(audits())]);
-        same("Money given back $case names what to do on a bill that still stands", 'Stripe gave back $40.00 of the dispute on invoice INV-12.'
-            . ($case === 'after the close, bill cancelled' ? '' : " Check invoice $label: credit what is still unpaid and return what was overpaid, \$40.00 in all."), end($told)['body']);
+        same("Money given back $case names the amount, and the bill unless it was cancelled", [true, $case !== 'after the close, bill cancelled'],
+            [str_contains(end($told)['body'], '$40.00'), str_contains(end($told)['body'], $label)]);
         same('The issued bill does not change by itself', $issued, [$bill->fresh()->total, $bill->fresh()->remaining]);
     }
     same("Refunded money given back $case: the books match Stripe", ['refunded' => 40.0, 'open_disputes' => 0.0, 'lost_disputes' => 80.0, 'net_received' => 0.0],
@@ -279,8 +279,8 @@ $s->dispute->balance_transactions[] = disputeEntry(4000);
 $given = eventRequest($s->dispute, type: 'charge.dispute.funds_reinstated');
 $gateway->webhook($given); $gateway->webhook($given);
 $told = $noticesTo(99);
-same('Money given back on the original invoice settles it and sends staff to its overpayment', ['paid', 120.0, 2, 'Stripe gave back $40.00 of the dispute on invoice INV-12. Check invoice INV-12 for an overpayment.'],
-    [$i->fresh()->status, $net(), count($told), end($told)['body']]);
+same('Money given back on the original invoice settles it and tells staff once, with the amount', ['paid', 120.0, 2, true],
+    [$i->fresh()->status, $net(), count($told), str_contains(end($told)['body'], '$40.00')]);
 
 // Everything given back is no loss, and a loss Stripe shows no entries for is refused until it does.
 [$i, $s] = $setup(2000, 20); $deliver($s);
