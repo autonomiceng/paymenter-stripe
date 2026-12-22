@@ -280,7 +280,7 @@ final class Settlement
         abort_if($row === false, 409);
         if ($row) {
             if (Money::toMinorUnits($row->amount, $receipt['currency']) !== $minor) {
-                abort_if($credit, 409); // Only a dispute's unreturned share may change.
+                abort_if($credit, 409); // Only a lost dispute's row may change: money given back lowers it, and a win takes it to zero.
                 DB::table('invoice_transactions')->where('id', $row->id)->update(['amount' => Money::fromMinorUnits($minor, $receipt['currency'])]);
             }
         } elseif ($minor !== 0) {

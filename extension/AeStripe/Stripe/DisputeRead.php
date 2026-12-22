@@ -33,4 +33,23 @@ enum DisputeRead: string
     {
         return ($dispute->status ?? null) === 'prevented' && ($dispute->payment_method_details->card->case_type ?? null) === 'resolution';
     }
+
+    /** The disputed money Stripe took and did not give back, its fees aside. Null when it shows no usable balance entry. */
+    public static function kept(object $dispute, string $currency): ?int { return self::total($dispute, 'amount', -1, $currency); }
+
+    /** What Stripe charged for the dispute itself, which a win does not return. */
+    public static function fee(object $dispute, string $currency): ?int { return self::total($dispute, 'fee', 1, $currency); }
+
+    /** A field summed over the dispute's balance entries, in the invoice currency's minor units. Money taken is a negative amount. */
+    private static function total(object $dispute, string $field, int $sign, string $currency): ?int
+    {
+        $balances = $dispute->balance_transactions ?? null;
+        if (!is_array($balances) || !$balances) return null;
+        try {
+            return max(0, $sign * array_sum(array_map(fn ($balance) => Money::toMinorUnits(Money::fromBalance($balance, $field, $currency), $currency), $balances)));
+        } catch (\InvalidArgumentException $e) {
+            report($e);
+            return null;
+        }
+    }
 }

@@ -38,6 +38,7 @@ final class Webhook
         'charge.dispute.created' => [EntryKind::Dispute->value, false],
         'charge.dispute.updated' => [EntryKind::Dispute->value, false],
         'charge.dispute.closed' => [EntryKind::Dispute->value, false],
+        'charge.dispute.funds_reinstated' => [EntryKind::Dispute->value, false],
     ];
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}

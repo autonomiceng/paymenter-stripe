@@ -272,7 +272,8 @@ final class Ledger
         foreach ($entries as $row) {
             $kind = EntryKind::from($row->kind); $state = $row->state; $minor = (int) $row->amount_minor;
             $key = $row->refund_id ? EntryKind::Refund->value . ':' . $row->refund_id : $kind->value . ':' . $row->allocation_key;
-            $invalid = $invalid || $minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor;
+            // A dispute can exceed its payment, and a lost one of which Stripe kept nothing is zero.
+            $invalid = $invalid || $kind !== EntryKind::Dispute && ($minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor);
             $amounts[$key] = $minor;
             if ($kind === EntryKind::Allocation) {
                 $credited = $state === 'credited';
@@ -313,30 +314,31 @@ final class Ledger
         // Canonical failures supersede allocations with the same refund ID.
         $confirmed = array_diff_key($confirmed, $failed);
         $refunded = min($gross, array_sum($confirmed));
-        $remaining = $gross - $refunded;
+        $lost = 0;
+        // A lost row holds what Stripe kept, so a loss is never cut to what the refunds left.
         foreach ($disputes as $row) {
-            $loss = $row->state === 'lost' ? min($remaining, (int) $row->amount_minor) : 0;
-            $remaining -= $loss;
+            $loss = $row->state === 'lost' ? (int) $row->amount_minor : 0;
+            $lost += $loss;
             $key = 'ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key);
             $movements[$key] = [-$loss, false];
             $disputeLosses[$row->allocation_key] = ['key' => $key, 'amount_minor' => $loss];
         }
         $pendingAllocations = array_diff_key($pendingAllocations, $confirmed);
         $pendingCash = array_diff_key($pendingCash, $confirmed, $pendingAllocations);
-        // Credit is independent of the cash ceiling. An unresolved allocation can become cash OR credit, not both.
-        $cash = $gross - $remaining;
-        $actual = $cash + $credit;
-        $worst = min($gross, $cash + array_sum($pendingCash)) + $credit + array_sum($pendingAllocations);
+        // An unresolved allocation can become cash OR credit, not both.
+        $actual = $refunded + $lost + $credit;
+        $reservation = array_sum($pendingCash) + array_sum($pendingAllocations);
+        $worst = $actual + $reservation;
         $hold = $hold || (bool) $pendingCash || (bool) $pendingAllocations;
         if ($hold) $refusal ??= self::REVIEW_REFUND;
         if ($worst >= $gross) $refusal ??= 'This payment has already been returned. Check Transactions for refunds and account credit.';
-        return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $cash - $refunded, 'movements' => $movements,
+        return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $lost, 'movements' => $movements,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
             'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
             // Refused with nothing pending, in review or in disagreement, the refusal never lifts: a lost dispute, a settled
             // or failed outside refund, a fully returned payment.
             'final' => $refusal !== null && !$hold && !$invalid,
-            'actual' => $actual, 'worst' => $worst, 'reservation' => max(0, $worst - $actual),
+            'actual' => $actual, 'worst' => $worst, 'reservation' => $reservation,
             'hold' => $hold, 'invalid' => $invalid];
     }
 
