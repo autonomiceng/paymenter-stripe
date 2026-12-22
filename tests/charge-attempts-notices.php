@@ -18,7 +18,7 @@ $run('recovery-refusal-saved-retry', function ($invoice, $stripe) use ($gateway)
         $key = $attempt['key'];
         $gateway->retryChargeAttempts();
         check(count(Notification::$rows) === $index + 1
-            && Notification::$rows[$index]['title'] === 'Payment not completed'
+            && Notification::$rows[$index]['title'] === 'Payment failed'
             && Notification::$rows[$index]['user_id'] === 7
             && !empty(Notification::$rows[$index]['url']),
             'Recovered decline ' . ($index + 1) . ' on the same checkout attempt sends its own linked customer notice');
@@ -27,10 +27,7 @@ $run('recovery-refusal-saved-retry', function ($invoice, $stripe) use ($gateway)
         check(count(Notification::$rows) === $index + 1 && !checkoutCommand($invoice),
             'Replayed decline and recovery deliver only one notice for that decline, which ended its command');
     }
-    check(Notification::$rows[0]['body'] === Notification::$rows[1]['body']
-        && count(array_filter(Audit::$rows, fn ($audit) => $audit['event'] === 'ae_stripe_payment_refused')) === 2
-        && count($stripe->confirms) === 2 && !$stripe->charges,
-        'Identical refusal text has two durable notices for two confirmations without a debit replay');
+    check(count($stripe->confirms) === 2 && !$stripe->charges, 'Two refused confirmations have two notices without a debit replay');
 });
 
 $run('recovery-refusals', function ($invoice, $stripe) use ($gateway) {

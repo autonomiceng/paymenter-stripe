@@ -12,7 +12,10 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use App\Models\Audit;
 use Illuminate\Support\Facades\DB;
 
-/** Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. */
+/**
+ * Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. A declined debit
+ * records a Failed payment, and core tells the customer about that row; a notice here is for a debit that leaves none.
+ */
 final class Refusals
 {
     public function __construct(private Settings $settings) {}
@@ -85,20 +88,13 @@ final class Refusals
     }
 
     /** Called for a declined read only: a fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
-    public function renewalRefused($user, $invoice, object $attempt, $intent): void
+    public function renewalRefused($user, $invoice, $intent): void
     {
         $renewal = Attempt::schedule($user, $invoice);
         if ($renewal?->state !== RenewalState::Active) return;
-        $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
-        [$retry, $due] = Renewals::nextRetry($renewal, $error, time());
-        // Promise a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
+        [$retry, $due] = Renewals::nextRetry($renewal, ErrorRead::ofPayment($intent->last_payment_error ?? null), time());
+        // Schedule a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
         $willRetry = $retry && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
         Attempt::moveSchedule($invoice, $willRetry ? RenewalState::Waiting : RenewalState::Stopped, due: $due);
-        if ($invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice,
-            Rules::paymentFailureReason($error, $invoice)
-            . ($willRetry ? ' We will try this card again in ' . Renewals::retryDelayWords() . '. To pay now with another card, open the invoice.'
-                . ' A new Auto Pay card stops these retries.'
-                : ' We will not try this card again. Open the invoice to pay it. A new Auto Pay card applies from the next renewal.'),
-            $attempt->key);
     }
 }

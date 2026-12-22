@@ -453,7 +453,7 @@ namespace App\Helpers {
         public static int $failures = 0;
         public static function invoicePaymentFailedNotification($user, $invoice) {
             ++self::$failures;
-            \App\Models\Notification::create(['user_id' => $user->id, 'title' => 'Native payment failed', 'url' => '']);
+            \App\Models\Notification::create(['user_id' => $user->id, 'title' => 'Payment failed', 'body' => '', 'url' => route('invoices.show', $invoice)]);
         }
     }
     class ExtensionHelper {
@@ -491,10 +491,15 @@ namespace App\Helpers {
         // Native helper updateOrCreate is keyed by invoice + transaction_id under an invoice lock.
         public static function addPayment($invoice, $gateway, $amount, $fee, $id, $status = 'succeeded', $isCreditTransaction = false) {
             ++self::$applications;
+            $previous = self::$payments[$invoice->id . ':' . $id]['status'] ?? null;
             self::$payments[$invoice->id . ':' . $id] = compact('gateway', 'amount', 'status') + ['is_credit_transaction' => $isCreditTransaction];
             if (self::$simulateNativeListeners && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
                 $net = 0; foreach (self::$payments as $key => $row) if (str_starts_with($key, $invoice->id . ':') && $row['status'] === 'succeeded') $net += $row['amount'] - ($row['refunded_amount'] ?? 0);
                 if ($invoice->total - $net <= 0 && !in_array($invoice->status, ['paid', 'cancelled'], true)) $invoice->status = 'paid';
+            }
+            // SendMailListener: core tells the customer when a payment row turns Failed.
+            if ($status === 'failed' && $previous !== 'failed' && !\App\Models\InvoiceTransaction::$eventsSuppressed) {
+                NotificationHelper::invoicePaymentFailedNotification($invoice->user, $invoice);
             }
             return (object) ['id' => crc32($invoice->id . ':' . $id), 'invoice_id' => $invoice->id];
         }

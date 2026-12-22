@@ -158,9 +158,10 @@ each 48 hours after the preceding refusal, before the original renewal due date
 (start of that date in the billing calendar). This spacing lets temporary card
 problems clear within a seven-day renewal window; it is fixed, with no staff setting.
 Only temporary card refusals are retried; hard declines, expired cards and explicit
-no-retry advice stop collection. The customer gets a refusal notice with an invoice
-payment link. It promises a retry only when the retry checks below still pass at the
-decline, so a card changed during the charge gets a notice that this card will not be tried again.
+no-retry advice stop collection. A decline records a failed payment, and
+Paymenter's own "Payment failed" mail and bell tell the customer; AE Stripe adds none, so a
+customer who turned both off hears nothing. The panel names the next try with `autoPayRetryOn()`. A refusal that leaves no payment, such as Stripe
+rejecting the card before a charge, gets an AE Stripe notice with an invoice link instead.
 No old failed invoice is enrolled retrospectively. A newly issued renewal already due
 today or earlier gets one debit at that billing run and no retries. All other authorization
 checks still apply; a missing due date fails closed. Renewals first charged before their
@@ -189,8 +190,8 @@ with the refusal and renewal policy; if every try conflicts, recovery reads it f
 Retiring a refused intent before applying partial credit preserves the waiting schedule
 and count while a positive balance remains; the due retry rechecks consent and balance.
 Full payment, cancellation and explicit customer Pay end automatic collection. Native
-cron consumes only a renewal refusal whose linked notice has already been delivered;
-other failures keep the native notification path.
+cron is told of no failure once the customer has either notice; other failures keep the
+native notification path.
 Processing, authentication and uncertain outcomes use existing recovery and review,
 never the refusal timer. Paid/cancelled invoices, opt-out and the original cutoff
 stop new automatic debits; recovery can still account for money already sent. A claimed send is the

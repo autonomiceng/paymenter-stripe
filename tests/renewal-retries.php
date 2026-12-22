@@ -182,16 +182,13 @@ try {
         $renewalFixture($invoice, $stripe);
         $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
         $initialRefusal($invoice);
-        check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'We will try this card again in two days')
-            && str_starts_with(Notification::$rows[0]['body'], 'Insufficient funds.'),
-            'The initial renewal decline sends one notice that names the decline reason and promises the planned retry');
+        same('The initial renewal decline gives the customer one notice, for its Failed payment', ['Payment failed'], array_column(Notification::$rows, 'title'));
         $dueRetry();
         $gateway->retryChargeAttempts();
         $keys = array_map(fn ($intent) => $intent->metadata->ae_stripe_attempt, $stripe->intents);
         check(count(array_unique($keys)) === 2 && count($stripe->intents) === 2,
             'A scheduled renewal retry reserves a new checkout attempt and Stripe payment');
-        check(count(Notification::$rows) === 2 && Notification::$rows[0]['body'] === Notification::$rows[1]['body'],
-            'Two scheduled renewal declines with the same reason send two notices');
+        same('Two scheduled renewal declines with the same reason send two notices', 2, count(Notification::$rows));
         $GLOBALS['fakeStripeTime'] += 86400;
         $gateway->webhook(eventRequest($stripe->intents['pi_test2'], type: 'payment_intent.payment_failed'));
         same('A replayed decline a day later leaves the next try on its day', '2026-11-02', $nextTry($invoice));
@@ -217,8 +214,8 @@ try {
                 $gateway->retryChargeAttempts();
                 same('An overdue renewal never starts an automatic retry', 1, count($stripe->confirms));
                 check(count(Notification::$rows) === ($status === 'succeeded' ? 0 : 1)
-                    && \App\Helpers\NotificationHelper::$failures === 0,
-                    'An overdue refusal gets exactly one linked notice through the native cron catch');
+                    && \App\Helpers\NotificationHelper::$failures === count(Notification::$rows),
+                    'An overdue refusal gets exactly one linked notice, and the native cron catch adds none');
             });
         }
     }
@@ -459,16 +456,16 @@ try {
         $cron = require __DIR__ . '/fixtures/native-cron-charge.php';
         \App\Helpers\NotificationHelper::$failures = 0;
         DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
-        check(count(Notification::$rows) === 1 && \App\Helpers\NotificationHelper::$failures === 0,
+        check(count(Notification::$rows) === 1 && \App\Helpers\NotificationHelper::$failures === 1,
             'The native cron catch sends no second notice for an already-notified renewal refusal');
         $invoice->status = 'cancelled';
         DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
-        same('An unrelated exception keeps the native catch despite an older notified renewal refusal', 1, \App\Helpers\NotificationHelper::$failures);
+        same('An unrelated exception keeps the native catch despite an older notified renewal refusal', 2, \App\Helpers\NotificationHelper::$failures);
         $invoice->status = 'pending';
         // A non-renewal failure still goes through that same native catch.
         DB::$tables['ae_stripe_attempts'] = DB::$tables['ae_stripe_renewals'] = []; $invoice->items = [];
         DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
-        same('Unhandled failures keep the native cron notification path', 2, \App\Helpers\NotificationHelper::$failures);
+        same('Unhandled failures keep the native cron notification path', 3, \App\Helpers\NotificationHelper::$failures);
     });
     $run('renewal-cadence-cap', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $nextTry) {
         $renewalFixture($invoice, $stripe);
@@ -661,8 +658,8 @@ try {
             try {
                 $kind === 'native' ? $initialRefusal($invoice) : $gateway->chargeDomainsRenewal($invoice);
                 check((renewalSchedule($invoice)['state'] ?? null) === RenewalState::Stopped && count(Notification::$rows) === 1
-                    && str_contains(Notification::$rows[0]['body'], 'We will not try this card again'),
-                    'A decline after a card switch stops the renewal and its one notice promises no retry: ' . $kind);
+                    && $gateway->autoPayRetryOn($invoice) === null,
+                    'A decline after a card switch stops the renewal, sends one notice and publishes no next try: ' . $kind);
             } finally { TestDomainsAutoPay::$context = null; }
         });
     }

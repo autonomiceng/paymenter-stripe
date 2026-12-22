@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
-use Paymenter\Extensions\Gateways\AeStripe\PaymentRefusalNotifiedException;
+use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
@@ -56,7 +56,7 @@ class Charges
                 if ($e->stripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
-                // Each refusal ends its own command and sends its own notice.
+                // Each refusal ends its own command and tells the customer itself.
             } catch (RequestException $e) {
                 Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
                 break;
@@ -112,7 +112,7 @@ class Charges
                 return $attempt;
             });
             if ($attempt) {
-                // The durable attempt owns recovery, and each refusal sends its own notice.
+                // The durable attempt owns recovery, and each refusal tells the customer itself.
                 try { $this->recoverChargeAttempt($invoice, $attempt, null, $domains); }
                 catch (PaymentPendingException | DisplayException) {}
             }
@@ -229,12 +229,8 @@ class Charges
             throw $e;
         } catch (DisplayException $e) {
             if ($payer !== Payer::Renewal) throw $e;
-            if ($e instanceof PaymentRefusalNotifiedException) return false;
-            if (isset($command) && PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command) {
-                return (Attempt::find($user, $current)?->key ?? $command->key) === $command->key
-                    && in_array(Attempt::schedule($user, $current)?->state, [RenewalState::Waiting, RenewalState::Stopped], true)
-                    && Outbox::queued(['kind' => 'ae_stripe_payment_refused', 'source' => $command->key]);
-            })) return false; // This renewal refusal already has its linked notice; core must not send another.
+            // The customer already knows, from our notice or from core's for the Failed payment; core's cron must not send another.
+            if ($e instanceof PaymentRefusalNotifiedException || $e instanceof PaymentDeclinedException) return false;
             throw $e;
         }
     }

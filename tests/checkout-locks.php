@@ -570,8 +570,11 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$intent, &$posts) {
 };
 $victims = 1;
 $loseWrites('invoice_transactions');
+// Core tells the customer about a failed payment; discovery misses its listener under this fixture's linked app folder.
+(new Database\Seeders\EmailTemplateSeeder)->run();
+Event::listen(App\Events\InvoiceTransaction\Created::class, App\Listeners\SendMailListener::class);
 // A host builds the failed payment mail once the payment commits, in its own transaction.
-$atMail = [];
+[$atMail, $told] = [[], count(notices())];
 Event::listen(App\Events\InvoiceTransaction\Created::class, function ($event) use ($gateway, &$atMail) {
     $payment = $event->invoiceTransaction;
     if ($payment->transaction_id === 'pi_renewal381') DB::afterCommit(function () use ($gateway, $payment, &$atMail) {
@@ -593,6 +596,8 @@ check($victims === 0 && $posts === ['/payment_intents/pi_renewal381/confirm']
     'A deadlock recording a declined renewal sends one confirmation and keeps both refusals and the earlier method label: '
         . json_encode(['posts' => $posts, 'result' => $declined]));
 same('The failed payment mail reads the next try once, after a rolled back decline too', [now()->addDays(2)->format('Y-m-d')], $atMail);
+same('One declined charge gives the customer one notice, about its invoice', [route('invoices.show', $invoice)], array_column(array_slice(notices(), $told), 'url'));
+App\Models\NotificationTemplate::query()->delete();
 // Native transaction rollback must preserve the earlier refusal until recovery commits both rows.
 // Run the same fixture for automatic renewal and an ordinary customer saved-card payment.
 foreach ([true, false] as $automatic) {
