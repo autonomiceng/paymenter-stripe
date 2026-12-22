@@ -1,7 +1,8 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Transport contract: webhook signature, secret rotation, timestamp tolerance, event shape and pinned API version.
+// Transport contract: webhook signature, secret rotation, timestamp tolerance, event shape and Stripe release.
 // Run alone with PAY_OFFLINE_SUITE=transport; the full offline run reuses $valid, $invalid and $invalidTime after it.
+use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -20,8 +21,10 @@ check($gateway->webhook($invalid)['status'] === 400, 'Signed invalid event shape
 $warningCount = count(Log::$warnings);
 $mismatchedVersion = eventRequest((object) [], type: 'customer.updated', apiVersion: '2019-10-08');
 check($gateway->webhook($mismatchedVersion)['status'] === 503 && count(Log::$warnings) === $warningCount + 1,
-    'A signed event with an unsupported API version is refused with a warning so Stripe retries');
+    'A signed event from another Stripe release is refused with a warning so Stripe retries');
 array_pop(Log::$warnings);
+$earlierMonth = eventRequest((object) [], type: 'customer.updated', apiVersion: '2000-01-01' . strrchr(StripeRequest::API_VERSION, '.'));
+check($gateway->webhook($earlierMonth)['status'] === 200, 'A signed event from an earlier version of the same Stripe release is accepted');
 
 (function () {
     $marker = 'provider-only-fixture';

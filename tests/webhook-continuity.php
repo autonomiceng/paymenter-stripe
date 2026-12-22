@@ -215,7 +215,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                 && array_column(array_slice(Http::$calls, $before), 0) === ['get', 'get'],
                 'A credential save refuses an endpoint before writing to Stripe when its API version is ' . ($apiVersion ?? 'null'));
         }
-        $endpoint->api_version = StripeRequest::API_VERSION;
+        // The saves below keep this endpoint: an earlier version of the same Stripe release needs no replacement.
+        $endpoint->api_version = '2000-01-01' . strrchr(StripeRequest::API_VERSION, '.');
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');
         $extension->settingValues->values = $beforeSettings;
         $gateway = new AeStripe($beforeSettings);

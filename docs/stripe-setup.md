@@ -25,8 +25,9 @@ mode: set them up in test mode first, then again in live mode.
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
 
-If you edit the endpoint, keep these events. An existing endpoint on another API version is refused when you save;
-the message says how to replace it.
+If you edit the endpoint, keep these events. An existing endpoint keeps working while its API version has the same
+release name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another
+release is refused when you save; the message says how to replace it.
 
 ## Payment methods
 

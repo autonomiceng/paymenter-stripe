@@ -130,7 +130,7 @@ final class Endpoint
             $last = end($listing->data); $after = $last->id ?? null;
             if (($listing->has_more ?? false) && !$after) throw new DisplayException('Stripe returned an incomplete webhook list. Save again.');
         } while ($listing->has_more ?? false);
-        if ($endpoint && ($endpoint->api_version ?? null) !== self::API_VERSION) {
+        if ($endpoint && !StripeRequest::sameRelease($endpoint->api_version ?? null)) {
             throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
                 . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
         }
