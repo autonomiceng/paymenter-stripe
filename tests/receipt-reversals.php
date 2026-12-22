@@ -264,6 +264,7 @@ check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], 
     'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
 $stays = fn ($hosting, $term) => [$hosting->fresh()->status, $hosting->fresh()->getRawOriginal('expires_at') === $term, $marked($hosting)];
 same('After a full refund the billed loss leaves the hosting suspended at its paid-through date', ['suspended', true, false], $stays($hosting, $term));
+check($gateway::paymentReturned($hosting->fresh()), 'Hosting whose whole payment was refunded is reported as returned');
 same('The billed loss leaves nothing to review on the refund', 'cleared', $gateway->invoiceReversalReviews($i)['refund:re_full']['review_status']);
 $audits = audits();
 same('The loss audit names the hosting that stays suspended', $hosting->label, end($audits)['new_values']['kept_suspended'] ?? null);
@@ -298,10 +299,12 @@ foreach (['lost before the refund' => ['lost', null], 'lost after the refund' =>
 [$i, $s] = $setup(12000, 120); $deliver($s);
 $hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]); $term = $hosting->fresh()->getRawOriginal('expires_at');
 $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:own', 12000);
+check($gateway::pendingRefundInvoices() === [$i->id] && !$gateway::paymentReturned($hosting->fresh()), 'A refund on its way lists its invoice and is not yet money returned');
 $s->dispute = (object) ['id' => 'du_own', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $own = array_values($s->refunds)[0]; $own->status = 'succeeded'; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
 $kept = array_column(array_column(audits(), 'new_values'), 'kept_suspended');
+same('A completed refund is no longer on its way', [], $gateway::pendingRefundInvoices());
 same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays($hosting, $term), $kept]);
 
 // The host's dispute fee is a second line on the bill, once, and only when Stripe charged a fee for the dispute.
@@ -769,7 +772,7 @@ foreach (['first' => null, 'second' => 'pi_replacement', 'third' => 'pi_replacem
     if ($payment) {
         $s->intent = (object) (['id' => $payment, 'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
         $deliver($s);
-        check($kept->fresh()->status === 'active' && !$marked($kept), "Paying the bill of the $round round's earlier loss restarts the hosting");
+        check($kept->fresh()->status === 'active' && !$marked($kept) && !$gateway::paymentReturned($kept), "Paying the bill of the $round round's earlier loss restarts the hosting");
     }
     $s->dispute = (object) ['id' => 'du_' . $round, 'payment_intent' => $payment ?? 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));

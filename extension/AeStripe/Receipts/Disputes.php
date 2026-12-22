@@ -122,7 +122,7 @@ final class Disputes
         $open = in_array('open', array_column($disputes, 'state'), true);
         $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
         $held = self::heldServices($userId)->lockForUpdate()->get();
-        [$returned, $held] = $open ? [[], $held] : $held->partition(fn ($service) => ($paid = self::newestPaid($service)) && self::returnedInFull($paid));
+        [$returned, $held] = $open ? [[], $held] : $held->partition(self::paymentReturned(...));
         $kept = self::release($returned);
         $facts = $kept ? ['kept_suspended' => implode(', ', $kept), 'kept_because' => 'Payment returned in full'] : [];
         if ($open || $bills) {
@@ -140,6 +140,12 @@ final class Disputes
             DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
         }
         return $held->isEmpty() ? $facts : $facts + ['unsuspended' => $held->map(fn ($service) => self::serviceName($service))->implode(', ')];
+    }
+
+    /** Whether the money for the service's current term went back in full, so only its own new invoice restarts it. */
+    public static function paymentReturned(Service $service): bool
+    {
+        return ($paid = self::newestPaid($service)) && self::returnedInFull($paid);
     }
 
     /** The invoice that pays for the service now: a later renewal the customer paid outranks an older payment that went back. */

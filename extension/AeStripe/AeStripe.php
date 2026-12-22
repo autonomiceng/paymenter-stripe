@@ -427,18 +427,30 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
     public static function openDisputes(): array
     {
-        return self::disputedInvoices(['open', 'inquiry']);
+        return self::invoicesWith([EntryKind::Dispute], ['open', 'inquiry']);
     }
 
     /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
     public static function lostDisputeInvoices(): array
     {
-        return self::disputedInvoices(['lost']);
+        return self::invoicesWith([EntryKind::Dispute], ['lost']);
     }
 
-    private static function disputedInvoices(array $states): array
+    /** Read-only: the invoices with a refund still on its way, for the same lists. @return list<int> */
+    public static function pendingRefundInvoices(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', $states)
+        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending']);
+    }
+
+    /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count: its bill covers it. */
+    public static function paymentReturned(Service $service): bool
+    {
+        return Receipts\Disputes::paymentReturned($service);
+    }
+
+    private static function invoicesWith(array $kinds, array $states): array
+    {
+        return Ledger::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
             ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 
