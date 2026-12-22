@@ -320,7 +320,7 @@ foreach (['a fee set' => ['25.00', 1500, [120.0, 25.0]], 'no fee set' => ['', 15
     $gateway->webhook($closed); $gateway->webhook($closed);
     $bill = Invoice::where('id', '!=', $i->id)->sole(); $audits = audits();
     same("With $case, a replayed loss bills these lines once", [$lines, array_sum($lines)], [$bill->items()->orderBy('id')->pluck('price')->map(fn ($price) => (float) $price)->all(), $bill->total]);
-    same("With $case, the audit names a billed fee only when there is one", count($lines) > 1, isset(end($audits)['new_values']['billed_fee']));
+    same("With $case, the audit keeps the customer's fee apart from Stripe's", [count($lines) > 1, true], [isset(end($audits)['new_values']['dispute_fee']), isset(end($audits)['new_values']['stripe_fee'])]);
     check(DomainsRenewal::paysForDomain($bill), "With $case, the bill stays out of automatic refunds");
     App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
     same("With $case, paying the loss alone restarts the hosting only when that is the whole bill", count($lines) > 1 ? 'suspended' : 'active', $hosting->fresh()->status);

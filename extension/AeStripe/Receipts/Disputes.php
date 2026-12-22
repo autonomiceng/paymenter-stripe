@@ -49,7 +49,7 @@ final class Disputes
         if ($fee !== null) {
             self::entry($current, $key)->update(['fee_minor' => $fee]);
             if ($loss['amount_minor']) Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
-            $facts['dispute_fee'] = Money::display($fee, $current->currency_code, $current);
+            $facts['stripe_fee'] = Money::display($fee, $current->currency_code, $current);
         }
         return $facts + self::settle((int) $user->id);
     }
@@ -193,7 +193,7 @@ final class Disputes
         $own = $current->status === Invoice::STATUS_PENDING;
         $bill = $own ? $current : self::newBill($current, $minor, $fee);
         self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill->id]);
-        return ['bill' => Staff::invoiceLabel($bill)] + ($fee && !$own ? ['billed_fee' => Money::display($fee, $current->currency_code, $current)] : []);
+        return ['bill' => Staff::invoiceLabel($bill)] + ($fee && !$own ? ['dispute_fee' => Money::display($fee, $current->currency_code, $current)] : []);
     }
 
     /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */
