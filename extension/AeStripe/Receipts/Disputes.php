@@ -81,8 +81,9 @@ final class Disputes
                 // Nothing ends this one: keeping the expiry lets core terminate it by the host's setting.
                 $service->update(['status' => Service::STATUS_SUSPENDED]);
             }
-            // After commit, so a rolled back recording suspends nothing. The dispute email replaces core's notice.
-            DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
+            // Waits for the commit by the job's own flag, so a panel's queue hook can save the job in this transaction instead.
+            // A rolled back recording suspends nothing either way. The dispute email replaces core's notice.
+            SuspendJob::dispatch($service, false)->afterCommit();
             $suspended[] = self::serviceName($service);
         }
         $autoPay = Account::autoPayOn($user);
@@ -137,7 +138,7 @@ final class Disputes
         }
         foreach ($held as $service) {
             $service->update(['status' => Service::STATUS_ACTIVE]);
-            DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
+            UnsuspendJob::dispatch($service)->afterCommit();
         }
         return $held->isEmpty() ? $facts : $facts + ['unsuspended' => $held->map(fn ($service) => self::serviceName($service))->implode(', ')];
     }
