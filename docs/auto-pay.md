@@ -67,7 +67,7 @@ Read `autoPayRetryAt($invoice)` for the time (epoch seconds) the next try of a d
 Show its day in the customer's own time zone. It is null when the retries stopped, Auto Pay is off, the invoice was paid,
 its card changed, or the time has passed. It covers hosting and Domains renewals, and a failed payment mail built once the
 payment commits already reads the new time. It is a schedule, not a promise: paused payments or an open return can stop
-the try, and a try that was stopped can still run after its time has passed, until the renewal is due.
+the try, and a delayed try can still run after its time has passed, until the renewal is due.
 
 POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the normal
 session, Accept application/json and X-CSRF-TOKEN:
