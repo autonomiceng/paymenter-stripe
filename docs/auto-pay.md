@@ -63,10 +63,11 @@ Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an ope
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, or a renewal whose retries stopped).
 
-Read `autoPayRetryOn($invoice)` for the day (Y-m-d) Auto Pay tries a declined renewal invoice again, or null when no try
-will come: the retries stopped, Auto Pay is off, the invoice was paid, its card changed, or the day has passed. It reads
-the schedule the retry job uses, for hosting and Domains renewals. A failed payment mail built once the payment commits
-already reads the new day.
+Read `autoPayRetryOn($invoice)` for the day (Y-m-d) the next try of a declined renewal invoice is scheduled. It is null
+when the retries stopped, Auto Pay is off, the invoice was paid, its card changed, or the day has passed. It covers
+hosting and Domains renewals, and a failed payment mail built once the payment commits already reads the new day. It is a
+schedule, not a promise: paused payments or an open return can stop the try on that day, and a try that was stopped can
+still run after the day has passed, until the renewal is due.
 
 POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the normal
 session, Accept application/json and X-CSRF-TOKEN:
@@ -190,8 +191,8 @@ with the refusal and renewal policy; if every try conflicts, recovery reads it f
 Retiring a refused intent before applying partial credit preserves the waiting schedule
 and count while a positive balance remains; the due retry rechecks consent and balance.
 Full payment, cancellation and explicit customer Pay end automatic collection. Native
-cron is told of no failure once the customer has either notice; other failures keep the
-native notification path.
+cron is told of no failure once the notice is queued or the failed payment is recorded, also when the
+customer turned that mail off; other failures keep the native notification path.
 Processing, authentication and uncertain outcomes use existing recovery and review,
 never the refusal timer. Paid/cancelled invoices, opt-out and the original cutoff
 stop new automatic debits; recovery can still account for money already sent. A claimed send is the
