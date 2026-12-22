@@ -86,7 +86,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         // Core finds the settings row through the calling class, so Settings reads and caches through this class.
         $this->settings = new Stripe\Settings(fn ($key) => parent::config($key),
             function (array ...$values) { $this->config = array_replace($this->config, ...$values); });
-        $this->client = new Stripe\Client($this->settings);
+        $this->refusals = new Payments\Refusals($this->settings);
+        $this->client = new Stripe\Client($this->settings, $this->refusals);
         $this->endpoint = new Stripe\Endpoint($this->settings);
         $this->fees = new Payments\Fees($this->client);
         $this->customers = new Cards\Customers($this->client);
@@ -97,9 +98,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->duplicates = new Cards\Duplicates($this->client);
         $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
-        $this->returns = new Receipts\Returns($this->client);
+        $this->returns = new Receipts\Returns($this->client, $this->refusals);
         $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
-        $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
@@ -436,10 +436,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return self::invoicesWith([EntryKind::Dispute], ['lost']);
     }
 
-    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, for the same lists. @return list<int> */
+    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, for the same lists. Ours in review counts until Stripe says how it ended. @return list<int> */
     public static function pendingRefundInvoices(): array
     {
-        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open']);
+        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
     }
 
     /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count while its bill covers it. */
@@ -448,18 +448,20 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Receipts\Disputes::paymentReturned($service);
     }
 
-    private static function invoicesWith(array $kinds, array $states): array
+    private static function invoicesWith(array $kinds, array $states, bool $undecided = false): array
     {
         return Ledger::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
+            ->when($undecided, fn ($rows) => $rows->whereNull('cash_status'))
             ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 
-    /** Read-only staff counts: the invoices with a refund that needs review until staff mark it resolved. @return array<int> */
+    /** Read-only staff counts: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return array<int> */
     public static function refundReviews(): array
     {
         $ids = Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->distinct()->pluck('ae_stripe_receipts.invoice_id');
-        return Invoice::whereKey($ids)->get()->filter(fn (Invoice $invoice): bool => collect(Reversals::invoiceReversalReviews($invoice))
+        $outside = Invoice::whereKey($ids)->get()->filter(fn (Invoice $invoice): bool => collect(Reversals::invoiceReversalReviews($invoice))
             ->contains(fn (array $review, string $key): bool => str_starts_with($key, EntryKind::Refund->value . ':') && $review['needs_review']))->modelKeys();
+        return array_values(array_unique([...self::invoicesWith([EntryKind::Allocation], ['review']), ...$outside]));
     }
 
     public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void

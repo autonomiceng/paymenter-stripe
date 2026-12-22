@@ -495,6 +495,18 @@ $run('recovery', function ($invoice, $stripe) use ($gateway) {
     check(isset(ExtensionHelper::$payments['920:pi_test1']) && count($stripe->charges) === 1, 'Scheduled recovery settles a lost confirmation without customer input');
 });
 
+foreach (['pending', 'cancelled'] as $status) $run('refused-read-batch-' . $status, function ($invoice, $stripe) use ($gateway, $status) {
+    legacyElementsIntent($gateway, $invoice); $other = clone $invoice; $other->id = 921; Invoice::$rows[921] = $other;
+    legacyElementsIntent($gateway, $other);
+    $invoice->status = $status; $reads = [];
+    $stripe->failure = function ($verb, $path) use (&$reads) {
+        if ($verb === 'get') $reads[$path] = true;
+        if ($verb === 'get' && $path === '/payment_intents/pi_test1') throw new RequestException(400);
+    };
+    $gateway->retryChargeAttempts();
+    same("An error about one $status invoice's payment leaves the next customer their turn", ['/payment_intents/pi_test1', '/payment_intents/pi_test2'], array_keys($reads));
+});
+
 $run('outage-batch', function ($invoice, $stripe) use ($gateway) {
     legacyElementsIntent($gateway, $invoice); $other = clone $invoice; $other->id = 921; Invoice::$rows[921] = $other;
     legacyElementsIntent($gateway, $other);

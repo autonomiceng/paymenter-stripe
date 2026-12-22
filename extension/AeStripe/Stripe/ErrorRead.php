@@ -22,6 +22,8 @@ final class ErrorRead
         /** Stripe refused the currency for this card or account. */
         public readonly bool $currency = false,
         public readonly ?string $type = null,
+        /** Stripe can't answer now: no usable reply, a rate limit or a server error. The same request can work later. */
+        public readonly bool $unavailable = false,
         private readonly ?string $cardMessage = null,
     ) {}
 
@@ -33,11 +35,12 @@ final class ErrorRead
         $code = self::text($error->code ?? null);
         $type = self::text($error->type ?? null);
         $message = self::text($error->message ?? null);
-        if ($code === null && $type === null && $message === null) return new self(unknown: true);
+        if ($code === null && $type === null && $message === null) return new self(unknown: true, unavailable: true);
 
         $status = $e->getHttpStatus();
+        $unavailable = $status === 429 || $status >= 500;
         return new self($status, $code, self::text($error->decline_code ?? null), self::text($error->advice_code ?? null),
-            unknown: $status < 400 || $status >= 500 || in_array($status, [409, 429], true),
+            unknown: $unavailable || $status < 400 || $status === 409, unavailable: $unavailable,
             currency: str_contains($message ?? '', 'The currency provided'),
             type: $type, cardMessage: $type === 'card_error' || CardLimits::bankCheck($code) ? $message : null);
     }
@@ -76,6 +79,9 @@ final class ErrorRead
     {
         return $this->status === 401 || $this->status === 403;
     }
+
+    /** Every other request would fail the same way now, so a run stops here. Any other error is about its own payment or card. */
+    public function stopsRun(): bool { return $this->unavailable || $this->accessRefused(); }
 
     private static function text(mixed $value): ?string
     {

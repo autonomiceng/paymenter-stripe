@@ -4,8 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, Client};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Settlement;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Refusals, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, TransactionMethods};
@@ -25,7 +24,12 @@ final class Returns
 
     private bool $receiptStripeUnavailable = false;
 
-    public function __construct(private Client $client) {}
+    public function __construct(private Client $client, private Refusals $refusals) {}
+
+    private static function entry(string $id, string $key)
+    {
+        return Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key);
+    }
 
     /** Under caller locks, reserve from the current ledger. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
@@ -120,8 +124,7 @@ final class Returns
             } catch (\Throwable $e) {
                 report($e);
                 // Unusable native bindings cannot send money; keep them off the due queue.
-                Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', EntryKind::Allocation->value)
-                    ->where('allocation_key', $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
+                self::entry($row->payment_intent_id, $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
                     'reason' => 'Automatic checks for this return stopped. Check the error log. Compare the invoice and its customer with Stripe and restore them if they changed. Do not send another refund or credit until it is fixed.']);
             }
             if ($this->receiptStripeUnavailable) break;
@@ -173,7 +176,8 @@ final class Returns
      * The one step that moves a return: read Stripe, then record under the payment lock what the read means for its row.
      * A reservation, the worker, the reply to our own refund and that refund's webhook all run it. A refunded return is
      * read only for its refund's webhook, and only that refund's failure changes it. A failed step leaves unfinished
-     * returns in review and due, then throws: the worker reports it, and the webhook answers an error so Stripe sends it again.
+     * returns in review and due, or unchanged and due while Stripe can't answer or refuses the key, then throws: the worker
+     * reports it, and the webhook answers an error so Stripe sends it again.
      */
     private function advanceReceiptReturn($invoice, string $id, string $key, bool $refundEvent = false): void
     {
@@ -182,8 +186,7 @@ final class Returns
         $snapshot = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
             $receipt = Ledger::readReceipt($user, $id);
             abort_unless(($receipt['invoice_id'] ?? null) === $current->id, 409);
-            Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key)
-                ->whereNotNull('due_at')->update(['due_at' => time()]);
+            self::entry($id, $key)->whereNotNull('due_at')->update(['due_at' => time()]);
             return $receipt;
         });
         $allocation = $snapshot['allocations'][$key];
@@ -213,14 +216,17 @@ final class Returns
             };
             while (PaymentLock::withPaymentLock($invoice, $pass, fn () => true, withCredit: RefundRead::classify($refund)->failed())) {}
         } catch (\Throwable $e) {
-            if ($e instanceof RequestException
-                && ($e->error->status === null || $e->error->accessRefused() || $e->error->status >= 500)) $this->receiptStripeUnavailable = true;
+            $this->receiptStripeUnavailable = $e instanceof RequestException && $e->error->stopsRun();
+            // The refund is sent inside the payment transaction, whose rollback drops the notice Client queued.
+            if ($e instanceof RequestException && $e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal();
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = Ledger::readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];
                 // An outage gives no new evidence about a confirmed refund. Stripe retries the failed webhook.
                 if (in_array($a['state'], ['credited', 'void'], true)
                     || $a['state'] === 'refunded' && (!$refundEvent || $this->receiptStripeUnavailable)) return;
+                // The row was last written at Stripe's last answer. Until the claim window ends, it stays due as it is and nobody is told.
+                if ($this->receiptStripeUnavailable && Claim::live((int) self::entry($id, $key)->first()->updated_at)) return;
                 $a['state'] = 'review';
                 $a['reason'] = self::UNVERIFIED;
                 $this->writeReceipt($user, $id, $receipt, $key);
@@ -450,7 +456,7 @@ final class Returns
         $outcome = ['payment_intent_id' => $id, 'allocation' => $key, 'state' => $a['state'],
             'reason' => $a['reason'] ?? '', 'staff_only' => (int) $this->receiptStripeUnavailable];
         // Even a void return with no recipients has a recorded outcome.
-        $entry = Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key);
+        $entry = self::entry($id, $key);
         $noticeKey = hash('sha256', json_encode($outcome, JSON_THROW_ON_ERROR));
         if ((ExtensionLocks::currentRead($entry)->first()->notice_key ?? null) === $noticeKey) return;
         $entry->update(['notice_key' => $noticeKey]);

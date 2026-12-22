@@ -33,13 +33,8 @@ foreach (['setup', 'cleanup', 'server failure', 'receipt'] as $case) {
             'Cleanup skips only the missing agreement and retains the matching card');
     } elseif ($case === 'server failure') {
         $before = agreements();
-        try {
-            setupReturn($gateway, $setup);
-            throw new RuntimeException('A candidate server failure must propagate');
-        } catch (RequestException $e) {
-            check($e->error->status === 503 && agreements() === $before,
-                'A candidate server failure propagates without changing agreements');
-        }
+        check(setupReturn($gateway, $setup)['type'] === 'danger' && agreements() === $before,
+            'A candidate server failure reaches the customer without changing agreements');
         check(!array_filter(array_slice($GLOBALS['stripeCalls'], $start), fn ($call) => $call[0] !== 'get'),
             'A candidate server failure authorizes no Stripe writes');
         nativeAgreement(21, 'pm_new');

@@ -66,20 +66,21 @@ final class Refusals
             'body' => $reason, 'url' => route('invoices.show', $invoice)]]);
     }
 
-    public function notifyPaymentAccessRefusal(): void
+    /** $key is the key Stripe refused. Without it the notice takes the saved key, which staff may have replaced since. */
+    public function notifyPaymentAccessRefusal(#[\SensitiveParameter] ?string $key = null): void
     {
-        DB::afterCommit(function () {
+        DB::afterCommit(function () use ($key) {
             try {
                 $id = Settings::gatewayQuery()->firstOrFail()->id;
-                ExtensionLocks::transaction('gateway', function () use ($id) {
+                ExtensionLocks::transaction('gateway', function () use ($id, $key) {
                     $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
-                    $fingerprint = hash('sha256', $this->settings->config('stripe_secret_key'));
+                    $fingerprint = hash('sha256', $key ?? $this->settings->config('stripe_secret_key'));
                     $identity = ['kind' => 'ae_stripe_access_refused', 'source' => $fingerprint];
                     if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
                         'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
                     Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', [
                         'title' => 'Stripe access needs attention',
-                        'body' => 'Stripe refused payment checks. Check the API key and its permissions.',
+                        'body' => 'Stripe refused a request. Check the API key and its permissions.',
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
                     ]));
                 });

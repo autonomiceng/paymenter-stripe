@@ -143,10 +143,24 @@ check(count($setupKeys) === $before, 'An unresolved key cannot replay changed cr
 $setupClaim()->update(['digest' => $digest]);
 $setupGateway->createBillingAgreement($setupUser);
 check($lostKey === end($setupKeys), 'Lost setup response retries with the committed key');
-$setupClaim()->update(['intent' => null, 'created' => time() - 86400]);
-$before = count($setupKeys);
+// The first request's key expires before its reply arrives. The form opens again, and the late reply changes nothing.
+$setupClaim()->delete();
+$lateSetup = $reopened = null;
+Http::$handler = function ($verb, $path, $data) use ($normalHandler, $setupGateway, $setupUser, $setupClaim, &$lateSetup, &$reopened) {
+    $answer = $normalHandler($verb, $path, $data);
+    if ($verb !== 'post' || $path !== '/setup_intents' || $lateSetup) return $answer;
+    $lateSetup = $answer;
+    $setupClaim()->update(['created' => time() - 86400]);
+    $reopened = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
+    return $answer;
+};
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
-check(count($setupKeys) === $before, 'Expired unresolved creation requires reconciliation');
+Http::$handler = $normalHandler;
+check($reopened !== null && $reopened !== $lateSetup->id && $setupGateway->createBillingAgreement($setupUser)['data']['intent'] === $reopened,
+    'An expired unanswered creation opens the form on a new setup, and its late reply cannot replace that setup');
+$lateSetup->status = 'succeeded'; $agreements = App\Helpers\ExtensionHelper::$agreements;
+$setupGateway->setupAgreement(new Illuminate\Http\Request(['setup_intent' => $lateSetup->id]));
+check(App\Helpers\ExtensionHelper::$agreements === $agreements, 'The late setup, which the customer never confirmed, saves no card');
 Auth::$id = 99;
 $before = count(Http::$calls);
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 403');

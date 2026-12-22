@@ -14,7 +14,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentRef
 
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
-use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 use App\Models\BillingAgreement;
 
@@ -57,10 +57,10 @@ class Charges
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and tells the customer itself.
-            } catch (RequestException $e) {
-                Log::warning('AeStripe charge retries paused: Stripe request failed', ['invoice_id' => $invoiceId] + ErrorRead::ofRequest($e)->context());
-                break;
-            } catch (\Throwable $e) { ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]); }
+            } catch (\Throwable $e) {
+                ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]);
+                if ($e instanceof RequestException && $e->error->stopsRun()) break;
+            }
         }
     }
 

@@ -137,7 +137,8 @@ SetupIntent is reused across opens; only a confirmed `succeeded` or `canceled`
 intent permits a new attempt. A lost creation response retries the persisted key.
 The user's `ae_stripe_setup_claims` row stores the retry key, creation time,
 request digest and any returned intent. An unresolved creation can replay only the
-same request. At 23 hours reconcile it against Stripe before trying again.
+same request. After 23 hours the next open starts a new setup: the lost one has no
+consent and cannot save a card, and its late reply is refused.
 Keep an unfinished attempt even if the user's Stripe customer changes.
 A stored intent that cannot be retrieved, including a 404 after changing API keys,
 also needs reconciliation in its original Stripe account. Lookup failures never
@@ -359,12 +360,13 @@ so a monthly version bump needs no new endpoint. Another release is refused with
 save refuses its endpoint. In Stripe, create the replacement at the gateway
 URL using `2026-12-16.endive`, delete the old endpoint, then save with the new endpoint's
 signing secret. Changing endpoints clears the outgoing signing secrets.
-A credential save after a URL change updates the same endpoint; pending deliveries, API version,
-enabled/disabled status and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
+A credential save after a URL change updates the same endpoint; pending deliveries, API version
+and existing event subscriptions remain. The [endpoint update API](https://docs.stripe.com/api/webhook_endpoints/update)
 supports URL and event edits. New endpoints are created with API version `2026-12-16.endive`.
 To bind an existing endpoint when its local secret is missing, paste its signing secret
 from Stripe. The gateway preserves the endpoint and its existing deliveries.
-Saving credentials does not redirect the bundled core route or enable a disabled endpoint.
+A credential save refuses a disabled endpoint and leaves it off: enable it in Stripe, then save again.
+Saving credentials does not redirect the bundled core route.
 Use [Move from Stripe Gateway](migrating-from-bundled.md) to switch gateways.
 
 ## Saved methods
@@ -411,6 +413,7 @@ seen. A fee on the native transaction, zero included, is final and ends the row.
 The hourly recovery task checks the oldest 100 pending fees. Each check reads the
 PaymentIntent once, with its latest charge and balance transaction expanded.
 A missing balance transaction, missing fee data or invalid conversion rate stays pending; errors go to the application log.
+Any Stripe request refused for the API key raises the gateway's staff notice, once per key.
 Pending funds already have a final fee. No rate is estimated.
 Stripe lookups finish before user and invoice locks serialize webhook and task writes.
 After 72 hours without a fee, staff receive one native inbox notice per recipient,

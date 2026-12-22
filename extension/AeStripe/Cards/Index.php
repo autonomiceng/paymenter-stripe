@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
-use App\Models\User;
+use App\Models\{BillingAgreement, User};
 use Illuminate\Support\Facades\{Cache, DB};
 
 /** The saved-method lock and index: whether a saved method can be bound while it changes. */
@@ -124,6 +124,16 @@ final class Index
     public static function cancelReservation(array $reservation): void
     {
         DB::table('ae_stripe_card_reservations')->where($reservation)->delete();
+    }
+
+    /** Whether a stored debit may still charge its card, under the user lock. A card reserved for a duplicate cleanup still can. */
+    public static function chargeable($user, $agreementId, $reference, $customer): bool
+    {
+        $agreement = BillingAgreement::where('id', $agreementId)->lockForUpdate()->first();
+        if (!$agreement || $agreement->user_id != $user->id || ($agreement->gateway->extension ?? null) !== 'AeStripe'
+            || $agreement->external_reference !== $reference) return false;
+        $index = self::savedMethodIndex($user, $reference, $customer, $agreement->gateway);
+        return empty($index['removing']) && empty($index['removed']);
     }
 
     public static function savedMethodUnavailable($user, string $reference, $customer, $gateway): bool

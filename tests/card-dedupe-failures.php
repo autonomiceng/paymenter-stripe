@@ -235,10 +235,6 @@ foreach ([404, 503] as $status) {
         if ($path === '/payment_methods/pm_new') return $new;
         throw new RuntimeException('Unexpected setup request');
     };
-    try {
-        setupReturn($gateway, $setup);
-        throw new RuntimeException('Unconfirmed comparison failures must remain retryable');
-    } catch (RequestException $e) {
-        check(!isset(agreements()['pm_new']), 'Unconfirmed comparison failures preserve the existing agreements');
-    }
+    check(setupReturn($gateway, $setup)['type'] === 'danger' && !isset(agreements()['pm_new']),
+        'Unconfirmed comparison failures preserve the existing agreements');
 }

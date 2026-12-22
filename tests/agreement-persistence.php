@@ -192,8 +192,9 @@ if ($scenario === 'all') {
             return $handler($verb, $path, $data);
         };
         try {
-            $entries[$entry]();
-            throw new RuntimeException('Request failure must propagate');
+            $result = $entries[$entry]();
+            if ($entry !== 'redirect') throw new RuntimeException('Request failure must propagate');
+            check($result['type'] === 'danger', 'The Add card return reports a failed redisplay write');
         } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
             check($e->error->unknown && $e->error->status === null, "$entry preserves transient redisplay failure");
         } finally {
