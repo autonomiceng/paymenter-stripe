@@ -91,6 +91,11 @@ $run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gate
     check(count($stripe->charges) === 1 && count($stripe->confirms) === 1,
         'Clearing and selecting the same service card lets the old send charge the card the customer chose');
 });
+// The fake calendar starts on 2026-10-31.
+$nextTry = function ($invoice) use ($gateway) {
+    $invoice->setRelation('transactions', $invoice->transactions()->where('status', 'succeeded')->get()); // The fake loads no relation by itself.
+    return $gateway->autoPayRetryOn($invoice);
+};
 $dueRetry = function () {
     seedRenewalSchedule(\App\Models\Invoice::$rows[920], ['due_at' => time() - 1]);
 };
@@ -173,7 +178,7 @@ try {
             && failedPaymentRow($invoice->id, $intent->id) && count($stripe->confirms) === 1 && !$stripe->charges,
             'Recovery records the decline on an explicit zero and schedules the retry without another debit');
     });
-    $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
+    $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $nextTry) {
         $renewalFixture($invoice, $stripe);
         $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
         $initialRefusal($invoice);
@@ -187,7 +192,9 @@ try {
             'A scheduled renewal retry reserves a new checkout attempt and Stripe payment');
         check(count(Notification::$rows) === 2 && Notification::$rows[0]['body'] === Notification::$rows[1]['body'],
             'Two scheduled renewal declines with the same reason send two notices');
+        $GLOBALS['fakeStripeTime'] += 86400;
         $gateway->webhook(eventRequest($stripe->intents['pi_test2'], type: 'payment_intent.payment_failed'));
+        same('A replayed decline a day later leaves the next try on its day', '2026-11-02', $nextTry($invoice));
         $gateway->retryChargeAttempts();
         $gateway->retryChargeAttempts();
         check(count(Notification::$rows) === 2 && count($stripe->confirms) === 2 && !$stripe->charges,
@@ -463,7 +470,7 @@ try {
         DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
         same('Unhandled failures keep the native cron notification path', 2, \App\Helpers\NotificationHelper::$failures);
     });
-    $run('renewal-cadence-cap', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
+    $run('renewal-cadence-cap', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $nextTry) {
         $renewalFixture($invoice, $stripe);
         $initialRefusal($invoice);
         $attempt = renewalSchedule($invoice);
@@ -473,6 +480,13 @@ try {
             'A declined renewal gives the customer one invoice payment link');
         $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
         same('Early ticks never repeat a definite refusal', 1, count($stripe->confirms));
+        [$start, \App\Models\Gateway::$enabled] = [$GLOBALS['fakeStripeTime'], false];
+        $GLOBALS['fakeStripeTime'] = $attempt['due_at'] + 60; $gateway->retryChargeAttempts();
+        same('While payments are paused the day still stands on the day itself', '2026-11-02', $nextTry($invoice));
+        $GLOBALS['fakeStripeTime'] += 86400; $gateway->retryChargeAttempts();
+        same('Once a paused try misses its day nothing is promised, and the retry still waits', [null, RenewalState::Waiting, 1],
+            [$nextTry($invoice), renewalSchedule($invoice)['state'], count($stripe->confirms)]);
+        [$GLOBALS['fakeStripeTime'], \App\Models\Gateway::$enabled] = [$start, true];
         for ($retry = 1; $retry <= 3; $retry++) {
             $dueRetry(); $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             check(count($stripe->confirms) === $retry + 1 && count($stripe->intents) === $retry + 1,
@@ -481,6 +495,7 @@ try {
         $dueRetry(); $gateway->retryChargeAttempts();
         check(count($stripe->confirms) === 4 && count(Notification::$rows) === 4,
             'Three retries is the cap and each refusal has one customer notice');
+        same('After the last retry no next try is published', null, $nextTry($invoice));
     });
     $run('renewal-balance-crash', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $renewalFixture($invoice, $stripe);
@@ -494,9 +509,10 @@ try {
         check(renewalSchedule($invoice) === null, 'Settled renewal stops its retry schedule');
     });
     foreach (['opt-out', 'agreement-change', 'account-default-only', 'cancelled', 'paid', 'cutoff', 'service-cancelled', 'new-calendar'] as $stop) {
-        $run('renewal-stop-' . $stop, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $stop, $initialRefusal) {
+        $run('renewal-stop-' . $stop, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $stop, $initialRefusal, $nextTry) {
             $service = $renewalFixture($invoice, $stripe);
-            $initialRefusal($invoice); $dueRetry();
+            $initialRefusal($invoice);
+            same('A declined renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
             match ($stop) {
                 'opt-out', 'account-default-only' => $service->billing_agreement_id = null,
                 'agreement-change' => $service->billing_agreement_id = 5,
@@ -506,6 +522,8 @@ try {
                 'service-cancelled' => $service->cancellation = (object) [],
                 'new-calendar' => $service->expires_at = new DateTimeImmutable('2026-12-07'),
             };
+            same('A renewal the retry job would not charge publishes no next try: ' . $stop, null, $nextTry($invoice));
+            $dueRetry();
             seedAutoPay(User::$row, 4);
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
             unset($GLOBALS['fakeToday']);
@@ -609,7 +627,7 @@ try {
         $domainsFixture($invoice, $stripe);
         TestDomainsAutoPay::bind();
     };
-    $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry) {
+    $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry, $nextTry) {
         $cutoverFixture($invoice, $stripe);
         TestDomainsAutoPay::$ownerOn = true; TestDomainsAutoPay::$checks = 0;
         try {
@@ -617,6 +635,11 @@ try {
             $attempt = renewalSchedule($invoice);
             check(($attempt['authority']['domains'] ?? null) === TestDomainsAutoPay::$context
                 && $attempt['state'] === RenewalState::Waiting, 'A Domains decline freezes retained authority and schedules the shared retry');
+            TestDomainsAutoPay::$planned = true;
+            same('A declined domain renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
+            TestDomainsAutoPay::$ownerOn = false;
+            same('With Auto-renew off at Domains no next try is published', null, $nextTry($invoice));
+            [TestDomainsAutoPay::$ownerOn, TestDomainsAutoPay::$planned] = [true, false];
             $dueRetry();
             $stripe->beforeCreate = function () { TestDomainsAutoPay::$ownerOn = false; };
             $errors = count($GLOBALS['reportedErrors'] ?? []);

@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\View;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger, Reversals};
 
@@ -312,6 +313,11 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function autoPayCoversInvoice(Invoice $invoice): ?bool
     {
         return Account::autoPayCoversInvoice($invoice);
+    }
+
+    public function autoPayRetryOn(Invoice $invoice): ?string
+    {
+        return Renewals::retryOn($invoice);
     }
 
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version, ?string $intent = null): array

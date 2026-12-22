@@ -24,6 +24,8 @@ class TestDomainsAutoPay implements RenewalAuthority
     public static bool $ownerOn = true;
     public static int $checks = 0;
     public static bool $unavailable = false;
+    /** Whether the case reads the next try, which takes no locks, rather than charging. */
+    public static bool $planned = false;
     public static array $calendar = [[], null];
     public static function bind(bool $bound = true): void
     {
@@ -41,7 +43,7 @@ class TestDomainsAutoPay implements RenewalAuthority
     }
     public function renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool
     {
-        check(\Illuminate\Support\Facades\DB::$userLocked, 'Domains final authority is checked under the existing payment locks');
+        check(self::$planned || \Illuminate\Support\Facades\DB::$userLocked, 'Domains final authority is checked under the existing payment locks');
         ++self::$checks;
         if (self::$unavailable) throw new RuntimeException('Domains authority temporarily unavailable');
         return self::$ownerOn && self::$context !== null && self::$context === $expected;

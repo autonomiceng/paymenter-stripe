@@ -63,6 +63,11 @@ Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an ope
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, or a renewal whose retries stopped).
 
+Read `autoPayRetryOn($invoice)` for the day (Y-m-d) Auto Pay tries a declined renewal invoice again, or null when no try
+will come: the retries stopped, Auto Pay is off, the invoice was paid, its card changed, or the day has passed. It reads
+the schedule the retry job uses, for hosting and Domains renewals. A failed payment mail built once the payment commits
+already reads the new day.
+
 POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the normal
 session, Accept application/json and X-CSRF-TOKEN:
 

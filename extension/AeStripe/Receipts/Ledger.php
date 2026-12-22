@@ -167,10 +167,10 @@ final class Ledger
         return ['authoritative' => $locked, 'receipts' => $receipts, 'hold' => $hold || $invalid, 'invalid' => $invalid];
     }
 
-    /** Available funding in invoice currency, under the current invoice lock. Invalid evidence is never spendable. */
-    public static function invoiceFunding(Invoice $invoice): array
+    /** Available funding in invoice currency, under the current invoice lock unless a page only shows it. Invalid evidence is never spendable. */
+    public static function invoiceFunding(Invoice $invoice, bool $locked = true): array
     {
-        $facts = self::receiptPostingFacts($invoice, locked: true);
+        $facts = self::receiptPostingFacts($invoice, $locked);
         $held = array_sum(array_column($facts['receipts'], 'reservation'));
         $remaining = $invoice->remaining + Money::fromMinorUnits($held, $invoice->currency_code);
         return ['available' => $invoice->total - $remaining, 'remaining' => $remaining, 'hold' => $facts['hold'], 'invalid' => $facts['invalid']];
@@ -375,9 +375,9 @@ final class Ledger
         return ExtensionLocks::currentRead(self::receiptEntries()->where('payment_intent_id', $paymentIntentId)->whereIn('kind', [EntryKind::Refund->value, EntryKind::Dispute->value]))->get();
     }
 
-    public static function paymentBalance($invoice, ?bool &$held = null): int
+    public static function paymentBalance($invoice, ?bool &$held = null, bool $locked = true): int
     {
-        $funding = self::invoiceFunding($invoice);
+        $funding = self::invoiceFunding($invoice, $locked);
         $held = $funding['hold'];
         return Money::toMinorUnits($funding['remaining'], $invoice->currency_code);
     }
