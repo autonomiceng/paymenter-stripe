@@ -363,12 +363,6 @@ final class Ledger
         return strncasecmp($key, 'staff:', 6) === 0;
     }
 
-    /** A staff refund held for review that sent nothing: its marker commits before any send. */
-    public static function isUnsentStaffHold(string $key, array $a): bool
-    {
-        return self::isStaffReturn($key) && $a['state'] === 'review' && $a['sent_at'] === null && $a['refund_id'] === null;
-    }
-
     // Reserved ledger keys distinguish observations from money-return allocations.
     public static function isReceiptObservation(string $key): bool
     {
