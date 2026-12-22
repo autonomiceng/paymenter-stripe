@@ -353,14 +353,14 @@ invoice that names no service, such as a staff invoice or a dispute loss bill, c
 too: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund
 a paid registration.
 
-Each signed delivery retrieves the current Stripe object under the customer and
-invoice locks. It must match the succeeded native AE Stripe receipt or an existing
+Each signed delivery retrieves the current Stripe object, then records it under the customer
+and invoice locks. It must match the succeeded native AE Stripe receipt or an existing
 closed-invoice receipt, its owner, Stripe customer, currency and received amount.
 Charge-only disputes resolve through their charge's PaymentIntent. Events arriving
 before an expected local settlement return a retryable error. Unrelated gateway
-payments are ignored. A failed read, ledger write or staff notification rolls back
+payments are ignored. A failed read or write rolls back
 and propagates a non-2xx response so Stripe can retry; the original payment stays
-recorded. Duplicate state creates no repeated audit or alert; stale open events
+recorded. Staff notices are queued with the write and sent from the outbox. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above. A lost dispute posts one keyed negative cash
 transaction for what Stripe kept, and its bill asks for that amount. Kept is the money
@@ -440,7 +440,8 @@ deduct zero. A refund plus any dispute other than won/cleared on the same paymen
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
-`dispute_fees` is the total fee Stripe took for the invoice's disputes in any state, won ones included, in major units.
+`dispute_fees` totals the fees on the disputes' own balance transactions, in any state, won ones included, in major
+units. A fee Stripe charges apart from them, such as one for countering a dispute, is not in it.
 `evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
 cleared once evidence is submitted; null when no dispute is open or Stripe gave none.
 

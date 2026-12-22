@@ -218,6 +218,7 @@ final class Observations
         Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
             'title' => $failedReview ? Reversals::REFUND_FAILED : ($kind === EntryKind::Refund && $details['needs_review'] ? 'Refund needs review' : $event),
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
-        return $returned || $previous !== null && in_array($state, ['won', 'cleared', 'failed'], true);
+        // The same state gets this far only with a lower or corrected amount, which can free reserved money.
+        return $previous !== null && ($previous->state === $state || in_array($state, ['won', 'cleared', 'failed'], true));
     }
 }

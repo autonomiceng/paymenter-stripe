@@ -572,6 +572,14 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
                 && $i->fresh()->remaining === ($outcome === 'won' ? 0.0 : 20.0),
                 'Dispute closure settles only verified funding, once: ' . $outcome);
         }
+        [$i, $s] = $setup(6000, 100); $deliver($s);
+        $s->dispute = (object) ['id' => 'du_lowered', 'payment_intent' => $s->intent->id,
+            'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+        ExtensionHelper::addPayment($i, null, 50); $held = $i->fresh()->status;
+        $s->dispute->amount = 1000;
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+        same('An open dispute lowered to what was overpaid settles the invoice', ['pending', 'paid'], [$held, $i->fresh()->status]);
     }
     foreach (['credit-dispute', 'credit-dispute-excess'] as $case) {
         if ($guardCase && !in_array($guardCase, ['gate-all', 'gate-' . $case], true)) continue;
