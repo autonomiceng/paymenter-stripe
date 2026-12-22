@@ -120,7 +120,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
 | `confirmed_refunds` | Confirmed, deduplicated refund evidence by `refund:<Stripe refund ID>`, before the receipt cap. Native cash refunds have only one aggregate posting on the original receipt; do not sum these as separate native postings. |
 | `credit_allocations` | Credited allocations by caller allocation key, with native return `key`, `credit_id` and `amount_minor`. |
-| `dispute_losses` | Attribution by `stripe:dispute:<Stripe dispute ID>`, with native loss `key` and `amount_minor` (Stripe's disputed amount once lost, otherwise zero). |
+| `dispute_losses` | Attribution by `stripe:dispute:<Stripe dispute ID>`, with native loss `key` and `amount_minor` (what Stripe kept once lost, otherwise zero). |
 | `actual`, `worst`, `reservation` | Total posted deduction, worst deduction including unresolved exposure, and outstanding reservation (worst less actual), in minor units. A dispute on a refunded payment can take `actual` and `worst` above `gross`. |
 | `invalid`, `hold`, `reason` | Evidence mismatch, unresolved exposure or invalidity, and reconciliation advice when held or invalid. |
 
@@ -341,8 +341,8 @@ with API reads.
 `Receipts/Returns.php` sends returns and keeps their state.
 
 Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disputes
-(`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`) are
-recorded in the same receipt ledger under `stripe:refund:<id>` or
+(`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`charge.dispute.funds_reinstated`) are recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
 evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, epoch seconds),
 the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
@@ -363,13 +363,20 @@ and propagates a non-2xx response so Stripe can retry; the original payment stay
 recorded. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above. A lost dispute posts one keyed negative cash
-transaction for the full amount Stripe disputed, and its bill asks for that amount.
-Stripe leaves a partial refund out of the amount it disputes, but after a full refund
-the bank can still take the whole payment again, so the loss is never reduced by refunds.
+transaction for what Stripe kept, and its bill asks for that amount. Kept is the money
+the dispute's balance transactions took less what they gave back, without fees. It can
+exceed the payment, or take a refunded payment a second time, so refunds never reduce it.
+A loss with no usable balance transaction returns 409 so Stripe retries, and the log says
+why. If Stripe kept nothing, there is no bill. Every other dispute state records Stripe's
+disputed amount, which can change.
 
-When the disputed invoice sold account credit, the customer's unused credit in that
-currency pays the new bill first, up to the lost amount, as a normal credit payment in
-the same transaction. A later win gives it back. Credit is never taken for any other invoice.
+If Stripe gives money back after the loss, the ledger row and its cash transaction fall
+to what it still keeps, and staff get one notice naming the amount to credit or refund
+and the invoice. The issued bill does not change by itself.
+
+When the disputed invoice sold account credit and the customer has paid for no more
+credit since, their unused credit in that currency pays the new bill first, up to the
+lost amount, as a normal credit payment in the same transaction. A later win gives it back. Credit is never taken for any other invoice.
 
 If a loss becomes a win, AE Stripe reverses the loss on the original invoice.
 Any remaining balance on that invoice stays due. Several wins on the same
@@ -428,7 +435,7 @@ that Stripe has no other reversal. Keep its internal IDs off customer displays.
 `totals` in major units and an `overlap` flag. It reads local succeeded, positive,
 non-credit AE Stripe PaymentIntent transactions, including payments without
 reversals, and uses the stored canonical `received_minor` for observed payments.
-It deducts confirmed refunds and the full amount of each lost and open dispute, which
+It deducts confirmed refunds, what Stripe kept of each lost dispute and the full amount of each open one, which
 gives Refunded, Open disputes, Lost to disputes and Net received (before Stripe fees).
 Net received is negative when a refund and a dispute together took more than was paid.
 An inquiry takes no money; won/cleared disputes and nonconfirmed refunds

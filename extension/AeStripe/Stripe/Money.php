@@ -52,6 +52,21 @@ final class Money
             && in_array(strtolower($currency), self::ZERO_DECIMAL, true) ? 1 : 100);
     }
 
+    /** A balance transaction's `amount` or `fee` in the invoice currency. Throws on a value or rate Stripe should never send. */
+    public static function fromBalance(mixed $balance, string $field, string $currency): float
+    {
+        if (!is_int($balance->$field ?? null) || !is_string($balance->currency ?? null) || !preg_match('/^[a-z]{3}$/i', $balance->currency)) {
+            throw new \InvalidArgumentException('Invalid balance transaction ' . $field);
+        }
+        $value = self::fromMinorUnits($balance->$field, $balance->currency);
+        if (strtolower($balance->currency) === strtolower($currency)) return $value;
+        $rate = $balance->exchange_rate ?? null;
+        if (!is_numeric($rate) || !is_finite((float) $rate) || $rate <= 0) {
+            throw new \InvalidArgumentException('Invalid exchange rate');
+        }
+        return self::fromMinorUnits(self::toMinorUnits($value / $rate, $currency), $currency);
+    }
+
     /**
      * An amount for people, at its currency's own decimals: the store's price style ("$120.00") when it is in the
      * invoice currency and that currency has a symbol, otherwise with its code ("120.00 USD").

@@ -272,7 +272,8 @@ final class Ledger
         foreach ($entries as $row) {
             $kind = EntryKind::from($row->kind); $state = $row->state; $minor = (int) $row->amount_minor;
             $key = $row->refund_id ? EntryKind::Refund->value . ':' . $row->refund_id : $kind->value . ':' . $row->allocation_key;
-            $invalid = $invalid || $minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor;
+            // A dispute can exceed its payment, and a lost one of which Stripe kept nothing is zero.
+            $invalid = $invalid || $kind !== EntryKind::Dispute && ($minor <= 0 || $minor > $gross || ($amounts[$key] ?? $minor) !== $minor);
             $amounts[$key] = $minor;
             if ($kind === EntryKind::Allocation) {
                 $credited = $state === 'credited';
@@ -314,7 +315,7 @@ final class Ledger
         $confirmed = array_diff_key($confirmed, $failed);
         $refunded = min($gross, array_sum($confirmed));
         $lost = 0;
-        // Stripe's disputed amount already leaves out what it knows was refunded, so a loss is never cut to what the refunds left.
+        // A lost row holds what Stripe kept, so a loss is never cut to what the refunds left.
         foreach ($disputes as $row) {
             $loss = $row->state === 'lost' ? (int) $row->amount_minor : 0;
             $lost += $loss;

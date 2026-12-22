@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Fees, PaymentLock, Settlement};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, Money};
 
 use App\Jobs\Server\{SuspendJob, UnsuspendJob};
@@ -17,12 +17,12 @@ use Illuminate\Support\Facades\DB;
  * A dispute is its ledger row: Stripe's id in dispute_id, the evidence due date when it opened (epoch seconds) in
  * evidence_due_at, the fee Stripe took for it, which a win does not return, in fee_minor, and once lost, its bill's
  * invoice id in bill_invoice_id.
- * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
+ * What a dispute does to the account. It runs once per new dispute state or amount, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
  * Prevention that refunded the cardholder suspends what the payment bought for good: the hold on it ends with the
  * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
- * Lost bills the lost amount once; unused credit that a lost top-up bought pays that bill first.
+ * Lost bills what Stripe kept once; unused credit that a lost top-up bought pays that bill first.
  */
 final class Disputes
 {
@@ -41,12 +41,12 @@ final class Disputes
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
             'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($current));
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
-        if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
+        if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, true, 'open',
             'Payment disputed', 'You disputed your payment of %s with your bank.');
-        if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'], $credit);
-        if (($fee = self::fee($dispute, $current->currency_code)) !== null) {
+        if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $credit);
+        if (($fee = DisputeRead::fee($dispute, $current->currency_code)) !== null) {
             self::entry($current, $key)->update(['fee_minor' => $fee]);
-            if ($state === 'lost') Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
+            if ($loss['amount_minor']) Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
             $facts['dispute_fee'] = Money::display($fee, $current->currency_code, $current);
         }
         return $facts + self::settle((int) $user->id);
@@ -154,11 +154,26 @@ final class Disputes
         // The loss already raised what a pending invoice owes.
         $bill = $current->status === Invoice::STATUS_PENDING ? $current : self::newBill($current, $minor);
         $facts = ['bill' => Staff::invoiceLabel($bill)];
-        // Only credit this invoice sold, which it did once paid. Before the bill is linked, so settle() is the one that reports what resumes.
+        // Only credit this invoice sold, which it did once paid, and none bought since. Before the bill is linked, so settle() is the one that reports what resumes.
         if ($current->status === Invoice::STATUS_PAID && $current->items->contains(fn ($item) => $item->reference_type === Credit::class)
+            && !Invoice::where('user_id', $current->user_id)->where('currency_code', $current->currency_code)->where('status', Invoice::STATUS_PAID)
+                ->where('id', '>', $current->id)->whereHas('items', fn ($items) => $items->where('reference_type', Credit::class))->exists()
             && $used = Settlement::payFromCredit($bill, $minor, $credit)) $facts['used_credit'] = Money::display($used, $bill->currency_code, $bill);
         self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill->id]);
         return $facts;
+    }
+
+    /** What staff do when Stripe gives back part of a loss already billed. The issued bill never changes by itself. */
+    public static function returnedStep(Invoice $current, ?int $billId, string $amount): string
+    {
+        $bill = $billId ? Invoice::find($billId) : null;
+        return match ($bill?->status) {
+            Invoice::STATUS_PAID => "Refund $amount on invoice " . Staff::invoiceLabel($bill) . '.',
+            // A loss on a pending invoice raised what that invoice owes, so the balance has already fallen.
+            Invoice::STATUS_PENDING => $billId === (int) $current->id ? 'Its balance is already lower.'
+                : "Add a credit note for $amount to invoice " . Staff::invoiceLabel($bill) . '.',
+            default => 'No open bill asks for it.',
+        };
     }
 
     /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */
@@ -279,20 +294,5 @@ final class Disputes
             if ($item->reference_type === (new Service)->getMorphClass() && $item->reference_id) $ids[(int) $item->reference_id] = (int) $item->reference_id;
         }
         return array_filter(PaymentLock::lockPaymentServices(array_values($ids)), fn ($service) => (int) $service->user_id === (int) $current->user_id);
-    }
-
-    /** Stripe's dispute fee in the invoice currency's minor units, from the balance transactions the dispute object carries. */
-    private static function fee(object $dispute, string $currency): ?int
-    {
-        $balances = $dispute->balance_transactions ?? null;
-        if (!is_array($balances) || !$balances) return null;
-        $minor = 0;
-        try {
-            foreach ($balances as $balance) $minor += Money::toMinorUnits(Fees::paymentFeeAmount($balance, $currency), $currency);
-        } catch (\InvalidArgumentException $e) {
-            report($e);
-            return null;
-        }
-        return $minor;
     }
 }

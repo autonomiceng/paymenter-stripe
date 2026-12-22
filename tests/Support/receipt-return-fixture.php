@@ -11,6 +11,11 @@ foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransa
     if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
 }
 
+/** One balance entry of a dispute: money withdrawn is negative, money reinstated positive. */
+function disputeEntry(int $amount, int $fee = 0): object
+{
+    return (object) ['amount' => $amount, 'fee' => $fee, 'net' => $amount - $fee, 'currency' => 'usd', 'exchange_rate' => null];
+}
 $returns = fn () => tableRows('ae_stripe_receipt_entries', ['payment_intent_id', 'allocation_key']);
 $setReturn = function (string $key, array $values) {
     [$payment, $allocation] = explode(':', $key, 2);
@@ -38,7 +43,8 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
         public function request($verb, $path, $data, $request) {
             if ($path === '/payment_intents/' . $this->intent->id) return $this->intent;
             if ($path === '/charges/ch_return') return (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return', 'customer' => 'cus_owner', 'currency' => $this->intent->currency];
-            if ($this->dispute && $path === '/disputes/' . $this->dispute->id) return $this->dispute;
+            // Stripe withdraws the disputed amount when the dispute opens; a case with other entries sets its own.
+            if ($this->dispute && $path === '/disputes/' . $this->dispute->id) return (object) ((array) $this->dispute + ['balance_transactions' => [disputeEntry(-$this->dispute->amount)]]);
             if (str_starts_with($path, '/refunds/')) {
                 foreach ($this->refunds as $refund) if ($path === '/refunds/' . $refund->id) return $refund;
             }

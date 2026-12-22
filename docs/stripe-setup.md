@@ -23,7 +23,7 @@ mode: set them up in test mode first, then again in live mode.
 | `setup_intent.setup_failed` | Counts a failed bank check when adding a card toward the card limits |
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
-| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | Records disputes; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_reinstated` | Records disputes and money the bank gives back; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
 
 If you edit the endpoint, keep these events. You can keep an existing endpoint while its API version has the same release
 name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another release is

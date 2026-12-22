@@ -164,7 +164,7 @@ check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'ope
     && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;
-$s->dispute->balance_transactions = [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]];
+$s->dispute->balance_transactions = [disputeEntry(-1200, 1500)];
 foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
@@ -208,7 +208,7 @@ Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 5
 $s->refunds['full'] = (object) ['id' => 're_full', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
 $s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
-    'balance_transactions' => [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]]];
+    'balance_transactions' => [disputeEntry(-12000, 1500)]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $receipt = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
 same('A dispute opened after a full refund holds its full amount', ['refunded' => 120.0, 'open_disputes' => 120.0, 'lost_disputes' => 0.0, 'net_received' => -120.0],
@@ -229,11 +229,79 @@ check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], 
     'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
 App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
 check($hosting->fresh()->status === 'active' && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill resumes the hosting');
-$s->dispute->status = 'won'; $s->dispute->balance_transactions[] = (object) ['fee' => 0, 'currency' => 'usd', 'exchange_rate' => null];
+$s->dispute->status = 'won'; $s->dispute->balance_transactions[] = disputeEntry(12000);
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 same('A won dispute keeps the fee Stripe does not return', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
 check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
     && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
+
+// The bank disputes the whole payment after a $40 refund, and Stripe puts the refunded part back: only what it kept is lost.
+foreach (['before the close', 'after the close, bill unpaid', 'after the close, bill paid'] as $case) {
+    [$i, $s] = $setup(12000, 120); $deliver($s);
+    $s->refunds['part'] = (object) ['id' => 're_part', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 4000, 'status' => 'succeeded'];
+    $gateway->webhook(eventRequest($s->refunds['part'], type: 'refund.created'));
+    $s->dispute = (object) ['id' => 'du_part', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
+        'balance_transactions' => [disputeEntry(-12000, 1500)]];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    $s->dispute->status = 'lost'; $billed = 120.0;
+    if ($case === 'before the close') {
+        // Stripe can also lower the amount of the same dispute.
+        $s->dispute->balance_transactions[] = disputeEntry(4000); $s->dispute->amount = 8000; $billed = 80.0;
+    }
+    $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($closed); $gateway->webhook($closed);
+    $bill = Invoice::where('id', '!=', $i->id)->sole();
+    same("Refunded money given back $case: the bill asks for what Stripe kept then", [$billed, -$billed], [$bill->total, (float) $loss('du_part')->amount]);
+    if ($case !== 'before the close') {
+        if ($case === 'after the close, bill paid') App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+        $alerts = count($noticesTo(99)); $audited = count(audits());
+        $s->dispute->balance_transactions[] = disputeEntry(4000);
+        $given = eventRequest($s->dispute, type: 'charge.dispute.funds_reinstated');
+        $gateway->webhook($given); $gateway->webhook($given); $gateway->webhook($closed);
+        $label = Paymenter\Extensions\Gateways\AeStripe\Notices\Staff::invoiceLabel($bill); $told = $noticesTo(99);
+        check(count($told) === $alerts + 1 && count(audits()) === $audited + 1 && str_contains(end($told)['body'], '$40.00') && str_contains(end($told)['body'], $label),
+            "Money given back $case is audited once and tells staff once how much to return on which bill");
+        same('The issued bill does not change by itself', [120.0, $case === 'after the close, bill paid' ? 0.0 : 120.0], [$bill->fresh()->total, $bill->fresh()->remaining]);
+    }
+    same("Refunded money given back $case: the books match Stripe", ['refunded' => 40.0, 'open_disputes' => 0.0, 'lost_disputes' => 80.0, 'net_received' => 0.0],
+        $gateway->invoiceReversalSummary($i)['totals']);
+    check((float) $loss('du_part')->amount === -80.0 && !$gateway->receiptPostingFacts($i)['invalid'] && Invoice::count() === 2 && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0,
+        "Refunded money given back $case leaves one loss row, one bill and the fee");
+}
+// Everything given back is no loss, and a loss Stripe shows no entries for is refused until it does.
+[$i, $s] = $setup(2000, 20); $deliver($s);
+$s->dispute = (object) ['id' => 'du_none', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost', 'balance_transactions' => []];
+$closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+rejects(fn () => $gateway->webhook($closed), 'HTTP 409');
+check(!$returns() && Invoice::count() === 1, 'A loss without balance entries records nothing');
+$s->dispute->balance_transactions = [disputeEntry(-2000), disputeEntry(2000)];
+$gateway->webhook($closed); $gateway->webhook($closed);
+check($returns()['pi_return:stripe:dispute:du_none']['state'] === 'lost' && Invoice::count() === 1 && !$loss('du_none') && $net() === 20.0
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'A loss of which Stripe kept nothing is closed with no bill');
+
+// The bank's exchange rate can make a dispute larger than its payment. It is held and billed like any other.
+[$i, $s] = $setup(10000, 100); $deliver($s);
+$s->dispute = (object) ['id' => 'du_above', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 10786, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+same('A dispute above its payment is held in full', ['refunded' => 0.0, 'open_disputes' => 107.86, 'lost_disputes' => 0.0, 'net_received' => -7.86],
+    $gateway->invoiceReversalSummary($i)['totals']);
+$s->dispute->status = 'lost'; $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+$gateway->webhook($closed); $gateway->webhook($closed);
+same('A lost dispute above its payment is billed in full', [107.86, -7.86, false],
+    [Invoice::where('id', '!=', $i->id)->sole()->total, round($net(), 2), $gateway->receiptPostingFacts($i)['invalid']]);
+
+// Staff cancel a dispute bill that account credit part paid, as a panel cancellation does: the credit goes back then, and a later win adds none.
+[$i, $s] = $setup(10000, 100); $i->items()->update(['reference_type' => Credit::class]); $deliver($s);
+Credit::where('user_id', $owner->id)->update(['amount' => 40]);
+$s->dispute = (object) ['id' => 'du_waived', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 10000, 'status' => 'lost'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$bill = Invoice::where('id', '!=', $i->id)->sole(); $paid = $bill->transactions()->sole();
+App\Helpers\ExtensionHelper::addPayment($bill, null, -40, transactionId: 'staff-cancel-return:' . $paid->id, isCreditTransaction: true);
+Credit::where('user_id', $owner->id)->update(['amount' => 40]);
+$bill->fresh()->update(['status' => 'cancelled']);
+$s->dispute->status = 'won'; $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
+$gateway->webhook($won); $gateway->webhook($won);
+same('A win after staff cancelled the bill does not return its credit again', ['7:usd' => 40.0], credits());
 
 // A lost account credit top-up: the credit still unused pays the new bill first, never more than the loss, and a win returns it.
 foreach ([40 => 'pending', 130 => 'paid'] as $unused => $billStatus) {
@@ -253,6 +321,18 @@ foreach ([40 => 'pending', 130 => 'paid'] as $unused => $billStatus) {
     check(credits() === ['7:usd' => (float) $unused] && $bill->fresh()->remaining === 0.0 && $gateway->invoiceReversalSummary($i)['totals']['net_received'] === 100.0
         && !$gateway->invoiceReversalReviews($i)['dispute:du_topup']['needs_review'], 'Winning gives the credit back once and leaves nothing to review');
 }
+
+// The customer spent the lost top-up and bought credit again: the balance is not the lost top-up's, so they pay the bill themselves.
+[$i, $s] = $setup(10000, 100); $i->items()->update(['reference_type' => Credit::class]); $deliver($s);
+Credit::where('user_id', $owner->id)->update(['amount' => 0]);
+$later = nativeInvoice(811, 50, 'USD', 'INV-13'); $later->items()->update(['reference_type' => Credit::class]);
+App\Helpers\ExtensionHelper::addPayment($later, null, 50);
+same('The later top-up is the whole balance', ['7:usd' => 50.0], credits());
+$s->dispute = (object) ['id' => 'du_spent', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 10000, 'status' => 'lost'];
+$closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+$gateway->webhook($closed); $gateway->webhook($closed);
+$bill = Invoice::whereNotIn('id', [$i->id, $later->id])->sole();
+same('A lost top-up leaves credit bought later alone', [['7:usd' => 50.0], 100.0], [credits(), $bill->remaining]);
 
 // Each lost dispute posts its own amount, whatever was refunded before or fails later.
 [$i, $s] = $setup(10000, 100); $deliver($s);
