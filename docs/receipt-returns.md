@@ -46,7 +46,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
 | `openDisputes()` | The invoices with a dispute or a bank inquiry still open, in one read, for lists that show many invoices. |
 | `lostDisputeInvoices()` | The invoices with a lost dispute, paid again or not, for the same lists. |
-| `pendingRefundInvoices()` | The invoices with a refund still on its way, for the same lists. |
+| `pendingRefundInvoices()` | The invoices with a refund still on its way, ours or one started in Stripe, for the same lists. |
 | `paymentReturned($service)` | Whether everything paid for the service's current term went back to the customer. If so, only its own new invoice restarts it. |
 | `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |

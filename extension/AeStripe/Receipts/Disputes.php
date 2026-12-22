@@ -165,7 +165,7 @@ final class Disputes
         $kept = $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount));
         // A bill is always newer than the invoice it replaces, so this ends.
         foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('state', 'lost')->where('bill_invoice_id', '>', $invoice->id)->get(['bill_invoice_id', 'amount_minor']) as $loss) {
-            $bill = Invoice::where('status', Invoice::STATUS_PAID)->find($loss->bill_invoice_id);
+            $bill = Invoice::where('status', Invoice::STATUS_PAID)->where('user_id', $invoice->user_id)->find($loss->bill_invoice_id);
             if ($bill && self::returnedInFull($bill)) $kept -= $loss->amount_minor;
         }
         return $rows->contains('amount', '>', 0) && $kept <= 0;

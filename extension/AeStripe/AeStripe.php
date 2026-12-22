@@ -436,13 +436,13 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return self::invoicesWith([EntryKind::Dispute], ['lost']);
     }
 
-    /** Read-only: the invoices with a refund still on its way, for the same lists. @return list<int> */
+    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, for the same lists. @return list<int> */
     public static function pendingRefundInvoices(): array
     {
-        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending']);
+        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open']);
     }
 
-    /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count: its bill covers it. */
+    /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count while its bill covers it. */
     public static function paymentReturned(Service $service): bool
     {
         return Receipts\Disputes::paymentReturned($service);

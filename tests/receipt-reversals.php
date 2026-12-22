@@ -129,10 +129,10 @@ foreach (['failed' => 0, 'succeeded' => 1] as $outcome => $mails) {
     $s->refunds['dashboard'] = (object) ['id' => 're_dashboard', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 500,
         'created' => 1793400000, 'status' => 'pending', 'metadata' => (object) []];
     $gateway->webhook(eventRequest($s->refunds['dashboard'], type: 'refund.created'));
-    same('A pending Dashboard refund emails nobody and the payment waits for it', [0, false], [$refundMails(), $fact()['final']]);
+    same('A pending Dashboard refund emails nobody, is listed as on its way and the payment waits for it', [0, [$i->id], false], [$refundMails(), $gateway::pendingRefundInvoices(), $fact()['final']]);
     $s->refunds['dashboard']->status = $outcome;
     foreach (['refund.updated', 'refund.updated', 'refund.created'] as $type) $gateway->webhook(eventRequest($s->refunds['dashboard'], type: $type));
-    same("A $outcome Dashboard refund's emails, however often Stripe sends it", $mails, $refundMails());
+    same("A $outcome Dashboard refund's emails, however often Stripe sends it, and it is no longer on its way", [$mails, []], [$refundMails(), $gateway::pendingRefundInvoices()]);
     // The rest cannot be refunded here, so staff can read why.
     check($fact()['refundable_minor'] === 0 && !$fact()['final'] && $fact()['refund_refusal'], "After a $outcome Dashboard refund the refusal is shown");
 }
