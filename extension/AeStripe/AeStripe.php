@@ -98,7 +98,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->setup = new Cards\Setup($this->settings, $this->client, $this->customers, $this->saving);
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
         $this->returns = new Receipts\Returns($this->client);
-        $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns);
+        $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
         $this->refusals = new Payments\Refusals($this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
@@ -427,7 +427,30 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
     public static function openDisputes(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', ['open', 'inquiry'])
+        return self::invoicesWith([EntryKind::Dispute], ['open', 'inquiry']);
+    }
+
+    /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
+    public static function lostDisputeInvoices(): array
+    {
+        return self::invoicesWith([EntryKind::Dispute], ['lost']);
+    }
+
+    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, for the same lists. @return list<int> */
+    public static function pendingRefundInvoices(): array
+    {
+        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open']);
+    }
+
+    /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count while its bill covers it. */
+    public static function paymentReturned(Service $service): bool
+    {
+        return Receipts\Disputes::paymentReturned($service);
+    }
+
+    private static function invoicesWith(array $kinds, array $states): array
+    {
+        return Ledger::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
             ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 

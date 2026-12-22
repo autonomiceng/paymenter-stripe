@@ -13,6 +13,7 @@ final class Ledger
 {
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
     public const REVIEW_REFUND = 'A refund needs review. Compare Stripe with Transactions, account credit and the invoice Audit Log. Do not send another refund or credit.';
+    public const LOSS = 'ae-loss-'; // Starts the transaction id of the row for what a lost dispute took.
     private const PENDING_REFUND = 'A refund is pending. Wait for it to finish, then refresh Transactions.';
     /** No amount: account credit given outside this ledger is not in it, so only staff can tell what is still owed. */
     private const OUTSIDE_REFUND = 'A refund of this payment was started in Stripe, so it cannot be refunded here. Subtract any account credit under Transactions, then refund what is still owed in Stripe.';
@@ -325,7 +326,7 @@ final class Ledger
         foreach ($disputes as $row) {
             $loss = $row->state === 'lost' ? (int) $row->amount_minor : 0;
             $lost += $loss;
-            $key = 'ae-loss-' . hash('sha256', $id . ':' . $row->allocation_key);
+            $key = self::LOSS . hash('sha256', $id . ':' . $row->allocation_key);
             $movements[$key] = [-$loss, false];
             $disputeLosses[$row->allocation_key] = ['key' => $key, 'amount_minor' => $loss];
         }

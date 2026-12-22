@@ -241,7 +241,9 @@ final class Reversals
             if (Ledger::isStaffReturn($key) && $sibling->state === 'review' && $sibling->sent_at === null && $sibling->refund_id === null) $evidence[$key]['state'] = 'void';
             ksort($evidence[$key]);
             if (str_starts_with($key, 'stripe:' . EntryKind::Dispute->value . ':')) {
-                if (!in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
+                // A loss explains itself once it is billed, or when Stripe kept nothing.
+                $billed = $sibling->state === 'lost' && (isset($sibling->bill_invoice_id) || !$sibling->amount_minor);
+                if (!$billed && !in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
             } elseif (Ledger::isReceiptObservation($key)) {
                 if (isset($refunds[$sibling->refund_id]) && ($sibling->state !== 'refunded'
                     || $refunds[$sibling->refund_id] !== (int) $sibling->amount_minor)) $safe = false;
@@ -270,7 +272,7 @@ final class Reversals
         // Its review covers only that refund, so later payment evidence never reopens a resolved review.
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
-        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss.
+        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss and its dispute fee.
         $billPaid = 0;
         if ($row->state === 'won' && ($billId = (int) ($row->bill_invoice_id ?? 0))) {
             if ($billId === (int) $invoice->id) {

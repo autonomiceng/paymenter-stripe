@@ -349,12 +349,13 @@ final class Returns
         $worstBefore = $canRelease ? Ledger::receiptPostingPlan($id, $receipt['received_minor'],
             ExtensionLocks::currentRead($entries)->get())['worst'] : null;
         $this->writeReceipt($user, $id, $receipt, $key, $found ? $current : null);
+        $facts = $found ? Disputes::settle((int) $user->id) : [];
         if ($a['state'] === 'void') Reversals::flagFailedRefunds($current, $receipt);
         if ($worstBefore !== null && Ledger::receiptPostingPlan($id, $receipt['received_minor'],
             ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
             Settlement::release($current);
         }
-        $this->queueReceiptReturn($user, $current, $receipt, $key, $read === RefundRead::NeedsAction);
+        $this->queueReceiptReturn($user, $current, $receipt, $key, $read === RefundRead::NeedsAction, $facts);
     }
 
     /**
@@ -441,8 +442,8 @@ final class Returns
         Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $state, 'source' => $source], $notice);
     }
 
-    /** $needsAction: Stripe asks for a step on the refund, so staff are told while the return is still pending. */
-    private function queueReceiptReturn($user, $current, array $receipt, string $key, bool $needsAction = false): void
+    /** $needsAction: Stripe asks for a step on the refund, so staff are told while the return is still pending. $facts: what the return did to dispute holds. */
+    private function queueReceiptReturn($user, $current, array $receipt, string $key, bool $needsAction = false, array $facts = []): void
     {
         $a = $receipt['allocations'][$key];
         $id = $receipt['payment_intent_id'];
@@ -454,7 +455,7 @@ final class Returns
         if ((ExtensionLocks::currentRead($entry)->first()->notice_key ?? null) === $noticeKey) return;
         $entry->update(['notice_key' => $noticeKey]);
         Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
-            'old_values' => [], 'new_values' => $outcome + $a]);
+            'old_values' => [], 'new_values' => $outcome + $a + $facts]);
         $kind = 'ae_stripe_receipt_return:' . $a['state'];
         $source = $a['refund_id'] ?? $a['key'];
         $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);

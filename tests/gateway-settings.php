@@ -90,6 +90,14 @@ $page->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_domai
 Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
 check($shown == 200 && $saved('stripe_3ds_over') === '' && ($off = $saved('stripe_domain_3ds')) !== null && !$off,
     'The 3D Secure amount shows 200 until saved, and cleared settings stay cleared');
+foreach (['-5', '25,00'] as $amount) {
+    $page->set('data.settings.stripe_dispute_fee', $amount)->call('save');
+    check($page->instance()->getErrorBag()->has('data.settings.stripe_dispute_fee') && blank($saved('stripe_dispute_fee')), "A dispute fee of $amount is refused");
+}
+foreach (['25.00' => 25.0, '' => null] as $amount => $fee) {
+    $page->set('data.settings.stripe_dispute_fee', (string) $amount)->call('save');
+    same("A dispute fee saved as '$amount' charges that", [false, $fee], [$page->instance()->getErrorBag()->any(), blank($saved('stripe_dispute_fee')) ? null : (float) $saved('stripe_dispute_fee')]);
+}
 
 // A new signing secret still replaces the saved one after the usual verification.
 $page->set('data.settings.stripe_webhook_secret', 'whsec_replaced')->call('save');

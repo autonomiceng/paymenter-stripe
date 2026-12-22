@@ -5,7 +5,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use App\Models\Service;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
 final class DomainsRenewal
@@ -19,13 +18,15 @@ final class DomainsRenewal
     }
 
     /**
-     * Whether paying the invoice pays for a domain: a line for a Domains service, or the one line with no reference that
-     * Domains issues for a renewal or paid privacy. A staff invoice or dispute bill of one plain line reads as one too, on
-     * purpose: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund a paid registration.
+     * Whether paying the invoice pays for a domain: a line for a Domains service, or no line with a reference, as Domains
+     * issues for a renewal or paid privacy. A staff invoice or dispute bill of plain lines reads as one too, on purpose: a
+     * wrong yes only leaves a payment out of automatic refunds; a wrong no would refund a paid registration.
      */
     public static function paysForDomain($invoice): bool
     {
-        return Renewals::retainedRenewalInvoice($invoice) || self::domainServices($invoice) !== [];
+        $lines = iterator_to_array($invoice->items()->get());
+        $named = array_filter($lines, fn ($line) => $line->reference_type !== null || $line->reference_id !== null);
+        return $lines && !$named || self::domainServices($invoice) !== [];
     }
 
     /**

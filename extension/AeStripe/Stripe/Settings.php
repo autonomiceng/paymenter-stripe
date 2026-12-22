@@ -98,6 +98,13 @@ final class Settings
         return is_numeric($value) ? (float) $value : null;
     }
 
+    // What a customer pays for a lost dispute, in the invoice's own currency. Unset or empty charges nothing.
+    public function disputeFee(): ?float
+    {
+        $value = $this->config('stripe_dispute_fee');
+        return is_numeric($value) ? (float) $value : null;
+    }
+
     public function getConfig($values = [])
     {
         // Paymenter's config reader requires a saved gateway. Create builds its fields before that row exists.
@@ -159,6 +166,14 @@ final class Settings
                 'min_value' => 0,
                 'default' => self::THREE_D_SECURE_OVER,
                 'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
+                'required' => false,
+            ],
+            [
+                'name' => 'stripe_dispute_fee',
+                'label' => 'Dispute fee charged to the customer',
+                'type' => 'number',
+                'min_value' => 0,
+                'description' => 'Added to the new invoice for a lost dispute when Stripe charged you a fee for it. In that invoice\'s own currency, with no conversion; leave empty to charge nothing.',
                 'required' => false,
             ],
             [

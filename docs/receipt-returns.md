@@ -45,6 +45,9 @@ discovery and the independent receipt presence read remain separate checks.
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
 | `openDisputes()` | The invoices with a dispute or a bank inquiry still open, in one read, for lists that show many invoices. |
+| `lostDisputeInvoices()` | The invoices with a lost dispute, paid again or not, for the same lists. |
+| `pendingRefundInvoices()` | The invoices with a refund still on its way, ours or one started in Stripe, for the same lists. |
+| `paymentReturned($service)` | Whether everything paid for the service's current term went back to the customer. If so, only its own new invoice restarts it. |
 | `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
@@ -350,8 +353,8 @@ evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, ep
 the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
-A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
-invoice that names no service, such as a staff invoice or a dispute loss bill, carries it
+A card payment for a domain carries the statement descriptor suffix `DOMAIN`. An invoice
+whose lines name no service, such as a staff invoice or a dispute loss bill, carries it
 too: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund
 a paid registration.
 
@@ -374,6 +377,14 @@ A loss with no usable balance transaction returns 409 so Stripe retries, and the
 why. If Stripe kept nothing, there is no bill. Every other dispute state records Stripe's
 disputed amount, which can change.
 
+With a [dispute fee](settings.md) set, a new bill gets a second line, Dispute fee, for that
+amount when Stripe's balance transactions show a fee for the dispute: one line per dispute,
+however many fees they show, added only when the bill is issued. The hosting restarts once
+the whole bill is paid. No fee is added when Stripe charged none or kept nothing, or when
+the disputed invoice is still unpaid and so is its own bill: a late win could not cancel the
+fee there. The invoice audit names the fee in `billed_fee`; `dispute_fee` is what Stripe
+took.
+
 If Stripe gives money back after the loss, the ledger row and its cash transaction fall
 to what it still keeps, and staff get one notice with the amount and, unless it was cancelled,
 the bill to check.
@@ -385,8 +396,9 @@ Any remaining balance on that invoice stays due. Several wins on the same
 original invoice share one review of the current overpayment. Each win keeps
 its own audit entry. Earlier notices show the balance at the time of the win.
 
-For a separate replacement invoice, AE Stripe cancels any unpaid balance and
-restores the account credit used on that bill. Check Transactions and Stripe
+For a separate replacement invoice, AE Stripe cancels any unpaid balance, the dispute fee
+included, and restores the account credit used on that bill. What was paid on it, the fee
+included, is what staff are asked to check. Check Transactions and Stripe
 for completed or pending returns before refunding any amount still owed.
 For a paid replacement, use the panel’s [AE Stripe refund action](#staff-refunds)
 if available. On stock Paymenter, or for a partial card payment on a cancelled
@@ -408,6 +420,19 @@ dispute is open and every bill is paid or cancelled, they resume with the paid t
 they had left when the hold began. Staff unsuspending a held service ends its hold at
 once. A prevention refund ends the hold on its invoice's services, which stay
 suspended with their paid-through dates.
+
+A full refund stops a held service for good. When no dispute is open and everything
+paid on the service's newest paid invoice went back by refund or account credit, its
+hold ends and it stays suspended with its paid-through date, whether the dispute was
+won, lost or cleared and whatever happens to the bill. Only its own new invoice
+restarts it, so the customer's dispute notice does not say the suspension lasts while
+the payment is disputed. Money a dispute took does not count as returned, because its
+bill covers it, and a partial refund changes nothing. Each recorded refund applies the
+same rule, so refund and dispute events can arrive in either order while the service
+is held. A refund recorded after the service resumed does not suspend it again. The
+invoice audit names these services in `kept_suspended`, with the reason in
+`kept_because`, and the staff notice for a dispute or a refund made in Stripe says so
+too.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe
@@ -498,7 +523,8 @@ API references: [partial refunds](https://docs.stripe.com/api/refunds/create),
 
 Review is separate from canonical Stripe status and every money-return guard.
 Completed refunds clear automatically when stored receipt evidence has no credit,
-unsettled return, unresolved dispute, conflicting refund amount or over-return.
+unsettled return, unresolved dispute, conflicting refund amount or over-return. A lost
+dispute counts as resolved once its loss is billed, or when Stripe kept nothing.
 Receipt credit remains a conflict even after its pooled balance reaches zero.
 Native invoice credit transactions also prevent automatic clearance. Closed
 inquiries clear automatically. A failed refund after a voided return can
