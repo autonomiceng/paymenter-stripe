@@ -155,17 +155,20 @@ final class Disputes
     }
 
     /**
-     * Whether everything paid on the invoice, or on a bill that replaced a payment the bank took from it, went back to the
-     * customer by refund or account credit. What a dispute took does not count, because its bill covers it.
+     * Whether everything paid on the invoice went back to the customer by refund or account credit. What a lost dispute took
+     * counts as kept, because its bill covers it, unless that bill's own payment went back in full.
      */
     private static function returnedInFull(Invoice $invoice): bool
     {
         $minor = fn ($amount) => Money::toMinorUnits($amount ?? 0, $invoice->currency_code);
         $rows = $invoice->transactions()->where('status', 'succeeded')->get()->reject(fn ($row) => str_starts_with($row->transaction_id ?? '', Ledger::LOSS));
-        if ($rows->contains('amount', '>', 0) && $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount)) <= 0) return true;
+        $kept = $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount));
         // A bill is always newer than the invoice it replaces, so this ends.
-        $bills = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', '>', $invoice->id)->pluck('bill_invoice_id');
-        return Invoice::whereIn('id', $bills)->get()->contains(self::returnedInFull(...));
+        foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('state', 'lost')->where('bill_invoice_id', '>', $invoice->id)->get(['bill_invoice_id', 'amount_minor']) as $loss) {
+            $bill = Invoice::where('status', Invoice::STATUS_PAID)->find($loss->bill_invoice_id);
+            if ($bill && self::returnedInFull($bill)) $kept -= $loss->amount_minor;
+        }
+        return $rows->contains('amount', '>', 0) && $kept <= 0;
     }
 
     /** Ends the hold on those services that are held, which stay suspended with their saved paid-through date: no provider job. */

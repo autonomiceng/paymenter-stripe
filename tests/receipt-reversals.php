@@ -783,24 +783,25 @@ foreach (['first' => null, 'second' => 'pi_replacement', 'third' => 'pi_replacem
     check($kept->fresh()->status === 'suspended' && $bill->status === 'pending' && str_contains($bill->items()->first()->description, $kept->product->name),
         "Losing the $round dispute keeps the hosting suspended and its bill names the hosting");
 }
-// The replacement payment is itself refunded in full and disputed: whatever the bank decides, nothing is held for the hosting.
-foreach (['won', 'lost'] as $outcome) {
+// The replacement payment is itself refunded in full and disputed: whatever the bank decides, it pays for no hosting. Only
+// what the bank left on the first payment can.
+foreach ([['won', 2000, 'suspended'], ['lost', 2000, 'suspended'], ['won', 1000, 'active']] as [$outcome, $minor, $ends]) {
     [$i, $s] = $setup(2000, 20); $deliver($s); $original = $s->intent;
     $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
-    $take = function (string $id, string $payment, string $status) use ($gateway, $s) {
-        $s->dispute = (object) ['id' => $id, 'payment_intent' => $payment, 'currency' => 'usd', 'amount' => 2000, 'status' => $status];
+    $take = function (string $id, string $payment, string $status) use ($gateway, $s, $minor) {
+        $s->dispute = (object) ['id' => $id, 'payment_intent' => $payment, 'currency' => 'usd', 'amount' => $minor, 'status' => $status];
         $gateway->webhook(eventRequest($s->dispute, type: $status === 'needs_response' ? 'charge.dispute.created' : 'charge.dispute.closed'));
     };
     $take('du_one', 'pi_return', 'lost');
     $bill = Invoice::latest('id')->first();
-    $s->intent = (object) (['id' => 'pi_again', 'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
+    $s->intent = (object) (['id' => 'pi_again', 'amount' => $minor, 'amount_received' => $minor, 'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
     $deliver($s); $paid = $kept->fresh()->status;
-    $s->refunds['again'] = (object) ['id' => 're_again', 'payment_intent' => 'pi_again', 'currency' => 'usd', 'amount' => 2000, 'status' => 'succeeded'];
+    $s->refunds['again'] = (object) ['id' => 're_again', 'payment_intent' => 'pi_again', 'currency' => 'usd', 'amount' => $minor, 'status' => 'succeeded'];
     $gateway->webhook(eventRequest($s->refunds['again'], type: 'refund.created'));
     $take('du_two', 'pi_again', 'needs_response'); $take('du_two', 'pi_again', $outcome);
-    if ($outcome === 'lost') App\Helpers\ExtensionHelper::addPayment(Invoice::latest('id')->first(), null, 20);
-    check($paid === 'active' && $kept->fresh()->status === 'suspended' && !$marked($kept) && $gateway::paymentReturned($kept->fresh()),
-        "A refunded replacement payment whose dispute is $outcome does not restart the hosting");
+    if ($outcome === 'lost') App\Helpers\ExtensionHelper::addPayment(Invoice::latest('id')->first(), null, $minor / 100);
+    check($paid === 'active' && $kept->fresh()->status === $ends && !$marked($kept) && $gateway::paymentReturned($kept->fresh()) === ($ends === 'suspended'),
+        "A refunded replacement of $minor whose dispute is $outcome leaves the hosting $ends");
 }
 // Staff moved the unpaid bill to another customer, whose own payment of it the bank then takes.
 [$i, $s] = $setup(2000, 20); $deliver($s); $original = $s->intent;
