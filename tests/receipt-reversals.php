@@ -207,14 +207,15 @@ $hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays
 Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 50]);
 $s->refunds['full'] = (object) ['id' => 're_full', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
-$s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response'];
+$s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
+    'balance_transactions' => [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $receipt = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
 same('A dispute opened after a full refund holds its full amount', ['refunded' => 120.0, 'open_disputes' => 120.0, 'lost_disputes' => 0.0, 'net_received' => -120.0],
     $gateway->invoiceReversalSummary($i)['totals']);
 same('The open dispute is reserved beyond the refund and leaves nothing to refund', [12000, 0], [$receipt()['reservation'], $receipt()['refundable_minor']]);
+same('An open dispute already shows the fee Stripe took', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
 $s->dispute->status = 'lost';
-$s->dispute->balance_transactions = [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]];
 $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
 $gateway->webhook($closed); $settled = [payments(), moneyRows(), credits(), Invoice::count()]; $gateway->webhook($closed);
 same('A lost dispute after a full refund books the whole loss', ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 120.0, 'net_received' => -120.0],
@@ -228,7 +229,9 @@ check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], 
     'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
 App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
 check($hosting->fresh()->status === 'active' && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill resumes the hosting');
-$s->dispute->status = 'won'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$s->dispute->status = 'won'; $s->dispute->balance_transactions[] = (object) ['fee' => 0, 'currency' => 'usd', 'exchange_rate' => null];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+same('A won dispute keeps the fee Stripe does not return', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
 check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
     && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
 

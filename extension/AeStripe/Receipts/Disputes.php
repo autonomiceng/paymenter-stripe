@@ -15,13 +15,14 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * A dispute is its ledger row: Stripe's id in dispute_id, the evidence due date when it opened (epoch seconds) in
- * evidence_due_at, and once lost, its bill's invoice id in bill_invoice_id.
+ * evidence_due_at, the fee Stripe took for it, which a win does not return, in fee_minor, and once lost, its bill's
+ * invoice id in bill_invoice_id.
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
  * Prevention that refunded the cardholder suspends what the payment bought for good: the hold on it ends with the
  * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
- * Lost records Stripe's dispute fee and bills the lost amount once; unused credit that a lost top-up bought pays that bill first.
+ * Lost bills the lost amount once; unused credit that a lost top-up bought pays that bill first.
  */
 final class Disputes
 {
@@ -43,9 +44,10 @@ final class Disputes
         if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
             'Payment disputed', 'You disputed your payment of %s with your bank.');
         if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'], $credit);
-        if ($state === 'lost' && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
-            Settlement::fee($current, $loss['key'], $fee);
-            $facts['dispute_fee'] = Money::display(Money::toMinorUnits($fee, $current->currency_code), $current->currency_code, $current);
+        if (($fee = self::fee($dispute, $current->currency_code)) !== null) {
+            self::entry($current, $key)->update(['fee_minor' => $fee]);
+            if ($state === 'lost') Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
+            $facts['dispute_fee'] = Money::display($fee, $current->currency_code, $current);
         }
         return $facts + self::settle((int) $user->id);
     }
@@ -279,8 +281,8 @@ final class Disputes
         return array_filter(PaymentLock::lockPaymentServices(array_values($ids)), fn ($service) => (int) $service->user_id === (int) $current->user_id);
     }
 
-    /** Stripe's dispute fee in the invoice currency, from the balance transactions the dispute object carries. */
-    private static function fee(object $dispute, string $currency): ?float
+    /** Stripe's dispute fee in the invoice currency's minor units, from the balance transactions the dispute object carries. */
+    private static function fee(object $dispute, string $currency): ?int
     {
         $balances = $dispute->balance_transactions ?? null;
         if (!is_array($balances) || !$balances) return null;
@@ -291,6 +293,6 @@ final class Disputes
             report($e);
             return null;
         }
-        return Money::fromMinorUnits($minor, $currency);
+        return $minor;
     }
 }

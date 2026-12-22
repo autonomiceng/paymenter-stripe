@@ -344,8 +344,8 @@ Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disp
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`) are
 recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
-evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, epoch seconds) and,
-once lost, its bill (`bill_invoice_id`). These rows do not
+evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, epoch seconds),
+the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
 A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
@@ -436,7 +436,7 @@ deduct zero. A refund plus any dispute other than won/cleared on the same paymen
 sets `overlap`: show “Refund and dispute on the same payment. Check the balance in
 Stripe.” This is a stored gross cash summary, not a fee calculation or accounting
 journal. Customer refunds and their completed-only total stay separate.
-`dispute_fees` is the total Stripe fee recorded on lost-dispute transactions, in major units.
+`dispute_fees` is the total fee Stripe took for the invoice's disputes in any state, won ones included, in major units.
 `evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
 cleared once evidence is submitted; null when no dispute is open or Stripe gave none.
 
