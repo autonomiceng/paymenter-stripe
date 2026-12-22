@@ -17,6 +17,10 @@
   than in notices. Their Pay of the same payment (same card, the balance still due, the same Auto Pay choice) opens an
   unfinished step again, or finishes one that passed; any other Pay of theirs cancels it first, and one quoting a balance
   no longer due is refused. A staff payment waits until it ends.
+- **Dispute fee charged to the customer**: empty by default, which charges nothing. When a dispute is lost and Stripe
+  charged a fee for it, the new invoice that bills the loss gets a second line, Dispute fee, for this amount in the
+  invoice's own currency, with no conversion. See
+  [refund and dispute observations](receipt-returns.md#refund-and-dispute-observations) for when none is added.
 - **Stripe webhook signing secret**: encrypted endpoint signing secret; never expose it
   in browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.

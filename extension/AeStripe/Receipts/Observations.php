@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -25,7 +25,7 @@ final class Observations
         DisputeRead::Lost->value => 'Match the payment to this invoice. Check how much the bank took and any earlier refunds before adjusting the invoice.',
     ];
 
-    public function __construct(private Client $client, private Fees $fees, private Returns $returns) {}
+    public function __construct(private Client $client, private Fees $fees, private Returns $returns, private Settings $settings) {}
 
     public function recordReceiptReversalEvent($object, EntryKind $kind): void
     {
@@ -50,7 +50,7 @@ final class Observations
             abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
                 && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
                 && $payment && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
-            if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment)) {
+            if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment, $this->settings->disputeFee())) {
                 Settlement::release($current);
             }
         }, withCredit: true);
@@ -130,7 +130,7 @@ final class Observations
     }
 
     /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
-    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, EntryKind $kind, $latestPayment): bool
+    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, EntryKind $kind, $latestPayment, ?float $disputeFee = null): bool
     {
         $id = $latest->id ?? ''; $paymentId = $receipt['payment_intent_id'];
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
@@ -238,7 +238,7 @@ final class Observations
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
-        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key]) : Disputes::settle((int) $user->id);
+        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
         // The original invoice can carry its own loss; only another invoice bills it again.
         if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
         if (isset($facts['kept_because'])) $bellText .= ' Stays suspended, payment returned in full: ' . $facts['kept_suspended'] . '.';

@@ -351,8 +351,8 @@ evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, ep
 the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
-A card payment for a domain carries the statement descriptor suffix `DOMAIN`. A one-line
-invoice that names no service, such as a staff invoice or a dispute loss bill, carries it
+A card payment for a domain carries the statement descriptor suffix `DOMAIN`. An invoice
+whose lines name no service, such as a staff invoice or a dispute loss bill, carries it
 too: a wrong yes only leaves a payment out of automatic refunds; a wrong no would refund
 a paid registration.
 
@@ -376,6 +376,14 @@ why. If Stripe kept nothing, there is no bill. When the payment had already gone
 the bill's line says it was returned twice. A bill issued before that refund was recorded keeps
 its line. Every other dispute state records Stripe's disputed amount, which can change.
 
+With a [dispute fee](settings.md) set, a new bill gets a second line, Dispute fee, for that
+amount when Stripe's balance transactions show a fee for the dispute: one line per dispute,
+however many fees they show, added only when the bill is issued. The hosting restarts once
+the whole bill is paid. No fee is added when Stripe charged none or kept nothing, or when
+the disputed invoice is still unpaid and so is its own bill: a late win could not cancel the
+fee there. The invoice audit names the fee in `billed_fee`; `dispute_fee` is what Stripe
+took.
+
 If Stripe gives money back after the loss, the ledger row and its cash transaction fall
 to what it still keeps, and staff get one notice with the amount and, unless it was cancelled,
 the bill to check.
@@ -387,8 +395,9 @@ Any remaining balance on that invoice stays due. Several wins on the same
 original invoice share one review of the current overpayment. Each win keeps
 its own audit entry. Earlier notices show the balance at the time of the win.
 
-For a separate replacement invoice, AE Stripe cancels any unpaid balance and
-restores the account credit used on that bill. Check Transactions and Stripe
+For a separate replacement invoice, AE Stripe cancels any unpaid balance, the dispute fee
+included, and restores the account credit used on that bill. What was paid on it, the fee
+included, is what staff are asked to check. Check Transactions and Stripe
 for completed or pending returns before refunding any amount still owed.
 For a paid replacement, use the panel’s [AE Stripe refund action](#staff-refunds)
 if available. On stock Paymenter, or for a partial card payment on a cancelled

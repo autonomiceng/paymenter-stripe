@@ -272,7 +272,7 @@ final class Reversals
         // Its review covers only that refund, so later payment evidence never reopens a resolved review.
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
-        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss.
+        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss and its dispute fee.
         $billPaid = 0;
         if ($row->state === 'won' && ($billId = (int) ($row->bill_invoice_id ?? 0))) {
             if ($billId === (int) $invoice->id) {

@@ -3,6 +3,7 @@
 use App\Models\{BillingAgreement, Credit, Gateway, Invoice, InvoiceTransaction, Product, Role, Server, Service, User};
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\{Artisan, DB};
+use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 
 // batch3-click/stripe-replay-open.json: invoice 47 received 1099, external refund 100 USD cents.
 [$i, $s] = $setup(1099, 10.99); $deliver($s);
@@ -303,6 +304,31 @@ $own = array_values($s->refunds)[0]; $own->status = 'succeeded'; $gateway->webho
 $kept = array_column(array_column(audits(), 'new_values'), 'kept_suspended');
 same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays($hosting, $term), $kept]);
 
+// The host's dispute fee is a second line on the bill, once, and only when Stripe charged a fee for the dispute.
+foreach (['a fee set' => ['25.00', 1500, [120.0, 25.0]], 'no fee set' => ['', 1500, [120.0]], 'a fee set but none from Stripe' => ['25.00', 0, [120.0]]] as $case => [$setting, $charged, $lines]) {
+    $gateway->config['stripe_dispute_fee'] = $setting;
+    [$i, $s] = $setup(12000, 120); $deliver($s); $hosting = nativeService([$i]);
+    $s->dispute = (object) ['id' => 'du_fee', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
+        'balance_transactions' => [disputeEntry(-12000, $charged)]];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    same("With $case, an open dispute bills nothing", 1, Invoice::count());
+    $s->dispute->status = 'lost'; $s->dispute->balance_transactions[] = disputeEntry(0, $charged);
+    $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($closed); $gateway->webhook($closed);
+    $bill = Invoice::where('id', '!=', $i->id)->sole(); $audits = audits();
+    same("With $case, a replayed loss bills these lines once", [$lines, array_sum($lines)], [$bill->items()->orderBy('id')->pluck('price')->map(fn ($price) => (float) $price)->all(), $bill->total]);
+    same("With $case, the audit names a billed fee only when there is one", count($lines) > 1, isset(end($audits)['new_values']['billed_fee']));
+    check(DomainsRenewal::paysForDomain($bill), "With $case, the bill stays out of automatic refunds");
+    App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+    same("With $case, paying the loss alone restarts the hosting only when that is the whole bill", count($lines) > 1 ? 'suspended' : 'active', $hosting->fresh()->status);
+    if (count($lines) > 1) App\Helpers\ExtensionHelper::addPayment($bill, null, 25);
+    same("With $case, the paid bill restarts the hosting and closes the dispute", ['active', 'closed'], [$hosting->fresh()->status, $gateway->accountDisputes($owner)[0]['state']]);
+    $s->dispute->status = 'won'; $s->dispute->balance_transactions[] = disputeEntry(12000);
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    same("With $case, a late win asks staff to check all that was paid on the bill", (int) (array_sum($lines) * 100), $gateway->invoiceReversalReviews($i)['dispute:du_fee']['bill_paid_minor']);
+}
+$gateway->config['stripe_dispute_fee'] = null;
+
 // The bank disputes the whole payment after a $40 refund, and Stripe puts the refunded part back: only what it kept is lost.
 foreach (['before the close', 'after the close, bill unpaid', 'after the close, bill paid', 'after the close, bill cancelled'] as $case) {
     [$i, $s] = $setup(12000, 120); $deliver($s); $hosting = nativeService([$i]);
@@ -341,9 +367,10 @@ foreach (['before the close', 'after the close, bill unpaid', 'after the close, 
     check((float) $loss('du_part')->amount === -80.0 && !$gateway->receiptPostingFacts($i)['invalid'] && Invoice::count() === 2 && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0,
         "Refunded money given back $case leaves one loss row, one bill and the fee");
 }
-// The bill is the original invoice: money given back lowers its balance at once, which can leave an overpayment.
+// The bill is the original invoice, which takes no dispute fee: money given back lowers its balance at once, which can leave an overpayment.
+$gateway->config['stripe_dispute_fee'] = '25.00';
 [$i, $s] = $setup(6000, 100); $deliver($s);
-$s->dispute = (object) ['id' => 'du_original', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 6000, 'status' => 'lost', 'balance_transactions' => [disputeEntry(-6000)]];
+$s->dispute = (object) ['id' => 'du_original', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 6000, 'status' => 'lost', 'balance_transactions' => [disputeEntry(-6000, 1500)]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 App\Helpers\ExtensionHelper::addPayment($i, null, 80);
 $s->dispute->balance_transactions[] = disputeEntry(4000);
@@ -352,6 +379,7 @@ $gateway->webhook($given); $gateway->webhook($given);
 $told = $noticesTo(99);
 same('Money given back on the original invoice settles it and tells staff once, with the amount', ['paid', 120.0, 2, true],
     [$i->fresh()->status, $net(), count($told), str_contains(end($told)['body'], '$40.00')]);
+$gateway->config['stripe_dispute_fee'] = null;
 
 // Everything given back is no loss, and a loss Stripe shows no entries for is refused until it does.
 [$i, $s] = $setup(2000, 20); $deliver($s);

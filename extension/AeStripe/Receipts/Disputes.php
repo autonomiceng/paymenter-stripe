@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\DB;
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
  * Prevention that refunded the cardholder suspends what the payment bought for good: the hold on it ends with the
  * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
- * Lost bills what Stripe kept once.
+ * Lost bills what Stripe kept once, and on a new invoice the host's dispute fee when Stripe charged one.
  */
 final class Disputes
 {
@@ -31,8 +31,11 @@ final class Disputes
     /** True only while settle() sets the expiry of held services. */
     private static bool $settling = false;
 
-    /** @return array<string, string> labelled facts for the staff audit */
-    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, array $loss): array
+    /**
+     * @param ?float $customerFee the host's setting, in the invoice's currency
+     * @return array<string, string> labelled facts for the staff audit
+     */
+    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, array $loss, ?float $customerFee): array
     {
         $prevented = $state === 'cleared' && DisputeRead::refunded($dispute);
         $facts = [];
@@ -41,8 +44,9 @@ final class Disputes
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
-        if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor']);
-        if (($fee = DisputeRead::fee($dispute, $current->currency_code)) !== null) {
+        $fee = DisputeRead::fee($dispute, $current->currency_code);
+        if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $fee ? Money::toMinorUnits($customerFee ?? 0, $current->currency_code) : 0);
+        if ($fee !== null) {
             self::entry($current, $key)->update(['fee_minor' => $fee]);
             if ($loss['amount_minor']) Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
             $facts['dispute_fee'] = Money::display($fee, $current->currency_code, $current);
@@ -170,13 +174,14 @@ final class Disputes
     }
 
     /** Once per lost dispute: its bill. settle() then applies it to what is held. */
-    private static function bill(Invoice $current, string $key, int $minor): array
+    private static function bill(Invoice $current, string $key, int $minor, int $fee): array
     {
         if (self::entry($current, $key)->whereNotNull('bill_invoice_id')->exists()) return [];
-        // The loss already raised what a pending invoice owes.
-        $bill = $current->status === Invoice::STATUS_PENDING ? $current : self::newBill($current, $minor);
+        // The loss already raised what a pending invoice owes. It takes no dispute fee, which a late win could not cancel with it.
+        $own = $current->status === Invoice::STATUS_PENDING;
+        $bill = $own ? $current : self::newBill($current, $minor, $fee);
         self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill->id]);
-        return ['bill' => Staff::invoiceLabel($bill)];
+        return ['bill' => Staff::invoiceLabel($bill)] + ($fee && !$own ? ['billed_fee' => Money::display($fee, $current->currency_code, $current)] : []);
     }
 
     /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */
@@ -195,8 +200,8 @@ final class Disputes
         return $facts;
     }
 
-    /** A plain invoice for the lost amount, due after the configured invoice notice. No service line, so paying it renews nothing. */
-    private static function newBill(Invoice $current, int $minor): Invoice
+    /** A plain invoice for the lost amount and any dispute fee, due after the configured invoice notice. No service line, so paying it renews nothing. */
+    private static function newBill(Invoice $current, int $minor, int $fee): Invoice
     {
         $bill = Invoice::create(['user_id' => $current->user_id, 'currency_code' => $current->currency_code,
             'status' => Invoice::STATUS_PENDING, 'due_at' => now()->addDays((int) config('settings.cronjob_invoice'))]);
@@ -204,6 +209,7 @@ final class Disputes
         $reason = sprintf(self::returnedInFull($current) ? 'Payment on %s returned twice, by us and by the bank' : 'Bank reversed payment on %s', Staff::invoiceLabel($current));
         $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($minor, $current->currency_code),
             'description' => mb_strimwidth($reason . ($services === '' ? '' : ': ' . $services), 0, 255, '…')]);
+        if ($fee) $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($fee, $current->currency_code), 'description' => 'Dispute fee']);
         return $bill;
     }
 
