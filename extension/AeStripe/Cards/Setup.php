@@ -54,39 +54,28 @@ final class Setup
 
     public function setupAgreement(Request $request)
     {
-        if (!BundledGateway::takesPayments()) return redirect()->route('account.payment-methods')->with('notification', ['type' => 'danger', 'message' => Rules::PAUSED]);
+        $back = fn (string $message, string $type = 'danger') => redirect()->route('account.payment-methods')
+            ->with('notification', ['type' => $type, 'message' => $message]);
+        if (!BundledGateway::takesPayments()) return $back(Rules::PAUSED);
         $request->validate([
             'setup_intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]{24,}$/|max:255',
         ]);
 
-        $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
-
-        $failed = fn () => redirect()->route('account.payment-methods')->with('notification', [
-            'type' => 'danger',
-            'message' => 'Could not add your payment method. Try again.',
-        ]);
-        if ($setupIntent->status !== 'succeeded') return $failed();
-        // Validate if user id matches
-        if (Auth::id() != $setupIntent->metadata->user_id) {
-            abort(403, 'Unauthorized');
-        }
-
         try {
-            $saved = $this->saving->setupBillingAgreement($setupIntent);
-            if (!$saved) return $failed();
+            $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
+            $succeeded = $setupIntent->status === 'succeeded';
+            abort_if($succeeded && Auth::id() != $setupIntent->metadata->user_id, 403);
+            $saved = $succeeded ? $this->saving->setupBillingAgreement($setupIntent) : false;
         } catch (DisplayException | SavedMethodRetryException $e) {
-            return redirect()->route('account.payment-methods')->with('notification', [
-                'type' => 'danger', 'message' => $e->getMessage(),
-            ]);
+            return $back($e->getMessage());
+        } catch (RequestException $e) {
+            // The setup's webhook can still save the card.
+            ErrorRead::report($e, 'Add card return');
+            return $back("Could not confirm your payment method was saved. Refresh in two minutes and add it again only if it's missing.");
         }
 
-        if (is_array($saved)) return redirect()->route('account.payment-methods')->with('notification', [
-            'type' => 'success', 'message' => $saved['message'],
-        ]);
-        return redirect()->route('account.payment-methods')->with('notification', [
-            'type' => 'success',
-            'message' => Saving::ADDED,
-        ]);
+        if (!$saved) return $back('Could not add your payment method. Try again.');
+        return $back(is_array($saved) ? $saved['message'] : Saving::ADDED, 'success');
     }
 
     /**
@@ -141,7 +130,8 @@ final class Setup
             return ExtensionLocks::user($user->id, function () use ($user, $digest, $completedKey) {
                 $owner = User::where('id', $user->id)->firstOrFail();
                 $attempt = Claim::setup($owner);
-                if ($attempt && $attempt->key !== $completedKey) {
+                // An unanswered request whose key expired starts over: a spare setup at Stripe has no consent and saves no card.
+                if ($attempt && $attempt->key !== $completedKey && (isset($attempt->intent) || Claim::live($attempt->created))) {
                     abort_unless(isset($attempt->intent) || $attempt->digest === $digest, 409);
                     return $attempt;
                 }
@@ -163,8 +153,7 @@ final class Setup
             abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
             return $intent;
         }
-        // Commit the retry key before HTTP. An ambiguous response must never create a second intent.
-        abort_unless(Claim::live($attempt->created), 409);
+        // The retry key is committed before HTTP, so a lost answer is replayed. A late one cannot replace a newer claim.
         $intent = $this->client->request('post', '/setup_intents', $data, $attempt->key);
         ExtensionLocks::user($user->id, fn () => Claim::recordSetup($user, $attempt->key, $intent->id));
         return $intent;

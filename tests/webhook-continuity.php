@@ -20,7 +20,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         'setup_intent.succeeded', 'subscription_schedule.canceled', 'invoice.created', 'invoice.payment_succeeded', 'charge.updated', 'charge.succeeded', 'customer.created'];
     $reversalEvents = ['refund.created', 'refund.updated', 'refund.failed', 'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_reinstated', 'radar.early_fraud_warning.created'];
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
-        'enabled_events' => $events, 'api_version' => '2026-12-16.endive'];
+        'enabled_events' => $events, 'api_version' => '2026-12-16.endive', 'status' => 'enabled'];
     $endpoints = [$endpoint]; $failure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
     Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$secondPage, &$creationCache, &$loseCreation) {
         check(DB::transactionLevel() === 0, 'Webhook verification HTTP runs outside every transaction');
@@ -37,7 +37,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             $key = end(Http::$calls)[3]['Idempotency-Key'];
             if (isset($creationCache[$key])) return $creationCache[$key];
             $number = count($creationCache);
-            $created = json_decode(json_encode(['id' => 'we_new_' . $number, 'secret' => 'whsec_created_' . $number, 'created' => time()] + $data));
+            $created = json_decode(json_encode(['id' => 'we_new_' . $number, 'secret' => 'whsec_created_' . $number, 'created' => time(), 'status' => 'enabled'] + $data));
             $endpoints[] = $created; $creationCache[$key] = $created;
             if ($loseCreation) { $loseCreation = false; throw new \Illuminate\Http\Client\ConnectionException('Lost creation response'); }
             return $created;
@@ -207,8 +207,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             $extension->settingValues->values[$name] = $original; $gateway->updated($extension);
         }
         $endpoint->url = 'https://old.example.invalid/extensions/ae-stripe/webhook';
-        foreach (['2019-10-08', null] as $apiVersion) {
-            $endpoint->api_version = $apiVersion;
+        foreach ([['api_version', '2019-10-08'], ['api_version', null], ['status', 'disabled']] as [$field, $value]) {
+            [$endpoint->api_version, $endpoint->status, $endpoint->$field] = [StripeRequest::API_VERSION, 'enabled', $value];
             $before = count(Http::$calls);
             $previousKey = $gateway->config('stripe_secret_key');
             $extension->settingValues->values['stripe_secret_key'] = 'rk_test_mismatched_version';
@@ -220,8 +220,9 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             }
             check($refused && $extension->settingValues->values['stripe_secret_key'] === $previousKey
                 && array_column(array_slice(Http::$calls, $before), 0) === ['get', 'get'],
-                'A credential save refuses an endpoint before writing to Stripe when its API version is ' . ($apiVersion ?? 'null'));
+                "A credential save refuses an endpoint before writing to Stripe when its $field is " . ($value ?? 'null'));
         }
+        $endpoint->status = 'enabled';
         // The saves below keep this endpoint: an earlier version of the same Stripe release needs no replacement.
         $endpoint->api_version = '2000-01-01' . strrchr(StripeRequest::API_VERSION, '.');
         $endpoint->url = route('extensions.gateways.ae-stripe.webhook');

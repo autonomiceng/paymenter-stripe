@@ -134,10 +134,13 @@ final class Endpoint
             throw new DisplayException('In Stripe, create a webhook endpoint at this URL using API version ' . self::API_VERSION
                 . ', delete the old endpoint, then save with the new endpoint\'s signing secret.');
         }
+        if ($endpoint && ($endpoint->status ?? null) !== 'enabled') {
+            throw new DisplayException('The AE Stripe webhook is not enabled. Enable it in the Stripe Dashboard before trying again.');
+        }
         return $endpoint;
     }
 
-    /** Move may only read the saved destination. A settings save can repair subscriptions but must preserve a pause. */
+    /** Move may only read the saved destination. A settings save can repair its subscriptions. Neither enables an endpoint that is off. */
     public function verifyMoveDestination(): void
     {
         $state = $this->settings->savedContinuityState();
@@ -164,9 +167,6 @@ final class Endpoint
             || $endpoint?->id !== $state['endpoint'] || $endpoint->url !== $url
             || ($endpoint->livemode ?? null) !== ($mode === 'live')) {
             throw new DisplayException('The saved AE Stripe webhook does not match this store. Check its address and mode in Stripe and save its signing secret under Gateways.');
-        }
-        if (($endpoint->status ?? null) !== 'enabled') {
-            throw new DisplayException('The AE Stripe webhook is not enabled. Enable it in the Stripe Dashboard before trying again.');
         }
         $events = $endpoint->enabled_events ?? [];
         if (!is_array($events) || $this->webhookEvents($events) !== $events) {

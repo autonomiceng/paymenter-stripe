@@ -43,7 +43,7 @@ $listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gatew
 $verifyEndpoint = fn ($verb, $path) => match ([$verb, $path]) {
     ['get', '/account'] => ['id' => 'acct_fixture'],
     ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook',
-        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
+        'status' => 'enabled', 'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
 };
 $GLOBALS['stripeHandler'] = $refuseWebhook = fn ($verb, $path) => $path === '/webhook_endpoints' ? throw new StripeFixtureError(403) : $verifyEndpoint($verb, $path);
 $neverSaved = !$nativeGateway->settings()->where('key', 'stripe_domain_3ds')->exists();
@@ -192,7 +192,7 @@ $nativeGateway->settings()->where('key', 'ae_stripe_webhook_continuity')->delete
 $GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
     ['get', '/account'] => ['id' => 'acct_fixture'],
     ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => $endpointUrl,
-        'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false],
+        'status' => 'enabled', 'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false],
 };
 $calls = count($GLOBALS['stripeCalls']);
 $gateway->enabled($nativeGateway);

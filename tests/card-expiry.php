@@ -53,11 +53,9 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
                 throw new RuntimeException('Unexpected expiry request: ' . $path);
             };
             $setup->payment_method = 'pm_new';
-            try {
-                $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
-                check(in_array($case, ['month', 'year'], true), 'Expected Stripe failure was exercised');
-            } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $error) {
-                check(in_array($case, ['lost update', 'refused update', 'older attached', 'retained update'], true), 'Only the configured failure propagates');
+            $result = $gateway->setupAgreement(new Request(['setup_intent' => $setup->id]));
+            check(($result['type'] === 'success') === in_array($case, ['month', 'year'], true), 'Only the configured failure reaches the customer');
+            if ($result['type'] === 'danger') {
                 check(count(ExtensionHelper::$agreements) === 1 && ExtensionHelper::$agreements['pm_old']['expiry'] === '2030-05-31',
                     'A Stripe failure retains one agreement and rolls back the local expiry');
                 check($methods['pm_new']->customer === 'cus_owner', 'Failed updates never detach the new method');

@@ -648,7 +648,7 @@ $cases['outbox-webhook-settings-http'] = [
         $GLOBALS['stripeHandler'] = function ($verb, $path) {
             if ($path === '/account') return ['id' => 'acct_fixture'];
             if ($verb === 'get') return ['data' => [['id' => 'we_fixture', 'url' => route('extensions.gateways.ae-stripe.webhook'),
-                'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
+                'status' => 'enabled', 'enabled_events' => ['payment_intent.succeeded'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false];
             check(DB::transactionLevel() === 0, 'Webhook writes run outside every transaction');
             return ['id' => 'we_fixture'];
         };

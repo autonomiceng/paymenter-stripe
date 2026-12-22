@@ -66,6 +66,17 @@ $declinedAnswer($addCard(), 'The declined card is answered');
 same('The Add card return for the declined setup is answered', 302, $send('GET', '/extensions/ae-stripe/setup-agreement', ['setup_intent' => $setup->id])->getStatusCode());
 $declines = false;
 same('The fixed card is confirmed with no client secret', ['status' => 'succeeded', 'client_secret' => null], $addCard()->getData(true));
+// The return reads the setup twice. Either read can fail; the customer still lands on Payment methods, and the next return saves.
+foreach ([1, 2] as $failing) {
+    $reads = 0;
+    $GLOBALS['stripeHandler'] = function ($verb, ...$rest) use (&$reads, $failing, $addCardStripe) {
+        return $verb === 'get' && ++$reads === $failing ? throw new StripeFixtureError(503) : $addCardStripe($verb, ...$rest);
+    };
+    $unread = $send('GET', '/extensions/ae-stripe/setup-agreement', ['setup_intent' => $setup->id]);
+    same("An Add card return whose Stripe read $failing fails goes to Payment methods and saves nothing", ['/account/payment-methods', 'danger', false],
+        [parse_url($unread->headers->get('Location') ?? '', PHP_URL_PATH), session('notification.type'), isset(agreements()['pm_new'])]);
+}
+$GLOBALS['stripeHandler'] = $addCardStripe;
 $added = $send('GET', '/extensions/ae-stripe/setup-agreement', ['setup_intent' => $setup->id]);
 check(parse_url($added->headers->get('Location'), PHP_URL_PATH) === '/account/payment-methods' && session('notification.type') === 'success'
     && isset(agreements()['pm_new']), 'The fixed card is saved');
