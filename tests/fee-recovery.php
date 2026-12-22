@@ -115,6 +115,7 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     $deliver();
     check(ExtensionHelper::$fees['pi_recovery'] === 0.42, 'Same-currency fee needs no rate');
     foreach ([['fee' => 'invalid', 'currency' => 'usd'], ['fee' => -1, 'currency' => 'usd'],
+        ['fee' => -1, 'currency' => 'jpy', 'exchange_rate' => 1000],
         ['fee' => 10], ['currency' => 'usd'], ['fee' => 10, 'currency' => 'invalid', 'exchange_rate' => 150],
         ['fee' => 10, 'currency' => []],
         ['fee' => 10, 'currency' => 123]] as $invalidBalance) {

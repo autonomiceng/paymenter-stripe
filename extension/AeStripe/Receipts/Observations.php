@@ -194,13 +194,18 @@ final class Observations
         }
         if ($returned) {
             $event = 'Dispute money returned'; $amount = Money::display($returned, $receipt['currency'], $current);
-            $auditStep = $bellText = "Stripe gave back $amount of the dispute on invoice " . Staff::invoiceLabel($current) . '. '
-                . Disputes::returnedStep($current, $previous->bill_invoice_id, $amount);
+            $label = Staff::invoiceLabel($current);
+            $billed = Invoice::where('status', '!=', Invoice::STATUS_CANCELLED)->find($previous->bill_invoice_id);
+            // The issued bill never changes by itself. When it is the original invoice, its balance falls with the loss.
+            $auditStep = $bellText = "Stripe gave back $amount of the dispute on invoice $label." . match ($billed?->id) {
+                null => '', $current->id => " Check invoice $label for an overpayment.",
+                default => ' Check invoice ' . Staff::invoiceLabel($billed) . ": credit what is still unpaid and return what was overpaid, $amount in all.",
+            };
         }
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
-        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $credit) : [];
+        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key]) : [];
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $returns->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));

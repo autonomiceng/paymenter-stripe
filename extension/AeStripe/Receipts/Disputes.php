@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\DB;
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
  * Prevention that refunded the cardholder suspends what the payment bought for good: the hold on it ends with the
  * service still suspended at its saved paid-through date. It turns Auto Pay off and emails the customer once.
- * Lost bills what Stripe kept once; unused credit that a lost top-up bought pays that bill first.
+ * Lost bills what Stripe kept once.
  */
 final class Disputes
 {
@@ -32,7 +32,7 @@ final class Disputes
     private static bool $settling = false;
 
     /** @return array<string, string> labelled facts for the staff audit */
-    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, array $loss, ?Credit $credit): array
+    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, array $loss): array
     {
         $prevented = $state === 'cleared' && DisputeRead::refunded($dispute);
         $facts = [];
@@ -43,7 +43,7 @@ final class Disputes
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, true, 'open',
             'Payment disputed', 'You disputed your payment of %s with your bank.');
-        if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $credit);
+        if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor']);
         if (($fee = DisputeRead::fee($dispute, $current->currency_code)) !== null) {
             self::entry($current, $key)->update(['fee_minor' => $fee]);
             if ($loss['amount_minor']) Settlement::fee($current, $loss['key'], Money::fromMinorUnits($fee, $current->currency_code));
@@ -148,32 +148,13 @@ final class Disputes
     }
 
     /** Once per lost dispute: its bill. settle() then applies it to what is held. */
-    private static function bill(Invoice $current, string $key, int $minor, ?Credit $credit): array
+    private static function bill(Invoice $current, string $key, int $minor): array
     {
         if (self::entry($current, $key)->whereNotNull('bill_invoice_id')->exists()) return [];
         // The loss already raised what a pending invoice owes.
         $bill = $current->status === Invoice::STATUS_PENDING ? $current : self::newBill($current, $minor);
-        $facts = ['bill' => Staff::invoiceLabel($bill)];
-        // Only credit this invoice sold, which it did once paid, and none bought since. Before the bill is linked, so settle() is the one that reports what resumes.
-        if ($current->status === Invoice::STATUS_PAID && $current->items->contains(fn ($item) => $item->reference_type === Credit::class)
-            && !Invoice::where('user_id', $current->user_id)->where('currency_code', $current->currency_code)->where('status', Invoice::STATUS_PAID)
-                ->where('id', '>', $current->id)->whereHas('items', fn ($items) => $items->where('reference_type', Credit::class))->exists()
-            && $used = Settlement::payFromCredit($bill, $minor, $credit)) $facts['used_credit'] = Money::display($used, $bill->currency_code, $bill);
         self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill->id]);
-        return $facts;
-    }
-
-    /** What staff do when Stripe gives back part of a loss already billed. The issued bill never changes by itself. */
-    public static function returnedStep(Invoice $current, ?int $billId, string $amount): string
-    {
-        $bill = $billId ? Invoice::find($billId) : null;
-        return match ($bill?->status) {
-            Invoice::STATUS_PAID => "Refund $amount on invoice " . Staff::invoiceLabel($bill) . '.',
-            // A loss on a pending invoice raised what that invoice owes, so the balance has already fallen.
-            Invoice::STATUS_PENDING => $billId === (int) $current->id ? 'Its balance is already lower.'
-                : "Add a credit note for $amount to invoice " . Staff::invoiceLabel($bill) . '.',
-            default => 'No open bill asks for it.',
-        };
+        return ['bill' => Staff::invoiceLabel($bill)];
     }
 
     /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */

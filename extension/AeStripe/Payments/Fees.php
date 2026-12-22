@@ -120,9 +120,8 @@ final class Fees
     /** A balance transaction's fee in the invoice currency. Throws on a fee or rate Stripe should never send. */
     public static function paymentFeeAmount($balance, string $currency): float
     {
-        $fee = Money::fromBalance($balance, 'fee', $currency);
-        if ($fee < 0) throw new \InvalidArgumentException('Invalid balance transaction fee');
-        return $fee;
+        if (($balance->fee ?? 0) < 0) throw new \InvalidArgumentException('Invalid balance transaction fee');
+        return Money::fromBalance($balance, 'fee', $currency);
     }
 
     private function stopPaymentFee(string $paymentId, $invoice): void
