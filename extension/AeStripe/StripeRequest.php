@@ -13,6 +13,12 @@ final class StripeRequest
 {
     public const API_VERSION = '2026-12-16.endive';
 
+    /** Stripe keeps every version with the same release name compatible, webhook contents included. */
+    public static function sameRelease(mixed $version): bool
+    {
+        return is_string($version) && strrchr($version, '.') === strrchr(self::API_VERSION, '.');
+    }
+
     public static function send(
         #[\SensitiveParameter] ?string $key,
         string $method,

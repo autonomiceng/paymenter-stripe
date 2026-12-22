@@ -352,9 +352,10 @@ In test mode, a saved signing secret with no matching endpoint records Stripe CL
 forwarding and shows that status beside the webhook setting. Live mode still refuses
 a missing endpoint. Account, mode, key-pairing and secret-rotation checks still apply.
 
-Existing AE Stripe endpoints are reused. Webhook deliveries
-must use `2026-12-16.endive`, and a credential save refuses to reuse an endpoint explicitly
-configured for another API version. In Stripe, create the replacement at the gateway
+Existing AE Stripe endpoints are reused. Webhook deliveries may use any API version with the
+pinned release name (`endive`): Stripe [keeps these compatible](https://docs.stripe.com/webhooks/versioning),
+so a monthly version bump needs no new endpoint. Another release is refused with a 503, and a credential
+save refuses its endpoint. In Stripe, create the replacement at the gateway
 URL using `2026-12-16.endive`, delete the old endpoint, then save with the new endpoint's
 signing secret. Changing endpoints clears the outgoing signing secrets.
 A credential save after a URL change updates the same endpoint; pending deliveries, API version,
