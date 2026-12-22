@@ -1,8 +1,9 @@
 <?php
 // Reuse the return fixture: these events must never create a second return or debit.
+use App\Jobs\Server\{SuspendJob, UnsuspendJob};
 use App\Models\{BillingAgreement, Credit, Gateway, Invoice, InvoiceTransaction, Product, Role, Server, Service, User};
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\{Artisan, DB};
+use Illuminate\Support\Facades\{Artisan, DB, Queue};
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 
 // batch3-click/stripe-replay-open.json: invoice 47 received 1099, external refund 100 USD cents.
@@ -634,6 +635,35 @@ check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->stat
     && $hosting->fresh()->expires_at->toDateString() === now()->toDateString() && $gateway->accountDisputes($owner)[0]['state'] === 'won'
     && $gateway->autoPayDefault($owner) === null && $mails() === 1,
     'Won with no other dispute open or billed unsuspends only what is still held, from today, leaves Auto Pay off and sends no second email');
+
+// A panel's payload hook saves each hosting job in the transaction that changes the status. With no hook the job waits for the commit.
+$saves = false;
+Queue::createPayloadUsing(function ($connection, $queue, $payload) use (&$saves) {
+    if ($saves && in_array($payload['displayName'], [SuspendJob::class, UnsuspendJob::class], true)) $payload['data']['command']->beforeCommit();
+    return [];
+});
+foreach ([true, false] as $saves) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $kept = nativeService([$i]); config(['queue.default' => 'database']);
+    foreach (['needs_response' => SuspendJob::class, 'won' => UnsuspendJob::class] as $outcome => $job) {
+        $s->dispute = (object) ['id' => 'du_jobs', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => $outcome];
+        $record = fn () => $gateway->webhook(eventRequest($s->dispute, type: $outcome === 'won' ? 'charge.dispute.closed' : 'charge.dispute.created'));
+        $queued = fn () => DB::table('jobs')->where('payload->displayName', $job)->count();
+        // The recording's last write is its notice, so the job is dispatched by then and nothing is committed.
+        $inside = null; $stops = true;
+        beforeWrite('ae_stripe_outbox', function () use (&$inside, &$stops, $queued) {
+            if (DB::transactionLevel() > 0) $inside = $queued();
+            if ($stops) throw new RuntimeException('Recording stopped');
+        });
+        rejects($record, 'Recording stopped'); $stopped = [$inside, $queued()];
+        $stops = false; $inside = null; $record(); beforeWrite('ae_stripe_outbox', null);
+        same(class_basename($job) . ($saves ? ' is saved with the status and rolls back with it' : ' waits for the commit'), [[(int) $saves, 0], 1, $outcome === 'won' ? 'active' : 'suspended'],
+            [$stopped, $queued(), $kept->fresh()->status]);
+        DB::table('jobs')->delete();
+    }
+    config(['queue.default' => 'sync']);
+}
+$saves = false;
 
 // Lost with no open recorded: staff cancel the bill or credit all of it, which closes the dispute, so nothing holds the service any more.
 foreach (['cancelled', 'paid'] as $closed) {
