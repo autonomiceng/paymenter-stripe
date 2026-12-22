@@ -427,11 +427,11 @@ final class Returns
 
     /**
      * A refund made in Stripe sends the mail of a refund made here. Both name the Stripe refund as their source, so one that
-     * a return is later matched to sends nothing more, and one from dispute prevention was told by that mail.
+     * a return is later matched to sends nothing more. Dispute prevention's own mail says what else it did, in either order.
      */
     public static function queueOutsideRefundMail($user, $current, array $receipt, string $refundId, int $minor): void
     {
-        if (!Disputes::preventionTold($receipt['payment_intent_id'])) self::queueReturnMail('refunded', $refundId, $current, self::refundSent($user, $current, $receipt, $minor));
+        self::queueReturnMail('refunded', $refundId, $current, self::refundSent($user, $current, $receipt, $minor));
     }
 
     private static function queueReturnMail(string $state, string $source, $current, array $notice): void

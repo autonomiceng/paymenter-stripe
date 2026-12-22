@@ -14,8 +14,8 @@ final class Ledger
     public const DISAGREE = 'Payment records on this invoice do not agree. Compare Transactions and the Audit Log with Stripe, then try again.';
     public const REVIEW_REFUND = 'A refund needs review. Compare Stripe with Transactions, account credit and the invoice Audit Log. Do not send another refund or credit.';
     private const PENDING_REFUND = 'A refund is pending. Wait for it to finish, then refresh Transactions.';
-    /** Takes the amount left. Account credit given outside this ledger is not in it, so staff check that first. */
-    private const OUTSIDE_REFUND = 'A refund of this payment was started in Stripe, so it cannot be refunded here. Check Transactions for account credit, then refund up to %s in Stripe.';
+    /** No amount: account credit given outside this ledger is not in it, so only staff can tell what is still owed. */
+    private const OUTSIDE_REFUND = 'A refund of this payment was started in Stripe, so it cannot be refunded here. Subtract any account credit under Transactions, then refund what is still owed in Stripe.';
     private const NEEDS_LOCK = 'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.';
 
     public static function receiptHeaders()
@@ -152,9 +152,6 @@ final class Ledger
                 $row = isset($payments[$key]) ? self::receiptMovement($invoice, $key, $credit, $native, $locked) : null;
                 $plan['invalid'] = $plan['invalid'] || $row === false || ($minor === null ? $row !== null
                     : Money::toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
-            }
-            if ($plan['refund_refusal'] === self::OUTSIDE_REFUND) {
-                $plan['refund_refusal'] = sprintf(self::OUTSIDE_REFUND, Money::display($gross - $plan['worst'], $invoice->currency_code, $invoice));
             }
             $plan['hold'] = $plan['hold'] || $plan['invalid'];
             $plan['final'] = $plan['final'] && !$plan['hold'];

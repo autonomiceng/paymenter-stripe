@@ -95,13 +95,6 @@ final class Disputes
             + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
     }
 
-    /** Whether prevention's own email already told the customer that this payment was refunded. */
-    public static function preventionTold(string $paymentIntentId): bool
-    {
-        return Ledger::receiptObservations($paymentIntentId)
-            ->contains(fn ($row) => Outbox::queued(['kind' => 'ae_stripe_dispute_mail:prevented', 'source' => $row->allocation_key]));
-    }
-
     /** "Gold Web Hosting (example.com)": hosting by its domain, a domain by its name, anything else by its own label. */
     private static function serviceName(Service $service): string
     {

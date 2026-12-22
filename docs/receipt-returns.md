@@ -114,7 +114,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | Field | Meaning |
 | --- | --- |
 | `refundable_minor`, `refund_refusal` | Staff refund limit in Stripe minor units and an explanation when zero, otherwise null. |
-| `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute or a fully returned payment). An outside refund with money left is not final: its refusal says how much staff can still refund in Stripe. With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
+| `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute or a fully returned payment). An outside refund with money left is not final: its refusal sends staff to Stripe for what is still owed. With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
 | `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
 | `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
@@ -362,8 +362,8 @@ before an expected local settlement return a retryable error. Unrelated gateway
 payments are ignored. A failed read or write rolls back
 and propagates a non-2xx response so Stripe can retry; the original payment stays
 recorded. Staff notices are queued with the write and sent from the outbox. An outside refund also emails the
-customer once when Stripe reports it succeeded, as a refund made here does; one from dispute prevention that its own
-email already told does not. Duplicate state creates no repeated audit or alert; stale open events
+customer once when Stripe reports it succeeded, as a refund made here does. Dispute prevention's own email says what
+happened to the services and Auto Pay. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above. A lost dispute posts one keyed negative cash
 transaction for what Stripe kept, and its bill asks for that amount. Kept is the money

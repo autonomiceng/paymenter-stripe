@@ -204,11 +204,11 @@ final class Enrollment
                 ['card' => self::cardInWords($agreement)]));
     }
 
-    /** Staff moved Auto Pay to another card on the customer's request. One email per change. */
+    /** Staff moved Auto Pay to another card. One email per change. */
     private static function queueAutoPayCardMail(User $user, BillingAgreement $agreement, int $generation): void
     {
         self::queueAutoPayMail($user, 'card', $generation, __('Auto Pay card changed'),
-            __('Our team changed the card at your request. Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
+            __('Our team changed the card. Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
                 ['card' => self::cardInWords($agreement)]));
     }
 

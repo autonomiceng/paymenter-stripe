@@ -197,12 +197,13 @@ final class Observations
             default => 'Payment disputed',
         };
         $label = Staff::invoiceLabel($current);
-        $by = ($due = DisputeRead::due($latest)) === null ? null : ' by ' . date('M j', $due) . '.';
+        // No date: a saved line would outlive a moved deadline. evidence_due carries the current one.
+        $before = DisputeRead::due($latest) === null ? null : ' before the deadline.';
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
             : match (true) {
-                $kind === EntryKind::Dispute && $state === 'open' => ' Submit evidence in Stripe' . ($by ?? '.'),
-                $kind === EntryKind::Dispute && $state === 'inquiry' => ' Reply in Stripe' . ($by ?? '.'),
+                $kind === EntryKind::Dispute && $state === 'open' => ' Submit evidence in Stripe' . ($before ?? '.'),
+                $kind === EntryKind::Dispute && $state === 'inquiry' => ' Reply in Stripe' . ($before ?? '.'),
                 default => ' Compare it with Stripe and the customer\'s credit, then mark it resolved.',
             });
         $bellText = $kind === EntryKind::Refund ? match ($state) {
@@ -210,8 +211,8 @@ final class Observations
             default => "$amount refund pending on invoice $label.",
         } : match ($state) {
             'won' => "Dispute won on invoice $label.", 'cleared' => $label, 'lost' => "$amount on $label.",
-            'inquiry' => "$amount on $label." . ($by ? " Reply due in Stripe$by" : ''),
-            default => "$amount on $label." . ($by ? " Evidence due in Stripe$by" : ''),
+            'inquiry' => "$amount on $label." . ($before ? " Reply in Stripe$before" : ''),
+            default => "$amount on $label." . ($before ? " Submit evidence in Stripe$before" : ''),
         };
         $failedReview = $state === 'failed' && $details['needs_review'];
         if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($current, $receipt, $minor);
