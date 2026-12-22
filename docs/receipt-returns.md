@@ -411,14 +411,18 @@ they had left when the hold began. Staff unsuspending a held service ends its ho
 once. A prevention refund ends the hold on its invoice's services, which stay
 suspended with their paid-through dates.
 
-A full refund stops a held service for good. When no dispute is open and everything paid on the
-service's newest paid invoice went back by refund or account credit, its hold ends and it stays
-suspended with its paid-through date, whether the dispute was won, lost or cleared and whatever
-happens to the bill. Only its own new invoice restarts it. Money a dispute took does not count as
-returned, because its bill covers it, and a partial refund changes nothing. Each recorded refund applies the same rule, so refund and dispute events can arrive in
-either order while the service is held. A refund recorded after the service resumed does not
-suspend it again. The invoice audit names these services in `kept_suspended`, with the reason in
-`kept_because`, and the staff notice for a dispute or a refund made in Stripe says so too.
+A full refund stops a held service for good. When no dispute is open and everything
+paid on the service's newest paid invoice went back by refund or account credit, its
+hold ends and it stays suspended with its paid-through date, whether the dispute was
+won, lost or cleared and whatever happens to the bill. Only its own new invoice
+restarts it, so the customer's dispute notice does not say the suspension lasts while
+the payment is disputed. Money a dispute took does not count as returned, because its
+bill covers it, and a partial refund changes nothing. Each recorded refund applies the
+same rule, so refund and dispute events can arrive in either order while the service
+is held. A refund recorded after the service resumed does not suspend it again. The
+invoice audit names these services in `kept_suspended`, with the reason in
+`kept_because`, and the staff notice for a dispute or a refund made in Stripe says so
+too.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe

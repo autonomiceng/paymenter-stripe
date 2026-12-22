@@ -84,8 +84,9 @@ final class Disputes
         $autoPay = Account::autoPayOn($user);
         Enrollment::disableAutoPay($user);
         $words = [Money::display((int) $dispute->amount, $current->currency_code, $current) . ' on ' . Staff::invoiceLabel($current) . '.'];
-        // A dispute first seen lost is over, so only an open one says what the suspension waits for.
-        if ($suspended) $words[] = implode(', ', $suspended) . (count($suspended) > 1 ? ' are' : ' is') . ' suspended' . ($state === 'open' ? ' while the payment is disputed.' : '.');
+        // Only an open dispute says what the suspension waits for: one first seen lost is over, and none restarts a refunded service.
+        $waits = $state === 'open' && !self::returnedInFull($current);
+        if ($suspended) $words[] = implode(', ', $suspended) . (count($suspended) > 1 ? ' are' : ' is') . ' suspended' . ($waits ? ' while the payment is disputed.' : '.');
         if ($kept) $words[] = implode(', ', $kept) . (count($kept) > 1 ? ' stay' : ' stays') . ' suspended.';
         if ($autoPay) $words[] = 'Auto Pay is off.';
         Outbox::queueNoticeAndMail(['kind' => 'ae_stripe_dispute_mail:' . ($hold ? 'open' : 'prevented'), 'source' => $key], [

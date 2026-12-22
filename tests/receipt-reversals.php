@@ -242,6 +242,8 @@ $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
 $s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
     'balance_transactions' => [disputeEntry(-12000, 1500)]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$disputeMail = fn ($hosting) => str_replace($hosting->label, '', array_column($noticesTo(7), 'body', 'title')['Payment disputed']);
+$refundedMail = $disputeMail($hosting);
 $receipt = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
 same('A dispute opened after a full refund holds its full amount', ['refunded' => 120.0, 'open_disputes' => 120.0, 'lost_disputes' => 0.0, 'net_received' => -120.0],
     $gateway->invoiceReversalSummary($i)['totals']);
@@ -277,6 +279,7 @@ foreach (['lost before the refund' => ['lost', null], 'lost after the refund' =>
     $hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]); $term = $hosting->fresh()->getRawOriginal('expires_at');
     $s->dispute = (object) ['id' => 'du_order', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    check($disputeMail($hosting) !== $refundedMail, 'Only the notice of a dispute on a payment not yet refunded says the suspension waits for the dispute');
     $close = function (?string $status) use ($gateway, $s) {
         if ($status) { $s->dispute->status = $status; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed')); }
     };
