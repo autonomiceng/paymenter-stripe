@@ -45,13 +45,17 @@ final class Reversals
                 if ($status === 'reserved') $status = 'pending';
             } else continue;
             $existing = $result[$key] ?? null;
+            // Either row can name the credit note of its refund. Only our own return can be in review.
+            $shared = ['note_id' => $existing['note_id'] ?? (isset($row->note_id) ? (int) $row->note_id : null),
+                'review' => ($existing['review'] ?? false) || !$observation && $row->state === 'review'];
             // An owned account credit describes the completed return, even against a later or failed observation.
             if ((!$observation && $row->state !== 'credited' || ($existing['status'] ?? null) === 'credited') && $existing) {
+                $result[$key] = $shared + $existing;
                 $result[$key]['provider_created_at'] ??= $row->provider_created_at;
                 continue;
             }
             $created = $row->provider_created_at ?? $existing['provider_created_at'] ?? null;
-            $result[$key] = ['kind' => $kind->value, 'id' => $id, 'status' => $status, 'entry_key' => $key,
+            $result[$key] = $shared + ['kind' => $kind->value, 'id' => $id, 'status' => $status, 'entry_key' => $key,
                 'payment_intent_id' => $row->payment_intent_id, 'received_minor' => (int) $row->received_minor,
                 'amount_minor' => (int) $row->amount_minor, 'currency' => $row->currency,
                 'amount' => Money::fromMinorUnits((int) $row->amount_minor, $row->currency),

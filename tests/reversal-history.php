@@ -44,7 +44,17 @@ foreach (['reserved' => 'pending', 'pending' => 'pending', 'review' => 'review']
         && $last['recorded_at'] === 3000 && $last['status'] === $display && !$last['cash_confirmed'],
         'An unconfirmed staff refund appears once without a provider ID or cash deduction');
 }
+// Stripe's own open row for the refund keeps that review visible, and either row can name the note, whichever was written last.
 $staffRow['refund_id'] = 're_staff';
+$seen = &DB::$tables['ae_stripe_receipt_entries'][$intent . ':stripe:refund:re_staff'];
+foreach ([[2000, 7, null], [4000, null, 7]] as [$updated, $ours, $theirs]) {
+    $staffRow['note_id'] = $ours;
+    $seen = ['allocation_key' => 'stripe:refund:re_staff', 'kind' => 'refund', 'state' => 'open', 'updated_at' => $updated, 'note_id' => $theirs] + $staffRow;
+    $row = array_column($gateway->invoiceReversalHistory($invoice), null, 'entry_key')['refund:re_staff'];
+    check([$row['status'], $row['review'], $row['note_id']] === ['open', true, 7], 'An open refund says our return is in review and names its note');
+}
+unset($seen, DB::$tables['ae_stripe_receipt_entries'][$intent . ':stripe:refund:re_staff']);
+check([$history[0]['review'], $history[0]['note_id']] === [false, null], 'A refund without a note or a review says neither');
 $staffRow['state'] = 'refunded';
 $staffRow['cash_status'] = 'confirmed';
 $rows = $gateway->invoiceReversalHistory($invoice);
