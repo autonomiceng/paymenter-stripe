@@ -155,14 +155,17 @@ final class Disputes
     }
 
     /**
-     * Whether everything paid on the invoice went back to the customer by refund or account credit. What a dispute took does
-     * not count, because its bill covers it.
+     * Whether everything paid on the invoice, or on a bill that replaced a payment the bank took from it, went back to the
+     * customer by refund or account credit. What a dispute took does not count, because its bill covers it.
      */
     private static function returnedInFull(Invoice $invoice): bool
     {
         $minor = fn ($amount) => Money::toMinorUnits($amount ?? 0, $invoice->currency_code);
         $rows = $invoice->transactions()->where('status', 'succeeded')->get()->reject(fn ($row) => str_starts_with($row->transaction_id ?? '', Ledger::LOSS));
-        return $rows->contains('amount', '>', 0) && $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount)) <= 0;
+        if ($rows->contains('amount', '>', 0) && $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount)) <= 0) return true;
+        // A bill is always newer than the invoice it replaces, so this ends.
+        $bills = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', '>', $invoice->id)->pluck('bill_invoice_id');
+        return Invoice::whereIn('id', $bills)->get()->contains(self::returnedInFull(...));
     }
 
     /** Ends the hold on those services that are held, which stay suspended with their saved paid-through date: no provider job. */
@@ -307,8 +310,8 @@ final class Disputes
      */
     private static function services(Invoice $current): array
     {
-        // A bill is always newer than the invoice it replaces, so this ends.
-        while ($replaced = Ledger::receiptRows()->where('bill_invoice_id', $current->id)->where('invoice_id', '<', $current->id)->value('invoice_id')) {
+        // Back to the invoice it replaced, while that is the same customer's: staff can move an unpaid bill to someone else.
+        while ($replaced = Ledger::receiptRows()->where('bill_invoice_id', $current->id)->where('invoice_id', '<', $current->id)->where('user_id', $current->user_id)->value('invoice_id')) {
             $current = Invoice::findOrFail($replaced);
         }
         $ids = [];
