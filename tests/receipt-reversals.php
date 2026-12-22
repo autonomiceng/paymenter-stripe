@@ -259,13 +259,13 @@ check($net() === -120.0 && $gateway->invoiceReversalSummary($i)['dispute_fees'] 
 check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], $receipt()['invalid']] === [12000, 0, true, false]
     && [payments(), moneyRows(), credits(), Invoice::count()] === $settled && credits() === ['7:usd' => 50.0],
     'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
-$stays = fn () => [$hosting->fresh()->status, $hosting->fresh()->getRawOriginal('expires_at') === $term, $marked($hosting)];
-same('After a full refund the billed loss leaves the hosting suspended at its paid-through date', ['suspended', true, false], $stays());
+$stays = fn ($hosting, $term) => [$hosting->fresh()->status, $hosting->fresh()->getRawOriginal('expires_at') === $term, $marked($hosting)];
+same('After a full refund the billed loss leaves the hosting suspended at its paid-through date', ['suspended', true, false], $stays($hosting, $term));
 same('The billed loss leaves nothing to review on the refund', 'cleared', $gateway->invoiceReversalReviews($i)['refund:re_full']['review_status']);
 $audits = audits();
 same('The loss audit names the hosting that stays suspended', $hosting->label, end($audits)['new_values']['kept_suspended'] ?? null);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
-check($stays() === ['suspended', true, false] && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill closes the dispute and does not restart the hosting');
+check($stays($hosting, $term) === ['suspended', true, false] && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill closes the dispute and does not restart the hosting');
 $s->dispute->status = 'won'; $s->dispute->balance_transactions[] = disputeEntry(12000);
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 same('A won dispute keeps the fee Stripe does not return', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
@@ -287,7 +287,7 @@ foreach (['lost before the refund' => ['lost', null], 'lost after the refund' =>
     $bill = Invoice::where('id', '!=', $i->id)->first();
     same("Dispute $case: the bill asks for what Stripe kept", $after === 'won' ? null : 120.0, $bill?->total);
     if ($bill) App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
-    same("Dispute $case: the hosting stays suspended at its paid-through date", ['suspended', true, false], $stays());
+    same("Dispute $case: the hosting stays suspended at its paid-through date", ['suspended', true, false], $stays($hosting, $term));
 }
 
 // Our own refund was still pending when the bank took the payment back. Its completion releases the hosting before the bill is paid.
@@ -298,7 +298,7 @@ $s->dispute = (object) ['id' => 'du_own', 'payment_intent' => 'pi_return', 'curr
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $own = array_values($s->refunds)[0]; $own->status = 'succeeded'; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
 $kept = array_column(array_column(audits(), 'new_values'), 'kept_suspended');
-same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays(), $kept]);
+same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays($hosting, $term), $kept]);
 
 // The bank disputes the whole payment after a $40 refund, and Stripe puts the refunded part back: only what it kept is lost.
 foreach (['before the close', 'after the close, bill unpaid', 'after the close, bill paid', 'after the close, bill cancelled'] as $case) {
