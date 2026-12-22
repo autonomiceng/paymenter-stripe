@@ -200,6 +200,7 @@ Carbon::setTestNow();
 check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 auth()->login($owner);
 
+$loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
 // The whole payment was refunded and the bank then took it again: that loss is held, booked and billed in full.
 [$i, $s] = $setup(12000, 120); $deliver($s);
 $hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]);
@@ -231,6 +232,25 @@ $s->dispute->status = 'won'; $gateway->webhook(eventRequest($s->dispute, type: '
 check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
     && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
 
+// A lost account credit top-up: the credit still unused pays the new bill first, never more than the loss, and a win returns it.
+foreach ([40 => 'pending', 130 => 'paid'] as $unused => $billStatus) {
+    [$i, $s] = $setup(10000, 100); $i->items()->update(['reference_type' => Credit::class]); $deliver($s);
+    same('The top-up adds its account credit', ['7:usd' => 100.0], credits());
+    Credit::where('user_id', $owner->id)->update(['amount' => $unused]);
+    $s->dispute = (object) ['id' => 'du_topup', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 10000, 'status' => 'lost'];
+    $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($closed); $gateway->webhook($closed);
+    $bill = Invoice::where('id', '!=', $i->id)->sole(); $used = min($unused, 100);
+    same("A lost top-up with $unused unused takes that credit once for its bill", [100.0, 100.0 - $used, $billStatus, ['7:usd' => (float) $unused - $used]],
+        [$bill->total, $bill->remaining, $bill->status, credits()]);
+    check($bill->transactions()->sole()->is_credit_transaction && (float) $loss('du_topup')->amount === -100.0
+        && $gateway->accountDisputes($owner)[0]['state'] === ($billStatus === 'paid' ? 'closed' : 'lost'), 'The credit is recorded as a payment on the bill, which settles only when it is covered');
+    $s->dispute->status = 'won'; $won = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($won); $gateway->webhook($won);
+    check(credits() === ['7:usd' => (float) $unused] && $bill->fresh()->remaining === 0.0 && $gateway->invoiceReversalSummary($i)['totals']['net_received'] === 100.0
+        && !$gateway->invoiceReversalReviews($i)['dispute:du_topup']['needs_review'], 'Winning gives the credit back once and leaves nothing to review');
+}
+
 // Each lost dispute posts its own amount, whatever was refunded before or fails later.
 [$i, $s] = $setup(10000, 100); $deliver($s);
 $s->refunds['re_overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
@@ -239,7 +259,6 @@ foreach (['du_b' => 10000, 'du_a' => 4000] as $id => $amount) {
     $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => $amount, 'status' => 'lost'];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 }
-$loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
 check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float) $loss('du_b')->amount === -100.0
     && $net() === -70.0 && $i->fresh()->remaining === 140.0 && (float) $i->adjustmentNotes()->sole()->amount === -30.0
     && $gateway->invoiceReversalSummary($i)['overlap'],

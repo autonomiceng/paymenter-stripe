@@ -299,6 +299,21 @@ final class Settlement
         return $credit;
     }
 
+    /**
+     * Pays up to $minor of a bill from account credit the way the customer's own credit payment does: the balance falls and the
+     * bill gets a credit payment, which settles it when covered. $credit is the locked row, if there is one.
+     */
+    public static function payFromCredit(Invoice $bill, int $minor, ?Credit $credit): int
+    {
+        $currency = $bill->currency_code;
+        $balance = Money::toMinorUnits($credit->amount ?? 0, $currency);
+        $used = min($minor, $balance);
+        if ($used <= 0) return 0;
+        $credit->update(['amount' => Money::fromMinorUnits($balance - $used, $currency)]);
+        ExtensionHelper::addPayment($bill, null, Money::fromMinorUnits($used, $currency), isCreditTransaction: true);
+        return $used;
+    }
+
     /** Reverse only the account credit applied to a lost dispute's own bill. Preserve each original payment as evidence. */
     public static function restoreBillCredit($user, Invoice $bill, array $receipt, ?Credit $credit): int
     {

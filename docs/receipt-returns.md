@@ -367,6 +367,10 @@ transaction for the full amount Stripe disputed, and its bill asks for that amou
 Stripe leaves a partial refund out of the amount it disputes, but after a full refund
 the bank can still take the whole payment again, so the loss is never reduced by refunds.
 
+When the disputed invoice sold account credit, the customer's unused credit in that
+currency pays the new bill first, up to the lost amount, as a normal credit payment in
+the same transaction. A later win gives it back. Credit is never taken for any other invoice.
+
 If a loss becomes a win, AE Stripe reverses the loss on the original invoice.
 Any remaining balance on that invoice stays due. Several wins on the same
 original invoice share one review of the current overpayment. Each win keeps
@@ -468,7 +472,7 @@ Pooled credit cannot identify which receipt's credit was spent. These amounts ar
 context, never an inferred debit or recoverable debt. Credits made outside this
 ledger need the caller's own attribution. A caller must combine
 these observations with its recorded credits/obligations, and route proven repair
-to staff; it must not issue another credit or guess a debit. No automatic debit,
+to staff; it must not issue another credit or guess a debit. Apart from a lost top-up's unused credit, no automatic debit,
 service deletion, or refund on a dispute is provided here.
 
 Fresh installs subscribe at creation. No missed-event backfill is performed.
