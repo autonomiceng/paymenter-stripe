@@ -104,6 +104,8 @@ which prints both on failure.
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
 - Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB: locks.
 - Keep the only proof of money, ownership, permission, consent or a lock; a removed case names the case that still catches it.
+- Test behavior: data and who sees it, status, actions, links, money, refusal reasons, escaping, legal and consent words,
+  accessible names. Do not pin other copy; words are reviewed, and a reword must not break a test.
 - Keep `tests/run.php`, `tests/native-pending-matrix.php` and `tests/native-ci-selection.php` in step with every case.
 
 A PR that changes structure quotes `tools/metrics.py --diff main`.

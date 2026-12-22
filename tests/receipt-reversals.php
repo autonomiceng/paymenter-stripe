@@ -190,6 +190,7 @@ check(!str_contains(end($notices)['body'], 'cus_owner')
 $s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
     && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
+same('An open dispute lists its invoice', [$i->id], $gateway::openDisputes());
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;
 $s->dispute->balance_transactions = [disputeEntry(-1200, 1500)];
@@ -197,6 +198,7 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
 }
+same('A lost dispute no longer lists its invoice', [], $gateway::openDisputes());
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0 && $gateway->receiptPostingFacts($i)['receipts']['pi_return']['final']
     && count(audits()) === $before[0] + 2 && count($noticesTo(99)) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
@@ -486,6 +488,7 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
+    same('An open inquiry lists its invoice', [$i->id], $gateway::openDisputes());
     check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');
     $normal = $GLOBALS['stripeHandler']; $interleaved = false; $committed = null; $counts = null;

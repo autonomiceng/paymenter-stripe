@@ -44,6 +44,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
+| `openDisputes()` | The invoices with a dispute or a bank inquiry still open, in one read, for lists that show many invoices. |
 | `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
