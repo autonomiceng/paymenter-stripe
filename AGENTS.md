@@ -93,7 +93,7 @@ which prints both on failure.
 | Change | Where it goes | Test |
 | --- | --- | --- |
 | A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `php -n tests/run.php` (cases in `tests/settings.php`); `PAY_NATIVE_SUITE=gateway-settings php tests/run.php` |
-| A refusal's words | Search the extension for the sentence: a constant in the class that throws it, or inline where it is thrown once (shared payment refusals and Stripe declines are in `Payments/Rules.php`) | Update the test that pins the sentence; a wording change gets no new test |
+| A refusal's words | Search the extension for the sentence: a constant in the class that throws it, or inline where it is thrown once (shared payment refusals and Stripe declines are in `Payments/Rules.php`) | Tests check the refusal's status and reason, not its sentence; a wording change gets no new test |
 | A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; totals also in `PAY_NATIVE_SUITE=receipt-storage php tests/run.php` |
 | A dispute fact: its bill, evidence deadline or what `accountDisputes` returns | `Receipts/Disputes.php`, which reads and writes the dispute's row in `ae_stripe_receipt_entries` (a new column needs a migration); `Receipts/Observations.php` records the row; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php` |
 | A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `php -n tests/run.php` (cases in `tests/handlers.php`) |
@@ -104,6 +104,8 @@ which prints both on failure.
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
 - Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB: locks.
 - Keep the only proof of money, ownership, permission, consent or a lock; a removed case names the case that still catches it.
+- Test behavior: data and who sees it, status, actions, links, money, refusal reasons, escaping, legal and consent words,
+  accessible names. Do not pin other copy; words are reviewed, and a reword must not break a test.
 - Keep `tests/run.php`, `tests/native-pending-matrix.php` and `tests/native-ci-selection.php` in step with every case.
 
 A PR that changes structure quotes `tools/metrics.py --diff main`.

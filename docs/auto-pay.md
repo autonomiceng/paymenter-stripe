@@ -135,8 +135,8 @@ All dates are Y-m-d in the billing calendar. The array contains `service_id`,
   native `settings.cronjob_invoice` (default seven days); Domains uses its owner-scoped
   `RenewalAuthority::calendar()`, never the due date or hosting offset.
 - `next_billing_run`: `invoice_on` is the overdue calendar date and `charge_on` is null.
-  Say “Invoice and Auto Pay at the next billing run.” A scheduler's future run time
-  cannot be promised from a date-only calendar.
+  Say “The renewal invoice will be issued and charged within a day.” A scheduler's future
+  run time cannot be promised from a date-only calendar.
 - `existing_invoice`: `invoice_id` and `invoice_on` identify an existing native unpaid
   invoice; a retained Domains invoice provides `invoice_url` instead. `charge_on` is null. Say “Pay the open invoice. Auto Pay applies to future
   renewals.” Turning on Auto Pay does not submit a debit for that invoice.
