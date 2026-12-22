@@ -68,7 +68,7 @@ namespace App\Admin\Resources\GatewayResource\Pages {
         public function getRecord() { return $this->record; }
     }
 }
-namespace Illuminate\Database { class UniqueConstraintViolationException extends \RuntimeException {} class QueryException extends \RuntimeException { public function getSql(): string { return ''; } } }
+namespace Illuminate\Database { class UniqueConstraintViolationException extends \RuntimeException {} class QueryException extends \RuntimeException { public function getSql(): string { return ''; } } class ConcurrencyErrorDetector { public function causedByConcurrencyError(\Throwable $e): bool { return false; } } }
 namespace Illuminate\Http\Client {
     class ConnectionException extends \RuntimeException {}
     class RequestException extends \RuntimeException {

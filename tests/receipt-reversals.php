@@ -302,9 +302,12 @@ $s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'domain
 check($gateway::pendingRefundInvoices() === [$i->id] && !$gateway::paymentReturned($hosting->fresh()), 'A refund on its way lists its invoice and is not yet money returned');
 $s->dispute = (object) ['id' => 'du_own', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
-$own = array_values($s->refunds)[0]; $own->status = 'succeeded'; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
+$own = array_values($s->refunds)[0]; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
+same('Our own refund in review is on the staff list', ['review', [$i->id]], [$status($i, 'domains:own')['state'], $gateway::refundReviews()]);
+same('Our own refund in review is still on its way until Stripe confirms it', [$i->id], $gateway::pendingRefundInvoices());
+$own->status = 'succeeded'; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
 $kept = array_column(array_column(audits(), 'new_values'), 'kept_suspended');
-same('A completed refund is no longer on its way', [], $gateway::pendingRefundInvoices());
+same('A confirmed refund is no longer on its way, even while staff still review it', ['review', []], [$status($i, 'domains:own')['state'], $gateway::pendingRefundInvoices()]);
 same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays($hosting, $term), $kept]);
 
 // The host's dispute fee is a second line on the bill, once, and only when Stripe charged a fee for the dispute.

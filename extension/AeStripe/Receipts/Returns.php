@@ -216,7 +216,7 @@ final class Returns
             };
             while (PaymentLock::withPaymentLock($invoice, $pass, fn () => true, withCredit: RefundRead::classify($refund)->failed())) {}
         } catch (\Throwable $e) {
-            $this->receiptStripeUnavailable = $e instanceof RequestException && ($e->error->unavailable || $e->error->accessRefused());
+            $this->receiptStripeUnavailable = $e instanceof RequestException && $e->error->stopsRun();
             // The refund is sent inside the payment transaction, whose rollback drops the notice Client queued.
             if ($e instanceof RequestException && $e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal();
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {

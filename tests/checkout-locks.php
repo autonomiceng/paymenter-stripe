@@ -647,6 +647,23 @@ foreach ([true, false] as $automatic) {
         && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
         ($automatic ? 'The renewal worker' : 'Ordinary saved-card recovery') . ' records that decline once and never confirms it again: ' . json_encode(['posts' => $posts, 'result' => $next]));
 }
+// A key that can read but not charge refuses the Confirm, while the read after it still works. The renewal waits for the key.
+seedRenewalSchedule($invoice, $schedule);
+seedCheckoutCommand($invoice, $claimed);
+$next = nativeInvoice(382, 20, 'USD');
+seedCheckoutCommand($next, ['key' => 'checkout_next382', 'intent_id' => 'pi_next382', 'agreement_id' => $agreement->id, 'amount_minor' => 2000, 'card' => 'pm_renewal381', 'created_at' => time() + 60]);
+unset($intent->last_payment_error);
+$told = count(notices()); $normal = $GLOBALS['stripeHandler']; $calls = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path, ...$rest) use ($normal, &$calls) {
+    $calls[] = $path;
+    return $verb === 'post' ? throw new StripeFixtureError(403) : $normal($verb, $path, ...$rest);
+};
+$gateway->retryChargeAttempts();
+same('A refused key at Confirm keeps the debit and its renewal, tells the customer nothing and stops the run',
+    ['checkout_renewal381', RenewalState::Active, 0, '/payment_intents/pi_renewal381/confirm', false],
+    [checkoutCommand($invoice)['key'] ?? null, renewalSchedule($invoice)['state'] ?? null, count(array_filter(array_slice(notices(), $told), fn ($notice) => $notice['user_id'] == $invoice->user_id)), end($calls),
+        in_array('/payment_intents/pi_next382', $calls, true)]);
+DB::table('ae_stripe_attempts')->delete(); DB::table('ae_stripe_renewals')->delete();
 // A Pay that is a deadlock victim on every attempt is rolled back and asks the customer to try again.
 $created = 0;
 $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$created) {

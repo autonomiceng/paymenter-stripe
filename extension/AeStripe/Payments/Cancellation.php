@@ -12,7 +12,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use App\Models\Invoice;
 use Illuminate\Support\Facades\{DB, Event};
 use App\Exceptions\DisplayException;
-use App\Models\{Audit, BillingAgreement};
+use App\Models\Audit;
 
 /** Retiring an invoice's payment: the verified Stripe cancel, the open payment check before credit, and staff release of a held payment. */
 final class Cancellation
@@ -153,11 +153,7 @@ final class Cancellation
             || Attempt::automatic($attempt, Attempt::schedule($invoice->user, $invoice))) return false;
         if ((int) $attempt->amount_minor !== Ledger::paymentBalance($invoice)
             || strtolower($attempt->request['create']['currency']) !== strtolower($invoice->currency_code)) return true;
-        $card = $attempt->card;
-        $agreement = BillingAgreement::where('id', $attempt->agreement_id)->lockForUpdate()->first();
-        $index = $agreement ? Index::savedMethodIndex($invoice->user, $card, $attempt->customer, $agreement->gateway) : [];
-        return !$agreement || $agreement->user_id != $invoice->user_id || ($agreement->gateway->extension ?? null) !== 'AeStripe'
-            || $agreement->external_reference !== $card || !empty($index['removing']) || !empty($index['removed']);
+        return !Index::chargeable($invoice->user, $attempt->agreement_id, $attempt->card, $attempt->customer);
     }
 
     public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void

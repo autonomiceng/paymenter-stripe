@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use App\Models\{Credit, Invoice, InvoiceTransaction, Order, Service, User};
-use Illuminate\Database\QueryException;
+use Illuminate\Database\{ConcurrencyErrorDetector, QueryException};
 use Illuminate\Support\Facades\DB;
 
 /** The payment lock in the shared money order, and the locked reads that run inside it. */
@@ -83,8 +83,7 @@ final class PaymentLock
     /** A deadlock or lock wait timeout, after which MariaDB has rolled the work back and it can run again. */
     public static function lockConflict(\Throwable $e): bool
     {
-        return $e instanceof \Illuminate\Database\DeadlockException || $e instanceof \Illuminate\Database\QueryException
-            && preg_match('/SQLSTATE\[40001\]|Deadlock found when trying to get lock|Lock wait timeout exceeded/', $e->getMessage());
+        return (new ConcurrencyErrorDetector)->causedByConcurrencyError($e);
     }
 
     /**

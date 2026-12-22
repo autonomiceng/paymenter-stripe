@@ -72,7 +72,7 @@ final class Commands
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
-                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: true);
+                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: $error->stopsRun());
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
@@ -174,7 +174,7 @@ final class Commands
     {
         try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
         catch (RequestException $e) {
-            throw new PaymentPendingException('We are checking the earlier payment before replacing it.', stripeUnavailable: true);
+            throw new PaymentPendingException('We are checking the earlier payment before replacing it.', stripeUnavailable: $e->error->stopsRun());
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
@@ -292,7 +292,7 @@ final class Commands
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
                     $refusal = ErrorRead::ofRequest($e);
-                    if ($refusal->unknown) throw $e;
+                    if ($refusal->unknown || $refusal->stopsRun()) throw $e; // Nothing about this payment was decided: its claimed send waits.
                     $result = $this->client->request('get', '/payment_intents/' . $intentId);
                 }
             } elseif ($send instanceof DisplayException && $command->state === AttemptState::Sent) {
@@ -306,7 +306,7 @@ final class Commands
                 throw $send;
             } else $result = $send;
         } catch (RequestException $e) {
-            throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: true);
+            throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: $e->error->stopsRun());
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }
@@ -352,10 +352,7 @@ final class Commands
             && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= self::AUTO_PAY_CARD_CHANGED;
         if (!$elements && $revoked === null) {
             $card = $stored->card;
-            $active = BillingAgreement::where('id', $stored->agreement_id)->lockForUpdate()->first();
-            $index = $active ? Index::savedMethodIndex($user, $card, $intent->customer, $active->gateway) : [];
-            if (!$active || $active->user_id != $user->id || ($active->gateway->extension ?? null) !== 'AeStripe' || $active->external_reference !== $card
-                || ($intent->payment_method ?? null) !== $card || !empty($index['removing']) || !empty($index['removed'])) $revoked = self::METHOD_REMOVED;
+            if (!Index::chargeable($user, $stored->agreement_id, $card, $intent->customer) || ($intent->payment_method ?? null) !== $card) $revoked = self::METHOD_REMOVED;
             elseif (($method->customer ?? null) !== $intent->customer) $revoked = 'This payment method is no longer saved. Choose another payment method.';
         }
         return $revoked;

@@ -80,6 +80,9 @@ final class ErrorRead
         return $this->status === 401 || $this->status === 403;
     }
 
+    /** Every other request would fail the same way now, so a run stops here. Any other error is about its own payment or card. */
+    public function stopsRun(): bool { return $this->unavailable || $this->accessRefused(); }
+
     private static function text(mixed $value): ?string
     {
         return is_string($value) ? $value : null;

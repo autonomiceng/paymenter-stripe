@@ -578,6 +578,7 @@ $gateway->webhook(eventRequest(current($s->refunds), type: 'refund.failed'));
 invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'review' && !credits() && count(payments()) === 1 && $refunded() === 0.0,
     'A later disputed refund is held and surfaced without credit or a second adjustment');
+same('A refund Stripe failed is no longer on its way, and staff still review it', [[], [$i->id]], [$gateway::pendingRefundInvoices(), $gateway::refundReviews()]);
 
 [$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending';
 $before = $activations;
