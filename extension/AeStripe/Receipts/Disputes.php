@@ -38,11 +38,9 @@ final class Disputes
         $facts = [];
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
-        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, false, 'prevented',
-            'Disputed payment refunded', 'We refunded your payment of %s after you disputed it.', self::release($current));
+        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release($current));
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
-        if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, true, 'open',
-            'Payment disputed', 'You disputed your payment of %s with your bank.');
+        if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
         if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor']);
         if (($fee = DisputeRead::fee($dispute, $current->currency_code)) !== null) {
             self::entry($current, $key)->update(['fee_minor' => $fee]);
@@ -56,18 +54,16 @@ final class Disputes
     public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
     {
         if (($dispute->status ?? null) === 'under_review') self::entry($current, $key)->update(['evidence_due_at' => null]);
-        // Stripe sends 0 when the issuer takes no response, which is no deadline.
-        elseif (is_int($due = $dispute->evidence_details->due_by ?? null) && $due > 0) {
-            self::entry($current, $key)->update(['evidence_due_at' => $due]);
-        }
+        elseif ($due = DisputeRead::due($dispute)) self::entry($current, $key)->update(['evidence_due_at' => $due]);
     }
 
     /**
-     * Suspends the invoice's active services, held while the dispute is open when $hold, then turns Auto Pay off and emails
-     * once. $kept: services already suspended that stay so, named apart from what this suspends.
+     * Suspends the invoice's active services, held unless prevention refunded the payment, then turns Auto Pay off and emails
+     * once. $state: open, lost or prevented. $kept: services already suspended that stay so, named apart from what this suspends.
      */
-    private static function stop($user, Invoice $current, object $dispute, string $key, bool $hold, string $kind, string $title, string $what, array $kept = []): array
+    private static function stop($user, Invoice $current, object $dispute, string $key, string $state, array $kept = []): array
     {
+        $hold = $state !== 'prevented';
         $suspended = [];
         foreach (self::services($current) as $service) {
             // Suspending a domain does nothing at the registrar, and unsuspending one registers it again.
@@ -83,25 +79,34 @@ final class Disputes
             }
             // After commit, so a rolled back recording suspends nothing. The dispute email replaces core's notice.
             DB::afterCommit(fn () => SuspendJob::dispatch($service, false));
-            $suspended[] = $service->label;
+            $suspended[] = self::serviceName($service);
         }
-        $stopped = array_values(array_filter([$suspended ? 'suspended ' . implode(', ', $suspended) : null, $kept ? 'kept ' . implode(', ', $kept) . ' suspended' : null]));
-        $autoPay = self::notify($user, $current, $dispute, $key, $kind, $title, $what, $stopped);
-        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay] + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
-    }
-
-    /** Turns Auto Pay off and emails the customer once for this dispute and kind: what happened and what we stopped. */
-    private static function notify($user, Invoice $current, object $dispute, string $key, string $kind, string $title, string $what, array $stopped): string
-    {
         $autoPay = Account::autoPayOn($user);
         Enrollment::disableAutoPay($user);
-        if ($autoPay) $stopped[] = 'turned off Auto Pay';
-        $amount = Money::display((int) $dispute->amount, $current->currency_code, $current);
-        Outbox::queueNoticeAndMail(['kind' => 'ae_stripe_dispute_mail:' . $kind, 'source' => $key], [
-            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $title,
-            'body' => sprintf($what, $amount) . ($stopped ? ' We ' . implode(' and ', $stopped) . '.' : '') . ' If this was a mistake, open a ticket.',
-            'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
-        return $autoPay ? 'Turned off' : 'Already off';
+        $words = [Money::display((int) $dispute->amount, $current->currency_code, $current) . ' on ' . Staff::invoiceLabel($current) . '.'];
+        // A dispute first seen lost is over, so only an open one says what the suspension waits for.
+        if ($suspended) $words[] = implode(', ', $suspended) . (count($suspended) > 1 ? ' are' : ' is') . ' suspended' . ($state === 'open' ? ' while the payment is disputed.' : '.');
+        if ($kept) $words[] = implode(', ', $kept) . (count($kept) > 1 ? ' stay' : ' stays') . ' suspended.';
+        if ($autoPay) $words[] = 'Auto Pay is off.';
+        Outbox::queueNoticeAndMail(['kind' => 'ae_stripe_dispute_mail:' . ($hold ? 'open' : 'prevented'), 'source' => $key], [
+            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $hold ? 'Payment disputed' : 'Disputed payment refunded',
+            'body' => implode(' ', $words), 'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
+        return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay ? 'Turned off' : 'Already off']
+            + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
+    }
+
+    /** Whether prevention's own email already told the customer that this payment was refunded. */
+    public static function preventionTold(string $paymentIntentId): bool
+    {
+        return Ledger::receiptObservations($paymentIntentId)
+            ->contains(fn ($row) => Outbox::queued(['kind' => 'ae_stripe_dispute_mail:prevented', 'source' => $row->allocation_key]));
+    }
+
+    /** "Gold Web Hosting (example.com)": hosting by its domain, a domain by its name, anything else by its own label. */
+    private static function serviceName(Service $service): string
+    {
+        $domain = DomainsRenewal::domain($service);
+        return $domain === null || DomainsRenewal::isService($service) ? $domain ?? $service->label : $service->product?->name . ' (' . $domain . ')';
     }
 
     /**
@@ -130,7 +135,7 @@ final class Disputes
             $service->update(['status' => Service::STATUS_ACTIVE]);
             DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
         }
-        return $held->isEmpty() ? [] : ['unsuspended' => $held->map(fn ($service) => $service->label)->implode(', ')];
+        return $held->isEmpty() ? [] : ['unsuspended' => $held->map(fn ($service) => self::serviceName($service))->implode(', ')];
     }
 
     /** Ends the hold on the invoice's held services, which stay suspended with their saved paid-through date: no provider job. */
@@ -142,7 +147,7 @@ final class Disputes
             // The row first: the update hook keeps a held service's expiry empty.
             self::endHold($service);
             $service->update(['expires_at' => $hold->paidThrough]);
-            $released[] = $service->label;
+            $released[] = self::serviceName($service);
         }
         return $released;
     }
@@ -178,8 +183,9 @@ final class Disputes
     {
         $bill = Invoice::create(['user_id' => $current->user_id, 'currency_code' => $current->currency_code,
             'status' => Invoice::STATUS_PENDING, 'due_at' => now()->addDays((int) config('settings.cronjob_invoice'))]);
+        $services = implode(', ', array_map(self::serviceName(...), self::services($current)));
         $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($minor, $current->currency_code),
-            'description' => 'Bank reversed payment for invoice ' . Staff::invoiceLabel($current) . ' after a dispute']);
+            'description' => mb_strimwidth('Bank reversed payment on ' . Staff::invoiceLabel($current) . ($services === '' ? '' : ': ' . $services), 0, 255, '…')]);
         return $bill;
     }
 

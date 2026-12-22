@@ -42,9 +42,8 @@ In the **Customer emails** settings:
 
 - [ ] Turn off **Successful payments**. Paymenter already emails the customer when an invoice is paid, so they would
   get two receipts. AE Stripe sets no `receipt_email`, which would make Stripe send a receipt anyway.
-- [ ] Leave **Refunds** on. AE Stripe emails the customer only about refunds it sends itself (such as an automatic overpayment
-  refund or a staff refund sent through AE Stripe) and about a dispute prevention refund. A refund you make in the
-  Dashboard reaches the customer only through this email.
+- [ ] Turn off **Refunds**. AE Stripe emails the customer once about every refund Stripe confirms, including one you make
+  in the Dashboard.
 
 ## Statement descriptor
 

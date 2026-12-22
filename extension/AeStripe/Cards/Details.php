@@ -64,6 +64,12 @@ final class Details
 
     }
 
+    /** A stored name as text and mail write it, "Visa ending in 4242"; null when it has no last four digits. */
+    public static function endingIn(?string $name): ?string
+    {
+        return preg_match('/^(.+?) \*{4} ?([0-9]{4})$/D', (string) $name, $card) ? $card[1] . ' ending in ' . $card[2] : null;
+    }
+
     public static function transactionMethodLabel($details): ?string
     {
         if (!is_object($details) || !is_string($details->type ?? null) || $details->type === '') return null;

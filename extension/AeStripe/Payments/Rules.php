@@ -56,7 +56,7 @@ final class Rules
         foreach ([$error->decline, $error->code] as $fact) {
             $words = match ($fact) {
                 'insufficient_funds' => ['Insufficient funds.', 'Insufficient funds. Try a different card, or contact your bank.'],
-                'authentication_required', 'payment_intent_authentication_failure' => ['Card authentication was not completed.',
+                'authentication_required', 'payment_intent_authentication_failure' => ["The bank's check wasn't completed.",
                     'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'],
                 'expired_card' => ['This card has expired.', 'This card has expired. Choose another payment method.'],
                 'incorrect_cvc', 'invalid_cvc' => ['The card security code is incorrect.', 'The card security code is incorrect. Check it, or use a different card.'],

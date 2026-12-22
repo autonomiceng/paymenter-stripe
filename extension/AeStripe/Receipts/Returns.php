@@ -8,8 +8,8 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Settlement;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, TransactionMethods};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\{Auth, DB};
@@ -395,7 +395,7 @@ final class Returns
     }
 
     /**
-     * The mail names what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
+     * The account credit mail names what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
      * A return records no invoice lines, so a partial return, or any payment that differs from the items (debit note,
      * partial payment, overpayment), names nothing.
      */
@@ -413,6 +413,32 @@ final class Returns
         $others = count($named) - 1;
         return ' for ' . $named[0]
             . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
+    }
+
+    /** The customer's words for a refund Stripe confirmed. $order: the cancelled domain order it returns, when known. */
+    private static function refundSent($user, $current, array $receipt, int $minor, ?string $order = null): array
+    {
+        $payment = InvoiceTransaction::where('transaction_id', $receipt['payment_intent_id'])->where('invoice_id', $current->id)->first();
+        $card = Details::endingIn($payment ? TransactionMethods::recorded($payment)['label'] ?? null : null) ?? 'the payment method';
+        $refunded = Money::display($minor, $receipt['currency'], $current) . ' was refunded to ' . $card . '.';
+        return ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current), 'title' => 'Refund sent',
+            'body' => $order === null ? $refunded : 'The order for ' . $order . ' was cancelled and ' . $refunded];
+    }
+
+    /**
+     * A refund made in Stripe sends the mail of a refund made here. Both name the Stripe refund as their source, so one that
+     * a return is later matched to sends nothing more, and one from dispute prevention was told by that mail.
+     */
+    public static function queueOutsideRefundMail($user, $current, array $receipt, string $refundId, int $minor): void
+    {
+        if (!Disputes::preventionTold($receipt['payment_intent_id'])) self::queueReturnMail('refunded', $refundId, $current, self::refundSent($user, $current, $receipt, $minor));
+    }
+
+    private static function queueReturnMail(string $state, string $source, $current, array $notice): void
+    {
+        $number = (string) ($current->number ?: $current->id);
+        $notice['link_label'] = __('Open invoice :number', ['number' => preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number]);
+        Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $state, 'source' => $source], $notice);
     }
 
     /** $needsAction: Stripe asks for a step on the refund, so staff are told while the return is still pending. */
@@ -436,18 +462,18 @@ final class Returns
             // Pending until Stripe confirms the refund. A review, or a step Stripe asks staff to take on a pending refund,
             // needs review: its own notice, so a refund already said to be pending still tells the customer.
             $said = $a['state'] === 'pending' && $needsAction ? 'review' : $a['state'];
-            $notice = ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
-                'refunded' => ['title' => 'Refund sent', 'body' => 'We refunded ' . $amount . ' to your payment method.'],
+            // Only the invoice's owner returns a cancelled order; excess and staff refunds have other reasons.
+            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null : DomainsRenewal::cancelledOrder($current);
+            $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order)
+                : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
                 'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
                 'pending' => ['title' => 'Refund pending', 'body' => $amount . ' should reach your payment method in 5 to 10 business days.'],
                 default => ['title' => 'Refund needs review', 'body' => 'Our staff are reviewing your ' . $amount . ' refund.'],
             };
             Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                $number = (string) ($current->number ?: $current->id);
-                $notice['link_label'] = __('Open invoice :number', ['number' => preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number]);
-                if ($for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
-                Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $a['state'], 'source' => $a['key']], $notice);
+                if ($said === 'credited' && $for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
+                self::queueReturnMail($a['state'], $source, $current, $notice);
             }
         }
         if ($a['state'] === 'review' || $needsAction) {

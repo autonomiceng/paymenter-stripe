@@ -226,7 +226,7 @@ final class Account
             ->where('consent_generation', $pending->consentGeneration)->delete();
     }
 
-    /** How the consent line and the turn-on email name a saved method: "Visa •••• 4242" or "your Link wallet". */
+    /** How the consent line names a saved method: "Visa •••• 4242" or "your Link wallet". */
     public static function autoPayCardLabel(BillingAgreement $agreement): string
     {
         if ($agreement->type === 'link') return __('your Link wallet');

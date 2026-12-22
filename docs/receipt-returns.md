@@ -114,7 +114,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | Field | Meaning |
 | --- | --- |
 | `refundable_minor`, `refund_refusal` | Staff refund limit in Stripe minor units and an explanation when zero, otherwise null. |
-| `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute, a settled or failed outside refund, a fully returned payment). With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
+| `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute or a fully returned payment). An outside refund with money left is not final: its refusal says how much staff can still refund in Stripe. With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
 | `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
 | `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
@@ -310,7 +310,8 @@ updates its refunded amount; credit fallback posts one keyed negative credit
 transaction. The native record and completion commit atomically. Audit entries and
 customer notices show progress, completion or a problem. The outcome commits
 with its notices in the outbox, which retries failed deliveries. After eight failed
-attempts at a customer email, staff get one notice naming the customer and the email. Check whether it
+attempts at a customer email, staff who can view Email logs get one notice that opens its failed entry there,
+with the address and the error. Check whether it
 arrived before contacting the customer: a failure can come after the mail server accepted it.
 Exercise both pending-to-refunded and pending-to-credit
 with notice insertion interrupted after settlement, then recover by the sweep alone.
@@ -360,7 +361,9 @@ Charge-only disputes resolve through their charge's PaymentIntent. Events arrivi
 before an expected local settlement return a retryable error. Unrelated gateway
 payments are ignored. A failed read or write rolls back
 and propagates a non-2xx response so Stripe can retry; the original payment stays
-recorded. Staff notices are queued with the write and sent from the outbox. Duplicate state creates no repeated audit or alert; stale open events
+recorded. Staff notices are queued with the write and sent from the outbox. An outside refund also emails the
+customer once when Stripe reports it succeeded, as a refund made here does; one from dispute prevention that its own
+email already told does not. Duplicate state creates no repeated audit or alert; stale open events
 cannot reopen a won, lost or cleared dispute, including stale inquiry events. Confirmed refunds update the original receipt and post
 their credit note as above. A lost dispute posts one keyed negative cash
 transaction for what Stripe kept, and its bill asks for that amount. Kept is the money

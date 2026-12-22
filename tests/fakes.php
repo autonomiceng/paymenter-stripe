@@ -391,8 +391,11 @@ namespace App\Models {
         public static function create($row) { $credit = new self(...$row); $credit->id = count(self::$rows) + 1; return self::$rows[$row['user_id'] . ':' . $row['currency_code']] = $credit; }
         public function update($row) { $this->amount = $row['amount']; }
     }
+    #[\AllowDynamicProperties]
     class InvoiceTransaction {
         public static $eventsSuppressed = false;
+        public $exists = false; // No recorded payment method.
+        public function __construct(array $values = []) { foreach ($values as $key => $value) $this->$key = $value; }
         public static function withoutEvents($callback) {
             $prior = self::$eventsSuppressed; self::$eventsSuppressed = true;
             try { return $callback(); } finally { self::$eventsSuppressed = $prior; }
@@ -405,7 +408,7 @@ namespace App\Models {
             public function first() {
                 if ($this->status && !$this->currentRead && \Illuminate\Support\Facades\DB::$locked) throw new \RuntimeException('Settlement guard must use a current read');
                 foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) {
-                if ($this->matches($key) && (!$this->status || $row['status'] === $this->status)) return (object) [...$row, 'id' => crc32($key), 'fee' => \App\Helpers\ExtensionHelper::$fees[substr($key, strpos($key, ':') + 1)] ?? null, 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway']]];
+                if ($this->matches($key) && (!$this->status || $row['status'] === $this->status)) return new InvoiceTransaction([...$row, 'id' => crc32($key), 'fee' => \App\Helpers\ExtensionHelper::$fees[substr($key, strpos($key, ':') + 1)] ?? null, 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway']]]);
             } return null; }
             public function where($key, $value) { if ($key === 'status') $this->status = $value; return $this; }
             public function pluck($field) {
