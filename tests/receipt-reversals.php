@@ -198,7 +198,7 @@ foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
     $closed = eventRequest($s->dispute, type: $type);
     $gateway->webhook($closed); $gateway->webhook($closed);
 }
-same('A lost dispute no longer lists its invoice', [], $gateway::openDisputes());
+same('A lost dispute moves its invoice from the open list to the lost one', [[], [$i->id]], [$gateway::openDisputes(), $gateway::lostDisputeInvoices()]);
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0 && $gateway->receiptPostingFacts($i)['receipts']['pi_return']['final']
     && count(audits()) === $before[0] + 2 && count($noticesTo(99)) === $before[1] + 2
     && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
@@ -235,7 +235,7 @@ auth()->login($owner);
 $loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
 // The whole payment was refunded and the bank then took it again: that loss is held, booked and billed in full.
 [$i, $s] = $setup(12000, 120); $deliver($s);
-$hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]);
+$hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]); $term = $hosting->fresh()->getRawOriginal('expires_at');
 Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 50]);
 $s->refunds['full'] = (object) ['id' => 're_full', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
@@ -259,17 +259,50 @@ check($net() === -120.0 && $gateway->invoiceReversalSummary($i)['dispute_fees'] 
 check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], $receipt()['invalid']] === [12000, 0, true, false]
     && [payments(), moneyRows(), credits(), Invoice::count()] === $settled && credits() === ['7:usd' => 50.0],
     'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
+$stays = fn () => [$hosting->fresh()->status, $hosting->fresh()->getRawOriginal('expires_at') === $term, $marked($hosting)];
+same('After a full refund the billed loss leaves the hosting suspended at its paid-through date', ['suspended', true, false], $stays());
+same('The billed loss leaves nothing to review on the refund', 'cleared', $gateway->invoiceReversalReviews($i)['refund:re_full']['review_status']);
+$audits = audits();
+same('The loss audit names the hosting that stays suspended', $hosting->label, end($audits)['new_values']['kept_suspended'] ?? null);
 App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
-check($hosting->fresh()->status === 'active' && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill resumes the hosting');
+check($stays() === ['suspended', true, false] && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill closes the dispute and does not restart the hosting');
 $s->dispute->status = 'won'; $s->dispute->balance_transactions[] = disputeEntry(12000);
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 same('A won dispute keeps the fee Stripe does not return', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
 check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
     && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
+// The refund can reach us after the dispute opened, or after its loss was billed. Neither a paid bill nor a win restarts the hosting.
+foreach (['lost before the refund' => ['lost', null], 'lost after the refund' => [null, 'lost'], 'won after the refund' => [null, 'won']] as $case => [$before, $after]) {
+    [$i, $s] = $setup(12000, 120); $deliver($s);
+    $hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]); $term = $hosting->fresh()->getRawOriginal('expires_at');
+    $s->dispute = (object) ['id' => 'du_order', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    $close = function (?string $status) use ($gateway, $s) {
+        if ($status) { $s->dispute->status = $status; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed')); }
+    };
+    $close($before);
+    $s->refunds['full'] = (object) ['id' => 're_full', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'succeeded'];
+    $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
+    $close($after);
+    $bill = Invoice::where('id', '!=', $i->id)->first();
+    same("Dispute $case: the bill asks for what Stripe kept", $after === 'won' ? null : 120.0, $bill?->total);
+    if ($bill) App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+    same("Dispute $case: the hosting stays suspended at its paid-through date", ['suspended', true, false], $stays());
+}
+
+// Our own refund was still pending when the bank took the payment back. Its completion releases the hosting before the bill is paid.
+[$i, $s] = $setup(12000, 120); $deliver($s);
+$hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]); $term = $hosting->fresh()->getRawOriginal('expires_at');
+$s->status = 'pending'; $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:own', 12000);
+$s->dispute = (object) ['id' => 'du_own', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'lost'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$own = array_values($s->refunds)[0]; $own->status = 'succeeded'; $gateway->webhook(eventRequest($own, type: 'refund.updated'));
+$kept = array_column(array_column(audits(), 'new_values'), 'kept_suspended');
+same('Our own refund completing after the loss keeps the hosting suspended at its paid-through date and says so', [['suspended', true, false], [$hosting->label]], [$stays(), $kept]);
 
 // The bank disputes the whole payment after a $40 refund, and Stripe puts the refunded part back: only what it kept is lost.
 foreach (['before the close', 'after the close, bill unpaid', 'after the close, bill paid', 'after the close, bill cancelled'] as $case) {
-    [$i, $s] = $setup(12000, 120); $deliver($s);
+    [$i, $s] = $setup(12000, 120); $deliver($s); $hosting = nativeService([$i]);
     $s->refunds['part'] = (object) ['id' => 're_part', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 4000, 'status' => 'succeeded'];
     $gateway->webhook(eventRequest($s->refunds['part'], type: 'refund.created'));
     $s->dispute = (object) ['id' => 'du_part', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
@@ -285,7 +318,10 @@ foreach (['before the close', 'after the close, bill unpaid', 'after the close, 
     $bill = Invoice::where('id', '!=', $i->id)->sole();
     same("Refunded money given back $case: the bill asks for what Stripe kept then", [$billed, -$billed], [$bill->total, (float) $loss('du_part')->amount]);
     if ($case !== 'before the close') {
-        if ($case === 'after the close, bill paid') App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+        if ($case === 'after the close, bill paid') {
+            App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+            same('After a partial refund, paying the bill restarts the hosting', 'active', $hosting->fresh()->status);
+        }
         if ($case === 'after the close, bill cancelled') $bill->update(['status' => 'cancelled']);
         $alerts = count($noticesTo(99)); $audited = count(audits()); $issued = [$bill->fresh()->total, $bill->fresh()->remaining];
         $s->dispute->balance_transactions[] = disputeEntry(4000);
@@ -561,14 +597,18 @@ check([$hosting->fresh()->status, $held->fresh()->status, $second->fresh()->stat
     && $gateway->autoPayDefault($owner) === null && $mails() === 1,
     'Won with no other dispute open or billed unsuspends only what is still held, from today, leaves Auto Pay off and sends no second email');
 
-// Lost with no open recorded: staff cancel the bill, which closes the dispute, so nothing holds the service any more.
-[$i, $s] = $setup(2000, 20); $deliver($s);
-$kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
-$s->dispute = (object) ['id' => 'du_cancelled', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
-$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
-$bill = Invoice::where('id', '!=', $i->id)->sole(); $bill->update(['status' => 'cancelled']);
-check($kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
-    && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Cancelling the bill closes the dispute and resumes the service with its paid days');
+// Lost with no open recorded: staff cancel the bill or credit all of it, which closes the dispute, so nothing holds the service any more.
+foreach (['cancelled', 'paid'] as $closed) {
+    [$i, $s] = $setup(2000, 20); $deliver($s);
+    $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
+    $s->dispute = (object) ['id' => 'du_cancelled', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+    $bill = Invoice::where('id', '!=', $i->id)->sole();
+    if ($closed === 'cancelled') $bill->update(['status' => 'cancelled']);
+    else $bill->adjustmentNotes()->create(['type' => 'credit', 'amount' => -20, 'description' => 'Fixture']);
+    check($bill->fresh()->status === $closed && $kept->fresh()->status === 'active' && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString()
+        && $gateway->accountDisputes($owner)[0]['state'] === 'closed', "A bill $closed with no payment closes the dispute and resumes the service with its paid days");
+}
 
 // A bank can reverse its loss decision after the customer has started or completed payment of the replacement bill.
 foreach (['unpaid', 'some credit', 'retained win', 'credit', 'card and credit', 'card'] as $payment) {

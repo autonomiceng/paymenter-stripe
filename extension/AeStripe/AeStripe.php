@@ -427,7 +427,18 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
     public static function openDisputes(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', ['open', 'inquiry'])
+        return self::disputedInvoices(['open', 'inquiry']);
+    }
+
+    /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
+    public static function lostDisputeInvoices(): array
+    {
+        return self::disputedInvoices(['lost']);
+    }
+
+    private static function disputedInvoices(array $states): array
+    {
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', $states)
             ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 

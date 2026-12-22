@@ -45,6 +45,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
 | `openDisputes()` | The invoices with a dispute or a bank inquiry still open, in one read, for lists that show many invoices. |
+| `lostDisputeInvoices()` | The invoices with a lost dispute, paid again or not, for the same lists. |
 | `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
@@ -371,8 +372,9 @@ transaction for what Stripe kept, and its bill asks for that amount. Kept is the
 the dispute's balance transactions took less what they gave back, without fees. It can
 exceed the payment, or take a refunded payment a second time, so refunds never reduce it.
 A loss with no usable balance transaction returns 409 so Stripe retries, and the log says
-why. If Stripe kept nothing, there is no bill. Every other dispute state records Stripe's
-disputed amount, which can change.
+why. If Stripe kept nothing, there is no bill. When the payment had already gone back in full,
+the bill's line says it was returned twice. A bill issued before that refund was recorded keeps
+its line. Every other dispute state records Stripe's disputed amount, which can change.
 
 If Stripe gives money back after the loss, the ledger row and its cash transaction fall
 to what it still keeps, and staff get one notice with the amount and, unless it was cancelled,
@@ -408,6 +410,15 @@ dispute is open and every bill is paid or cancelled, they resume with the paid t
 they had left when the hold began. Staff unsuspending a held service ends its hold at
 once. A prevention refund ends the hold on its invoice's services, which stay
 suspended with their paid-through dates.
+
+A full refund stops a held service for good. When no dispute is open and everything paid on the
+service's newest paid invoice went back by refund or account credit, its hold ends and it stays
+suspended with its paid-through date, whether the dispute was won, lost or cleared and whatever
+happens to the bill. Only its own new invoice restarts it. Money a dispute took does not count as
+returned, because its bill covers it, and a partial refund changes nothing. Each recorded refund applies the same rule, so refund and dispute events can arrive in
+either order while the service is held. A refund recorded after the service resumed does not
+suspend it again. The invoice audit names these services in `kept_suspended`, with the reason in
+`kept_because`, and the staff notice for a dispute or a refund made in Stripe says so too.
 
 For invoice page/PDF display, use `$gateway->invoiceReversalHistory($invoice)` after
 authorizing access to the invoice. This uses unlocked local SELECTs only: no Stripe
@@ -498,7 +509,8 @@ API references: [partial refunds](https://docs.stripe.com/api/refunds/create),
 
 Review is separate from canonical Stripe status and every money-return guard.
 Completed refunds clear automatically when stored receipt evidence has no credit,
-unsettled return, unresolved dispute, conflicting refund amount or over-return.
+unsettled return, unresolved dispute, conflicting refund amount or over-return. A lost
+dispute counts as resolved once its loss is billed, or when Stripe kept nothing.
 Receipt credit remains a conflict even after its pooled balance reaches zero.
 Native invoice credit transactions also prevent automatic clearance. Closed
 inquiries clear automatically. A failed refund after a voided return can

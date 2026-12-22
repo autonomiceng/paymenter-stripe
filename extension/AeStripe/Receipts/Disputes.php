@@ -38,7 +38,7 @@ final class Disputes
         $facts = [];
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
-        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release($current));
+        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
         if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor']);
@@ -103,17 +103,23 @@ final class Disputes
     }
 
     /**
-     * Settles the account's holds from its disputes, after every dispute event and when a dispute bill is paid or
-     * cancelled. Any dispute open: held services stay suspended with no expiry, so core cannot terminate them. None open
-     * but a loss bill unpaid: they expire on the earliest such bill's due date, so the host's overdue settings apply.
-     * Neither: they resume, and the update hook gives back the paid time they had left.
+     * Settles the account's holds from its disputes, after every dispute or refund recorded and when a dispute bill is paid
+     * or cancelled. Any dispute open: held services stay suspended with no expiry, so core cannot terminate them. None open:
+     * a service whose payment went back to the customer in full stays suspended at its paid-through date, and only its own
+     * new invoice restarts it. The rest expire on the earliest unpaid loss bill's due date, so the host's overdue settings
+     * apply, or with no such bill resume, and the update hook gives back the paid time they had left.
      */
-    private static function settle(int $userId): array
+    public static function settle(int $userId): array
     {
+        // Usually no service is held at all, and a refund then locks none.
+        if (!DB::table(self::HOLDS)->exists()) return [];
         $disputes = self::accountDisputes($userId);
         $open = in_array('open', array_column($disputes, 'state'), true);
         $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
         $held = self::heldServices($userId)->lockForUpdate()->get();
+        [$returned, $held] = $open ? [[], $held] : $held->partition(fn ($service) => ($paid = self::newestPaid($service)) && self::returnedInFull($paid));
+        $kept = self::release($returned);
+        $facts = $kept ? ['kept_suspended' => implode(', ', $kept), 'kept_because' => 'Payment returned in full'] : [];
         if ($open || $bills) {
             $expiry = $open ? null : Invoice::whereIn('id', $bills)->min('due_at');
             self::$settling = true;
@@ -122,20 +128,37 @@ final class Disputes
             } finally {
                 self::$settling = false;
             }
-            return [];
+            return $facts;
         }
         foreach ($held as $service) {
             $service->update(['status' => Service::STATUS_ACTIVE]);
             DB::afterCommit(fn () => UnsuspendJob::dispatch($service));
         }
-        return $held->isEmpty() ? [] : ['unsuspended' => $held->map(fn ($service) => self::serviceName($service))->implode(', ')];
+        return $held->isEmpty() ? $facts : $facts + ['unsuspended' => $held->map(fn ($service) => self::serviceName($service))->implode(', ')];
     }
 
-    /** Ends the hold on the invoice's held services, which stay suspended with their saved paid-through date: no provider job. */
-    private static function release(Invoice $current): array
+    /** The invoice that pays for the service now: a later renewal the customer paid outranks an older payment that went back. */
+    private static function newestPaid(Service $service): ?Invoice
+    {
+        return Invoice::where('status', Invoice::STATUS_PAID)->whereRelation('items', ['reference_type' => $service->getMorphClass(), 'reference_id' => $service->id])->latest('id')->first();
+    }
+
+    /**
+     * Whether everything paid on the invoice went back to the customer by refund or account credit. What a dispute took does
+     * not count, because its bill covers it.
+     */
+    private static function returnedInFull(Invoice $invoice): bool
+    {
+        $minor = fn ($amount) => Money::toMinorUnits($amount ?? 0, $invoice->currency_code);
+        $rows = $invoice->transactions()->where('status', 'succeeded')->get()->reject(fn ($row) => str_starts_with($row->transaction_id ?? '', Ledger::LOSS));
+        return $rows->contains('amount', '>', 0) && $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount)) <= 0;
+    }
+
+    /** Ends the hold on those services that are held, which stay suspended with their saved paid-through date: no provider job. */
+    private static function release(iterable $services): array
     {
         $released = [];
-        foreach (self::services($current) as $service) {
+        foreach ($services as $service) {
             if (!$hold = self::hold($service)) continue;
             // The row first: the update hook keeps a held service's expiry empty.
             self::endHold($service);
@@ -177,8 +200,9 @@ final class Disputes
         $bill = Invoice::create(['user_id' => $current->user_id, 'currency_code' => $current->currency_code,
             'status' => Invoice::STATUS_PENDING, 'due_at' => now()->addDays((int) config('settings.cronjob_invoice'))]);
         $services = implode(', ', array_map(self::serviceName(...), self::services($current)));
+        $reason = sprintf(self::returnedInFull($current) ? 'Payment on %s returned twice, by us and by the bank' : 'Bank reversed payment on %s', Staff::invoiceLabel($current));
         $bill->items()->create(['quantity' => 1, 'price' => Money::fromMinorUnits($minor, $current->currency_code),
-            'description' => mb_strimwidth('Bank reversed payment on ' . Staff::invoiceLabel($current) . ($services === '' ? '' : ': ' . $services), 0, 255, '…')]);
+            'description' => mb_strimwidth($reason . ($services === '' ? '' : ': ' . $services), 0, 255, '…')]);
         return $bill;
     }
 
