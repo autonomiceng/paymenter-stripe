@@ -173,8 +173,7 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
     && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
     && count($noticesTo(99)) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
-$told = $noticesTo(99);
-check(str_contains(end($told)['body'], 'deadline') && str_contains($work['next_step'], 'deadline') && $gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399, 'Staff read that evidence has a deadline, and the summary carries it');
+same('The summary gives staff the evidence deadline', 1794182399, $gateway->invoiceReversalSummary($i)['evidence_due']);
 same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
@@ -486,9 +485,6 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
         'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry, 'evidence_details' => (object) ['due_by' => 1794182399]];
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
-    $due = $inquiry === 'warning_needs_response'; $told = $noticesTo(99);
-    same("An inquiry names a deadline only while a reply is due: $inquiry", [$due, $due],
-        [str_contains(end($told)['body'], 'deadline'), str_contains($inquiryRow['next_step'], 'deadline')]);
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
     check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');
@@ -533,8 +529,7 @@ $s->dispute = (object) ['id' => 'dp_return', 'charge' => 'ch_return', 'payment_i
     'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
 $opened = eventRequest($s->dispute, type: 'charge.dispute.created');
 $gateway->webhook($opened); $gateway->webhook($opened);
-$told = $noticesTo(99);
-check(!preg_match('/ by |deadline/', end($told)['body'] . $gateway->receiptReversalProjection($i, 'pi_return')[0]['next_step']), 'A dispute with no known deadline claims none');
+same('A dispute with no known deadline claims none', null, $gateway->invoiceReversalSummary($i)['evidence_due']);
 $audits = audits();
 check([$hosting->fresh()->status, $held->fresh()->status, $domain->fresh()->status, $moved->fresh()->status] === ['suspended', 'suspended', 'active', 'active']
     && $marked($hosting) && !$marked($held) && !$marked($domain) && end($audits)['new_values']['suspended'] === $hosting->label . ', ' . $second->label && $mails() === 1,

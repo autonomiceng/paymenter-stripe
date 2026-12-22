@@ -42,7 +42,7 @@ In the **Customer emails** settings:
 
 - [ ] Turn off **Successful payments**. Paymenter already emails the customer when an invoice is paid, so they would
   get two receipts. AE Stripe sets no `receipt_email`, which would make Stripe send a receipt anyway.
-- [ ] Turn off **Refunds**. AE Stripe emails the customer once about each refund of its payments that Stripe confirms,
+- [ ] Turn off **Refunds**. AE Stripe emails the customer once about each new refund of its payments that Stripe confirms,
   including one you make in the Dashboard.
 
 ## Statement descriptor
@@ -90,5 +90,5 @@ host that must lower that rate; otherwise contest disputes with evidence.
   disputes on payments not yet refunded, and disputes opened after you enroll.
 
   AE Stripe records the refund, suspends the hosting the payment bought (domains are left alone), turns Auto Pay off
-  and tells the customer once, by email and on their dashboard. The service keeps its paid-through date, so
+  and tells the customer once, by email and on their dashboard. The refund has its own email. The service keeps its paid-through date, so
   Paymenter terminates it by your termination setting unless staff unsuspend it.

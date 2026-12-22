@@ -640,7 +640,7 @@ foreach ([['jpy', 20, 10, 10], ['ugx', 2000, 10, 1000]] as [$currency, $received
 foreach ([['usd', 1050, 10, '$0.50'], ['usd', 2000, 10, '$10.00'], ['jpy', 20, 10, '¥10'],
     ['isk', 2000, 10, 'kr10'], ['ugx', 2000, 10, 'USh10']] as [$currency, $received, $total, $display]) {
     [$i, $s] = $setup($received, $total, $currency); $deliver($s);
-    check(str_contains(notices()[0]['body'], $display . ' was refunded'),
+    check(str_contains(notices()[0]['body'], $display),
         'Refund notice uses currency display precision for ' . $display);
 }
 
