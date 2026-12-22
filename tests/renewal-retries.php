@@ -94,7 +94,8 @@ $run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gate
 // The fake calendar starts on 2026-10-31.
 $nextTry = function ($invoice) use ($gateway) {
     $invoice->setRelation('transactions', $invoice->transactions()->where('status', 'succeeded')->get()); // The fake loads no relation by itself.
-    return $gateway->autoPayRetryOn($invoice);
+    $at = $gateway->autoPayRetryAt($invoice);
+    return $at === null ? null : date('Y-m-d', $at);
 };
 $dueRetry = function () {
     seedRenewalSchedule(\App\Models\Invoice::$rows[920], ['due_at' => time() - 1]);
@@ -479,9 +480,7 @@ try {
         same('Early ticks never repeat a definite refusal', 1, count($stripe->confirms));
         [$start, \App\Models\Gateway::$enabled] = [$GLOBALS['fakeStripeTime'], false];
         $GLOBALS['fakeStripeTime'] = $attempt['due_at'] + 60; $gateway->retryChargeAttempts();
-        same('While payments are paused the day still stands on the day itself', '2026-11-02', $nextTry($invoice));
-        $GLOBALS['fakeStripeTime'] += 86400; $gateway->retryChargeAttempts();
-        same('Once a paused try misses its day nothing is promised, and the retry still waits', [null, RenewalState::Waiting, 1],
+        same('Once a paused try misses its time nothing is promised, and the retry still waits', [null, RenewalState::Waiting, 1],
             [$nextTry($invoice), renewalSchedule($invoice)['state'], count($stripe->confirms)]);
         [$GLOBALS['fakeStripeTime'], \App\Models\Gateway::$enabled] = [$start, true];
         for ($retry = 1; $retry <= 3; $retry++) {
@@ -658,7 +657,7 @@ try {
             try {
                 $kind === 'native' ? $initialRefusal($invoice) : $gateway->chargeDomainsRenewal($invoice);
                 check((renewalSchedule($invoice)['state'] ?? null) === RenewalState::Stopped && count(Notification::$rows) === 1
-                    && $gateway->autoPayRetryOn($invoice) === null,
+                    && $gateway->autoPayRetryAt($invoice) === null,
                     'A decline after a card switch stops the renewal, sends one notice and publishes no next try: ' . $kind);
             } finally { TestDomainsAutoPay::$context = null; }
         });

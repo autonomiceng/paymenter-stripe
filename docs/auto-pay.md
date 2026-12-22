@@ -63,11 +63,11 @@ Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an ope
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, or a renewal whose retries stopped).
 
-Read `autoPayRetryOn($invoice)` for the day (Y-m-d) the next try of a declined renewal invoice is scheduled. It is null
-when the retries stopped, Auto Pay is off, the invoice was paid, its card changed, or the day has passed. It covers
-hosting and Domains renewals, and a failed payment mail built once the payment commits already reads the new day. It is a
-schedule, not a promise: paused payments or an open return can stop the try on that day, and a try that was stopped can
-still run after the day has passed, until the renewal is due.
+Read `autoPayRetryAt($invoice)` for the time (epoch seconds) the next try of a declined renewal invoice is scheduled.
+Show its day in the customer's own time zone. It is null when the retries stopped, Auto Pay is off, the invoice was paid,
+its card changed, or the time has passed. It covers hosting and Domains renewals, and a failed payment mail built once the
+payment commits already reads the new time. It is a schedule, not a promise: paused payments or an open return can stop
+the try, and a try that was stopped can still run after its time has passed, until the renewal is due.
 
 POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the normal
 session, Accept application/json and X-CSRF-TOKEN:
@@ -161,7 +161,7 @@ problems clear within a seven-day renewal window; it is fixed, with no staff set
 Only temporary card refusals are retried; hard declines, expired cards and explicit
 no-retry advice stop collection. A decline records a failed payment, and
 Paymenter's own "Payment failed" mail and bell tell the customer; AE Stripe adds none, so a
-customer who turned both off hears nothing. The panel names the next try with `autoPayRetryOn()`. A refusal that leaves no payment, such as Stripe
+customer who turned both off hears nothing. The panel names the next try with `autoPayRetryAt()`. A refusal that leaves no payment, such as Stripe
 rejecting the card before a charge, gets an AE Stripe notice with an invoice link instead.
 No old failed invoice is enrolled retrospectively. A newly issued renewal already due
 today or earlier gets one debit at that billing run and no retries. All other authorization

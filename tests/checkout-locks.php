@@ -578,7 +578,7 @@ Event::listen(App\Events\InvoiceTransaction\Created::class, App\Listeners\SendMa
 Event::listen(App\Events\InvoiceTransaction\Created::class, function ($event) use ($gateway, &$atMail) {
     $payment = $event->invoiceTransaction;
     if ($payment->transaction_id === 'pi_renewal381') DB::afterCommit(function () use ($gateway, $payment, &$atMail) {
-        $atMail[] = DB::transaction(fn () => $gateway->autoPayRetryOn(Invoice::find($payment->invoice_id)));
+        $atMail[] = DB::transaction(fn () => $gateway->autoPayRetryAt(Invoice::find($payment->invoice_id)));
     });
 });
 try {
@@ -595,7 +595,7 @@ check($victims === 0 && $posts === ['/payment_intents/pi_renewal381/confirm']
     && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
     'A deadlock recording a declined renewal sends one confirmation and keeps both refusals and the earlier method label: '
         . json_encode(['posts' => $posts, 'result' => $declined]));
-same('The failed payment mail reads the next try once, after a rolled back decline too', [now()->addDays(2)->format('Y-m-d')], $atMail);
+same('The failed payment mail reads the next try once, after a rolled back decline too', [now()->addDays(2)->format('Y-m-d')], array_map(fn ($at) => date('Y-m-d', $at), $atMail));
 same('One declined charge gives the customer one notice, about its invoice', [route('invoices.show', $invoice)], array_column(array_slice(notices(), $told), 'url'));
 App\Models\NotificationTemplate::query()->delete();
 // Native transaction rollback must preserve the earlier refusal until recovery commits both rows.

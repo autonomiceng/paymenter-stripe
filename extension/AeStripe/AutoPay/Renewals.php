@@ -22,17 +22,16 @@ final class Renewals
     }
 
     /**
-     * The day (Y-m-d) the retry job charges this renewal invoice's card again, or null when no try will come or its day
-     * has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another way all leave the
-     * schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains answer keeps the day.
+     * When (epoch seconds) the retry job charges this renewal invoice's card again, or null when no try will come or its
+     * time has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another way all leave the
+     * schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains answer keeps the time.
      */
-    public static function retryOn(Invoice $invoice): ?string
+    public static function retryAt(Invoice $invoice): ?int
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
         if ($renewal?->state !== RenewalState::Waiting || self::renewalAuthority($user, $invoice, $renewal, lock: false) === false) return null;
-        $day = date('Y-m-d', $renewal->due_at);
-        return $day < date('Y-m-d', time()) ? null : $day; // Paused payments or a payment hold can keep the job from trying.
+        return $renewal->due_at > time() ? (int) $renewal->due_at : null; // Paused payments or a payment hold can keep the job from trying.
     }
 
     /**
