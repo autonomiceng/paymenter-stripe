@@ -185,10 +185,10 @@ check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->wh
 check($gateway->accountDisputes($owner) === [['invoice_id' => $i->id, 'dispute' => 'stripe:dispute:' . $s->dispute->id,
     'amount_minor' => 1200, 'state' => 'lost', 'bill_invoice_id' => $bill->id]], 'The account read reports the loss with its unpaid bill');
 $other = User::forceCreate(['first_name' => 'Other', 'last_name' => 'Customer', 'email' => 'other@example.test', 'password' => 'synthetic']);
-// A loss that needed no bill stores 0: nothing is left to review and the dispute is closed.
+// A loss whose bill staff deleted asks for nothing more: nothing is left to review and the dispute is closed.
 $disputeRow()->update(['bill_invoice_id' => 0]);
-same('A loss that needed no bill has nothing left to review', 'cleared', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
-same('A loss that needed no bill is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
+same('A loss whose bill is gone has nothing left to review', 'cleared', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
+same('A loss whose bill is gone is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
 $disputeRow()->update(['bill_invoice_id' => $bill->id]);
 Carbon::setTestNow(now()->addSeconds(209)); App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
 same('Payment restores the original expiry to the second', $paidThrough->copy()->addSeconds(209)->format('Y-m-d H:i:s'),
@@ -200,7 +200,38 @@ Carbon::setTestNow();
 check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
 auth()->login($owner);
 
-// Confirmed refunds get priority over lost disputes; loss keys retain their rows when overlap changes.
+// The whole payment was refunded and the bank then took it again: that loss is held, booked and billed in full.
+[$i, $s] = $setup(12000, 120); $deliver($s);
+$hosting = nativeService([$i]); $hosting->update(['expires_at' => now()->addDays(10)]);
+Credit::create(['user_id' => $owner->id, 'currency_code' => 'USD', 'amount' => 50]);
+$s->refunds['full'] = (object) ['id' => 're_full', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'succeeded'];
+$gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
+$s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+$receipt = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
+same('A dispute opened after a full refund holds its full amount', ['refunded' => 120.0, 'open_disputes' => 120.0, 'lost_disputes' => 0.0, 'net_received' => -120.0],
+    $gateway->invoiceReversalSummary($i)['totals']);
+same('The open dispute is reserved beyond the refund and leaves nothing to refund', [12000, 0], [$receipt()['reservation'], $receipt()['refundable_minor']]);
+$s->dispute->status = 'lost';
+$s->dispute->balance_transactions = [(object) ['fee' => 1500, 'currency' => 'usd', 'exchange_rate' => null]];
+$closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+$gateway->webhook($closed); $settled = [payments(), moneyRows(), credits(), Invoice::count()]; $gateway->webhook($closed);
+same('A lost dispute after a full refund books the whole loss', ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 120.0, 'net_received' => -120.0],
+    $gateway->invoiceReversalSummary($i)['totals']);
+$bill = Invoice::where('id', '!=', $i->id)->sole();
+check($net() === -120.0 && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0 && $bill->total === 120.0 && $bill->remaining === 120.0
+    && $hosting->fresh()->status === 'suspended' && $gateway->accountDisputes($owner)[0]['state'] === 'lost',
+    'The loss and its fee are recorded, billed once and keep the hosting suspended');
+check([$receipt()['loss'], $receipt()['refundable_minor'], $receipt()['final'], $receipt()['invalid']] === [12000, 0, true, false]
+    && [payments(), moneyRows(), credits(), Invoice::count()] === $settled && credits() === ['7:usd' => 50.0],
+    'Its replay moves nothing, no refund applies and credit the invoice did not buy stays');
+App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
+check($hosting->fresh()->status === 'active' && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'Paying that bill resumes the hosting');
+$s->dispute->status = 'won'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
+    && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
+
+// Each lost dispute posts its own amount, whatever was refunded before or fails later.
 [$i, $s] = $setup(10000, 100); $deliver($s);
 $s->refunds['re_overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
 $gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.created'));
@@ -209,20 +240,20 @@ foreach (['du_b' => 10000, 'du_a' => 4000] as $id => $amount) {
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 }
 $loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
-check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float) $loss('du_b')->amount === -30.0
-    && $net() === 0.0 && $i->fresh()->remaining === 70.0 && (float) $i->adjustmentNotes()->sole()->amount === -30.0
+check($refunded() === 30.0 && (float) $loss('du_a')->amount === -40.0 && (float) $loss('du_b')->amount === -100.0
+    && $net() === -70.0 && $i->fresh()->remaining === 140.0 && (float) $i->adjustmentNotes()->sole()->amount === -30.0
     && $gateway->invoiceReversalSummary($i)['overlap'],
-    'Loss postings cap overlap and allocate in stable dispute-ID order; only the refund takes a credit note');
+    'Each loss posts in full beside the refund; only the refund takes a credit note');
 $lossId = $loss('du_b')->id;
 rejects(fn () => InvoiceTransaction::findOrFail($lossId)->delete(), 'HTTP 403');
 $s->refunds['re_overlap']->status = 'failed';
 $gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
 $gateway->webhook(eventRequest($s->refunds['re_overlap'], type: 'refund.failed'));
-check($refunded() === 0.0 && (float) $loss('du_b')->amount === -60.0 && $loss('du_b')->id === $lossId
-    && count(payments()) === 3 && $net() === 0.0 && !credits(),
-    'Canonical refund failure reallocates the same owned loss, with no extra cash posting or credit on replay');
+check($refunded() === 0.0 && (float) $loss('du_b')->amount === -100.0 && $loss('du_b')->id === $lossId
+    && count(payments()) === 3 && $net() === -40.0 && !credits(),
+    'Canonical refund failure leaves the losses alone, with no extra cash posting or credit on replay');
 
-// A failed outside refund can release enough funding even while creating a new signed loss row.
+// A failed outside refund can release enough funding to pay the invoice beside its losses.
 [$i, $s] = $setup(6000, 100); $deliver($s);
 $s->refunds['overlap'] = (object) ['id' => 're_overlap', 'payment_intent' => 'pi_return',
     'currency' => 'usd', 'amount' => 3000, 'status' => 'succeeded'];
@@ -232,8 +263,8 @@ foreach (['du_a' => 3000, 'du_b' => 1000] as $id => $amount) {
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 }
 App\Helpers\ExtensionHelper::addPayment($i, null, 80);
-check($refunded() === 30.0 && (float) $loss('du_a')->amount === -30.0 && !$loss('du_b')
-    && $net() === 80.0 && $i->fresh()->status === 'pending', 'The refund and lost disputes overlap before the failed refund');
+check($refunded() === 30.0 && (float) $loss('du_a')->amount === -30.0 && (float) $loss('du_b')->amount === -10.0
+    && $net() === 70.0 && $i->fresh()->status === 'pending', 'The refund and both losses leave the invoice short before the refund fails');
 $lossId = $loss('du_a')->id;
 $attempted = 0;
 beforeWrite('invoices', function ($values) use (&$attempted) {
@@ -247,10 +278,10 @@ try {
 } catch (RuntimeException $e) {
     if ($e->getMessage() !== 'Native Paid write refused') throw $e;
 } finally { beforeWrite('invoices', null); }
-check($attempted > 0, 'Release with a new signed loss row attempts native Paid');
+check($attempted > 0, 'The released refund attempts native Paid');
 check($returns()['pi_return:stripe:refund:re_overlap']['state'] === 'failed'
     && $refunded() === 0.0 && $loss('du_a')->id === $lossId && (float) $loss('du_a')->amount === -30.0
-    && $loss('du_b') && (float) $loss('du_b')->amount === -10.0 && $net() === 100.0
+    && (float) $loss('du_b')->amount === -10.0 && $net() === 100.0
     && $i->fresh()->remaining === 0.0 && $i->fresh()->status === 'pending' && count(payments()) === 4 && !credits(),
     'Paid refusal preserves the failed refund and both loss postings with no remaining debt');
 

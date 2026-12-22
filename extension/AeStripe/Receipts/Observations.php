@@ -186,7 +186,7 @@ final class Observations
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
-        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key] ?? null) : [];
+        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key]) : [];
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
             $returns->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));

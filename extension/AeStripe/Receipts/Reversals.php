@@ -66,8 +66,9 @@ final class Reversals
     }
 
     /**
-     * Gross Stripe cash position, before fees, and the dispute fees recorded on loss rows. Each payment has its own deduction
-     * ceiling. evidence_due: the earliest evidence due date of an open dispute, in epoch seconds, or null.
+     * Gross Stripe cash position, before fees, and the dispute fees recorded on loss rows. A refund and a dispute can take a
+     * payment twice, so net_received can be negative. evidence_due: the earliest evidence due date of an open dispute, in
+     * epoch seconds, or null.
      */
     public static function invoiceReversalSummary(Invoice $invoice): array
     {
@@ -96,9 +97,7 @@ final class Reversals
         $totals = ['refunded' => 0, 'open_disputes' => 0, 'lost_disputes' => 0, 'net_received' => 0];
         $overlap = false;
         foreach ($payments as $payment) {
-            // The plan deducts confirmed refunds, then lost disputes; open disputes can only take what remains.
-            $refunded = $payment['refunded'] ?? 0; $lost = $payment['loss'] ?? 0;
-            $open = min($payment['received_minor'] - $refunded - $lost, $payment['open'] ?? 0);
+            $refunded = $payment['refunded'] ?? 0; $lost = $payment['loss'] ?? 0; $open = $payment['open'] ?? 0;
             $totals['refunded'] += $refunded; $totals['lost_disputes'] += $lost; $totals['open_disputes'] += $open;
             $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);

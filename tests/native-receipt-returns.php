@@ -216,10 +216,10 @@ foreach (['open', 'lost', 'won', 'inquiry', 'cleared', 'failed', 'pending', 'rev
 }
 $overlap = [['kind' => 'refund', 'state' => 'refunded', 'amount_minor' => 300],
     ['kind' => 'dispute', 'state' => 'lost', 'amount_minor' => 1200]];
-$case($overlap, $totals(3, 0, 9, 0), true);
+$case($overlap, $totals(3, 0, 12, -3), true);
 $case([...$overlap, ['kind' => 'refund', 'state' => 'refunded', 'payment_intent_id' => 'pi_second', 'received_minor' => 800, 'amount_minor' => 100],
-    ['kind' => 'dispute', 'state' => 'open', 'payment_intent_id' => 'pi_second', 'received_minor' => 800, 'amount_minor' => 800]], $totals(4, 7, 9, 0), true);
+    ['kind' => 'dispute', 'state' => 'open', 'payment_intent_id' => 'pi_second', 'received_minor' => 800, 'amount_minor' => 800]], $totals(4, 8, 12, -4), true);
 DB::table('invoice_transactions')->insert(['invoice_id' => 60, 'gateway_id' => 1, 'transaction_id' => 'pi_unaffected',
     'amount' => 5, 'status' => 'succeeded', 'is_credit_transaction' => false]);
-$case($overlap, $totals(3, 0, 9, 5), true);
+$case($overlap, $totals(3, 0, 12, 2), true);
 echo "PASS: $count native receipt storage/accounting assertions\n";

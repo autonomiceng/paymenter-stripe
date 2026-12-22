@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * A dispute is its ledger row: Stripe's id in dispute_id, the evidence due date when it opened (epoch seconds) in
- * evidence_due_at, and once lost, its bill's invoice id in bill_invoice_id, 0 when none was needed.
+ * evidence_due_at, and once lost, its bill's invoice id in bill_invoice_id.
  * What a dispute does to the account. It runs once per new dispute state, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
@@ -31,7 +31,7 @@ final class Disputes
     private static bool $settling = false;
 
     /** @return array<string, string> labelled facts for the staff audit */
-    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, ?array $loss): array
+    public static function recorded($user, Invoice $current, object $dispute, string $key, ?string $previous, string $state, array $loss): array
     {
         $prevented = $state === 'cleared' && DisputeRead::refunded($dispute);
         $facts = [];
@@ -42,8 +42,8 @@ final class Disputes
         if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
         if ($state === 'open' || $state === 'lost' && $previous !== 'open') $facts = self::stop($user, $current, $dispute, $key, true, 'open',
             'Payment disputed', 'You disputed your payment of %s with your bank.');
-        if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor'] ?? 0);
-        if ($state === 'lost' && ($loss['amount_minor'] ?? 0) > 0 && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
+        if ($state === 'lost') $facts += self::bill($current, $key, $loss['amount_minor']);
+        if ($state === 'lost' && ($fee = self::fee($dispute, $current->currency_code)) !== null) {
             Settlement::fee($current, $loss['key'], $fee);
             $facts['dispute_fee'] = Money::display(Money::toMinorUnits($fee, $current->currency_code), $current->currency_code, $current);
         }
@@ -145,18 +145,14 @@ final class Disputes
         return $released;
     }
 
-    /** Once per lost dispute: its bill, or a record that none was needed. settle() then applies it to what is held. */
+    /** Once per lost dispute: its bill. settle() then applies it to what is held. */
     private static function bill(Invoice $current, string $key, int $minor): array
     {
         if (self::entry($current, $key)->whereNotNull('bill_invoice_id')->exists()) return [];
-        $bill = match (true) {
-            $minor <= 0 => null,
-            // The loss already raised what a pending invoice owes.
-            $current->status === Invoice::STATUS_PENDING => $current,
-            default => self::newBill($current, $minor),
-        };
-        self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill?->id]);
-        return $bill ? ['bill' => Staff::invoiceLabel($bill)] : [];
+        // The loss already raised what a pending invoice owes.
+        $bill = $current->status === Invoice::STATUS_PENDING ? $current : self::newBill($current, $minor);
+        self::entry($current, $key)->update(['bill_invoice_id' => (int) $bill->id]);
+        return ['bill' => Staff::invoiceLabel($bill)];
     }
 
     /** A late win retires only the separate bill raised on loss. A paid bill stays paid so staff can refund its payment. */
@@ -234,7 +230,7 @@ final class Disputes
 
     /**
      * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid,
-     * cancelled or deleted, or when it needed none. Read-only, no provider call, safe inside the caller's transaction.
+     * cancelled or deleted. Read-only, no provider call, safe inside the caller's transaction.
      * @return list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>
      */
     public static function accountDisputes(int $userId): array
