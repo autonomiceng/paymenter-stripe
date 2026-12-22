@@ -325,9 +325,10 @@ explicit customer Pay takes over immediately.
 
 ## Webhook continuity
 
-The first credential save, credential changes and explicit secret
-revocation verify `GET /v1/account` and the paginated webhook list. Other setting
-changes make no Stripe requests or credential changes. After the first successful
+The first credential save, credential changes, explicit secret revocation and the
+first save after an update changes the event list verify `GET /v1/account` and the
+paginated webhook list. Other setting changes make no Stripe requests or credential
+changes. After the first successful
 save, keep the same Stripe account and test/live mode. API-key replacement is allowed
 on that account. The restricted key needs account-read and endpoint-read
 permissions plus endpoint-write when creating or updating setup. Use the account's

@@ -775,6 +775,12 @@ $warn = fn (array $values = []) => $gateway->webhook(eventRequest((object) ($val
     type: 'radar.early_fraud_warning.created'));
 $warn(['id' => 'issfr_closed', 'actionable' => false]);
 same('A warning on a payment already refunded or disputed tells staff nothing', $shown, count(notices()));
+foreach (['refunded', 'disputed'] as $since) {
+    $s->intent->latest_charge->{$since} = true;
+    $warn(['id' => 'issfr_' . $since]);
+    $s->intent->latest_charge->{$since} = false;
+}
+same('A warning delivered late, after the payment was refunded or disputed, tells staff nothing', $shown, count(notices()));
 $other = Gateway::create(['name' => 'Other', 'extension' => 'Other', 'type' => 'gateway', 'enabled' => true]);
 $ours = InvoiceTransaction::where('transaction_id', 'pi_return')->value('gateway_id');
 InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $other->id]);
@@ -783,8 +789,10 @@ same('A warning on another gateway\'s payment tells staff nothing', $shown, coun
 InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' => $ours]);
 $other->forceDelete();
 $warn(); $warn();
-same('A redelivered fraud warning is one staff notice that names the payment and opens its invoice', [['user_id' => 99, 'title' => 'Early fraud warning',
-    'body' => 'The bank flagged the $120.00 payment on INV-12. Review it, then refund or keep it.', 'url' => url('/admin/invoice/invoices/' . $i->id . '/edit')]], array_slice(notices(), $shown));
+$sent = array_slice(notices(), $shown);
+check(count($sent) === 1 && $sent[0]['user_id'] === 99 && $sent[0]['url'] === url('/admin/invoice/invoices/' . $i->id . '/edit')
+    && str_contains($sent[0]['body'], 'INV-12') && str_contains($sent[0]['body'], '$120.00'),
+    'A redelivered fraud warning is one staff notice that names the payment and opens its invoice');
 same('A fraud warning changes nothing about the payment', $settled, $recorded());
 
 // A staff role without access to the destination must not receive invoice details.

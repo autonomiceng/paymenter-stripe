@@ -42,7 +42,7 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
         }
         public function request($verb, $path, $data, $request) {
             if ($path === '/payment_intents/' . $this->intent->id) return $this->intent;
-            if ($path === '/charges/ch_return') return (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return', 'customer' => 'cus_owner', 'currency' => $this->intent->currency];
+            if ($path === '/charges/ch_return') return (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return', 'refunded' => $this->intent->latest_charge->refunded ?? false, 'disputed' => $this->intent->latest_charge->disputed ?? false, 'customer' => 'cus_owner', 'currency' => $this->intent->currency];
             // Stripe withdraws the disputed amount when the dispute opens; a case with other entries sets its own.
             if ($this->dispute && $path === '/disputes/' . $this->dispute->id) return (object) ((array) $this->dispute + ['balance_transactions' => [disputeEntry(-$this->dispute->amount)]]);
             if (str_starts_with($path, '/refunds/')) {
