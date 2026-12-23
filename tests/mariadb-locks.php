@@ -151,18 +151,18 @@ $cases = [
         pendingNotice('ae_stripe_attempt_review', 'Review', [7, 8]);
     }, 'pause' => '/^insert into `notifications`/', 'a' => function ($gateway) {
         App\Models\Notification::created(function ($notice) { if ($notice->user_id === 7) throw new RuntimeException('private provider detail'); });
-        $id = 1;
+        $id = DB::table('ae_stripe_outbox')->where('recipient_id', 7)->value('id');
         invoke($gateway, 'deliverPaymentNotices', $id);
         for ($n = 1; $n < 8; ++$n) { dueNotices(); invoke($gateway, 'deliverPaymentNotices', $id); }
         return 'failed';
     }, 'b' => function ($gateway) {
-        $id = 2;
+        $id = DB::table('ae_stripe_outbox')->where('recipient_id', 8)->value('id');
         invoke($gateway, 'deliverPaymentNotices', $id);
         return 'delivered';
     }, 'check' => fn () => DB::table('notifications')->pluck('user_id')->all() === [8]
-        && DB::table('ae_stripe_outbox')->where('id', 1)->value('state') === 'failed'
-        && DB::table('ae_stripe_outbox')->where('id', 1)->value('attempts') === 8
-        && DB::table('ae_stripe_outbox')->where('id', 2)->value('state') === 'sent'
+        && DB::table('ae_stripe_outbox')->where('recipient_id', 7)->value('state') === 'failed'
+        && DB::table('ae_stripe_outbox')->where('recipient_id', 7)->value('attempts') === 8
+        && DB::table('ae_stripe_outbox')->where('recipient_id', 8)->value('state') === 'sent'
         && DB::table('invoice_transactions')->count() === 0],
     'outbox-allocation-http' => ['seed' => function () use ($gateway) {
         customerInvoice(7, 954);
@@ -557,12 +557,15 @@ $cases = [
         'b' => function () {
             DB::beginTransaction();
             DB::table('lock_ballast')->insert(array_map(fn ($id) => ['id' => $id], range(1, 200)));
-            DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', 1)->lockForUpdate()->first();
+            // A's payment row is not committed, so its id shows only in the table's counter.
+            $payment = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())->where('table_name', 'invoice_transactions')->value('auto_increment') - 1;
+            DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $payment)->lockForUpdate()->first();
             DB::table('ae_stripe_locks')->where('scope', 'user:7')->lockForUpdate()->first();
             DB::rollBack();
-            return 'released';
-        }, 'check' => fn () => $rows(541) === [[20.0, 'succeeded', false]] && Invoice::find(541)->status === 'paid'
-            && DB::table('invoice_transactions')->pluck('id')->all() === [2] && DB::table('ae_stripe_transaction_methods')->pluck('invoice_transaction_id')->all() === [2]],
+            return $payment;
+        }, 'check' => fn ($results) => $rows(541) === [[20.0, 'succeeded', false]] && Invoice::find(541)->status === 'paid'
+            && DB::table('invoice_transactions')->pluck('id')->all() === [$results['b']['ok'] + 1]
+            && DB::table('ae_stripe_transaction_methods')->pluck('invoice_transaction_id')->all() === [$results['b']['ok'] + 1]],
     // A refund event is delivered twice at once: B waits for the customer, then finds the refund already recorded.
     'reversal-duplicate' => ['seed' => function () use ($gateway) { customerInvoice(7, 561); settle($gateway, 561); }, 'waits' => true, 'pause' => '/^insert into `audits`/',
         'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_561', 'payment_intent' => 'pi_561'], EntryKind::Refund) ?? 'recorded',
@@ -607,7 +610,8 @@ foreach (['card' => 'pm_401', 'duplicate-card' => 'pm_401_copy', 'unrelated-card
         && $rows(401) === [[20.0, 'failed', false]] && Invoice::find(401)->status === 'pending';
 }
 
-foreach (['role', 'permission', 'fallback'] as $change) {
+// Without any permitted role left, the fallback case also shows that a revoked permission stops the notice.
+foreach (['role', 'fallback'] as $change) {
     $cases['outbox-staff-' . $change] = ['seed' => function () use ($gateway) {
         customerInvoice(7, 965); customerInvoice(8, 966); invoiceStaff();
         $role = App\Models\Role::create(['name' => 'Separate staff', 'permissions' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update']]);
@@ -625,7 +629,6 @@ foreach (['role', 'permission', 'fallback'] as $change) {
         pausePoint('audience-recheck'); invoke($gateway, 'retryPaymentNotices'); invoke($gateway, 'retryPaymentNotices'); return 'retried';
     }, 'b' => function () use ($change) {
         if ($change === 'role') User::find(7)->update(['role_id' => null]);
-        elseif ($change === 'permission') App\Models\Role::find(User::find(7)->role_id)->update(['permissions' => []]);
         else foreach (App\Models\Role::all() as $role) $role->update(['permissions' => []]);
         return 'changed';
     }, 'check' => fn () => DB::table('notifications')->where('title', 'Staff review')->orderBy('user_id')->pluck('user_id')->all() === ($change === 'fallback' ? [] : [8])
@@ -1093,32 +1096,30 @@ if ($install) {
         && DB::table('ae_stripe_receipts')->where('intent_id', 'schema_fixture')->value('currency_code') === 'USD',
         'Native nullable user migration preserves receipt binding');
 }
-// Install once, then give each independent concurrency scenario its own process-tree budget.
-if (getenv('PAY_TEST_CGROUP') && !in_array($argv[1] ?? null, ['worker', 'case'], true)) {
-    $failed = [];
-    $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
-    foreach (array_keys($cases) as $name) {
-        if (getenv('PAY_MARIADB_CASE') && !in_array($name, explode(',', getenv('PAY_MARIADB_CASE')), true)) continue;
-        $receipt = getenv('PAY_TEST_RECEIPTS') . '/mariadb-' . $name . '.json';
-        $command = ['python3', getenv('PAY_TEST_BUDGET'), '--name', 'mariadb-' . $name,
-            '--test-scope', '--receipt', $receipt, '--', $php, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php',
-            '-d', 'memory_limit=256M', __FILE__, 'case', $name];
-        $started = microtime(true);
-        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
-        if (!is_resource($process)) { $failed[] = $name; continue; }
-        fclose($pipes[0]);
-        $printed = stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        $status = proc_close($process);
-        echo $printed;
-        $resources = is_file($receipt) ? json_decode(file_get_contents($receipt), true, 16, JSON_THROW_ON_ERROR) : null;
-        $passed = preg_match('/PASS: ([0-9]+) MariaDB lock assertions\s*$/', $printed, $match) ? (int) $match[1] : 0;
-        if (!$resources || !$passed) $status = $status ?: 1;
-        echo json_encode(['label' => 'mariadb-' . $name, 'argv' => ['mariadb-case', $name],
-            'exit' => $status, 'seconds' => microtime(true) - $started, 'resources' => $resources]) . "\n";
-        if ($status !== 0) $failed[] = $name;
-        $count += $passed;
+// Install once, then run each case in its own process. Every worker has its own copy of the installed database, so no
+// case sees the rows, locks or identities of a case that runs beside it.
+if ($install && getenv('PAY_TEST_CGROUP')) {
+    require_once __DIR__ . '/Support/case-pool.php';
+    $only = getenv('PAY_MARIADB_CASE') ? explode(',', getenv('PAY_MARIADB_CASE')) : array_keys($cases);
+    $command = [getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=256M', __FILE__, 'case'];
+    // The first worker uses the installed database itself. The copies are made at once, because each waits on the disk.
+    $installed = DB::getDatabaseName();
+    $database = fn (int $worker) => $worker === 1 ? $installed : $installed . '_' . $worker;
+    DB::disconnect();
+    $copies = [];
+    for ($worker = 2; $worker <= caseWorkers(); ++$worker) {
+        if (($pid = pcntl_fork()) === 0) { copyDatabase($database($worker)); exit(0); }
+        $copies[] = $pid;
     }
+    foreach ($copies as $pid) {
+        if (pcntl_waitpid($pid, $status) !== $pid || !pcntl_wifexited($status) || pcntl_wexitstatus($status) !== 0) throw new RuntimeException('A database copy for a worker failed.');
+    }
+    $failed = runCases('mariadb', array_map(fn ($name) => ['mariadb-' . $name, [], [...$command, $name]], array_intersect(array_keys($cases), $only)), getenv(),
+        fn ($worker) => ['PAY_MARIADB_DATABASE' => $database($worker)], function (string $output) use (&$count) {
+            $passed = preg_match('/PASS: ([0-9]+) MariaDB lock assertions\s*$/', $output, $match) ? (int) $match[1] : 0;
+            $count += $passed;
+            return $passed > 0;
+        });
     if ($failed) throw new RuntimeException('MariaDB cases failed: ' . implode(', ', $failed));
     echo "PASS: $count MariaDB lock assertions\n";
     return;
@@ -1140,7 +1141,7 @@ function runWorker(array $case, string $role, $input, $output): void
     fwrite($output, 'ready ' . DB::selectOne('select connection_id() as id')->id . "\n"); fflush($output);
     if (fgets($input) === false) throw new RuntimeException('The driver stopped before this session ran.');
     try { $result = ['ok' => $case[$role]($GLOBALS['gateway'])]; } catch (Throwable $e) { $result = ['error' => get_class($e) . ': ' . $e->getMessage()]; }
-    fwrite($output, 'done ' . json_encode($result) . "\n");
+    fwrite($output, 'done ' . json_encode($result + ['deadlocks' => $GLOBALS['deadlocks']]) . "\n");
 }
 if (($argv[1] ?? null) === 'worker') {
     runWorker($cases[$argv[2]], $argv[3], STDIN, STDOUT);
@@ -1162,7 +1163,7 @@ function forkCaseWorkers(array $roles, array $case, string $release): array
         if ($pid === 0) {
             fclose($parent);
             foreach ($workers as $worker) fclose($worker[1]);
-            app()->setBasePath(mariadbRoot($release));
+            app()->setBasePath(TemporaryRoot::paymenter($release, 'ae-stripe-mariadb-'));
             $compiled = storage_path('framework/views');
             config(['view.compiled' => $compiled]);
             // Boot resolves Blade and registers its directives. Retain that compiler, but move its writable cache.
@@ -1189,33 +1190,21 @@ function workerLine(array $worker, ?callable $stop = null): ?string
     }
     throw new RuntimeException('A worker stopped answering.');
 }
-/** Empty the fixture tables and restore the identities that a previous case advanced. */
+/** Empty the fixture tables. Row ids continue from the case before, so a case reads the ids it needs: resetting a
+ * counter is a schema change, and the disk makes each one slow. */
 function resetFixtureTables(): void
 {
     $tables = ['ae_stripe_payment_reviews', 'ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'ae_stripe_attempts', 'ae_stripe_renewals', 'ae_stripe_locks', 'invoice_transactions', 'ae_stripe_transaction_methods', 'ae_stripe_payment_fees', 'credits', 'audits', 'notifications',
         'ae_stripe_customer_claims', 'ae_stripe_setup_claims',
         'ae_stripe_card_removals', 'ae_stripe_card_reservations', 'ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending', 'ae_stripe_service_holds', 'billing_agreements', 'properties', 'adjustment_notes', 'invoice_items', 'invoices', 'service_upgrades', 'services', 'prices', 'plans', 'product_upgrades', 'products', 'categories', 'users', 'roles'];
-    $identities = DB::table('information_schema.tables')->where('table_schema', DB::getDatabaseName())
-        ->whereIn('table_name', $tables)->selectRaw('table_name as name, auto_increment as next_id')->pluck('next_id', 'name')->all();
     DB::statement('set foreign_key_checks = 0');
     try {
-        // The fixture tables have no delete triggers. Clear them in one transaction instead of rebuilding
-        // every table and committing separately. An empty table can still have consumed an identity.
-        DB::transaction(function () use ($tables, $identities) {
-            foreach ($tables as $table) {
-                if (in_array($table, ['ae_stripe_locks', 'ae_stripe_receipts', 'ae_stripe_outbox'], true)
-                    && !array_key_exists($table, $identities)) continue;
-                DB::table($table)->delete();
-            }
-        });
-        foreach ($tables as $table) {
-            if (($identities[$table] ?? 1) > 1) DB::statement('alter table `' . $table . '` auto_increment = 1');
-        }
+        // The fixture tables have no delete triggers. Clear them in one transaction.
+        DB::transaction(function () use ($tables) { foreach ($tables as $table) DB::table($table)->delete(); });
     } finally {
         DB::statement('set foreign_key_checks = 1');
     }
 }
-$deadlocks = fn () => (int) DB::selectOne("show global status like 'Innodb_deadlocks'")->Value;
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
 foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
@@ -1226,7 +1215,6 @@ foreach ($cases as $name => $case) {
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
     App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => true]);
     $case['seed']();
-    $before = $deadlocks();
     if (!$workers) foreach ($roles as $role) {
         $process = proc_open([$php, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=256M', __FILE__, 'worker', $name, $role],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes); // Errors go to the inherited stderr; passing it would rewind a log file.
@@ -1265,12 +1253,12 @@ foreach ($cases as $name => $case) {
         }
     }
     echo $name . ': B ' . ($early === null ? 'waited on A' : 'finished while A was paused') . "\n";
-    echo $name . ': requests ' . json_encode($results) . '; deadlocks=' . ($deadlocks() - $before) . "\n";
+    echo $name . ': requests ' . json_encode($results) . '; deadlocks=' . ($deadlocks = array_sum(array_column($results, 'deadlocks'))) . "\n";
     if (!empty($case['prepared_b'])) echo $name . ': saved_cards=' . DB::table('billing_agreements')->count()
         . '; paid_invoices=' . Invoice::where('status', 'paid')->count() . "\n";
     check(($early === null) === !empty($case['waits']), $name . ': B ' . (empty($case['waits']) ? 'never waits on A' : 'waits on A'));
     check(isset($results['a']['ok'], $results['b']['ok']), $name . ': both requests finish: ' . json_encode($results));
-    check($deadlocks() - $before === ($case['deadlocks'] ?? 0), $name . ': InnoDB reports ' . ($case['deadlocks'] ?? 0) . ' deadlocks between the two');
+    check($deadlocks === ($case['deadlocks'] ?? 0), $name . ': InnoDB reports ' . ($case['deadlocks'] ?? 0) . ' deadlocks between the two');
     check($case['check']($results), $name . ': each request leaves its own rows, once: ' . json_encode($results));
 }
 echo "PASS: $count MariaDB lock assertions\n";

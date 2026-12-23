@@ -11,15 +11,7 @@ $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
 require_once __DIR__ . '/temporary-root.php';
 require_once __DIR__ . '/fixtures/checkout-command.php';
-function mariadbRoot(string $release): string
-{
-    $root = TemporaryRoot::create('ae-stripe-mariadb-');
-    foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
-    foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'themes', 'lang'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
-    foreach (['bootstrap/app.php', 'bootstrap/providers.php', 'composer.json'] as $path) copy($release . '/' . $path, $root . '/' . $path);
-    return $root;
-}
-$root = mariadbRoot($release);
+$root = TemporaryRoot::paymenter($release, 'ae-stripe-mariadb-');
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'https://paymenter.example.com',
     'DB_CONNECTION' => 'mariadb', 'DB_HOST' => getenv('PAY_MARIADB_HOST') ?: '127.0.0.1', 'DB_PORT' => getenv('PAY_MARIADB_PORT'),
     'DB_DATABASE' => getenv('PAY_MARIADB_DATABASE') ?: 'paymenter_locks', 'DB_USERNAME' => getenv('PAY_MARIADB_USER') ?: 'root',
@@ -29,6 +21,18 @@ foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_rep
 }
 require $release . '/vendor/autoload.php';
 require_once __DIR__ . '/fixtures/native-clock.php';
+// Count the deadlocks that ended a statement of this session. InnoDB's own counter covers the whole server, so it would
+// mix in the cases running beside this one.
+$GLOBALS['deadlocks'] = 0;
+Illuminate\Database\Connection::resolverFor('mariadb', fn (...$settings) => new class(...$settings) extends Illuminate\Database\MariaDbConnection {
+    protected function runQueryCallback($query, $bindings, Closure $callback)
+    {
+        try { return parent::runQueryCallback($query, $bindings, $callback); } catch (Illuminate\Database\QueryException $e) {
+            if (($e->errorInfo[1] ?? null) === 1213) ++$GLOBALS['deadlocks'];
+            throw $e;
+        }
+    }
+});
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 // The console bootstrap renders uncaught errors and exits 0; a failed check must fail the run.
@@ -38,7 +42,7 @@ require_once $release . '/app/Classes/helpers.php';
 foreach (Illuminate\Foundation\Events\DiscoverEvents::within($release . '/app/Listeners', $release) as $event => $listeners) {
     foreach ($listeners as $listener) Illuminate\Support\Facades\Event::listen($event, $listener);
 }
-config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => true, 'audit.console' => true, 'settings.mail_disabled' => true, 'settings.default_currency' => 'USD',
+config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => true, 'audit.console' => true, 'settings.mail_disable' => true, 'settings.default_currency' => 'USD',
     'settings.tax_enabled' => false, 'app.version' => 'development']);
 if (DB::connection()->getDriverName() !== 'mariadb' || !str_contains(DB::selectOne('select version() as v')->v, 'MariaDB')) throw new RuntimeException('A MariaDB server is required.');
 Http::preventStrayRequests();
@@ -47,6 +51,9 @@ DB::statement('set session innodb_lock_wait_timeout = 20');
 
 // The driver process ($install) recreates the schema with the AeStripe gateway, as a fresh install; workers reuse it.
 if (!empty($install)) {
+    // The cases prove row locks, not that data survives a crash. These settings, all without effect on locks, spare the
+    // disk: no flush at each commit, and no flushed file of its own for each new table.
+    DB::statement('set global innodb_flush_log_at_trx_commit = 0, innodb_file_per_table = 0, sync_frm = 0');
     Illuminate\Support\Facades\Artisan::call('migrate:fresh', ['--force' => true]);
     foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php') as $migration) (require $migration)->up();
     // Provider operations use the same shared cache store in both worker processes.
@@ -55,7 +62,7 @@ if (!empty($install)) {
         if ($locks) $schema->string('owner'); else $schema->text('value');
         $schema->integer('expiration');
     });
-    foreach (['default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disabled' => '1'] as $key => $value) {
+    foreach (['default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disable' => '1'] as $key => $value) {
         App\Models\Setting::withoutEvents(fn () => App\Models\Setting::create(['key' => $key, 'value' => $value]));
     }
     App\Models\Currency::create(['code' => 'USD', 'name' => 'USD', 'format' => '1,000.00', 'prefix' => '$']);
@@ -86,6 +93,21 @@ function pausePoint(string $subject): void
     }
 }
 DB::connection()->beforeExecuting(fn ($sql) => pausePoint($sql));
+
+/** Copy the installed schema and its few rows to a new database on the same server. */
+function copyDatabase(string $to): void
+{
+    $from = DB::getDatabaseName();
+    $tables = array_column(DB::select('select table_name as name from information_schema.tables where table_schema = ?', [$from]), 'name');
+    $created = array_map(fn ($table) => ((array) DB::selectOne("show create table `$table`"))['Create Table'], $tables);
+    DB::statement('set foreign_key_checks = 0');
+    DB::statement("create or replace database `$to`");
+    DB::statement("use `$to`");
+    foreach ($created as $statement) DB::statement($statement);
+    foreach ($tables as $table) DB::statement("insert into `$table` select * from `$from`.`$table`");
+    DB::statement('set foreign_key_checks = 1');
+    DB::statement("use `$from`");
+}
 
 /** A Stripe API error response. */
 class StripeFixtureError extends RuntimeException
