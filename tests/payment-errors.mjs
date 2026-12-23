@@ -134,8 +134,8 @@ try {
     let captures;
     await page.exposeFunction('capture', (event, ...args) => captures[event](...args));
     const until = await pageSignal(page);
-    const formReady = () => until(() => document.querySelector('#submit')?.disabled === false);
-    const alertShown = () => until(() => document.querySelector('[role=alert]').textContent.length > 0);
+    const formReady = () => until(() => shown('#submit')?.disabled === false);
+    const alertShown = () => until(() => shown('[role=alert]')?.textContent.length > 0);
 
     // Navigation resets fixture globals, event listeners and form state on the shared page.
     async function openFixture({viewport = mobile, url = 'https://example.com/checkout', body = '', capture = {}} = {}) {
@@ -150,8 +150,12 @@ try {
 
     // Press controls directly except where the check needs pointer scrolling.
     const submitButton = page.locator('#submit');
-    const submitForm = () => submitButton.evaluate(button => button.click());
-    const tick = (box, on) => page.locator(box).evaluate((input, on) => { if (input.checked !== on) input.click(); }, on);
+    const submitForm = () => page.evaluate(() => press('#submit'));
+    const tick = (box, on) => page.evaluate(async ([box, on]) => {
+        await until(() => shown(box)?.disabled === false);
+        if (shown(box).checked !== on) await press(box);
+        if (document.querySelector(box).checked !== on) throw new Error(`${box} did not change`);
+    }, [box, on]);
     const forms = process.argv.slice(2).length ? process.argv.slice(2) : ['pay', 'billing-agreement'];
     const cases = forms.flatMap(name => [
         [name, 'above_card', 'create'],
@@ -237,12 +241,13 @@ try {
             const pointer = failure === 'server-decline';
             const outcome = page.evaluate(async ({failure, pointer}) => {
                 window.failure = failure;
-                const [alert, submit, before] = [document.querySelector('[role=alert]'), document.querySelector('#submit'), {confirms, clears}];
-                if (pointer) await new Promise(submitted => submit.form.addEventListener('submit', submitted, {once: true}));
-                else submit.click();
-                await until(() => alert.textContent.length > 0 && !submit.disabled); // Retry stays available after every failure.
+                const before = {confirms, clears};
+                if (pointer) await new Promise(submitted => document.addEventListener('submit', submitted, {once: true}));
+                else await press('#submit');
+                // Retry stays available after every failure.
+                await until(() => shown('[role=alert]')?.textContent.length > 0 && shown('#submit')?.disabled === false);
                 await window.clearChange;
-                return {shown: alert.textContent, confirmed: confirms - before.confirms, cleared: clears - before.clears};
+                return {shown: document.querySelector('[role=alert]').textContent, confirmed: confirms - before.confirms, cleared: clears - before.clears};
             }, {failure, pointer});
             if (pointer) await submitButton.click();
             const {shown, confirmed, cleared} = await outcome;
@@ -622,12 +627,12 @@ try {
         if (offered) {
             assert.equal(await page.locator('#save-card').isChecked(), false, 'Save this card starts unticked');
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Turn on Auto Pay starts unticked');
-            await tick('#auto-pay', true);
+            await page.locator('#auto-pay').check(); // The customer's own opt-in stays a pointer click.
             assert.equal(await page.locator('#save-card').isChecked(), true, 'Ticking Auto Pay ticks Save this card');
             await tick('#save-card', false);
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Unticking Save this card unticks Auto Pay');
             assert.equal(await page.locator('#auto-pay').isEnabled(), true, 'Neither box locks the other');
-            await tick(autoPay ? '#auto-pay' : '#save-card', true);
+            if (autoPay) await page.locator('#auto-pay').check(); else await tick('#save-card', true);
         } else await tick('#save-card', scenario.startsWith('save'));
         const updateOptions = async () => {
             await page.waitForFunction(() => typeof applyOptions === 'function');
@@ -638,7 +643,7 @@ try {
         } else await submitForm();
         await updateOptions();
         if (scenario === 'decline') {
-            await until(() => document.querySelector('[role=alert]').textContent.includes('Your bank declined'));
+            await until(() => shown('[role=alert]')?.textContent.includes('Your bank declined'));
             assert.equal(await page.locator('#refresh-payment').isVisible(), true,
                 'A fresh-card bank decline offers Refresh payment form');
         } else await page.getByText('Payment received', {exact: true}).waitFor();

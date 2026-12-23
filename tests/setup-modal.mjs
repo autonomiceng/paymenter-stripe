@@ -185,9 +185,10 @@ try {
     // The cycles above press the buttons with the pointer. The loads below press them directly.
     const press = name => page.getByRole('button', { name, exact: true }).evaluate(button => button.click());
     const openForm = () => press('Add payment method');
-    const formShown = () => until(() => document.querySelector('[role=dialog]')?.checkVisibility());
-    const cardShown = () => until(() => document.querySelector('[aria-label="Card number"]')?.checkVisibility());
-    const loadFailed = () => until(() => document.querySelector('[role=alert]')?.textContent.includes('Could not load the payment form'));
+    const formShown = () => until(() => shown('[role=dialog]'));
+    const cardShown = () => until(() => shown('[aria-label="Card number"]'));
+    // Only a failed load offers a retry in the alert, and Save card stays off.
+    const loadFailed = () => until(() => shown('[role=alert] button') && shown('#submit')?.disabled);
     async function closeForm() {
         await press('Close');
         await until(() => !document.querySelector('[role=dialog]'));
