@@ -29,6 +29,11 @@ final class Ledger
         return DB::table('ae_stripe_receipt_entries');
     }
 
+    public static function receiptEntry(string $id, EntryKind $kind, string $key)
+    {
+        return self::receiptEntries()->where('payment_intent_id', $id)->where('kind', $kind->value)->where('allocation_key', $key);
+    }
+
     public static function receiptRows()
     {
         return self::receiptEntries()->join('ae_stripe_receipts', 'intent_id', '=', 'payment_intent_id');
@@ -80,19 +85,12 @@ final class Ledger
         return $ids->mapWithKeys(fn ($id) => [$id => $rows->get($id, collect())->map(fn ($row) => (array) self::receiptRow($row))->all()])->all();
     }
 
-    /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
-    public static function lostDisputes(int $afterAt, string $afterKey, int $limit): array
+    /** The invoices with an entry of one of these kinds in one of these states, in one read. $undecided: only while Stripe has not said how its cash ended. @return list<int> */
+    public static function invoicesWith(array $kinds, array $states, bool $undecided = false): array
     {
-        abort_unless(DB::transactionLevel() === 0, 409);
-        abort_unless($limit > 0, 409);
-        $key = DB::connection()->getDriverName() === 'sqlite'
-            ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
-        return self::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'lost')
-            ->where('updated_at', '<=', time() - 300)
-            ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
-                ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
-            ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
-            ->get()->map(fn ($row) => (array) self::receiptRow($row))->all();
+        return self::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
+            ->when($undecided, fn ($rows) => $rows->whereNull('cash_status'))
+            ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 
     public static function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array
@@ -260,18 +258,6 @@ final class Ledger
                 'sent_at' => $entry->sent_at === null ? null : (int) $entry->sent_at, 'reason' => $entry->reason];
         }
         return $receipt;
-    }
-
-    /** Staff evidence for a held return: our own refund, then each recorded Stripe refund and dispute. No manual refund step. */
-    public static function heldReturnReason(array $receipt, iterable $reversals, array $own): string
-    {
-        $money = fn ($amount) => Money::display((int) $amount, $receipt['currency']);
-        $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
-        foreach ($reversals as $row) {
-            $found[] = $row->kind . ' ' . self::stripeId($row) . ' (' . (EntryKind::from($row->kind) === EntryKind::Refund ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
-        }
-        return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
-            . 'Checks continue automatically. Do not send another refund or credit.';
     }
 
     /** The receipt's own payment among every succeeded transaction with its id. */

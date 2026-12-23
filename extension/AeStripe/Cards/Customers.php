@@ -48,7 +48,7 @@ final class Customers
                 $customer = $this->client->request('get', '/customers/' . $previous);
                 if (($customer->deleted ?? false) !== true) return $customer;
             } catch (RequestException $e) {
-                if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
+                if (!$e->error->missing()) throw $e;
             }
         }
         $claim = ExtensionLocks::user($user->id, function () use ($user, $includeDetails, $previous) {

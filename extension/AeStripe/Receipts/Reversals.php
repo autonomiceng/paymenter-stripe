@@ -21,10 +21,10 @@ final class Reversals
         return self::reversalHistory($invoice)[0];
     }
 
-    /** History rows and each payment's posting plan, read from the same ledger rows. */
+    /** History rows, each payment's posting plan and the ledger rows both come from, in one read. */
     private static function reversalHistory(Invoice $invoice): array
     {
-        if (!$invoice->exists) return [[], []];
+        if (!$invoice->exists) return [[], [], []];
         $entries = $groups = $plans = $result = [];
         foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
             ->where('currency_code', $invoice->currency_code)->orderBy('updated_at')->get() as $row) {
@@ -67,7 +67,7 @@ final class Reversals
         }
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);
-        return [array_values($result), $plans];
+        return [array_values($result), $plans, $entries];
     }
 
     /**
@@ -77,8 +77,8 @@ final class Reversals
      */
     public static function invoiceReversalSummary(Invoice $invoice): array
     {
-        [$rows, $plans] = self::reversalHistory($invoice);
-        $payments = $opened = [];
+        [$rows, $plans, $entries] = self::reversalHistory($invoice);
+        $payments = [];
         foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
             ->where('is_credit_transaction', false)->get() as $payment) {
             if ($payment->gateway?->extension !== 'AeStripe' || !str_starts_with($payment->transaction_id ?? '', 'pi_')) continue;
@@ -91,10 +91,7 @@ final class Reversals
             if (EntryKind::from($row['kind']) === EntryKind::Refund) {
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
             } else {
-                if ($row['status'] === 'open') {
-                    $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
-                    $opened[] = $row['id'];
-                }
+                if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
                 if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
             }
         }
@@ -107,10 +104,10 @@ final class Reversals
             $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
-        $fees = (int) Ledger::receiptRows()->where('invoice_id', $invoice->id)->sum('fee_minor');
+        $due = collect($entries)->where('kind', EntryKind::Dispute->value)->where('state', 'open')->min('evidence_due_at');
         return ['rows' => $rows, 'totals' => array_map(fn ($amount) => Money::fromMinorUnits($amount, $invoice->currency_code), $totals),
-            'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits($fees, $invoice->currency_code),
-            'evidence_due' => Disputes::evidenceDue($invoice, $opened)];
+            'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits((int) collect($entries)->sum('fee_minor'), $invoice->currency_code),
+            'evidence_due' => $due === null ? null : (int) $due];
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
@@ -162,8 +159,7 @@ final class Reversals
             if (!$review['needs_review']) continue;
             [$reason, $bellText] = self::failedRefundWords($current, $receipt, (int) $row->amount_minor);
             // Only the reason changes: the refund's review evidence stays as recorded.
-            Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', EntryKind::Refund->value)
-                ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
+            Ledger::receiptEntry($row->payment_intent_id, EntryKind::Refund, $row->allocation_key)->update(['reason' => $reason]);
             Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => EntryKind::Refund->value, 'status' => 'failed',
                     'invoice_id' => $current->id, 'user_id' => $current->user_id, 'customer' => $receipt['customer'],
@@ -199,6 +195,20 @@ final class Reversals
             self::judge($row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
     }
 
+    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, so a list can tell them from paid ones in one read. Ours in review counts until Stripe says how it ended. @return list<int> */
+    public static function pendingRefundInvoices(): array
+    {
+        return Ledger::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
+    }
+
+    /** Read-only: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return list<int> */
+    public static function refundReviews(): array
+    {
+        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
+        $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
+        return array_values(array_unique([...Ledger::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
+    }
+
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
     {
         $actor = Auth::user();
@@ -210,7 +220,7 @@ final class Reversals
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
             $receipt = Ledger::readReceipt($user, $paymentId);
             abort_unless($receipt && $receipt['invoice_id'] === $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
-            $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind->value)->where('allocation_key', 'stripe:' . $kind->value . ':' . $id);
+            $entry = Ledger::receiptEntry($paymentId, $kind, 'stripe:' . $kind->value . ':' . $id);
             $row = ExtensionLocks::currentRead($entry)->first();
             abort_unless($row, 409);
             $review = self::reversalReview($current, $row, $receipt);

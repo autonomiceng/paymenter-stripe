@@ -149,7 +149,7 @@ final class Observations
         }
         $returned = 0;
         $key = 'stripe:' . $kind->value . ':' . $id;
-        $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind->value)->where('allocation_key', $key);
+        $entry = Ledger::receiptEntry($paymentId, $kind, $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
         $billId = $state === 'won' ? (int) ($previous->bill_invoice_id ?? 0) : 0;
         $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
@@ -242,10 +242,10 @@ final class Observations
         // The original invoice can carry its own loss; only another invoice bills it again.
         if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
         if (isset($facts['kept_because'])) $bellText .= ' Still suspended: ' . $facts['kept_suspended'] . '. The payment was returned in full.';
-        if ($kind === EntryKind::Refund && $state === 'refunded') Returns::queueOutsideRefundMail($user, $current, $receipt, $id, $minor);
+        if ($kind === EntryKind::Refund && $state === 'refunded') ReturnNotices::queueOutsideRefundMail($user, $current, $receipt, $id, $minor);
         // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
         foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
-            $returns->holdReceiptReturn($user, $current, $receipt, $return, Ledger::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
+            $returns->holdReceiptReturn($user, $current, $receipt, $return, ReturnNotices::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
         }
         Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
             'old_values' => $previous ? ['status' => $previous->state, 'amount_minor' => (int) $previous->amount_minor] : [],

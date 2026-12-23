@@ -143,7 +143,7 @@ final class Commands
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentProcessing();
             }
             if (self::quoteChanged($request, $amount, $current->currency_code)) throw new DisplayException(self::AMOUNT_CHANGED);
-            if ($request->needsAutoPay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $request->agreementId) {
+            if ($request->needsAutoPay && !Account::autoPayCharges($user, $request->agreementId)) {
                 throw new DisplayException(self::AUTO_PAY_CARD_CHANGED);
             }
             $customerPay = in_array($request->payer, [Payer::Form, Payer::SavedCard], true);
@@ -182,8 +182,7 @@ final class Commands
             if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? self::AMOUNT_CHANGED
-                    : ($stored->needs_auto_pay && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id
-                        ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
+                    : ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id) ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
             }
             $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
         });
@@ -347,8 +346,7 @@ final class Commands
             if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
             if (!$authority && !$replay) Attempt::moveSchedule($current, RenewalState::Stopped);
         }
-        if ($stored->needs_auto_pay
-            && (int) (Account::autoPayDefault($user)['agreement_id'] ?? 0) !== (int) $stored->agreement_id) $revoked ??= self::AUTO_PAY_CARD_CHANGED;
+        if ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id)) $revoked ??= self::AUTO_PAY_CARD_CHANGED;
         if (!$elements && $revoked === null) {
             $card = $stored->card;
             if (!Index::chargeable($user, $stored->agreement_id, $card, $intent->customer) || ($intent->payment_method ?? null) !== $card) $revoked = self::METHOD_REMOVED;

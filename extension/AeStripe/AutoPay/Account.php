@@ -129,6 +129,9 @@ final class Account
             + ($row->cardSetBy === null ? [] : ['card_set_by' => $row->cardSetBy, 'card_set_at' => $row->cardSetAt]);
     }
 
+    /** Whether $agreementId is the card Auto Pay charges now. No card (null) matches Auto Pay off. */
+    public static function autoPayCharges(User $user, ?int $agreementId): bool { return (int) (self::autoPayDefault($user)['agreement_id'] ?? 0) === (int) $agreementId; }
+
     /** The account's row while it holds a consent in our words for this customer's saved card here; null otherwise. */
     public static function consented(User $user): ?AccountRow
     {

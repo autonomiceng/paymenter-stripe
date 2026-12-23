@@ -73,7 +73,7 @@ final class Saving
         try {
             return $this->client->request('get', '/payment_methods/' . $reference);
         } catch (RequestException $e) {
-            if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
+            if (!$e->error->missing()) throw $e;
             return null;
         }
     }
@@ -140,7 +140,7 @@ final class Saving
 
     /**
      * A one-time-only account keeps no card, even from a payment or setup started before the rule. The receipt names the
-     * copy Stripe attached until its detach, keyed like detachSaveCopy, retires it. A failed detach throws a retry, so the
+     * copy Stripe attached until its detach, which detachCopy keys, retires it. A failed detach throws a retry, so the
      * webhook, the saved notice recovery or the next return finishes it. A card a local row holds is left to its removal.
      */
     private function refuseSave($user, string $incomingId, array $consent): never
@@ -154,10 +154,7 @@ final class Saving
         if ($save && $save->kept === null && !$save->retired) {
             try {
                 $method = $this->readSavedMethod($incomingId);
-                if (isset($method->customer) && Customers::owns($user, $method)) {
-                    $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [],
-                        sprintf('ae_stripe_saved_%s_detach', hash('sha256', $source . ':' . $incomingId)));
-                }
+                if (isset($method->customer) && Customers::owns($user, $method)) $this->detachCopy($source, $incomingId);
             } catch (RequestException $e) {
                 Log::warning('AeStripe refused card detach will retry', ['error' => get_class($e)]);
                 throw new SavedMethodRetryException(Rules::ONE_TIME_ONLY);
@@ -199,11 +196,8 @@ final class Saving
             if (isset($known['removing']) || ($known['removed'] ?? false)) continue;
             if ($identity !== null && isset($known['identity']) && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
-                try {
-                    $remotes[$row->external_reference] = $this->client->request('get', '/payment_methods/' . $row->external_reference);
-                } catch (RequestException $e) {
-                    if ($e->error->status !== 404 || $e->error->code !== 'resource_missing') throw $e;
-                    Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => get_class($e)]);
+                if (!$remotes[$row->external_reference] = $this->readSavedMethod($row->external_reference)) {
+                    Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => RequestException::class]);
                     continue;
                 }
             }
@@ -332,13 +326,19 @@ final class Saving
         if ($reference === $incomingId) return;
         foreach ($rows as $row) if ($row->external_reference === $incomingId) return;
         try {
-            // The card is bound to its local row: detach this save's copy, with a send key frozen by its receipt. A failed
-            // or unknown answer leaves the copy attached with its receipt, and its removal finishes it.
-            $key = sprintf('ae_stripe_saved_%s_detach', hash('sha256', $save->source . ':' . $incomingId));
-            $this->client->request('post', '/payment_methods/' . $incomingId . '/detach', [], $key);
+            // The card is bound to its local row: detach this save's copy. A failed or unknown answer leaves the copy
+            // attached with its receipt, and its removal finishes it.
+            $this->detachCopy($save->source, $incomingId);
         } catch (RequestException $e) {
             Log::warning('AeStripe saved card copy detach failed', ['error' => get_class($e)]);
         }
+    }
+
+    /** Detaches the copy a save's receipt names, with a send key frozen by that receipt. */
+    private function detachCopy(string $source, string $incoming): void
+    {
+        $this->client->request('post', '/payment_methods/' . $incoming . '/detach', [],
+            sprintf('ae_stripe_saved_%s_detach', hash('sha256', $source . ':' . $incoming)));
     }
 
     public function setupBillingAgreement($setupIntent)

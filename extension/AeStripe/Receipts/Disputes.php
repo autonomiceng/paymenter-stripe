@@ -293,11 +293,39 @@ final class Disputes
         return $disputes;
     }
 
-    /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
-    public static function evidenceDue(Invoice $invoice, array $disputeIds): ?int
+    /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
+    public static function lostDisputes(int $afterAt, string $afterKey, int $limit): array
     {
-        $due = $disputeIds ? Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('kind', EntryKind::Dispute->value)->whereIn('dispute_id', $disputeIds)->min('evidence_due_at') : null;
-        return $due === null ? null : (int) $due;
+        abort_unless(DB::transactionLevel() === 0, 409);
+        abort_unless($limit > 0, 409);
+        $key = DB::connection()->getDriverName() === 'sqlite'
+            ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'lost')
+            ->where('updated_at', '<=', time() - 300)
+            ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
+                ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
+            ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
+            ->get()->map(fn ($row) => (array) Ledger::receiptRow($row))->all();
+    }
+
+    /** Read-only: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
+    public static function evidenceDue(): array
+    {
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
+            ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
+            ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
+    }
+
+    /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
+    public static function openDisputes(): array
+    {
+        return Ledger::invoicesWith([EntryKind::Dispute], ['open', 'inquiry']);
+    }
+
+    /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
+    public static function lostDisputeInvoices(): array
+    {
+        return Ledger::invoicesWith([EntryKind::Dispute], ['lost']);
     }
 
     /** The dispute's ledger row, by its key among the disputed invoice's receipts. */

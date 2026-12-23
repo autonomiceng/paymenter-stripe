@@ -74,6 +74,9 @@ final class ErrorRead
         else \Illuminate\Support\Facades\Log::warning('AeStripe ' . $step . ': Stripe request failed', $context + self::ofRequest($cause)->context());
     }
 
+    /** Stripe says it has no such object. */
+    public function missing(): bool { return $this->status === 404 && $this->code === 'resource_missing'; }
+
     /** Stripe refused this account's key or its permissions. */
     public function accessRefused(): bool
     {

@@ -115,7 +115,7 @@ final class AfterPayment
                 if (!$readable) $this->savedNotices->savedNoticeAccessWarning('intent response unavailable', $notice, 'intent');
             } catch (RequestException $e) {
                 $status = $e->error->status;
-                $missing = !$saving && $status === 404 && $e->error->code === 'resource_missing';
+                $missing = !$saving && $e->error->missing();
                 $this->savedNotices->deferSavedNotice($notice, $missing ? 86400 : null, consumeAttempt: $missing, missingIntent: $missing);
                 $reason = match ($status) {
                     null => 'provider connection unavailable',

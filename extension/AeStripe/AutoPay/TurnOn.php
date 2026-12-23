@@ -68,7 +68,7 @@ final class TurnOn
         $result['invoices'][] = array_intersect_key($paid, array_flip(['id', 'status', 'bank_check']));
         if (isset($paid['message'])) return ['message' => $paid['message']] + $result;
         // Settlement turned Auto Pay on with this card, unless a newer choice, a card being removed or a pause refused it.
-        if ((Account::autoPayDefault($user)['agreement_id'] ?? null) === (int) $agreement->id) {
+        if (Account::autoPayCharges($user, (int) $agreement->id)) {
             $result['enabled'] = true;
             foreach (array_slice($invoices, 1) as [$invoice, $amount]) {
                 // A later invoice that is not paid keeps its own reason.
