@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
@@ -50,6 +50,24 @@ final class Saving
         return $identities;
     }
 
+    /** Asks Stripe whether this user's live agreement can still be charged. Reads only; docs/saved-cards.md names the contract. */
+    public function checkSavedCard($user, BillingAgreement $agreement): SavedCardCheck
+    {
+        $gateway = Settings::gatewayQuery()->first();
+        $customer = Customers::id($user);
+        $reference = $agreement->external_reference;
+        if (!$gateway || !$customer || !$reference || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id
+            || $agreement->trashed()) return SavedCardCheck::Unknown;
+        try {
+            $method = $this->readSavedMethod($reference);
+        } catch (RequestException $e) {
+            ErrorRead::report($e, 'saved card check', ['agreement_id' => $agreement->id]);
+            return SavedCardCheck::Unknown;
+        }
+        return $method ? SavedCardCheck::ofReply($method, $reference, $customer) : SavedCardCheck::Gone;
+    }
+
+    /** The method as Stripe returns it, or null when Stripe says it has none. */
     public function readSavedMethod(string $reference): ?object
     {
         try {

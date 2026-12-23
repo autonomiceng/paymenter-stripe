@@ -264,6 +264,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Cards\Index::markSavedCardMissing($user, $reference, $version);
     }
 
+    /** Asks Stripe whether a saved card can still be charged; docs/saved-cards.md says what a caller may do with each answer. */
+    public function checkSavedCard(User $user, BillingAgreement $agreement): Cards\SavedCardCheck
+    {
+        return $this->saving->checkSavedCard($user, $agreement);
+    }
+
     public function autoPayConsent(?string $card = null): array
     {
         return Account::autoPayConsent($card);
