@@ -161,7 +161,8 @@ try {
         [name, 'above_card', 'create'],
         [name, 'above_card', 'mount'],
         [name, 'above_card', 'unavailable'],
-        ...['above_card', 'inside_card', 'stripe_default'].map(mode => [name, mode, false]),
+        // Only Add card reads the setting; the pay form always offers the Link button.
+        ...['above_card', ...(name === 'pay' ? [] : ['inside_card', 'inside_card_with_email'])].map(mode => [name, mode, false]),
         [name, 'above_card', false, null],
     ]);
     for (const [name, linkDisplay, expressThrows, businessName = 'Fixture Hosting'] of cases) {
@@ -205,7 +206,7 @@ try {
                 ['setup', 'usd', 'off_session', ['card', 'link']], 'Setup Elements match the setup the server confirms');
             const calls = await page.evaluate(() => elementCalls);
             assert.equal(calls.find(call => call.type === 'payment').options.defaultValues.billingDetails.email,
-                linkDisplay === 'stripe_default' ? 'Fixture' : undefined, `${linkDisplay}: setup only prefills email for Stripe default`);
+                linkDisplay === 'inside_card_with_email' ? 'Fixture' : undefined, `${linkDisplay}: setup prefills the email only when the setting says so`);
             assert.equal(calls.find(call => call.type === 'payment').options.layout, 'tabs');
             assert.deepEqual(calls.find(call => call.type === 'payment').options.terms, {card: 'never'}, 'Setup shows its own consent only');
             assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options),
@@ -220,7 +221,7 @@ try {
         assert.deepEqual(await page.evaluate(() => paymentElementOptions.business),
             businessName ? {name: businessName} : undefined, `${name}: the Payment Element names the site, or leaves it to Stripe`);
         assert.deepEqual(await page.evaluate(() => paymentElementOptions.wallets),
-            linkDisplay === 'above_card' || name === 'pay' ? {link: 'never'} : undefined,
+            linkDisplay === 'above_card' ? {link: 'never'} : undefined,
             `${name}: ${linkDisplay} keeps Link only in Express Checkout while other modes keep Stripe's defaults`);
         if (linkDisplay === 'above_card') {
             assert.equal(await page.locator('#payment-element').textContent(), 'Card form', `${name}: above-card always mounts the card form`);

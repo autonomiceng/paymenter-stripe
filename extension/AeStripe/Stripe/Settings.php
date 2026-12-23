@@ -79,10 +79,11 @@ final class Settings
         return $name === '' ? null : $name;
     }
 
+    // Only the Add card form reads it: the pay form always offers the separate Link button.
     public function stripeLinkDisplay(): string
     {
         $value = $this->config('stripe_link_display');
-        return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
+        return in_array($value, ['above_card', 'inside_card', 'inside_card_with_email'], true) ? $value : 'above_card';
     }
 
     // An unset value reads as on.
@@ -135,7 +136,7 @@ final class Settings
                 'required' => true,
             ],
             [
-                'name' => 'stripe_create_customers',
+                'name' => 'stripe_send_address',
                 'label' => 'Send address and phone to Stripe',
                 'type' => 'checkbox',
                 'description' => 'Sent once with the company name, when the customer is first created in Stripe. Stripe prints them on receipts.',
@@ -143,12 +144,11 @@ final class Settings
             ],
             [
                 'name' => 'stripe_link_display',
-                'label' => 'Link at checkout',
+                'label' => 'Stripe Link on the Add card form',
                 'type' => 'select',
-                'options' => ['above_card' => 'Small Link button below the form', 'inside_card' => 'Inside card form',
-                    'stripe_default' => 'Stripe default'],
+                'options' => ['above_card' => 'Small Link button above the card fields', 'inside_card' => 'Inside the card fields',
+                    'inside_card_with_email' => 'Inside the card fields, email filled in'],
                 'default' => 'above_card',
-                'description' => 'Stripe default also prefills the customer email.',
                 'required' => false,
             ],
             [

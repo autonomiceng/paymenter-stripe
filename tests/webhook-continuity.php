@@ -187,7 +187,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $failure = 'get'; // An unrelated edit must also succeed while Stripe is unreachable.
         $gateway->updated($extension);
         check(count(Http::$calls) === $before && $extension->settingValues->values === $beforeSettings,
-            'Changing only Link at checkout makes zero Stripe requests and leaves verified credentials and state untouched');
+            'Changing only how Link shows makes zero Stripe requests and leaves verified credentials and state untouched');
         $failure = null;
         $older = json_decode($extension->settingValues->values[$stateKey], true);
         $older['events'] = array_slice($older['events'] ?? [], 0, -1);
@@ -394,7 +394,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             'The gateway webhook setting plainly shows test-mode CLI forwarding');
         check($gateway->webhook(eventRequest((object) ['id' => 'pi_cli', 'metadata' => (object) ['ae_stripe_gateway' => '1']]))['status'] === 200,
             'CLI-forwarded events authenticate with the saved signing secret');
-        $extension->settingValues->values['stripe_link_display'] = 'stripe_default';
+        $extension->settingValues->values['stripe_link_display'] = 'inside_card_with_email';
         $beforeSettings = $extension->settingValues->values; $before = count(Http::$calls);
         $gateway->updated($extension);
         check(count(Http::$calls) === $before && $extension->settingValues->values === $beforeSettings,

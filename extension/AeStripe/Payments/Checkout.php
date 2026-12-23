@@ -110,7 +110,7 @@ final class Checkout
         if ($quote->hold && !$intent) Rules::paymentReconcileMessage();
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
-            $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));
+            $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_send_address'));
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::warning('AeStripe customer setup failed', [
                 'invoice_id' => $invoice->id, 'error' => get_class($e),
@@ -145,7 +145,6 @@ final class Checkout
             'paymentAmount' => Money::display(($intent ?? $quote)->amount, ($intent ?? $quote)->currency, $invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
-            'linkDisplay' => $this->settings->stripeLinkDisplay(),
             'businessName' => $this->settings->stripeBusinessName(),
             'autoPay' => Account::autoPayOffered($invoice->user) ? Account::autoPayConsent() : null,
             'saveOffered' => !Rules::oneTimeOnly($invoice->user),

@@ -52,9 +52,10 @@ All paths start with `/v1`. Reads use `GET` and writes use `POST`.
 
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).
-With **Link at checkout** set to the small button, Link shows only its mark, so the main button stays
-the obvious action. On the invoice it sits below Pay. Account setup offers two choices under one
-consent line: the Link wallet first, then "or add a card" and the card fields with Save card.
+Link shows as a small button with only its mark, so the main button stays the obvious action. On the
+invoice it always sits below Pay. **Stripe Link on the Add card form** decides where it sits in account setup. By default
+that form offers two choices: the Link wallet first, then "or add a card" and the card fields with Save card. The
+other choices put Link inside the card fields, with or without the customer's email filled in.
 Stripe's card terms are hidden because the form's own consent line covers saving.
 The Payment Element does not list saved methods again: Paymenter's invoice page lists them beside it.
 It and the Link button name the business from Paymenter's **Company Name** setting; when that
