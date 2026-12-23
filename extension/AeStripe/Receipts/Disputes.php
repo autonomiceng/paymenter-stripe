@@ -309,7 +309,7 @@ final class Disputes
     }
 
     /** Read-only: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
-    public static function evidenceDueByInvoice(): array
+    public static function evidenceDue(): array
     {
         return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
             ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
@@ -326,13 +326,6 @@ final class Disputes
     public static function lostDisputeInvoices(): array
     {
         return Ledger::invoicesWith([EntryKind::Dispute], ['lost']);
-    }
-
-    /** The earliest evidence due date, in epoch seconds, of these disputes on the invoice; null when Stripe gave none. */
-    public static function evidenceDue(Invoice $invoice, array $disputeIds): ?int
-    {
-        $due = $disputeIds ? Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('kind', EntryKind::Dispute->value)->whereIn('dispute_id', $disputeIds)->min('evidence_due_at') : null;
-        return $due === null ? null : (int) $due;
     }
 
     /** The dispute's ledger row, by its key among the disputed invoice's receipts. */

@@ -445,7 +445,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public static function evidenceDue(): array
     {
-        return Disputes::evidenceDueByInvoice();
+        return Disputes::evidenceDue();
     }
 
     public static function openDisputes(): array
