@@ -89,6 +89,21 @@ foreach (['{"last_payment_error":{"decline_code":"insufficient_funds","payment_m
 ConsumerFixtures::recordTransactionMethod($transaction(2), 'Visa **** 0002', ' Insufficient funds. ');
 verifyNative(TransactionMethods::recorded($transaction(2)) === ['label' => 'Visa **** 0002', 'failure_reason' => ' Insufficient funds. ']);
 ConsumerFixtures::recordTransactionMethod($transaction(2), null);
+// A list of payments costs the same reads as one, and each answer is the one recorded() gives.
+$payments = array_map($transaction, range(101, 125));
+DB::table('invoice_transactions')->insert(array_map(fn ($payment) => ['id' => $payment->id, 'gateway_id' => 1, 'invoice_id' => 13,
+    'status' => 'succeeded', 'transaction_id' => 'pi_list_' . $payment->id], $payments));
+foreach (array_slice($payments, 1) as $payment) ConsumerFixtures::recordTransactionMethod($payment, 'Visa **** 0' . $payment->id);
+$reads = function (array $payments): array {
+    DB::flushQueryLog(); DB::enableQueryLog();
+    try { return [TransactionMethods::recordedFor($payments), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
+};
+[$one, $readsOfOne] = $reads([$payments[1]]);
+[$many, $readsOfMany] = $reads([...$payments, new App\Models\InvoiceTransaction]);
+verifyNative($readsOfOne > 0 && $readsOfMany === $readsOfOne);
+verifyNative($one === [102 => ['label' => 'Visa **** 0102', 'failure_reason' => null]] && count($many) === 24 && !isset($many[101]));
+foreach ($payments as $payment) verifyNative(($many[$payment->id] ?? null) === TransactionMethods::recorded($payment));
+DB::table('invoice_transactions')->where('id', '>', 100)->delete();
 // An unreadable receipt ledger is an error for consumers, never an empty ledger.
 $ledgerInvoice = (new App\Models\Invoice)->newFromBuilder(['id' => 12]);
 try {
