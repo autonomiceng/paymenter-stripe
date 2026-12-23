@@ -55,7 +55,7 @@ In the **Customer emails** settings:
 
 ## 3D Secure
 
-- [ ] Keep **Ask for 3D Secure** on Domain purchases and large payments in the gateway settings. A customer paying for
+- [ ] Keep **Request 3D Secure for customer payments** on Domains or large payments in the gateway settings. A customer paying for
   a domain registration or transfer, or more than the amount set beside it (200 by default), is then asked for
   3D Secure; smaller renewals and Auto Pay charges are not. A registered domain
   cannot be taken back, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer instead

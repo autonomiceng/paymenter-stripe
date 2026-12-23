@@ -140,7 +140,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     {
         NativeMoneyGuard::boot();
         Bindings::configureStaffAutoPay();
-        $this->settings->configureSecretSettings();
+        $this->settings->configureFields();
         if (app()->runningInConsole()) $this->registerConsole();
         if (function_exists('Livewire\\on')) $this->registerPageHooks();
         CardLimits::register();

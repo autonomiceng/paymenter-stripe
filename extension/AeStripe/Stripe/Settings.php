@@ -104,10 +104,10 @@ final class Settings
     {
         // Paymenter's config reader requires a saved gateway. Create builds its fields before that row exists.
         $state = self::gatewayQuery()->exists() ? $this->savedContinuityState() : [];
-        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
-            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
         $savedKey = $this->savedSecretSetting('stripe_secret_key');
         $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
+        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
+            ? 'Webhooks: Stripe CLI forwarding (test mode)' : ($savedWebhookSecret === '' ? 'Created automatically for a new webhook.' : '');
         return [
             [
                 'name' => 'stripe_secret_key',
@@ -116,9 +116,9 @@ final class Settings
                 'type' => 'password',
                 'encrypted' => true,
                 // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
-                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the '
-                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe dashboard') . '. What else to set in Stripe: '
-                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'setup guide') . '.'),
+                'description' => fn () => new \Illuminate\Support\HtmlString('<span style="display: inline-flex; flex-wrap: wrap; column-gap: 16px"><span>'
+                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe Dashboard') . '</span><span>'
+                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'Setup guide') . '</span></span>'),
                 // A saved key stays when the field is left blank.
                 'required' => $savedKey === '',
             ],
@@ -131,47 +131,48 @@ final class Settings
             ],
             [
                 'name' => 'stripe_send_address',
-                'label' => 'Send address and phone to Stripe',
+                'label' => 'Send address, phone and company name to Stripe',
                 'type' => 'checkbox',
-                'description' => 'Sent once with the company name, when the customer is first created in Stripe. Stripe prints them on receipts.',
+                'description' => 'Only when creating a customer in Stripe.',
                 'required' => false,
             ],
             [
                 'name' => 'stripe_link_display',
-                'label' => 'Stripe Link on the Add card form',
+                'label' => 'Link wallet on the Add card form',
                 'type' => 'select',
-                'options' => ['above_card' => 'Small Link button above the card fields', 'inside_card' => 'Inside the card fields',
-                    'inside_card_with_email' => 'Inside the card fields, email filled in'],
+                'options' => ['above_card' => 'Button above the card fields', 'inside_card' => 'Inside the card fields',
+                    'inside_card_with_email' => 'In the card fields, email prefilled'],
                 'default' => 'above_card',
                 'required' => false,
             ],
             [
                 'name' => 'stripe_3ds_when',
-                'label' => 'Ask for 3D Secure',
+                'label' => 'Request 3D Secure for customer payments',
                 'type' => 'select',
-                'options' => ['domain_and_large_payments' => 'Domain purchases and large payments',
-                    'every_payment' => 'Every payment a customer makes', 'bank_decides' => 'Only if the bank or Stripe requires it'],
+                'options' => ['domain_and_large_payments' => 'Domains or large payments (default)',
+                    'every_payment' => 'Every payment the customer makes', 'bank_decides' => 'Let Stripe and the bank decide'],
                 'default' => 'domain_and_large_payments',
                 'live' => true,
-                'description' => 'After 3D Secure, the card issuer usually covers fraud disputes.',
+                'description' => fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments'
+                    ? 'Domain registrations and transfers qualify at any amount.' : null,
                 'required' => false,
             ],
-            // Shown only for the choice that reads it (configureSecretSettings).
+            // Shown only for the choice that reads it (configureFields).
             [
                 'name' => 'stripe_3ds_over',
-                'label' => 'Ask for 3D Secure on payments over',
+                'label' => 'Large payments are those over',
                 'type' => 'number',
                 'min_value' => 1,
                 'default' => self::THREE_D_SECURE_OVER,
-                'description' => 'In the invoice\'s own currency, with no conversion.',
+                'description' => 'In the invoice currency, without conversion.',
                 'required' => true,
             ],
             [
                 'name' => 'stripe_dispute_fee',
-                'label' => 'Dispute fee charged to the customer',
+                'label' => 'Customer fee for a lost dispute (invoice currency)',
                 'type' => 'number',
                 'min_value' => 0,
-                'description' => 'Added to the new invoice for a lost dispute when Stripe charged you a fee for it. In that invoice\'s own currency, with no conversion; leave empty to charge nothing.',
+                'description' => 'New invoices only, if Stripe charged a fee. Blank or 0 adds nothing.',
                 'required' => false,
             ],
             [
@@ -187,7 +188,7 @@ final class Settings
                 'name' => 'stripe_revoke_previous_secrets',
                 'label' => 'Revoke previous signing secrets',
                 'type' => 'checkbox',
-                'description' => 'If a secret leaked, save its replacement and select this to stop accepting old secrets immediately. Clears after saving.',
+                'description' => 'Stops accepting old secrets on save. Resets after saving.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.
@@ -222,12 +223,12 @@ final class Settings
 
     private function savedSecretPlaceholder(string $value): string
     {
-        return 'Saved, ends in ' . substr($value, -4) . '. Leave blank to keep it.';
+        return 'Leave blank to keep ••••' . substr($value, -4);
     }
 
     // The native gateway editor fills every saved setting into the page and saves blank fields as empty.
     // Keep saved secrets out of the page, and keep the saved value when the field is left blank.
-    public function configureSecretSettings(): void
+    public function configureFields(): void
     {
         if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
@@ -236,6 +237,8 @@ final class Settings
             // Kept while hidden, so the amount is still there when its choice is picked again.
             if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenBlank($field, self::THREE_D_SECURE_OVER)
                 ->visible(fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments')->dehydratedWhenHidden();
+            // Starts a row, so it stays put when the amount above it hides.
+            if ($count && $name === 'stripe_dispute_fee') $field->columnStart(1);
             if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {

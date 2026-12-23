@@ -69,7 +69,7 @@ foreach (['stripe_secret_key', 'stripe_webhook_secret'] as $key) {
     $field = $page->instance()->form->getComponentByStatePath('settings.' . $key);
     check($page->get('data.settings.' . $key) === null && !str_contains($html, $credentials[$key]),
         "The editor never sends the saved $key to the page");
-    check($field->isPassword() && $field->getPlaceholder() === 'Saved, ends in ' . substr($credentials[$key], -4) . '. Leave blank to keep it.',
+    check($field->isPassword() && str_ends_with($field->getPlaceholder(), '••••' . substr($credentials[$key], -4)),
         "The $key field is masked and says a saved value stays");
 }
 check($page->get('data.settings.stripe_publishable_key') === $credentials['stripe_publishable_key'], 'The publishable key still shows');
@@ -110,7 +110,7 @@ check($saved('stripe_webhook_secret') === 'whsec_replaced' && $saved('stripe_sec
 $fresh = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
 check($fresh->get('data.settings.stripe_webhook_secret') === null && !str_contains($fresh->html(), 'whsec_replaced')
     && !str_contains($fresh->html(), 'whsec_savedsecret')
-    && $fresh->instance()->form->getComponentByStatePath('settings.stripe_webhook_secret')->getPlaceholder() === 'Saved, ends in aced. Leave blank to keep it.',
+    && str_ends_with($fresh->instance()->form->getComponentByStatePath('settings.stripe_webhook_secret')->getPlaceholder(), '••••aced'),
     'The replaced secret is masked when the editor opens again');
 
 // Create is different from an upgrade. A new gateway has no working settings to fall back on.

@@ -3,24 +3,24 @@
 - **Stripe restricted API key**: encrypted server key. Grant the resource permissions
   below and confirm access in a test account. This fork pins `2026-12-16.endive`.
 - **Stripe publishable key**: same account and test/live mode as the server key.
-- **Send address and phone to Stripe**: off by default. Includes optional address,
-  phone and company details for Stripe Tax and addresses on Stripe receipts. Customer creation failures stop checkout rather than
-  falling back to an anonymous PaymentIntent.
-- **Ask for 3D Secure**: which payments a customer makes set
+- **Send address, phone and company name to Stripe**: off by default. Sent only when AE Stripe creates the
+  customer in Stripe; the company name becomes the customer's description. Stripe Tax can use the address. Customer creation failures stop checkout
+  rather than falling back to an anonymous PaymentIntent.
+- **Request 3D Secure for customer payments**: which payments a customer makes set
   `payment_method_options[card][request_three_d_secure]=any` on the PaymentIntent. Automatic charges and staff payments
   never do, since no customer is there to answer.
-  - *Domain purchases and large payments*, the default: an invoice for a domain registration or transfer, or any payment
-    for more than **Ask for 3D Secure on payments over** (200 by default, at least 1). The amount is compared in the
+  - *Domains or large payments*, the default: an invoice for a domain registration or transfer, or any payment
+    for more than **Large payments are those over** (200 by default, at least 1). The amount is compared in the
     invoice's own currency, with no conversion, and shows only with this choice.
-  - *Every payment a customer makes*.
-  - *Only if the bank or Stripe requires it*: AE Stripe never asks; the bank, Stripe or your Radar rules still can.
+  - *Every payment the customer makes*.
+  - *Let Stripe and the bank decide*: AE Stripe never asks; the bank, Stripe or your Radar rules still can.
 
   A saved-card payment that asks confirms with
   the customer present, so a bank step opens in the page where they paid, with its messages under that card rather
   than in notices. Their Pay of the same payment (same card, the balance still due, the same Auto Pay choice) opens an
   unfinished step again, or finishes one that passed; any other Pay of theirs cancels it first, and one quoting a balance
   no longer due is refused. A staff payment waits until it ends.
-- **Dispute fee charged to the customer**: empty by default, which charges nothing. When a dispute is lost and Stripe
+- **Customer fee for a lost dispute (invoice currency)**: blank by default. Blank or 0 adds nothing. When a dispute is lost and Stripe
   charged a fee for it, the new invoice that bills the loss gets a second line, Dispute fee, for this amount in the
   invoice's own currency, with no conversion. See
   [refund and dispute observations](receipt-returns.md#refund-and-dispute-observations) for when none is added.
@@ -56,7 +56,7 @@ All paths start with `/v1`. Reads use `GET` and writes use `POST`.
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).
 Link shows as a small button with only its mark, so the main button stays the obvious action. On the
-invoice it always sits below Pay. **Stripe Link on the Add card form** decides where it sits in account setup. By default
+invoice it always sits below Pay. **Link wallet on the Add card form** decides where it sits in account setup. By default
 that form offers two choices: the Link wallet first, then "or add a card" and the card fields with Save card. The
 other choices put Link inside the card fields, with or without the customer's email filled in.
 Stripe's card terms are hidden because the form's own consent line covers saving.
