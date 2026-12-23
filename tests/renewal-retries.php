@@ -561,6 +561,23 @@ try {
             same('Renewal retry stops on ' . $stop . ' despite an account default', 1, count($stripe->confirms));
         });
     }
+    foreach (['missing' => [404, 'resource_missing'], 'bare 404' => [404, null], 'outage' => [503, 'resource_missing']] as $case => [$status, $code]) {
+        $run('renewal-card-' . $case, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $case, $status, $code) {
+            $renewalFixture($invoice, $stripe);
+            $initialRefusal($invoice); $dueRetry();
+            [$stripe->status, $stripe->beforeConfirm, $handler, $notices] = ['succeeded', null, Http::$handler, count(Notification::$rows)];
+            Http::$handler = fn ($verb, $path, $data) => $path === '/payment_methods/pm_test'
+                ? throw new RequestException($status, ['error' => ['code' => $code]]) : $handler($verb, $path, $data);
+            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+            $gone = $case === 'missing';
+            same('Only a card Stripe says it does not have ends the unsent renewal payment and tells the customer once: ' . $case,
+                $gone ? [RenewalState::Stopped, false, 'canceled', 1] : [RenewalState::Active, true, 'requires_payment_method', 0],
+                [renewalSchedule($invoice)['state'], checkoutCommand($invoice) !== null, $stripe->intents['pi_test2']->status, count(Notification::$rows) - $notices]);
+            Http::$handler = $handler;
+            $gateway->retryChargeAttempts();
+            same('A renewal payment Stripe could not check is charged once it can: ' . $case, $gone ? 0 : 1, count($stripe->charges));
+        });
+    }
     $run('renewal-reservation-crash-optout', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
         $service = $renewalFixture($invoice, $stripe);
         $initialRefusal($invoice); $dueRetry();

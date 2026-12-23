@@ -67,7 +67,7 @@ records already rule the card out, it answers without asking Stripe. A key Strip
 | `Unknown` | No proof: Stripe did not answer, refused the key or left out part of the card, the user has no Stripe customer, or the agreement is another user's, another gateway's or removed. | Stop and let the customer try again. Never try another card. |
 
 `charge` throws `Paymenter\Extensions\Gateways\AeStripe\SavedCardDetachedException`, a `DisplayException`, when its own read
-before the confirmation shows the card is no longer the customer's. Nothing was charged, so the caller may mark the card and
+before the confirmation gives the answer `Gone`. Nothing was charged, so the caller may mark the card and
 try another copy. On any other exception, stop and never try another copy: a `PaymentPendingException` may still take the
 money. Compare the type, never the message.
 

@@ -204,7 +204,8 @@ $run('saved-card-detached-after-check', function ($invoice, $stripe) use ($gatew
         new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other', 'user_id' => 7, 'gateway_id' => 2])];
     $handler = Http::$handler; $reply = null;
     Http::$handler = function ($verb, $path, $data) use ($handler, &$reply) {
-        return $reply && $path === '/payment_methods/pm_test' ? (object) $reply : $handler($verb, $path, $data);
+        if ($path !== '/payment_methods/pm_test' || !$reply) return $handler($verb, $path, $data);
+        return $reply instanceof \Throwable ? throw $reply : (object) $reply;
     };
     $pay = function ($card) use ($gateway, $invoice) {
         try { return $gateway->charge($invoice, 20, $card); } catch (\App\Exceptions\DisplayException $e) { return $e::class; }
@@ -214,7 +215,9 @@ $run('saved-card-detached-after-check', function ($invoice, $stripe) use ($gatew
     same('A confirmation Stripe answers without the customer is no proof that the card is gone', \App\Exceptions\DisplayException::class, $pay($first));
     $reply = ['id' => 'pm_test', 'customer' => null];
     same('A card detached between the check and the confirmation has its own refusal', SavedCardDetachedException::class, $pay($first));
-    check(!$stripe->confirms && array_unique(array_column($stripe->intents, 'status')) === ['canceled'], 'Both refused payments end canceled with no confirmation sent');
+    $reply = new RequestException(404, ['error' => ['code' => 'resource_missing']]);
+    same('A card Stripe no longer has when the payment is confirmed has the same refusal', SavedCardDetachedException::class, $pay($first));
+    check(!$stripe->confirms && array_unique(array_column($stripe->intents, 'status')) === ['canceled'], 'The refused payments end canceled with no confirmation sent');
     same('The next copy pays', true, $pay($second));
     check(count($stripe->confirms) === 1 && array_column($stripe->charges, 2) === ['pm_other'], 'One confirmation is sent in all, and one card is charged');
 });
