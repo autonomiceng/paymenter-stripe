@@ -13,7 +13,7 @@ final class Rules
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
-    public const REVIEW = 'Payment needs review. Open a ticket to check this payment.';
+    public const REVIEW = 'Open a ticket so we can review this payment.';
     public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
     public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
     public const AUTO_PAY_CHARGING = 'Auto Pay is charging this invoice. Refresh the invoice to check its status.';

@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
-use Paymenter\Extensions\Gateways\AeStripe\{PaymentDeclinedException, PaymentRefusalNotifiedException};
+use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
 use App\Exceptions\DisplayException;
@@ -162,6 +162,34 @@ class Charges
     public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return $this->charge($invoice, $amount, $billingAgreement, Money::toMinorUnits($amount, $invoice->currency_code), $requireAutoPay, strtolower($invoice->currency_code), $autoPayConsent);
+    }
+
+    /**
+     * What one saved-card payment came to, for a page to show: `status` is `paid`, `processing`, `failed`, `bank_check` or
+     * `checking`. `failed` took no money and gives its reason in `message`. `bank_check` carries the check to open
+     * (Checkout::bankCheck). `checking` means the outcome is not known, so offer no other payment.
+     *
+     * @return array{id: int, status: string, message?: string, bank_check?: array}
+     */
+    public function result(Invoice $invoice, callable $charge): array
+    {
+        $id = ['id' => (int) $invoice->id];
+        try {
+            $charge();
+        } catch (PaymentPendingException $e) {
+            return $id + ['status' => $e->processing ? 'processing' : 'checking'];
+        } catch (BankCheckException $e) {
+            return $id + ['status' => 'bank_check', 'message' => $e->getMessage()] + array_filter(['bank_check' => $e->check]);
+        } catch (DisplayException $e) {
+            // Another payment may have paid the invoice first.
+            return $id + ['status' => $invoice->fresh()->status === 'paid' ? 'paid' : 'failed', 'message' => $e->getMessage()];
+        } catch (\Throwable $e) {
+            if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;
+            // It may have followed a sent Confirm.
+            ErrorRead::report($e, 'saved-card payment', ['invoice_id' => $invoice->id]);
+            return $id + ['status' => 'checking'];
+        }
+        return $id + ['status' => 'paid'];
     }
 
     /** Pay the open-invoice offer only while its accepted card is still the account Auto Pay card. */

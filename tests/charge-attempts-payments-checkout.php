@@ -318,6 +318,53 @@ $run('old-tab', function ($invoice, $stripe) use ($gateway) {
     check($result['status'] === 409 && $stripe->charges === [], 'Old checkout must refresh the changed amount before confirmation');
 });
 
+// payAccepted() answers a page that shows each payment's result, so it never offers another payment for an outcome it does not know.
+$declined = fn () => throw new RequestException(402, ['error' => ['type' => 'card_error', 'code' => 'card_declined', 'decline_code' => 'insufficient_funds']]);
+foreach ([
+    'paid' => [fn ($stripe) => null, 'paid', false, 1],
+    'processing' => [fn ($stripe) => $stripe->status = 'processing', 'processing', false, 0],
+    'declined' => [fn ($stripe) => $stripe->beforeConfirm = function ($intent) use ($declined) {
+        $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
+        $declined();
+    }, 'failed', true, 0],
+    'changed amount' => [fn ($stripe, $invoice) => $invoice->total = 25, 'failed', true, 0],
+    'bank check' => [fn ($stripe) => $stripe->status = 'requires_action', 'bank_check', true, 0],
+    'lost answer' => [fn ($stripe) => $stripe->loseConfirm = true, 'checking', false, 1],
+    // An error nobody expected, once Stripe took the money.
+    'error after the charge' => [fn ($stripe) => $stripe->failure = function ($verb, $path) use ($stripe) {
+        if (!str_ends_with($path, '/confirm')) return;
+        $stripe->charges[] = ['pi_test1', 2000, 'pm_test'];
+        throw new \LogicException('Unexpected');
+    }, 'checking', false, 1],
+] as $case => [$arrange, $status, $reason, $charges]) {
+    $run('pay-accepted-result', function ($invoice, $stripe) use ($gateway, $case, $arrange, $status, $reason, $charges) {
+        $arrange($stripe, $invoice);
+        $result = $gateway->payAccepted($invoice, 20, new BillingAgreement);
+        same("One accepted payment tells its result: $case", [920, $status, $reason, $status === 'bank_check' ? 'pi_test1' : null, $charges],
+            [$result['id'], $result['status'], isset($result['message']), $result['bank_check']['body']['intent'] ?? null, count($stripe->charges)]);
+    });
+}
+
+$run('pay-accepted-twice', function ($invoice, $stripe) use ($gateway) {
+    // A second tab pays the same invoice while the first tab's Confirm is at Stripe.
+    $second = null;
+    $stripe->beforeConfirm = function () use (&$second, $gateway, $invoice, $stripe) {
+        $stripe->beforeConfirm = null;
+        $second = $gateway->payAccepted($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']));
+    };
+    $first = $gateway->payAccepted($invoice, 20, new BillingAgreement);
+    same('Two tabs at once charge the invoice once', ['paid', 'checking', [['pi_test1', 2000, 'pm_test']]], [$first['status'], $second['status'] ?? null, $stripe->charges]);
+});
+
+$run('pay-accepted-lost-then-again', function ($invoice, $stripe) use ($gateway) {
+    $stripe->loseConfirm = true;
+    $lost = $gateway->payAccepted($invoice, 20, new BillingAgreement);
+    $again = $gateway->payAccepted($invoice, 20, new BillingAgreement);
+    same('A press after a lost answer finds that payment and charges nothing more', ['checking', 'paid', 1], [$lost['status'], $again['status'], count($stripe->charges)]);
+    $invoice->status = 'paid';
+    same('A press on a paid invoice says so', ['paid', 1], [$gateway->payAccepted($invoice, 20, new BillingAgreement)['status'], count($stripe->charges)]);
+});
+
 /** A Livewire page that records the scripts a Pay's response runs in it. */
 function payPage(): object
 {

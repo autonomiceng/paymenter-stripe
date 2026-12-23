@@ -25,6 +25,20 @@ To pay an open invoice the customer accepted with a saved method, call
 saved-method charge with an accepted amount stored in the payment reservation before
 Stripe requests. Confirmation refuses a different balance under the payment lock
 ("The amount due changed."), including after interrupted creation or replacement.
+A page that shows each payment's result calls `payAccepted($invoice, $amount, $agreement)` instead. It makes the same
+charge and returns `id` and `status`:
+
+| `status` | Meaning | Page |
+| --- | --- | --- |
+| `paid` | The invoice is paid | |
+| `processing` | The payment is on its way | Offer no payment |
+| `failed` | No money moved; `message` says why | Offer another payment |
+| `bank_check` | The bank asks the customer to confirm | Open `bank_check` as for a later invoice below |
+| `checking` | The outcome is not known yet | Offer no payment |
+
+Treat any other answer, such as a lost response, as `checking`. A second call for the same invoice never charges it
+twice. Check ownership and holds first, as for every charge.
+
 For the account Auto Pay open-invoice offer, use
 `chargeAutoPayAccepted($invoice, $amount, $agreement)`. It also checks the account
 Auto Pay card while reserving and confirming the payment. Both transactions lock

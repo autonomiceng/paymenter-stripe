@@ -4,7 +4,6 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Charges, Checkout, Rules};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
 
 use App\Models\BillingAgreement;
 use App\Models\Invoice;
@@ -47,21 +46,11 @@ final class TurnOn
         // payment may have turned it on already.
         if ($intent === null && Account::autoPayOn($user)) return ['message' => Account::AUTO_PAY_CHANGED] + $result;
         [$first, $amount] = $invoices[0];
+        // A line shows its invoice's own status, or processing while its payment is on its way or still being checked.
         $pay = function (Invoice $invoice, callable $charge): array {
-            try {
-                $charge();
-            } catch (\Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException $e) {
-                return ['id' => (int) $invoice->id, 'status' => 'processing', 'known' => $e->processing];
-            } catch (\Paymenter\Extensions\Gateways\AeStripe\BankCheckException $e) {
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()] + array_filter(['bank_check' => $e->check]);
-            } catch (\App\Exceptions\DisplayException $e) {
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => $e->getMessage()];
-            } catch (\Throwable $e) {
-                if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;
-                ErrorRead::report($e, 'Auto Pay turn-on payment', ['invoice_id' => $invoice->id]);
-                return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status, 'message' => 'Could not take this payment. Try again or open a ticket.'];
-            }
-            return ['id' => (int) $invoice->id, 'status' => $invoice->fresh()->status];
+            $paid = $this->charges->result($invoice, $charge);
+            $checking = $paid['status'] === 'checking';
+            return array_replace($paid, ['checking' => $checking, 'status' => $checking || $paid['status'] === 'processing' ? 'processing' : $invoice->fresh()->status]);
         };
         $paid = $pay($first, fn () => $intent === null
             ? $this->charges->chargeAccepted($first, $amount, $agreement, false, Account::autoPayIntentConsent($user, true))
@@ -78,7 +67,7 @@ final class TurnOn
             return $result;
         }
         // The line stays 'processing' either way; the words say whether the payment is processing or still being checked.
-        if ($paid['status'] === 'processing') return ['message' => ($paid['known'] ? 'Payment processing.' : 'Checking payment.') . ' Auto Pay turns on once it goes through.'] + $result;
+        if ($paid['status'] === 'processing') return ['message' => ($paid['checking'] ? 'Checking payment.' : 'Payment processing.') . ' Auto Pay turns on once it goes through.'] + $result;
         return ['message' => 'The payment went through, but Auto Pay did not turn on. Turn it on in Payment methods.'] + $result;
     }
 }

@@ -483,6 +483,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
     }
 
+    /** chargeAccepted() as a result a page can show (Charges::result), never an exception for a payment that was refused or is unclear. */
+    public function payAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement): array
+    {
+        return $this->charges->result($invoice, fn () => $this->charges->chargeAccepted($invoice, $amount, $billingAgreement));
+    }
+
     public function chargeAutoPayAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement)
     {
         return $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
