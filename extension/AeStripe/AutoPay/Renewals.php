@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
-use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
@@ -23,18 +23,19 @@ final class Renewals
     }
 
     /**
-     * When (epoch seconds) the retry job charges this renewal invoice's card again, or null when no try will come or its
-     * time has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another way all leave the
-     * schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains answer keeps the time.
+     * When (epoch seconds) the retry job charges this renewal invoice's card again, or null when no try will come, payments
+     * are paused or its time has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another
+     * way all leave the schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains
+     * answer keeps the time.
      */
     public static function retryAt(Invoice $invoice): ?int
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
         // Domains answers only inside a transaction, and a page or mail has none open.
-        if ($renewal?->state !== RenewalState::Waiting
+        if ($renewal?->state !== RenewalState::Waiting || !BundledGateway::takesPayments()
             || DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false)) === false) return null;
-        return $renewal->due_at > time() ? (int) $renewal->due_at : null; // Paused payments or a payment hold can keep the job from trying.
+        return $renewal->due_at > time() ? (int) $renewal->due_at : null; // A payment hold can keep the job from trying.
     }
 
     /**

@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState, Rules};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, RenewalState, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
@@ -270,8 +270,8 @@ final class Account
 
     /**
      * Whether Auto Pay will pay this open invoice: null while Auto Pay is off (nothing to say), true while a
-     * renewal charge or retry is still planned for it, false otherwise. Auto Pay charges renewal invoices when they
-     * are issued, so a new order's first invoice, or a renewal whose retries stopped, is paid by hand. Read only.
+     * renewal charge or retry is still planned for it and may go out, false otherwise. Auto Pay charges renewal invoices
+     * when they are issued, so a new order's first invoice, or a renewal whose retries stopped, is paid by hand. Read only.
      */
     public static function autoPayCoversInvoice(Invoice $invoice): ?bool
     {
@@ -279,6 +279,8 @@ final class Account
         if (!$user || !self::autoPayOn($user)) return null;
         $renewal = Attempt::schedule($user, $invoice);
         if (!in_array($renewal?->state, [RenewalState::Active, RenewalState::Waiting], true)) return false;
+        // The retry job collects nothing while payments are paused, or while staff must check the payment it started.
+        if (!BundledGateway::takesPayments() || Attempt::find($user, $invoice)?->state === AttemptState::Hold) return false;
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal->authority[DomainsRenewal::CONTEXT])
             || ($renewal->authority['generation'] ?? null) === self::autoPayGeneration($user);

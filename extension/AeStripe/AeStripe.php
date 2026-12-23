@@ -371,6 +371,11 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Ledger::receiptPostingFacts($invoice, $locked);
     }
 
+    public function receiptPostingFactsFor(iterable $invoices): array
+    {
+        return Ledger::receiptPostingFactsFor($invoices);
+    }
+
     public function receiptLedger(Invoice $invoice): array
     {
         return Ledger::receiptLedger($invoice);
@@ -378,7 +383,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function receiptLedgerProjection(Invoice $invoice): array
     {
-        return Ledger::receiptLedgerProjection($invoice);
+        return Ledger::receiptLedgerProjectionFor([$invoice])[$invoice->id];
+    }
+
+    public function receiptLedgerProjectionFor(iterable $invoices): array
+    {
+        return Ledger::receiptLedgerProjectionFor($invoices);
     }
 
     public function receiptReversalProjection(Invoice $invoice, string $paymentIntentId): array
@@ -464,10 +474,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** Read-only staff counts: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return array<int> */
     public static function refundReviews(): array
     {
-        $ids = Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->distinct()->pluck('ae_stripe_receipts.invoice_id');
-        $outside = Invoice::whereKey($ids)->get()->filter(fn (Invoice $invoice): bool => collect(Reversals::invoiceReversalReviews($invoice))
-            ->contains(fn (array $review, string $key): bool => str_starts_with($key, EntryKind::Refund->value . ':') && $review['needs_review']))->modelKeys();
-        return array_values(array_unique([...self::invoicesWith([EntryKind::Allocation], ['review']), ...$outside]));
+        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
+        $outside = array_filter(Reversals::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
+        return array_values(array_unique([...self::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
     }
 
     public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void

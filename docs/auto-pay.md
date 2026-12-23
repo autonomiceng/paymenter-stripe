@@ -61,13 +61,14 @@ before offering to pay open invoices from the Turn on dialog.
 
 Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an open
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
-it, false otherwise (a new order's first invoice, or a renewal whose retries stopped).
+it, false otherwise (a new order's first invoice, a renewal whose retries stopped, a
+payment staff must check, or payments paused for the whole gateway).
 
 Read `autoPayRetryAt($invoice)` for the time (epoch seconds) the next try of a declined renewal invoice is scheduled.
 Show its day in the customer's own time zone. It is null when the retries stopped, Auto Pay is off, the invoice was paid,
-its card changed, or the time has passed. It covers hosting and Domains renewals, and a failed payment mail built once the
-payment commits already reads the new time. It is a schedule, not a promise: paused payments or an open return can stop
-the try, and a delayed try can still run after its time has passed, until the renewal is due.
+its card changed, payments are paused, or the time has passed. It covers hosting and Domains renewals, and a failed
+payment mail built once the payment commits already reads the new time. It is a schedule, not a promise: an open return
+can stop the try, and a delayed try can still run after its time has passed, until the renewal is due.
 
 POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the normal
 session, Accept application/json and X-CSRF-TOKEN:

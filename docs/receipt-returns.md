@@ -42,6 +42,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `receiptLedger($invoice)` | Current ledger under the caller's invoice lock. |
 | `receiptPostingFacts($invoice, locked: true)` | Verified native posting facts per recorded receipt under the caller's invoice lock. Omit the flag for a local advisory read. |
 | `receiptLedgerProjection($invoice)`, `receiptReversalProjection($invoice, $paymentIntentId)` | Local advisory reads, not payment authorization or proof of absence. |
+| `receiptPostingFactsFor($invoices)`, `receiptLedgerProjectionFor($invoices)` | The unlocked facts and ledger rows of many invoices, by invoice ID in the order given. For each invoice they equal the single call. The number of queries does not grow with the list. |
 | `lostDisputes($afterAt, $afterKey, $limit)` | Page recorded lost disputes outside a transaction. Start with `(0, '')`; rows newer than five minutes are skipped until a later poll. For the next page use the last row's `updated_at` and `payment_intent_id . ':' . allocation_key`; poll again from that saved cursor, which stays `(0, '')` until a page returns a row. |
 | `accountDisputes($user)` | Each dispute on the account that took or holds money, oldest invoice first: `open`, `won`, `lost`, or `closed` once its bill is settled, with the bill's invoice id. Read-only and safe inside the caller's transaction. |
 | `openDisputes()` | The invoices with a dispute or a bank inquiry still open, in one read, for lists that show many invoices. |
@@ -109,6 +110,9 @@ It takes no gateway scope and makes no Stripe call. A locked
 read refreshes the invoice's succeeded transactions relation. The default is an
 unlocked advisory read, even inside a transaction; its result is not authority
 to reserve or spend money.
+For a page that lists invoices, `receiptPostingFactsFor(iterable $invoices)` gives the
+same advisory result for each one by invoice ID. The unlocked single call is that list
+with one invoice. There is no locked list: a money decision locks and reads its own invoice.
 
 The result contains `authoritative` (true only for the caller-declared locked
 read), `invalid`, `hold` and `receipts`, keyed by PaymentIntent ID. Any invalid

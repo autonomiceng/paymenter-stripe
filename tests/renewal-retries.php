@@ -43,16 +43,21 @@ $run('renewal-sending-opt-out', function ($invoice, $stripe) use ($gateway, $ren
     $gateway->retryChargeAttempts();
     check(!$stripe->charges && !$stripe->confirms && $stripe->intents['pi_test1']->status === 'canceled', 'Recovery cancels a claimed renewal debit after opt-out');
 });
+// Auto Pay is on for the account, and the first charge of its renewal was sent but never answered.
+$choice = ['enabled' => true, 'agreement_id' => 4, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT];
+$interruptedRenewal = function ($invoice, $stripe) use ($gateway, $renewalFixture, $choice) {
+    $service = $renewalFixture($invoice, $stripe);
+    foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+    unset($row);
+    $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
+    $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
+    $gateway->charge($invoice, 20, new BillingAgreement);
+    same('The native reservation has an interrupted send', 'sent', (checkoutCommand($invoice)['state'] ?? null));
+    return $service;
+};
 foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
-    $run('renewal-sending-consent-' . $mode, function ($invoice, $stripe) use ($gateway, $renewalFixture, $mode) {
-        $service = $renewalFixture($invoice, $stripe);
-        foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
-        unset($row);
-        $choice = ['enabled' => true, 'agreement_id' => 4, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT];
-        $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
-        $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
-        $gateway->charge($invoice, 20, new BillingAgreement);
-        same('The native reservation has an interrupted send', 'sent', (checkoutCommand($invoice)['state'] ?? null));
+    $run('renewal-sending-consent-' . $mode, function ($invoice, $stripe) use ($gateway, $interruptedRenewal, $choice, $mode) {
+        $service = $interruptedRenewal($invoice, $stripe);
         if ($mode === 'off-on') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request(['enabled' => false]));
         if ($mode !== 'unchanged') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request($choice));
         same('The same saved card is linked when recovery resumes', 4, $service->billing_agreement_id);
@@ -70,6 +75,29 @@ foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
         }
     });
 }
+$run('renewal-coverage-held', function ($invoice, $stripe) use ($gateway, $interruptedRenewal) {
+    $interruptedRenewal($invoice, $stripe);
+    foreach (['funds', 'action', 'sent'] as $state) {
+        seedCheckoutCommand($invoice, ['state' => $state]);
+        same('A payment on its way, at the bank or unanswered is still covered: ' . $state, true, $gateway->autoPayCoversInvoice($invoice));
+    }
+    $stripe->failure = fn ($verb, $path) => $path === '/payment_intents/pi_test1' ? throw new RequestException(404) : null;
+    $gateway->retryChargeAttempts();
+    same('The retry job holds a payment Stripe cannot find', 'hold', checkoutCommand($invoice)['state']);
+    same('Auto Pay does not cover an invoice whose payment staff must check', false, $gateway->autoPayCoversInvoice($invoice));
+});
+$run('renewal-coverage-paused', function ($invoice, $stripe) use ($gateway, $interruptedRenewal) {
+    $interruptedRenewal($invoice, $stripe);
+    $stripe->beforeConfirm = null;
+    $stripe->status = 'succeeded';
+    Gateway::$enabled = false;
+    try {
+        $gateway->retryChargeAttempts();
+        check(!$stripe->charges && $invoice->status === 'pending', 'The retry job collects nothing while payments are paused');
+        same('Auto Pay does not cover an invoice while payments are paused', false, $gateway->autoPayCoversInvoice($invoice));
+    } finally { Gateway::$enabled = true; }
+    same('Payments that resume cover the invoice again', true, $gateway->autoPayCoversInvoice($invoice));
+});
 $run('renewal-sending-service-relinked', function ($invoice, $stripe) use ($gateway, $renewalFixture) {
     $service = $renewalFixture($invoice, $stripe);
     // The model fake does not dispatch updating events; call the production pre-update handler.
@@ -509,6 +537,9 @@ try {
             $service = $renewalFixture($invoice, $stripe);
             $initialRefusal($invoice);
             same('A declined renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
+            Gateway::$enabled = false;
+            same('Paused payments publish no next try', null, $nextTry($invoice));
+            Gateway::$enabled = true;
             match ($stop) {
                 'opt-out', 'account-default-only' => $service->billing_agreement_id = null,
                 'agreement-change' => $service->billing_agreement_id = 5,

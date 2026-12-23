@@ -1060,6 +1060,22 @@ $cases['ledger-dispute-pages'] = ['seed' => function () use ($ledgerSeed, $ledge
         && count($last) === 1 && $last[0]['allocation_key'] === 'stripe:dispute:cutoff' && $next($last) === []
         && $page === $gateway->lostDisputes(0, '', 2) && !$GLOBALS['stripeCalls'];
 }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === true];
+// MariaDB compares ids without case or trailing spaces. A copy of either kind on another invoice leaves a payment unproven,
+// whether its invoice is read alone, in a list or under the lock.
+$cases['ledger-id-copies'] = ['seed' => function () use ($gateway) {
+    foreach ([943, 944, 945] as $id) { customerInvoice(7, $id); settle($gateway, $id); }
+    $row = array_diff_key((array) DB::table('invoice_transactions')->where('invoice_id', 945)->first(), ['id' => 0]);
+    foreach (['PI_943', 'pi_944 '] as $copy) DB::table('invoice_transactions')->insert(['transaction_id' => $copy] + $row);
+}, 'pause' => '/^ledger-id-copies$/', 'a' => function ($gateway) {
+    pausePoint('ledger-id-copies');
+    $list = $gateway->receiptPostingFactsFor(array_map(fn ($id) => Invoice::findOrFail($id), [945, 943, 944]));
+    foreach ($list as $id => $facts) {
+        check($facts === $gateway->receiptPostingFacts(Invoice::findOrFail($id)), 'An invoice has the same facts alone and in a list: ' . $id);
+        check($facts === invoke($gateway, 'withPaymentLock', Invoice::findOrFail($id), fn ($user, $current) =>
+            ['authoritative' => false] + $gateway->receiptPostingFacts($current, locked: true)), 'The lock reads the same facts: ' . $id);
+    }
+    return array_keys(array_filter($list, fn ($facts) => $facts['invalid']));
+}, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === [943, 944]];
 // Verify native nullability changes with AE's populated key, and AE rollback/reinstall.
 if ($install) {
     // Tripwire: AE's receipt key depends on these native columns. A Paymenter pin that changes one fails here.
