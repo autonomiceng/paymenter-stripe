@@ -80,19 +80,12 @@ final class Ledger
         return $ids->mapWithKeys(fn ($id) => [$id => $rows->get($id, collect())->map(fn ($row) => (array) self::receiptRow($row))->all()])->all();
     }
 
-    /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
-    public static function lostDisputes(int $afterAt, string $afterKey, int $limit): array
+    /** The invoices with an entry of one of these kinds in one of these states, in one read. $undecided: only while Stripe has not said how its cash ended. @return list<int> */
+    public static function invoicesWith(array $kinds, array $states, bool $undecided = false): array
     {
-        abort_unless(DB::transactionLevel() === 0, 409);
-        abort_unless($limit > 0, 409);
-        $key = DB::connection()->getDriverName() === 'sqlite'
-            ? "(payment_intent_id || ':' || allocation_key) COLLATE BINARY" : "BINARY CONCAT(payment_intent_id, ':', allocation_key)";
-        return self::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'lost')
-            ->where('updated_at', '<=', time() - 300)
-            ->where(fn ($q) => $q->where('updated_at', '>', $afterAt)
-                ->orWhere(fn ($q) => $q->where('updated_at', $afterAt)->whereRaw("$key > ?", [$afterKey])))
-            ->orderBy('updated_at')->orderByRaw($key)->limit($limit)
-            ->get()->map(fn ($row) => (array) self::receiptRow($row))->all();
+        return self::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
+            ->when($undecided, fn ($rows) => $rows->whereNull('cash_status'))
+            ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
     }
 
     public static function receiptReturnStatus(Invoice $invoice, string $paymentIntentId, string $allocationKey): ?array

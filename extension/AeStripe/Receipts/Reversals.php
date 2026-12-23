@@ -199,6 +199,20 @@ final class Reversals
             self::judge($row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
     }
 
+    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, so a list can tell them from paid ones in one read. Ours in review counts until Stripe says how it ended. @return list<int> */
+    public static function pendingRefundInvoices(): array
+    {
+        return Ledger::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
+    }
+
+    /** Read-only: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return list<int> */
+    public static function refundReviews(): array
+    {
+        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
+        $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
+        return array_values(array_unique([...Ledger::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
+    }
+
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
     {
         $actor = Auth::user();

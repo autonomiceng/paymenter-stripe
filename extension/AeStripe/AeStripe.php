@@ -20,7 +20,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Bindings;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger, Reversals};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger, Reversals};
 
 // Core autoloads installed extensions from extensions/; this finds the classes of a copy loaded from anywhere else, as
 // the uploader and tests load it.
@@ -404,7 +404,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function lostDisputes(int $afterAt, string $afterKey, int $limit): array
     {
-        return Ledger::lostDisputes($afterAt, $afterKey, $limit);
+        return Disputes::lostDisputes($afterAt, $afterKey, $limit);
     }
 
     public function accountDisputes(User $user): array
@@ -443,51 +443,34 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Reversals::invoiceReversalReviews($invoice);
     }
 
-    /** Read-only staff counts: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
     public static function evidenceDue(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
-            ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
-            ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
+        return Disputes::evidenceDueByInvoice();
     }
 
-    /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
     public static function openDisputes(): array
     {
-        return self::invoicesWith([EntryKind::Dispute], ['open', 'inquiry']);
+        return Disputes::openDisputes();
     }
 
-    /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
     public static function lostDisputeInvoices(): array
     {
-        return self::invoicesWith([EntryKind::Dispute], ['lost']);
+        return Disputes::lostDisputeInvoices();
     }
 
-    /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, for the same lists. Ours in review counts until Stripe says how it ended. @return list<int> */
     public static function pendingRefundInvoices(): array
     {
-        return self::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
+        return Reversals::pendingRefundInvoices();
     }
 
-    /** Read-only: whether everything paid for the service's current term went back to the customer. A dispute's loss does not count while its bill covers it. */
     public static function paymentReturned(Service $service): bool
     {
-        return Receipts\Disputes::paymentReturned($service);
+        return Disputes::paymentReturned($service);
     }
 
-    private static function invoicesWith(array $kinds, array $states, bool $undecided = false): array
-    {
-        return Ledger::receiptRows()->whereIn('kind', array_column($kinds, 'value'))->whereIn('state', $states)
-            ->when($undecided, fn ($rows) => $rows->whereNull('cash_status'))
-            ->distinct()->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
-    }
-
-    /** Read-only staff counts: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return array<int> */
     public static function refundReviews(): array
     {
-        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
-        $outside = array_filter(Reversals::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
-        return array_values(array_unique([...self::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
+        return Reversals::refundReviews();
     }
 
     public function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
