@@ -14,7 +14,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A dispute is its ledger row: Stripe's id in dispute_id, the evidence due date when it opened (epoch seconds) in
+ * A dispute is its ledger row: Stripe's id in dispute_id, the date its reply is due (epoch seconds) in
  * evidence_due_at, the fee Stripe took for it, which a win does not return, in fee_minor, and once lost, its bill's
  * invoice id in bill_invoice_id.
  * What a dispute does to the account. It runs once per new dispute state or amount, inside the locked recording, so a replay
@@ -28,6 +28,8 @@ final class Disputes
 {
     /** A row per service the account's disputes hold; only this class reads or writes it. */
     private const HOLDS = 'ae_stripe_service_holds';
+    /** Ledger states the bank has not closed: a dispute or an inquiry, which may still need a reply. */
+    public const UNDECIDED = ['open', 'inquiry'];
     /** True only while settle() sets the expiry of held services. */
     private static bool $settling = false;
 
@@ -42,7 +44,7 @@ final class Disputes
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
-        if ($state === 'open') self::storeEvidenceDue($current, $dispute, $key);
+        if (in_array($state, self::UNDECIDED, true)) self::storeEvidenceDue($current, $dispute, $key);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
         $fee = DisputeRead::fee($dispute, $current->currency_code);
         if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $fee ? Money::toMinorUnits($customerFee ?? 0, $current->currency_code) : 0);
@@ -54,11 +56,10 @@ final class Disputes
         return $facts + self::settle((int) $user->id);
     }
 
-    /** Also on a replay of an open dispute. Once evidence is submitted (under_review), none is due. */
+    /** Also on a replay of an open dispute or inquiry. None is due once the reply is sent, or when Stripe names no date. */
     public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
     {
-        if (($dispute->status ?? null) === 'under_review') self::entry($current, $key)->update(['evidence_due_at' => null]);
-        elseif ($due = DisputeRead::due($dispute)) self::entry($current, $key)->update(['evidence_due_at' => $due]);
+        self::entry($current, $key)->update(['evidence_due_at' => DisputeRead::due($dispute)]);
     }
 
     /**
@@ -308,10 +309,10 @@ final class Disputes
             ->get()->map(fn ($row) => (array) Ledger::receiptRow($row))->all();
     }
 
-    /** Read-only: each invoice with an open dispute that still needs evidence => its earliest due date (epoch seconds). */
+    /** Read-only: each invoice with an open dispute or inquiry that still needs a reply => its earliest due date (epoch seconds). */
     public static function evidenceDue(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'open')->whereNotNull('evidence_due_at')
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', self::UNDECIDED)->whereNotNull('evidence_due_at')
             ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
             ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
     }
@@ -319,7 +320,7 @@ final class Disputes
     /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
     public static function openDisputes(): array
     {
-        return Ledger::invoicesWith([EntryKind::Dispute], ['open', 'inquiry']);
+        return Ledger::invoicesWith([EntryKind::Dispute], self::UNDECIDED);
     }
 
     /** Read-only: the invoices with a lost dispute, for the same lists. @return list<int> */
