@@ -59,6 +59,10 @@ gets `bank_check`. A newer Pay
 of theirs replaces any check they left pending. Themes must require `turnOnAutoPayAndPay()`
 before offering to pay open invoices from the Turn on dialog.
 
+Read `autoPayOffered($user)` before offering Turn on beside a payment: false when
+`turnOnAutoPayAndPay()` would refuse it (Auto Pay is on, a service that isn't cancelled is
+linked to a saved card, the customer pays one time only, or payments are paused).
+
 Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an open
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, a renewal whose retries stopped, a
@@ -120,37 +124,6 @@ renewal or a renewal retry starts it, are refused with their own words before St
 A payment or card setup started earlier still settles and shows its result, but keeps no card and turns nothing on,
 even when the account changes while Stripe checks the card: the card Stripe attached is detached, and a failed detach
 is retried by the webhook or the saved-card notice retry.
-
-## Dates for every service opt-in
-
-Call `autoPayDates($service)` before showing either a customer or staff Auto Pay
-choice, including the service modal and domain page. For the invoice's “Also turn on
-Auto Pay for the recurring services” choice, the extension checkout passes its pay view
-`$autoPayDates`, a map of those dates keyed by owned recurring service ID.
-These are service preferences, even when selected from an invoice page.
-
-All dates are Y-m-d in the billing calendar. The array contains `service_id`,
-`invoice_on`, `charge_on`, `charge_timing: invoice_creation` and `state`:
-
-- `scheduled`: show both dates, e.g. “Invoice Nov 24. Auto Pay Nov 24.” Hosting uses
-  native `settings.cronjob_invoice` (default seven days); Domains uses its owner-scoped
-  `RenewalAuthority::calendar()`, never the due date or hosting offset.
-- `next_billing_run`: `invoice_on` is the overdue calendar date and `charge_on` is null.
-  Say “The renewal invoice will be issued and charged within a day.” A scheduler's future
-  run time cannot be promised from a date-only calendar.
-- `existing_invoice`: `invoice_id` and `invoice_on` identify an existing native unpaid
-  invoice; a retained Domains invoice provides `invoice_url` instead. `charge_on` is null. Say “Pay the open invoice. Auto Pay applies to future
-  renewals.” Turning on Auto Pay does not submit a debit for that invoice.
-- `not_scheduled`: no renewal charge is scheduled (inactive, free, cancelled or renewal
-  stopped). Newly ordered services can acquire a default before their calendar exists.
-- `missing`: the service should have a calendar but does not. Show “Missing” with a
-  link to the service/support so it can be fixed; never invent a charge date. Missing
-  published Domains authorization also yields Missing.
-
-These methods read local models only and do not create invoices or charge. Retained
-Domains renewal lines have no native service reference and are deliberately absent
-from the native invoice recurring-service selector; use the domain/service page for
-its Auto Pay control. A watched hosting domain never changes the hosting calendar.
 
 ## Refused native renewal payments
 

@@ -286,9 +286,7 @@ namespace App\Models {
         public static $row;
         public $currency, $plan, $product, $properties;
         public $expires_at = null, $cancellation = null, $user;
-        public array $pendingInvoices = [];
         public function getMorphClass() { return self::class; }
-        public function invoices() { return new Query($this->pendingInvoices[0] ?? null); }
         public static function where($key, $value) { return new Query(self::$row && self::$row->$key === $value ? self::$row : null, Service::class); }
         public function update($values) { foreach ($values as $key => $value) $this->$key = $value; }
         public function properties() { return $this->properties; }

@@ -243,31 +243,6 @@ final class Account
         return $services;
     }
 
-    /** Local read-only dates for account, service and invoice opt-ins. No provider calls. */
-    public static function autoPayDates(Service $service): array
-    {
-        $dates = ['service_id' => (int) $service->id, 'invoice_on' => null, 'charge_on' => null,
-            'charge_timing' => 'invoice_creation', 'state' => 'not_scheduled'];
-        if (($service->plan?->type ?? null) !== 'recurring' || $service->status !== 'active'
-            || $service->cancellation || $service->price <= 0) return $dates;
-        $dates['state'] = 'missing';
-        $pending = $service->invoices()->where('status', 'pending')->first();
-        if ($pending) return array_replace($dates, ['state' => 'existing_invoice',
-            'invoice_on' => $pending->created_at?->format('Y-m-d'), 'invoice_id' => (int) $pending->id]);
-        if (DomainsRenewal::isService($service)) {
-            [$dates, $issue] = DomainsRenewal::calendar($service, $dates);
-        } else {
-            $expiry = $service->expires_at;
-            $issue = $expiry ? \DateTimeImmutable::createFromInterface($expiry)
-                ->modify(sprintf('%+d days', -(int) config('settings.cronjob_invoice', 7)))->format('Y-m-d') : null;
-        }
-        if (!$issue) return $dates;
-        // An overdue calendar date is not a promise to charge in the past.
-        $today = now()->format('Y-m-d');
-        return array_replace($dates, ['invoice_on' => $issue, 'charge_on' => $issue > $today ? $issue : null,
-            'state' => $issue <= $today ? 'next_billing_run' : 'scheduled']);
-    }
-
     /**
      * Whether Auto Pay will pay this open invoice: null while Auto Pay is off (nothing to say), true while a
      * renewal charge or retry is still planned for it and may go out, false otherwise. Auto Pay charges renewal invoices
@@ -284,18 +259,5 @@ final class Account
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal->authority[DomainsRenewal::CONTEXT])
             || ($renewal->authority['generation'] ?? null) === self::autoPayGeneration($user);
-    }
-
-    public static function invoiceAutoPayDates(Invoice $invoice): array
-    {
-        $dates = [];
-        foreach ($invoice->items as $item) {
-            if ($item->reference_type !== (new Service)->getMorphClass()) continue;
-            $service = $item->reference;
-            if ($service && $service->user_id == $invoice->user_id && ($service->plan?->type ?? null) === 'recurring') {
-                $dates[$service->id] = self::autoPayDates($service);
-            }
-        }
-        return $dates;
     }
 }

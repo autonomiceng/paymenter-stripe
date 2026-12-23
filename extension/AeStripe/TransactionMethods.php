@@ -17,10 +17,21 @@ final class TransactionMethods
      */
     public static function recorded(InvoiceTransaction $transaction): ?array
     {
-        if (!$transaction->exists || !Schema::hasTable('ae_stripe_transaction_methods')) return null;
-        $row = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $transaction->getKey())->first(['label', 'failure_reason']);
-        if (!$row) return null;
-        $label = is_string($row->label) && trim($row->label) !== '' ? trim($row->label) : null;
-        return ['label' => $label, 'failure_reason' => ($row->failure_reason ?? null) ?: null];
+        return array_values(self::recordedFor([$transaction]))[0] ?? null;
+    }
+
+    /**
+     * recorded() for a list of payments, by payment id, from one read. A payment with nothing recorded is left out.
+     *
+     * @param  iterable<InvoiceTransaction>  $transactions
+     * @return array<int, array{label: ?string, failure_reason: ?string}>
+     */
+    public static function recordedFor(iterable $transactions): array
+    {
+        $ids = collect($transactions)->filter(fn ($transaction) => $transaction->exists)->map(fn ($transaction) => $transaction->getKey());
+        if ($ids->isEmpty() || !Schema::hasTable('ae_stripe_transaction_methods')) return [];
+        return DB::table('ae_stripe_transaction_methods')->whereIntegerInRaw('invoice_transaction_id', $ids)
+            ->get(['invoice_transaction_id', 'label', 'failure_reason'])->mapWithKeys(fn ($row) => [(int) $row->invoice_transaction_id => [
+                'label' => trim((string) $row->label) ?: null, 'failure_reason' => $row->failure_reason ?: null]])->all();
     }
 }

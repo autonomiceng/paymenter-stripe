@@ -96,11 +96,4 @@ final class DomainsRenewal
     {
         return self::authority()?->renewalAutoPayStillAllowed($invoiceId, $expected);
     }
-
-    /** Calendar fields and the next issue date, if any. */
-    public static function calendar(Service $service, array $dates): array
-    {
-        try { return self::authority()?->calendar($service, $dates) ?? [$dates, null]; }
-        catch (\Throwable $e) { report($e); return [$dates, null]; }
-    }
 }

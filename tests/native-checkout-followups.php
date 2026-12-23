@@ -235,7 +235,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
             [$rules::ONE_TIME_ONLY, fn () => $gateway->turnOnAutoPayAndPay($user, $old, [[$invoice, '20']], $consent)],
             [$rules::ONE_TIME_ONLY, fn () => $gateway->saveAutoPayDefault($post(['enabled' => true, 'agreement_id' => $old->id, 'consent' => true, 'version' => $consent]))],
         ];
-        $assert(invoke($gateway, 'autoPayOffered', $user) === !$on, 'The pay dialog offers Auto Pay only with the policy off.');
+        $assert($gateway->autoPayOffered($user) === !$on, 'The pay dialog offers Auto Pay only with the policy off.');
         foreach ($words as $index => [$expected, $act]) {
             $message = $refusal($act);
             $assert($on ? $message === $expected : $message !== $expected, "Policy refusal $index: " . $message);

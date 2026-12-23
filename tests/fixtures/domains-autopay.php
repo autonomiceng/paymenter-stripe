@@ -26,16 +26,13 @@ class TestDomainsAutoPay implements RenewalAuthority
     public static bool $unavailable = false;
     /** Whether the case reads the next try, which takes no locks, rather than charging. */
     public static bool $planned = false;
-    public static array $calendar = [[], null];
     public static function bind(bool $bound = true): void
     {
         if ($bound) $GLOBALS['fakeBindings'][RenewalAuthority::class] = self::class;
         else unset($GLOBALS['fakeBindings'][RenewalAuthority::class]);
     }
-    public function calendar(\App\Models\Service $service, array $dates): array
-    {
-        return [array_replace($dates, self::$calendar[0]), self::$calendar[1]];
-    }
+    // The pinned contract still declares it and nothing here calls it. Remove it with the next pin.
+    public function calendar(\App\Models\Service $service, array $dates): array { return [$dates, null]; }
     public function renewalAutoPayContext(int $invoiceId): ?array
     {
         check(\Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Domains enrollment runs outside payment transactions');

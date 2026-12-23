@@ -100,7 +100,7 @@ enroll services through a webhook or redirect. Existing agreements stay unchange
 The line appears before the Stripe controls, so the customer reads it before
 choosing. Choosing Link or Save card is the agreement: the form records consent
 before it confirms, and no choice waits on a box or fails for a missing tick. The separate account switch requires fresh `auto_pay_account_v3` consent;
-see [Auto Pay integration](auto-pay.md) for the theme calls and dates.
+see [Auto Pay integration](auto-pay.md) for the theme calls.
 
 Checkout's opt-in covers card and Link only. New-card token collection and confirmation
 use matching card and Link `setup_future_usage`: `off_session` when checked, `none` otherwise.
