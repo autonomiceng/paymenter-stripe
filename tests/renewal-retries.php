@@ -537,6 +537,9 @@ try {
             $service = $renewalFixture($invoice, $stripe);
             $initialRefusal($invoice);
             same('A declined renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
+            Gateway::$enabled = false;
+            same('Paused payments publish no next try', null, $nextTry($invoice));
+            Gateway::$enabled = true;
             match ($stop) {
                 'opt-out', 'account-default-only' => $service->billing_agreement_id = null,
                 'agreement-change' => $service->billing_agreement_id = 5,
