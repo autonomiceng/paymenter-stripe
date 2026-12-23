@@ -4,6 +4,7 @@ import './entered.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { pageSignal } from './Support/page-signal.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const views = new URL('../extension/AeStripe/resources/views/', import.meta.url);
@@ -132,6 +133,9 @@ try {
     page.setDefaultTimeout(5000);
     let captures;
     await page.exposeFunction('capture', (event, ...args) => captures[event](...args));
+    const until = await pageSignal(page);
+    const formReady = () => until(() => shown('#submit')?.disabled === false);
+    const alertShown = () => until(() => shown('[role=alert]')?.textContent.length > 0);
 
     // Navigation resets fixture globals, event listeners and form state on the shared page.
     async function openFixture({viewport = mobile, url = 'https://example.com/checkout', body = '', capture = {}} = {}) {
@@ -144,9 +148,14 @@ try {
         await page.goto(url);
     }
 
-    // Activate the HTML button directly except where the check needs pointer scrolling.
+    // Press controls directly except where the check needs pointer scrolling.
     const submitButton = page.locator('#submit');
-    const submitForm = () => submitButton.evaluate(button => button.click());
+    const submitForm = () => page.evaluate(() => press('#submit'));
+    const tick = (box, on) => page.evaluate(async ([box, on]) => {
+        await until(() => shown(box)?.disabled === false);
+        if (shown(box).checked !== on) await press(box);
+        if (document.querySelector(box).checked !== on) throw new Error(`${box} did not change`);
+    }, [box, on]);
     const forms = process.argv.slice(2).length ? process.argv.slice(2) : ['pay', 'billing-agreement'];
     const cases = forms.flatMap(name => [
         [name, 'above_card', 'create'],
@@ -160,7 +169,7 @@ try {
         await installStripe(page, expressThrows);
         await page.setContent(render(name, linkDisplay, businessName));
         if (name === 'pay') {
-            await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
+            await formReady();
             assert.equal(await page.locator('script[src]').count(), 0, 'Stripe.js already on the page needs no second request');
             const options = await page.evaluate(() => elementOptions);
             assert.equal(options.mode, 'payment');
@@ -223,22 +232,29 @@ try {
         const fallback = name === 'pay' ? 'Could not check the payment. Refresh the invoice for its status.' : 'Could not save your payment method. Try again.';
         // These fail before the payment is sent, so the message must not send the customer to check its status.
         const unsent = name === 'pay' ? ['updates', 'confirmation'] : [];
-        for (const failure of ['network', 'confirmation', ...(name === 'pay' ? ['updates', 'server-decline'] : []), 'consent', 'decline']) {
-            await page.evaluate(value => { window.failure = value; }, failure);
-            const before = await page.evaluate(() => confirms);
-            const clearsBefore = await page.evaluate(() => clears);
-            if (failure === 'server-decline') await submitButton.click();
-            else await submitForm();
+        // How a submit fails does not depend on where Link sits, so one layout runs every failure and the others one decline.
+        const main = linkDisplay === 'above_card' && !expressThrows && businessName;
+        for (const failure of main ? ['network', 'confirmation', ...(name === 'pay' ? ['updates', 'server-decline'] : []), 'consent', 'decline'] : ['decline']) {
             const expected = failure === 'decline' ? 'Your card was declined.' : failure === 'server-decline' ? 'Server decline wording.' : failure === 'consent'
                 ? 'Could not record payment preferences. Refresh the invoice.' : fallback; // Both forms show the server's sentence.
-            await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
-            await page.evaluate(() => window.clearChange);
-            const shown = await page.locator('[role=alert]').textContent();
+            // A pointer click starts from the real scroll position, which the alert must then come into view from.
+            const pointer = failure === 'server-decline';
+            const outcome = page.evaluate(async ({failure, pointer}) => {
+                window.failure = failure;
+                const before = {confirms, clears};
+                if (pointer) await new Promise(submitted => document.addEventListener('submit', submitted, {once: true}));
+                else await press('#submit');
+                // Retry stays available after every failure.
+                await until(() => shown('[role=alert]')?.textContent.length > 0 && shown('#submit')?.disabled === false);
+                await window.clearChange;
+                return {shown: document.querySelector('[role=alert]').textContent, confirmed: confirms - before.confirms, cleared: clears - before.clears};
+            }, {failure, pointer});
+            if (pointer) await submitButton.click();
+            const {shown, confirmed, cleared} = await outcome;
             if (unsent.includes(failure)) assert(shown !== fallback && !/tokenize/.test(shown), `${name}: ${failure} asks for a retry, not a status check`);
             else assert.equal(shown, expected, `${name}: ${failure}`);
-            assert.equal(await page.locator('#submit').isEnabled(), true, `${name}: retry stays available after ${failure}`);
             // Errors retain the entered details so the customer can correct and resubmit them.
-            assert.equal(await page.evaluate(() => clears) - clearsBefore, 0, `${name}: ${failure} retains the card form for retry`);
+            assert.equal(cleared, 0, `${name}: ${failure} retains the card form for retry`);
             if (failure === 'server-decline') {
                 const alert = await page.locator('[role=alert]').boundingBox();
                 assert(alert && alert.y >= 0 && alert.y + alert.height <= 844,
@@ -250,7 +266,7 @@ try {
                 assert.equal(await page.locator('[role=alert]').textContent(), '',
                     'Entering another card clears the decline');
             }
-            if (['network', 'consent', ...unsent].includes(failure)) assert.equal(await page.evaluate(() => confirms), before, 'Failed preparation cannot confirm');
+            if (['network', 'consent', ...unsent].includes(failure)) assert.equal(confirmed, 0, 'Failed preparation cannot confirm');
         }
         if (name === 'billing-agreement' && linkDisplay === 'above_card' && !expressThrows) {
             assert.equal(await page.locator('#express-checkout').isVisible(), true);
@@ -301,7 +317,7 @@ try {
                     async json() { return {status: 'requires_action', client_secret: 'fixture-secret'}; }}); });
             });
             const beforeCard = await page.evaluate(() => confirms);
-            await page.locator('#submit').click();
+            await submitForm();
             await page.waitForFunction(() => typeof window.releaseConfirm === 'function');
             assert.equal(await page.locator('#submit').isEnabled(), false, 'Save card waits while the card saves');
             assert.equal(await page.locator('#express-checkout').evaluate(element => element.inert), true);
@@ -341,14 +357,14 @@ try {
                 assert.equal(await page.locator('#save-card').isEnabled(), false, 'Unavailable Link cannot enable saving a bank method');
                 await page.evaluate(() => elementHandlers.expressCheckout.availablepaymentmethodschange({paymentMethods: {link: {available: true}}}));
                 for (const save of [false, true]) {
-                    await page.locator('#save-card').setChecked(save);
+                    await tick('#save-card', save);
                     await page.evaluate(async () => {
                         await elementHandlers.expressCheckout.confirm({expressPaymentType: 'link', paymentFailed: value => linkFailures.push(value)});
                     });
                     assert.equal(await page.locator('[role=alert]').textContent(), 'The invoice balance changed. Refresh before paying.');
                     assert.equal(await page.locator('#submit').isEnabled(), true, 'A refused Link payment permits retry');
                 }
-                await page.locator('#submit').click();
+                await submitForm();
                 await page.waitForFunction(() => linkRequests.length === 3);
                 assert.deepEqual((await page.evaluate(() => linkRequests)).map(r => ({...r, body: paymentFields(r.body)})), [false, true, false].map(save => ({
                     url: '/extensions.gateways.ae-stripe.confirm', method: 'POST', csrf: 'fixture-csrf',
@@ -397,7 +413,7 @@ try {
             const returns = await recordReturns(page);
             await page.evaluate(() => { window.failure = 'action-success'; });
             const sent = returns.next();
-            await page.locator('#submit').click();
+            await submitForm();
             await sent;
             assert.equal(await page.locator('[role=alert]').textContent(), '', 'Card setup confirms after Express creation fails');
             assert.deepEqual([...returns], savedReturn);
@@ -431,9 +447,9 @@ try {
             });
         }, decline);
         await page.setContent(render('pay', 'above_card', 'Fixture Hosting', true, true));
-        await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
+        await formReady();
         assert.equal(await page.locator('#save-card').isChecked(), true, 'Resume keeps the original save consent');
-        await page.locator('#submit').click();
+        await submitForm();
         await page.waitForFunction(() => requests.length >= 1 && !document.querySelector('#submit').classList.contains('hidden'));
         assert.equal(await page.locator('#submit').isDisabled(), true,
             'A declined resumed payment cannot submit another card in tokenless mode');
@@ -492,15 +508,15 @@ try {
         await page.setContent(render('pay', 'above_card', 'Fixture Hosting'));
         // Writing the page drops earlier listeners, so this one goes on after it.
         await page.evaluate(() => window.addEventListener('ae-stripe:payment-failed', () => failedEvents++));
-        await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
+        await formReady();
         await page.evaluate(() => { submitError = {type: 'validation_error', message: 'Your card number is incomplete.'}; });
-        await page.locator('#submit').click();
-        await page.waitForFunction(() => document.querySelector('#submit').disabled === false);
+        await submitForm();
+        await formReady();
         assert.equal(await page.evaluate(() => requests.length), 0, 'An unfinished card makes no server request');
         assert.equal(await page.locator('[role=alert]').textContent(), '', 'Field errors are not repeated under the form');
         await page.evaluate(() => { submitError = null; handlers.change({empty: false, complete: true, value: {type: 'card'}}); });
-        await page.locator('#submit').click();
-        await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
+        await submitForm();
+        await alertShown();
         assert.equal(await page.locator('[role=alert]').textContent(), shown, `A ${nextError.code} bank check shows its reason`);
         assert.deepEqual(await page.evaluate(() => [requests.length, actions, clears, failedEvents]), [2, 1, 0, 1],
             'The server reads the refusal once, retains the card and the page can show the failed row');
@@ -534,8 +550,8 @@ try {
         assert.equal(await page.locator('[role=alert]').textContent(), '', `${at}: no error before a choice`);
         for (const choice of ['Link', 'card']) {
             if (choice === 'Link') await page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
-            else await page.getByRole('button', {name: 'Save card'}).click();
-            await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.length > 0);
+            else await submitForm();
+            await alertShown();
             assert.equal(await page.evaluate(() => confirms), 0, `${at}: failed ${choice} consent cannot confirm setup`);
             assert.equal(await page.locator('#submit').isEnabled(), true, `${at}: failed ${choice} consent permits retry`);
         }
@@ -546,7 +562,7 @@ try {
         await page.evaluate(() => {consentOk = true; setupRequests = []; linkFailures = [];});
         const sent = returns.next();
         if (choice === 'Link') await page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
-        else await page.getByRole('button', {name: 'Save card'}).click();
+        else await submitForm();
         await sent;
         assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/confirm', body: setupBody}],
             `${at}: choosing ${choice} records the agreement with the card in one request`);
@@ -604,20 +620,20 @@ try {
         const offered = scenario.startsWith('auto-pay');
         const autoPay = offered && scenario !== 'auto-pay-unticked';
         await page.setContent(render('pay', 'above_card', 'Fixture Hosting', false, false, 1099, undefined, {autoPay: offered}));
-        await page.waitForFunction(() => document.querySelector('#submit')?.disabled === false);
+        await formReady();
         // A filled card reports complete, so Pay goes straight to the saving choice and the token.
         await page.evaluate(() => handlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
         assert.equal(await page.locator('#auto-pay').count(), offered ? 1 : 0, 'The Auto Pay box is offered only while Auto Pay is off');
         if (offered) {
             assert.equal(await page.locator('#save-card').isChecked(), false, 'Save this card starts unticked');
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Turn on Auto Pay starts unticked');
-            await page.locator('#auto-pay').check();
+            await page.locator('#auto-pay').check(); // The customer's own opt-in stays a pointer click.
             assert.equal(await page.locator('#save-card').isChecked(), true, 'Ticking Auto Pay ticks Save this card');
-            await page.locator('#save-card').uncheck();
+            await tick('#save-card', false);
             assert.equal(await page.locator('#auto-pay').isChecked(), false, 'Unticking Save this card unticks Auto Pay');
             assert.equal(await page.locator('#auto-pay').isEnabled(), true, 'Neither box locks the other');
-            await page.locator(autoPay ? '#auto-pay' : '#save-card').check();
-        } else await page.locator('#save-card').setChecked(scenario.startsWith('save'));
+            if (autoPay) await page.locator('#auto-pay').check(); else await tick('#save-card', true);
+        } else await tick('#save-card', scenario.startsWith('save'));
         const updateOptions = async () => {
             await page.waitForFunction(() => typeof applyOptions === 'function');
             await page.evaluate(() => applyOptions());
@@ -627,7 +643,7 @@ try {
         } else await submitForm();
         await updateOptions();
         if (scenario === 'decline') {
-            await page.waitForFunction(() => document.querySelector('[role=alert]').textContent.includes('Your bank declined'));
+            await until(() => shown('[role=alert]')?.textContent.includes('Your bank declined'));
             assert.equal(await page.locator('#refresh-payment').isVisible(), true,
                 'A fresh-card bank decline offers Refresh payment form');
         } else await page.getByText('Payment received', {exact: true}).waitFor();
@@ -724,7 +740,7 @@ try {
         });
         await page.setContent(render('pay', 'above_card', 'Fixture', false, false, 2000, destination));
         await page.waitForFunction(() => !document.querySelector('#submit').disabled);
-        await page.locator('#submit').click();
+        await submitForm();
         const expected = new URL(destination);
         expected.searchParams.set('checkPayment', 'true'); expected.searchParams.set('saved_notice', 'b'.repeat(32));
         await page.waitForURL(expected.toString());
@@ -750,7 +766,7 @@ try {
         await page.evaluate(() => { window.oldHandlers = {...elementHandlers}; oldHandlers.payment.loaderror({error: {message: 'Element failed'}}); });
         assert.equal(await alert.textContent(), loadError, `${name}: the Payment Element load error is shown`);
         assert.equal(await page.locator('#submit').isDisabled(), true, `${name}: submission stays off`);
-        if (name === 'pay') await page.locator('#save-card').setChecked(true);
+        if (name === 'pay') await tick('#save-card', true);
         await page.evaluate(() => elementHandlers.payment.change({empty: false, complete: false, value: {type: 'card'}}));
         assert.equal(await alert.textContent(), loadError, `${name}: editing keeps the load error`);
         assert.equal(await retry.isVisible(), true, `${name}: editing keeps Try again`);
@@ -916,7 +932,7 @@ try {
         if (outcome === 'unavailable') assert.equal(calls.length, 1, 'A check that cannot open sends nothing');
         // Picking another way to pay clears it; core's theme draws its rows again instead.
         if (!core && !moved) {
-            await page.locator(`input[value="${outcome === 'actionable' ? '01OTHER' : 'gateway-1'}"]`).check();
+            await tick(`input[value="${outcome === 'actionable' ? '01OTHER' : 'gateway-1'}"]`, true);
             assert.equal(await page.locator('[data-ae-stripe-bank-check]').count(), 0, `${outcome}: another choice clears the reason`);
         }
     }
@@ -936,7 +952,7 @@ try {
         const first = runBankCheck(page, check); first.catch(() => {});
         await page.waitForFunction(() => prompts.length === 1);
         await runBankCheck(page, check);
-        await page.locator('input[value="01OTHER"]').check();
+        await tick('input[value="01OTHER"]', true);
         await runBankCheck(page, other);
         const waiting = [['fixture-secret'], [['Could not open the check from your bank. Select Pay to retry.', '01OTHER']]];
         assert.deepEqual(await state(), waiting, 'The same payment opens one check, and another payment says under its card that it waits');

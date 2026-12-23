@@ -6,11 +6,7 @@ register_shutdown_function(static function () use (&$successful) { if (!$success
 $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required.');
 require_once __DIR__ . '/temporary-root.php';
-$root = TemporaryRoot::create('ae-stripe-notices-');
-foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways', 'themes'] as $path) mkdir($root . '/' . $path, 0700, true);
-foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
-foreach (['bootstrap/app.php', 'bootstrap/providers.php', 'composer.json'] as $path) copy($release . '/' . $path, $root . '/' . $path);
-symlink($release . '/themes/default', $root . '/themes/default');
+$root = TemporaryRoot::paymenter($release, 'ae-stripe-notices-', ownThemes: true);
 $themeRoot = getenv('PAY_NOTICE_THEME');
 if ($themeRoot && !is_file($themeRoot . '/views/invoices/show.blade.php')) throw new RuntimeException('Selected native theme is unavailable.');
 $theme = $themeRoot ? 'fixture' : 'default';
@@ -29,7 +25,7 @@ if ($themeRoot) $loader->addPsr4('Paymenter\\Extensions\\Others\\', dirname($the
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 require_once $release . '/app/Classes/helpers.php';
-config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disabled' => true, 'settings.default_currency' => 'USD',
+config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disable' => true, 'settings.default_currency' => 'USD',
     'settings.tax_enabled' => false, 'settings.theme' => $theme, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');
 Illuminate\Support\Facades\Http::preventStrayRequests();
@@ -59,7 +55,7 @@ if ($themeRoot) {
     Illuminate\Support\Facades\Blade::anonymousComponentPath($themeRoot . '/views/components');
 }
 app('translator')->getLoader()->addPath($release . '/lang');
-foreach (['theme' => $theme, 'pagination' => 10, 'default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disabled' => '1'] as $key => $value) {
+foreach (['theme' => $theme, 'pagination' => 10, 'default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disable' => '1'] as $key => $value) {
     App\Models\Setting::withoutEvents(fn () => App\Models\Setting::create(['key' => $key, 'value' => $value]));
 }
 App\Models\Currency::create(['code' => 'USD', 'name' => 'US Dollar', 'format' => '1,000.00', 'prefix' => '$']);

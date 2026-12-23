@@ -35,7 +35,7 @@ if (getenv('PAY_NATIVE_SUITE')) {
     // A separate process: the native suite declares its own helpers on real Paymenter classes. It inherits the
     // descriptors: passing STDOUT rewinds a file log, so the child would overwrite output written before it started.
     $suite = getenv('PAY_NATIVE_SUITE');
-    $suites = $suite === 'receipt-returns' ? ['receipt-return-guards', 'receipt-return-recovery'] : [$suite];
+    $suites = $suite === 'receipt-returns' ? ['receipt-return-guards', 'receipt-return-recovery', 'receipt-return-notices'] : [$suite];
     if ($suite === 'receipt-returns' && str_starts_with((string) getenv('PAY_OFFLINE_SUITE'), 'r3-')) $suites = ['receipt-return-guards'];
     foreach ($suites as $name) {
         putenv('PAY_NATIVE_SUITE=' . $name);

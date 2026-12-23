@@ -3,7 +3,7 @@ use App\Models\{Credit, Role};
 use Illuminate\Support\Facades\DB;
 
 // Review decisions must never become money decisions.
-[$i, $s] = $setup(1099, 10.99); $deliver($s);
+[$i, $s] = $withPayment(1099, 10.99);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
 $work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
@@ -59,7 +59,7 @@ check($gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], '
 rejects($resolve, 'HTTP 409');
 
 // An unsettled sibling is not proof of a clean final refund.
-[$i, $s] = $setup(1099, 10.99); $deliver($s);
+[$i, $s] = $withPayment(1099, 10.99);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
 $s->dispute = (object) ['id' => 'du_review', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'needs_response'];
@@ -73,7 +73,7 @@ check(!array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($i
 // Staff press Refund on a payment Stripe already refunded and disputed, before either event reached us. The request sends
 // nothing and ends by itself once the dispute is recorded, which leaves the resolved refund resolved.
 $actorRole->update(['permissions' => ['admin.invoices.view', 'admin.invoices.update', 'admin.invoice_transactions.update']]);
-[$i, $s] = $setup(1099, 10.99); $deliver($s);
+[$i, $s] = $withPayment(1099, 10.99);
 $actor->forceFill(['role_id' => $actorRole->id])->save(); $actor->unsetRelation('role');
 $s->intent->latest_charge->disputed = true;
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->amount = 1099; $s->refunds['foreign']->status = 'succeeded';

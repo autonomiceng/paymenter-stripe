@@ -14,10 +14,7 @@ $release = getenv('PAY_NATIVE_PINNED_APP') ?: getenv('PAYMENTER_TEST_APP');
 if (!$release || !is_file($release . '/vendor/autoload.php')) throw new RuntimeException('A cached Paymenter test release is required (PAYMENTER_TEST_APP).');
 require_once __DIR__ . '/temporary-root.php';
 require_once __DIR__ . '/fixtures/checkout-command.php';
-$root = TemporaryRoot::create('ae-stripe-native-');
-foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
-foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'themes', 'lang'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
-foreach (['bootstrap/app.php', 'bootstrap/providers.php', 'composer.json'] as $path) copy($release . '/' . $path, $root . '/' . $path);
+$root = TemporaryRoot::paymenter($release, 'ae-stripe-native-');
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'https://paymenter.example.com',
     'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'CACHE_STORE' => 'array', 'QUEUE_CONNECTION' => 'sync',
     'SESSION_DRIVER' => 'array', 'MAIL_MAILER' => 'array', 'LOG_CHANNEL' => 'null', 'APP_TELEMETRY_ENABLED' => 'false'] as $key => $value) {
@@ -31,13 +28,22 @@ try { $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); }
 catch (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); }
 set_exception_handler(function (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); });
 require_once $release . '/app/Classes/helpers.php';
-config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disabled' => true, 'settings.default_currency' => 'USD',
+// A web server boots one application per request, so a job queued for after the response runs once. This process serves
+// many requests with one application, which would run every earlier job again after each of them.
+$terminating = new ReflectionProperty(Illuminate\Foundation\Application::class, 'terminatingCallbacks');
+$booted = $terminating->getValue($app);
+Illuminate\Support\Facades\Event::listen(Illuminate\Foundation\Events\Terminating::class, function () use ($app, $terminating, $booted) {
+    $jobs = array_slice($terminating->getValue($app), count($booted));
+    $terminating->setValue($app, $booted);
+    foreach ($jobs as $job) $app->call($job);
+});
+config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disable' => true, 'settings.default_currency' => 'USD',
     'settings.tax_enabled' => false, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');
 Http::preventStrayRequests();
 Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
 foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php') as $migration) (require $migration)->up();
-foreach (['default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disabled' => '1'] as $key => $value) {
+foreach (['default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disable' => '1'] as $key => $value) {
     App\Models\Setting::withoutEvents(fn () => App\Models\Setting::create(['key' => $key, 'value' => $value]));
 }
 foreach (['USD' => '$', 'EUR' => '€', 'JPY' => '¥', 'ISK' => 'kr', 'UGX' => 'USh'] as $code => $prefix) {
@@ -58,7 +64,7 @@ Illuminate\Support\Facades\Event::listen(Illuminate\Database\Events\TransactionB
 $GLOBALS['nativeBeforeWrite'] = [];
 $GLOBALS['nativeAfterCommit'] = null;
 DB::listen(function (QueryExecuted $query) {
-    if (DB::transactionLevel() > 0 && str_contains($query->sql, '/* for update */') && preg_match('/ from "([a-z_]+)"/', $query->sql, $table)) {
+    if (str_contains($query->sql, '/* for update */') && DB::transactionLevel() > 0 && preg_match('/ from "([a-z_]+)"/', $query->sql, $table)) {
         $GLOBALS['nativeLocks'][$table[1]] = true;
         if ($table[1] === 'ae_stripe_locks') $GLOBALS['nativeScopes'][$query->bindings[0]] = true;
     }
@@ -81,35 +87,44 @@ function nativeWrite(string $sql, array $bindings): ?array
     }
     return null;
 }
-$connection->beforeExecuting(function ($sql, $bindings) {
-    $level = DB::transactionLevel();
+$connection->beforeExecuting(function ($sql, $bindings) use ($connection) {
+    $level = $connection->transactionLevel();
     $locked = str_contains($sql, '/* for update */');
     // Guards that MariaDB and the payment design require but SQLite cannot enforce.
     if (str_starts_with($sql, 'insert into "audits"') && $level === 0) throw new RuntimeException('Review record lock missing');
     if (preg_match('/^select .* from "ae_stripe_payment_reviews"/', $sql) && $level > 0 && !$locked) {
         $id = nativePredicate($sql, $bindings, 'invoice_id');
-        $owner = DB::table('invoices')->where('id', $id)->value('user_id');
+        $owner = nativeOwner('select user_id from invoices where id = ?', $id);
         if (!holdsOwnerScope($owner)) throw new RuntimeException('Review guard needs the owner lock');
     }
     // Existing settlements identify their invoice owner; an absent settlement still requires a user scope.
     if (preg_match('/^select .* from "invoice_transactions" where "transaction_id" = \? and "status" = \?/', $sql) && $level > 0 && !$locked) {
-        $owner = DB::table('invoice_transactions')->join('invoices', 'invoices.id', '=', 'invoice_transactions.invoice_id')
-            ->where('transaction_id', $bindings[0])->value('invoices.user_id');
+        $owner = nativeOwner('select i.user_id from invoice_transactions t join invoices i on i.id = t.invoice_id where t.transaction_id = ?', $bindings[0]);
         if (!holdsOwnerScope($owner)) throw new RuntimeException('Settlement guard needs the owner lock');
     }
     if (preg_match('/^select .* from "ae_stripe_receipt_entries"/', $sql) && $locked && $level === 0) throw new RuntimeException('Return read needs transaction');
-    if (preg_match('/^update "invoice_transactions" set "(?:refunded_amount|amount)" = \? where "id" = \?$/', $sql) && !holdsOwnerScope(DB::table('invoice_transactions')->join('invoices', 'invoices.id', '=', 'invoice_transactions.invoice_id')
-            ->where('invoice_transactions.id', $bindings[1])->value('invoices.user_id'))) {
+    if (preg_match('/^update "invoice_transactions" set "(?:refunded_amount|amount)" = \? where "id" = \?$/', $sql) && !holdsOwnerScope(nativeOwner(
+        'select i.user_id from invoice_transactions t join invoices i on i.id = t.invoice_id where t.id = ?', $bindings[1]))) {
         throw new RuntimeException('Receipt projection requires payment locks');
     }
     if (!$write = nativeWrite($sql, $bindings)) return;
     [$table, $values] = $write;
     if ($table === 'ae_stripe_receipts' && !holdsOwnerScope($values['user_id'])) throw new RuntimeException('Return write needs owner lock');
-    if ($table === 'ae_stripe_receipt_entries' && isset($values['payment_intent_id']) && !holdsOwnerScope(DB::table('ae_stripe_receipts')
-        ->where('intent_id', $values['payment_intent_id'])->value('user_id'))) throw new RuntimeException('Return write needs owner lock');
+    if ($table === 'ae_stripe_receipt_entries' && isset($values['payment_intent_id']) && !holdsOwnerScope(nativeOwner(
+        'select user_id from ae_stripe_receipts where intent_id = ?', $values['payment_intent_id']))) throw new RuntimeException('Return write needs owner lock');
     foreach ($GLOBALS['nativeBeforeWrite'][$table] ?? [] as $hook) $hook($values, $sql);
 });
 
+/** The customer a guard above needs, read straight from SQLite: most statements run a guard, so it must stay cheap. */
+function nativeOwner(string $sql, mixed $key): ?int
+{
+    static $reads = [];
+    $read = $reads[$sql] ??= DB::connection()->getPdo()->prepare($sql);
+    $read->execute([$key]);
+    $owner = $read->fetchColumn();
+    $read->closeCursor();
+    return $owner === false || $owner === null ? null : (int) $owner;
+}
 /** Run a hook before each write to a table; the hook may throw to interrupt the statement. */
 function beforeWrite(string $table, ?callable $hook): void
 {

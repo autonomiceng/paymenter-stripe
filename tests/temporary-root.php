@@ -22,6 +22,21 @@ if (!class_exists('TemporaryRoot', false)) {
             return $path;
         }
 
+        /** A writable Paymenter root whose code is linked from the cached release. Every harness boots from one. */
+        public static function paymenter(string $release, string $prefix, bool $ownThemes = false): string
+        {
+            $root = self::create($prefix);
+            foreach (['bootstrap/cache', 'storage/framework/cache', 'storage/framework/sessions', 'storage/framework/views', 'storage/logs', 'extensions/Gateways'] as $path) mkdir($root . '/' . $path, 0700, true);
+            if ($ownThemes) mkdir($root . '/themes', 0700);
+            foreach (['app', 'config', 'database', 'routes', 'vendor', 'resources', 'public', 'lang', $ownThemes ? 'themes/default' : 'themes'] as $path) symlink($release . '/' . $path, $root . '/' . $path);
+            foreach (['bootstrap/app.php', 'bootstrap/providers.php'] as $path) copy($release . '/' . $path, $root . '/' . $path);
+            // Ignition is a development package that records every query, log entry and job. No production install loads it.
+            $composer = json_decode(file_get_contents($release . '/composer.json'), true, 64, JSON_THROW_ON_ERROR);
+            $composer['extra']['laravel']['dont-discover'][] = 'spatie/laravel-ignition';
+            file_put_contents($root . '/composer.json', json_encode($composer, JSON_THROW_ON_ERROR));
+            return $root;
+        }
+
         public function remove(): void
         {
             if ($this->removed || getmypid() !== $this->owner) return;
