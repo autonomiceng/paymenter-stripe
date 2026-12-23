@@ -26,7 +26,8 @@ $activations = 0;
 Invoice::updated(function ($invoice) use (&$activations) { if ($invoice->wasChanged('status') && $invoice->status === 'paid') ++$activations; });
 $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, $nativeGateway) {
     beforeWrite('ae_stripe_receipt_entries', null); beforeWrite('notifications', null);
-    foreach (['ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'invoice_transactions', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices'] as $table) DB::table($table)->delete();
+    foreach (['ae_stripe_outbox', 'ae_stripe_receipt_entries', 'ae_stripe_receipts', 'invoice_transactions', 'audits', 'notifications', 'credits', 'adjustment_notes', 'invoice_items', 'invoices',
+        'ae_stripe_service_holds', 'service_upgrades', 'services'] as $table) DB::table($table)->delete();
     $owner->properties()->where('key', '!=', 'stripe_id')->delete();
     $owner->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_owner']);
     $owner->forceFill(['role_id' => null])->save();
@@ -69,6 +70,32 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
     return [$invoice, $stripe];
 };
 $deliver = fn ($s) => $gateway->webhook(eventRequest($s->intent));
+/**
+ * Rows of a bill in one state, copied. $reach takes the first bill there through the gateway and says what that must have
+ * left; later cases insert the same rows. Rows of any other table are not copied, so $reach may leave none there.
+ */
+$copied = function (string $state, array $bill, Closure $reach) use ($setup, $gateway) {
+    static $left = [];
+    $tables = ['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'invoice_transactions', 'adjustment_notes'];
+    $state .= ' ' . json_encode($bill);
+    [$invoice, $stripe] = $setup(...$bill);
+    if (!isset($left[$state])) {
+        $reach($invoice, $stripe);
+        check(!$stripe->posts && !$stripe->refunds && !DB::table('ae_stripe_outbox')->exists() && !DB::table('notifications')->exists()
+            && !DB::table('credits')->exists(), 'A copied bill has sent no money and told nobody');
+        foreach ($tables as $table) $rows[$table] = DB::table($table)->get()->map(fn ($row) => array_diff_key((array) $row, ['id' => true]))->all();
+        $left[$state] = [$rows, DB::table('invoices')->value('status')];
+    } else {
+        [$rows, $billStatus] = $left[$state];
+        $gateway->withReceiptScope(7, function () use ($rows, $billStatus) {
+            foreach ($rows as $table => $copies) if ($copies) DB::table($table)->insert($copies);
+            DB::table('invoices')->update(['status' => $billStatus]);
+        });
+    }
+    return [$invoice, $stripe];
+};
+/** A bill with a received payment no larger than its total. An overpayment also sends a refund: use $setup and $deliver. */
+$withPayment = fn (int $amount, float $total, string $currency = 'usd') => $copied('paid', [$amount, $total, $currency], fn ($i, $s) => $deliver($s));
 $refunded = fn () => (float) DB::table('invoice_transactions')->where('transaction_id', 'pi_return')->value('refunded_amount');
 $net = fn () => (float) DB::table('invoice_transactions')->where('status', 'succeeded')->selectRaw('SUM(amount - refunded_amount) as net')->value('net');
 $status = fn ($i, $key = 'excess') => $gateway->receiptReturnStatus($i, 'pi_return', $key);
@@ -77,4 +104,16 @@ $inboxUp = function () {
     beforeWrite('notifications', null);
     // Reach the next retry time without sleeping in these delivery recovery tests.
     DB::table('ae_stripe_outbox')->where('state', 'pending')->update(['next_at' => 0]);
+};
+$noticesTo = fn (int $id) => array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === $id));
+$marked = fn ($service) => DB::table('ae_stripe_service_holds')->where('service_id', $service->id)->exists();
+$loss = fn ($id) => DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $id))->first();
+// Emails queued to the customer about a confirmed refund.
+$refundMails = fn () => DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_return_mail:refunded:customer')->where('recipient_id', 7)->count();
+// A role that may resolve a review, lent to the customer's own account for one call.
+$reviewer = App\Models\Role::create(['name' => 'Refund reviewer', 'permissions' => ['admin.invoices.view', 'admin.invoices.update']]);
+$resolve = function ($i, $work, $note) use ($gateway, $owner, $reviewer) {
+    $owner->forceFill(['role_id' => $reviewer->id])->save(); $owner->unsetRelation('role');
+    $gateway->resolveReceiptReversal($i, 'pi_return', $work['id'], $work['kind'], $work['review_key'], $note);
+    $owner->forceFill(['role_id' => null])->save(); $owner->unsetRelation('role');
 };
