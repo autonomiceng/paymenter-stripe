@@ -55,8 +55,9 @@ Neither of these two methods calls Stripe.
 Two copies of one card are two agreements, and Stripe can lose one of them. To pay with a copy it still has, ask the
 gateway about one copy, then charge it. These two calls reach Stripe and are not part of `SavedCardOwner`.
 
-`checkSavedCard(User $user, BillingAgreement $agreement)` reads that card at Stripe once and changes nothing. It returns
-a `Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck`:
+`checkSavedCard(User $user, BillingAgreement $agreement)` reads that card at Stripe once and changes no card. When our own
+records already rule the card out, it answers without asking Stripe. A key Stripe refuses alerts staff. It returns a
+`Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck`:
 
 | Answer | Meaning | What the caller may do |
 | --- | --- | --- |
@@ -64,10 +65,10 @@ a `Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck`:
 | `Gone` | Stripe answered 404 `resource_missing`, or the card belongs to another customer or to none. | Mark it with `markSavedCardMissing` and try another copy. |
 | `Unknown` | No proof: Stripe did not answer, refused the key or left out part of the card, the user has no Stripe customer, or the agreement is another user's, another gateway's or removed. | Stop and let the customer try again. Never try another card. |
 
-`charge` throws `Paymenter\Extensions\Gateways\AeStripe\SavedCardDetachedException`, a `DisplayException`, when the card was
-detached after that check. Nothing was charged, so the caller may mark the card and try another copy. Every other
-exception ends the payment: a `PaymentPendingException` may still take the money, and any other refusal is about this
-payment. Compare the type, never the message.
+`charge` throws `Paymenter\Extensions\Gateways\AeStripe\SavedCardDetachedException`, a `DisplayException`, when its own read
+before the confirmation shows the card is no longer the customer's. Nothing was charged, so the caller may mark the card and
+try another copy. On any other exception, stop and never try another copy: a `PaymentPendingException` may still take the
+money. Compare the type, never the message.
 
 ## Copies, removal and cleanup
 
