@@ -8,6 +8,7 @@ enum AttemptState: string
     case Sent = 'sent';
     /** The customer must authenticate. */
     case Action = 'action';
+    case Declined = 'form_declined';
     case Funds = 'funds';
     /** Cancellation is owed. */
     case Retiring = 'retiring';

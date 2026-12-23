@@ -46,11 +46,11 @@ final class TurnOn
         // payment may have turned it on already.
         if ($intent === null && Account::autoPayOn($user)) return ['message' => Account::AUTO_PAY_CHANGED] + $result;
         [$first, $amount] = $invoices[0];
-        // A line shows its invoice's own status, or processing while its payment is on its way or still being checked.
+        // A refusal keeps the invoice's own status. A payment awaiting its answer keeps its distinct state.
         $pay = function (Invoice $invoice, callable $charge): array {
             $paid = $this->charges->result($invoice, $charge);
-            $checking = $paid['status'] === 'checking';
-            return array_replace($paid, ['checking' => $checking, 'status' => $checking || $paid['status'] === 'processing' ? 'processing' : $invoice->fresh()->status]);
+            if (in_array($paid['status'], ['failed', 'bank_check'], true)) $paid['status'] = $invoice->fresh()->status;
+            return $paid;
         };
         $paid = $pay($first, fn () => $intent === null
             ? $this->charges->chargeAccepted($first, $amount, $agreement, false, Account::autoPayIntentConsent($user, true))
@@ -66,8 +66,7 @@ final class TurnOn
             }
             return $result;
         }
-        // The line stays 'processing' either way; the words say whether the payment is processing or still being checked.
-        if ($paid['status'] === 'processing') return ['message' => ($paid['checking'] ? 'Checking payment.' : 'Payment processing.') . ' Auto Pay turns on once it goes through.'] + $result;
+        if (in_array($paid['status'], ['processing', 'checking'], true)) return ['message' => ($paid['status'] === 'checking' ? 'Checking payment.' : 'Payment processing.') . ' Auto Pay turns on once it goes through.'] + $result;
         return ['message' => 'The payment went through, but Auto Pay did not turn on. Turn it on in Payment methods.'] + $result;
     }
 }

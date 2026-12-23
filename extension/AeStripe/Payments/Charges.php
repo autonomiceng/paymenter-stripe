@@ -165,31 +165,35 @@ class Charges
     }
 
     /**
-     * What one saved-card payment came to, for a page to show: `status` is `paid`, `processing`, `failed`, `bank_check` or
-     * `checking`. `failed` took no money and gives its reason in `message`. `bank_check` carries the check to open
-     * (Checkout::bankCheck). `checking` means the outcome is not known, so offer no other payment.
-     *
-     * @return array{id: int, status: string, message?: string, bank_check?: array}
+     * A recovered receipt can settle an invoice but only a fresh charge reports its amount. A receipt on a
+     * cancelled invoice can be due back. The invoice decides whether it is paid (docs/auto-pay.md).
+     * @return array{id: int, status: string, charged?: float, message?: string, bank_check?: array}
      */
     public function result(Invoice $invoice, callable $charge): array
     {
         $id = ['id' => (int) $invoice->id];
         try {
-            $charge();
+            $payment = $charge();
+            $status = $invoice->fresh()->status;
+            if ($payment instanceof CommandIntent && $status === 'paid') {
+                $id['charged'] = Money::fromMinorUnits($payment->intent->amount_received, $payment->intent->currency);
+            }
+            return $id + ['status' => $status];
         } catch (PaymentPendingException $e) {
             return $id + ['status' => $e->processing ? 'processing' : 'checking'];
         } catch (BankCheckException $e) {
             return $id + ['status' => 'bank_check', 'message' => $e->getMessage()] + array_filter(['bank_check' => $e->check]);
         } catch (DisplayException $e) {
             // Another payment may have paid the invoice first.
-            return $id + ['status' => $invoice->fresh()->status === 'paid' ? 'paid' : 'failed', 'message' => $e->getMessage()];
+            $status = $invoice->fresh()->status;
+            if ($status !== 'pending') return $id + ['status' => $status];
+            return $id + ['status' => 'failed', 'message' => $e->getMessage()];
         } catch (\Throwable $e) {
             if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;
             // It may have followed a sent Confirm.
             ErrorRead::report($e, 'saved-card payment', ['invoice_id' => $invoice->id]);
             return $id + ['status' => 'checking'];
         }
-        return $id + ['status' => 'paid'];
     }
 
     /** Pay the open-invoice offer only while its accepted card is still the account Auto Pay card. */
@@ -233,15 +237,17 @@ class Charges
                 ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
                 : ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
-            if ($payment->outcome === null) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key);
+            $new = $payment->outcome === null;
+            if ($new) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key);
             // The customer's bank check passed and its Confirm was lost: the second Confirm, which needs no key
             // (Attempt::step), finishes it at the amount this Pay accepted.
             elseif ($payment->outcome === Outcome::Pending) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params,
                 expectedAmount: $request->acceptedAmount, expectedCurrency: $request->acceptedCurrency);
             $outcome = $payment->outcome;
-            if ($outcome === Outcome::Paid) return true;
+            if ($outcome === Outcome::Paid) return $new ? $payment : true;
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Funds) Rules::paymentProcessing();
+            if ($outcome === Outcome::Pending) Rules::paymentPending(Rules::CHECKING);
             if ($outcome === Outcome::Action) throw $this->checkout->bankCheck($invoice, $payment->intent, $request, $billingAgreement);
             throw new DisplayException(Rules::BANK_DECLINED);
         } catch (\PDOException | \Illuminate\Database\QueryException $e) {

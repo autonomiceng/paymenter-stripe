@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Tests;
 
 use App\Models\InvoiceTransaction;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\AttemptState;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Schema};
 use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, StripeRequest, TransactionMethods};
@@ -19,6 +20,23 @@ final class ConsumerFixtures
 {
     private const METHODS = 'ae_stripe_transaction_methods';
     private const TABLES_MIGRATION = '2026_12_11_000001_create_ae_stripe_tables';
+
+    public static function attemptStates(): array
+    {
+        return array_column(AttemptState::cases(), 'value');
+    }
+
+    public static function setAttempt(int $invoiceId, string $state, bool $sent): void
+    {
+        DB::table('ae_stripe_attempts')->where('invoice_id', $invoiceId)->update([
+            'state' => $state, 'step' => $sent ? 1 : null, 'sent_at' => $sent ? time() : null,
+        ]);
+    }
+
+    public static function attemptState(int $invoiceId): ?string
+    {
+        return DB::table('ae_stripe_attempts')->where('invoice_id', $invoiceId)->value('state');
+    }
 
     /** Transaction method storage alone, for a consumer that fakes the gateway instead of installing it. */
     public static function installTransactionMethods(): void

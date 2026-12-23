@@ -221,7 +221,7 @@ $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key'
         if ($this->during) { $during = $this->during; $this->during = null; $during($invoice, $autoPayConsent); }
         if ($this->reject) throw new \App\Exceptions\DisplayException($this->reject);
         if ($this->decline) throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException($this->decline);
-        if ($this->pending && !$requireAutoPay) throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException('Processing.');
+        if ($this->pending && !$requireAutoPay) throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException('Processing.', processing: true);
         if ($this->declineAutoPay && $requireAutoPay) throw new \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException($this->declineAutoPay);
         if ($requireAutoPay) { $invoice->status = 'paid'; return true; }
         $this->settle($invoice, 'succeeded', $agreement->external_reference, $autoPayConsent);
@@ -276,6 +276,9 @@ $turnOn = function (int $id) use ($payer, $gateway, $user, $card, $existing) {
     Invoice::$rows[$id] = $first;
     return $payer->turnOnAutoPayAndPay($user, $card, [[$first, '20.00'], [$second, '15.00']], AeStripe::AUTO_PAY_CONSENT);
 };
+$payer->during = function () use ($payer) { $payer->during = fn () => throw new LogicException('Lost answer'); };
+$result = $turnOn(38);
+check($result['enabled'] && $result['invoices'][1]['status'] === 'checking', 'An unknown later payment must stay distinct from a processing payment.');
 $payer->pending = true;
 $result = $turnOn(40);
 $payer->pending = false;

@@ -35,7 +35,7 @@ final class Intents
             return in_array($outcome, [Outcome::Declined, Outcome::Released], true) && $attempt && $attempt->intent_id === $fact->id
                 && !Rules::paymentMatchesAttempt($fact->intent, $user, $current, $attempt) ? Outcome::Pending : $outcome;
         });
-        if ($outcome === Outcome::Declined) $this->recordIntentPayment($fact->intent, 'failed');
+        if ($outcome === Outcome::Declined) $this->recordIntentPayment($fact->intent, 'failed', directDecline: true);
         if ($outcome !== Outcome::Paid) return $outcome;
         try { $this->recordIntentPayment($fact->intent, 'succeeded'); }
         catch (\PDOException | QueryException | DisplayException $e) { throw $e; }
@@ -51,16 +51,16 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
         if (DB::transactionLevel() > 0 && !$owned) {
-            DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod));
+            DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $directDecline));
             return;
         }
         if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline) {
             // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
@@ -70,7 +70,8 @@ final class Intents
             if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;
             $attempt = Attempt::find($user, $current);
             if ($attempt?->intent_id !== $intent->id) return;
-            $outcome = Attempt::observe($user, $current, IntentFact::of($intent, refused: $status === 'failed'));
+            $fact = IntentFact::of($intent, refused: $status === 'failed');
+            $outcome = Attempt::observe($user, $current, $fact, $directDecline);
             if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($current);
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
             // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.

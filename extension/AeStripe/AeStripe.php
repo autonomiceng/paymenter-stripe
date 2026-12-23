@@ -379,7 +379,18 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function cardRefusals(iterable $invoices): array
     {
-        return $this->checkout->cardRefusals($invoices);
+        return $this->cardPaymentBlocks($invoices)['refused'];
+    }
+
+    /** By invoice ID, unanswered payments, forms to cancel before another payment and staff review reasons. */
+    public function cardPaymentBlocks(iterable $invoices): array
+    {
+        $invoices = collect($invoices)->keyBy('id');
+        $attempts = Payments\Attempt::statesFor($invoices);
+        $waiting = $attempts->map(Payments\Attempt::paymentBlock(...))->filter()->all();
+        $cancel = $attempts->whereNotNull('sent_at')->except(array_keys($waiting))->map(fn () => true)->all();
+        $refused = collect(Ledger::receiptPostingFactsFor($invoices))->filter(fn ($facts, $id) => Payments\Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Payments\Rules::REVIEW)->all();
+        return compact('waiting', 'cancel', 'refused');
     }
 
     public function receiptLedger(Invoice $invoice): array
@@ -480,7 +491,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
-        return $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
+        return (bool) $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);
     }
 
     /** chargeAccepted() as a result a page can show (Charges::result), never an exception for a payment that was refused or is unclear. */
@@ -491,12 +502,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function chargeAutoPayAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement)
     {
-        return $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
+        return (bool) $this->charges->chargeAutoPayAccepted($invoice, $amount, $billingAgreement);
     }
 
     public function charge(Invoice $invoice, $amount, BillingAgreement $billingAgreement, ?int $acceptedAmount = null, bool $requireAutoPay = false, ?string $acceptedCurrency = null, ?array $autoPayConsent = null)
     {
-        return $this->charges->charge($invoice, $amount, $billingAgreement, $acceptedAmount, $requireAutoPay, $acceptedCurrency, $autoPayConsent);
+        return (bool) $this->charges->charge($invoice, $amount, $billingAgreement, $acceptedAmount, $requireAutoPay, $acceptedCurrency, $autoPayConsent);
     }
 
     public function pay($invoice, $total)
