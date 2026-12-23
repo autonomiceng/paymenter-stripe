@@ -376,6 +376,11 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Ledger::receiptPostingFactsFor($invoices);
     }
 
+    public function cardRefusals(iterable $invoices): array
+    {
+        return $this->checkout->cardRefusals($invoices);
+    }
+
     public function receiptLedger(Invoice $invoice): array
     {
         return Ledger::receiptLedger($invoice);

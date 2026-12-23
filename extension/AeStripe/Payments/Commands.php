@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\{Auth, DB};
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
 final class Commands
 {
-    public const RETURN_HOLD = 'A payment return on this invoice is still open. Open a ticket before you pay again.';
     private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
     private const AMOUNT_CHANGED = 'The amount due changed. Refresh the invoice before paying.';
     private const AUTO_PAY_CARD_CHANGED = 'The Auto Pay card changed. Refresh Payment methods before paying.';
@@ -126,7 +125,8 @@ final class Commands
             $amount = Ledger::paymentBalance($current, $held);
             $attempt = Attempt::find($user, $current);
             $renewal = Attempt::schedule($user, $current);
-            if ($held && !$attempt?->intent_id) Rules::paymentPending(self::RETURN_HOLD);
+            // Recovery reads a payment staff must check again: Stripe can end that hold.
+            if (($resume === null || !$attempt?->intent_id && $held) && Rules::needsReview($attempt, $held)) Rules::paymentReconcileMessage();
             if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {
@@ -134,11 +134,10 @@ final class Commands
                 return new Reservation($attempt, true, $amount, $current->currency_code);
             }
             if ($request->payer === Payer::Renewal && $renewal) Rules::autoPayScheduled($renewal->due_at ?? null);
-            if ($attempt?->state === AttemptState::Hold) Rules::paymentReconcileMessage();
             // A paused dispatch, which sends nothing, takes over an idle form: only a claim under this lock confirms one.
             $idle = $paused && $attempt && $attempt->agreement_id === null && $attempt->step === null;
             if ($attempt && !$idle) return new Reservation($attempt, true, $amount, $current->currency_code);
-            if ($held) Rules::paymentPending(self::RETURN_HOLD);
+            if ($held) Rules::paymentReconcileMessage();
             // A processing payment with no attempt holds Pay until it settles.
             foreach (PaymentLock::lockedTransactions($current->transactions(), 'processing') as $transaction) {
                 if (($transaction->gateway->extension ?? null) === 'AeStripe') Rules::paymentProcessing();
@@ -366,7 +365,7 @@ final class Commands
     {
         [$elements, $replay] = [$stored->agreement_id === null, $stored->state === AttemptState::Sent];
         $amount = Ledger::paymentBalance($current, $held);
-        if ($held) Rules::paymentPending(self::RETURN_HOLD);
+        if ($held) Rules::paymentReconcileMessage();
         // Currency before any replay: equal minor units in another currency are another debit.
         $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
         if ($replay) return $changed ? new DisplayException(self::AMOUNT_CHANGED) : $stored;

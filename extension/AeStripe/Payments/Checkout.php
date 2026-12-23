@@ -62,6 +62,14 @@ final class Checkout
             fn ($event) => $event->serialize() !== $toast)));
     }
 
+    /** The invoices that take no card until staff check a payment, by our own records: invoice id => Pay's words. The number of reads does not grow with the list. */
+    public function cardRefusals(iterable $invoices): array
+    {
+        $invoices = collect($invoices)->keyBy('id');
+        $attempts = Attempt::statesFor($invoices);
+        return collect(Ledger::receiptPostingFactsFor($invoices))->filter(fn ($facts, $id) => Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Rules::REVIEW)->all();
+    }
+
     public function pay($invoice, $total)
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
@@ -71,7 +79,8 @@ final class Checkout
                 Attempt::find($user, $current),
                 (object) ['amount' => Ledger::paymentBalance($current, $held), 'hold' => $held, 'currency' => strtolower($current->currency_code)], $current->status,
             ]);
-            if ($quote->hold && !$attempt?->intent_id) Rules::paymentPending(Commands::RETURN_HOLD);
+            // A payment at Stripe is read first: its answer can end a staff hold.
+            if (!$attempt?->intent_id && Rules::needsReview($attempt, $quote->hold)) Rules::paymentReconcileMessage();
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException $e) {
@@ -98,7 +107,7 @@ final class Checkout
         // Only an authentication the customer still owes on an earlier form continues that payment. A saved card's opens
         // again from its own Pay, so this form takes a new card and its submit cancels the saved card's payment.
         if ($outcome !== Outcome::Action || $attempt->agreement_id !== null) $intent = null;
-        if ($quote->hold && !$intent) Rules::paymentPending(Commands::RETURN_HOLD);
+        if ($quote->hold && !$intent) Rules::paymentReconcileMessage();
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
             $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_create_customers'));

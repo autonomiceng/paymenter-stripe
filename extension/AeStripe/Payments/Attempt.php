@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\{Collection, Facades\DB};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
@@ -28,6 +28,13 @@ final class Attempt
         $row->state = AttemptState::from($row->state);
         $row->request = json_decode($row->request, true, flags: JSON_THROW_ON_ERROR);
         return $row;
+    }
+
+    /** The state and intent of many invoices' debits, by invoice id, for the owners find() reads them for. */
+    public static function statesFor(Collection $invoices): Collection
+    {
+        return DB::table(self::TABLE)->whereIntegerInRaw('invoice_id', $invoices->keys())->get(['invoice_id', 'user_id', 'intent_id', 'state'])->keyBy('invoice_id')
+            ->filter(fn ($row, $id) => (int) $row->user_id === (int) $invoices[$id]->user_id)->each(fn ($row) => $row->state = AttemptState::from($row->state));
     }
 
     /** Whether any invoice has a debit or a renewal schedule: this gateway has started taking payments. */

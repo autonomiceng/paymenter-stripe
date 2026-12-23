@@ -5,7 +5,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState, Rules};
 
 require __DIR__ . '/Support/receipt-return-fixture.php';
 
@@ -523,9 +523,47 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         $reserve = fn (...$args) => invoke($gateway, 'reserveCommand', ...$args);
         $quote = new PaymentRequest(Payer::Form, acceptedAmount: 6000, acceptedCurrency: 'usd');
-        rejects(fn () => $reserve($i, $quote),
-            'A payment return on this invoice is still open. Open a ticket before you pay again.');
+        rejects(fn () => $reserve($i, $quote), Rules::REVIEW);
         check(checkoutCommand($i) === null, 'No new payment command while an outside refund is pending');
+        // A list and Pay refuse the same invoices, in the same words.
+        $list = ['return open' => $i, 'dispute open' => nativeInvoice(829, 100)];
+        $returned = $s->intent;
+        $s->intent = (object) (['id' => 'pi_disputed', 'metadata' => (object) ['invoice_id' => '829', 'ae_stripe_gateway' => '1']] + (array) $returned);
+        $deliver($s);
+        $s->dispute = (object) ['id' => 'du_open', 'payment_intent' => 'pi_disputed', 'currency' => 'usd', 'amount' => 6000, 'status' => 'needs_response'];
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+        [$s->intent, $s->dispute] = [$returned, null];
+        foreach (['unpaid' => null, 'next try planned' => null, 'bank check open' => ['state' => 'action', 'step' => 1, 'sent_at' => 1793400000, 'intent_id' => 'pi_open'],
+            'staff check a payment' => ['state' => 'hold', 'intent_id' => 'pi_held'], 'staff check a payment without an id' => ['state' => 'hold']] as $name => $attempt) {
+            $list[$name] = nativeInvoice(830 + count($list), 60);
+            if ($attempt) seedCheckoutCommand($list[$name], $attempt + ['amount_minor' => 6000]);
+        }
+        seedRenewalSchedule($list['next try planned'], ['state' => RenewalState::Waiting, 'due_at' => time() + 86400]);
+        $stripe = $GLOBALS['stripeHandler'];
+        $intent = fn (string $name, string $id) => ['id' => $id, 'status' => 'requires_action', 'amount' => 6000, 'amount_received' => 0, 'currency' => 'usd',
+            'customer' => 'cus_owner', 'client_secret' => $id . '_secret', 'metadata' => ['invoice_id' => (string) $list[$name]->id, 'ae_stripe_gateway' => '1']];
+        $GLOBALS['stripeHandler'] = fn ($verb, $path, ...$rest) => match ($path) {
+            '/payment_intents/pi_open' => $intent('bank check open', 'pi_open'),
+            '/payment_intents/pi_held' => $intent('staff check a payment', 'pi_held'),
+            '/customers/cus_owner' => ['id' => 'cus_owner'],
+            '/customer_sessions' => ['client_secret' => 'cuss_test'],
+            default => $stripe($verb, $path, ...$rest),
+        };
+        $pays = fn () => array_filter(array_map(function ($invoice) use ($gateway) {
+            try { $gateway->pay($invoice, 60); } catch (App\Exceptions\DisplayException $e) { return $e->getMessage(); }
+        }, $list));
+        $listed = fn () => array_filter(array_map(fn ($invoice) => $gateway->cardRefusals($list)[$invoice->id] ?? null, $list));
+        same('A list names the invoices that take no card until staff check a payment', array_fill_keys(['return open', 'dispute open',
+            'staff check a payment', 'staff check a payment without an id'], Rules::REVIEW), $listed());
+        same('Pay refuses the same invoices in the same words', $listed(), $pays());
+        $queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
+        $cost = function (array $invoices) use ($gateway, &$queries) { $before = $queries; $gateway->cardRefusals($invoices); return $queries - $before; };
+        same('One invoice and a list take the same queries', $cost([$i]), $cost($list));
+        $held = $listed(); $nativeGateway->update(['enabled' => false]);
+        same('A pause of all payments adds no invoice to the list', $held, $listed());
+        same('Pay says the pause itself', array_fill_keys(array_keys($list), Rules::PAUSED), $pays());
+        $nativeGateway->update(['enabled' => true]);
+        $GLOBALS['stripeHandler'] = $stripe;
         $refund->status = 'succeeded';
         $gateway->webhook(eventRequest($refund, type: 'refund.updated'));
         $reservation = $reserve($i, $quote); [$command, $earlier] = [$reservation->command, $reservation->earlier];

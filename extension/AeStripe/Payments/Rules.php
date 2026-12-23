@@ -13,6 +13,7 @@ final class Rules
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
+    public const REVIEW = 'Payment needs review. Open a ticket to check this payment.';
     public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
     public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
     public const AUTO_PAY_CHARGING = 'Auto Pay is charging this invoice. Refresh the invoice to check its status.';
@@ -92,7 +93,13 @@ final class Rules
 
     public static function paymentReconcileMessage(): never
     {
-        self::paymentPending('Payment needs review. Open a ticket to check this payment.');
+        self::paymentPending(self::REVIEW);
+    }
+
+    /** Whether staff must check a payment before the invoice takes a card. An open return or dispute ($held) stops a new payment, not the one $attempt has at Stripe. */
+    public static function needsReview(?object $attempt, bool $held): bool
+    {
+        return $attempt?->state === AttemptState::Hold || $held && !$attempt?->intent_id;
     }
 
     public static function processingPayment($invoice, string $intentId): bool
