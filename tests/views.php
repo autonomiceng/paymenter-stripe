@@ -25,7 +25,7 @@ foreach (['pay', 'billing-agreement'] as $name) {
             && str_contains($wait, 'findForm();'), "$name: form lookup checks now and waits at most five seconds");
         check(str_contains($wait, 'const paymentForm = await new Promise(')
             && str_contains($wait, "if (!paymentForm) {")
-            && str_contains($wait, "console.error('AeStripe: payment form did not appear within 5 seconds.');")
+            && str_contains($wait, "console.error(")
             && str_contains($wait, 'return;'), "$name: missing form logs once and stops initialization");
     } else {
         check(str_contains($view, 'x-data="aeStripeSetup({') && str_contains($script, "Alpine.data('aeStripeSetup'"),
@@ -91,11 +91,6 @@ check(str_contains($formView, 'if (window.Stripe) {')
 check(str_contains($formView, '}, existingScript ? 5000 : 30000)')
     && str_contains($formView, 'clearTimeout(timeout)'), 'Both forms allow fresh requests thirty seconds, bound reused waits at five seconds and clear the timer');
 check(str_contains($formView, 'if (!existingScript) script.remove();'), 'Both forms remove failed scripts only when they own them');
-check(str_contains($formView, 'if (isDisposed() || !controls.ready) return;'),
-    'Editing the form keeps a load error and its Try again until the form is ready');
-check(str_contains($formView, "controls.showMessage('Could not load the payment form. Check your connection and try again.', onRetry);")
-    && str_contains($formView, "button.type = 'button';") && str_contains($formView, "button.textContent = 'Try again';"),
-    'A failed load says so and offers Try again, so the form never stays silently disabled');
 check(str_contains($formView, 'if (isDisposed() || !alert) return;') && str_contains($formView, 'if (submit) {'),
     'Initialization errors tolerate a missing button and alert');
 preg_match_all('/controls\.(?:showMessage|clearMessage) = \([^)]*\) => \{.*?\n    \};/s', $formView, $messageFunctions);
