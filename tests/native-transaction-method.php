@@ -103,6 +103,8 @@ $reads = function (array $payments): array {
 verifyNative($readsOfOne > 0 && $readsOfMany === $readsOfOne);
 verifyNative($one === [102 => ['label' => 'Visa **** 0102', 'failure_reason' => null]] && count($many) === 24 && !isset($many[101]));
 foreach ($payments as $payment) verifyNative(($many[$payment->id] ?? null) === TransactionMethods::recorded($payment));
+// A page of payments is itself a list, and answers as its payments do.
+verifyNative(TransactionMethods::recordedFor(new Illuminate\Pagination\LengthAwarePaginator($payments, count($payments), count($payments))) === $many);
 DB::table('invoice_transactions')->where('id', '>', 100)->delete();
 // An unreadable receipt ledger is an error for consumers, never an empty ledger.
 $ledgerInvoice = (new App\Models\Invoice)->newFromBuilder(['id' => 12]);

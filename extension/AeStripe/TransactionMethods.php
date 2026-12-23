@@ -28,7 +28,7 @@ final class TransactionMethods
      */
     public static function recordedFor(iterable $transactions): array
     {
-        $ids = collect($transactions)->filter(fn ($transaction) => $transaction->exists)->map(fn ($transaction) => $transaction->getKey());
+        $ids = collect([...$transactions])->filter(fn ($transaction) => $transaction->exists)->map(fn ($transaction) => $transaction->getKey());
         if ($ids->isEmpty() || !Schema::hasTable('ae_stripe_transaction_methods')) return [];
         return DB::table('ae_stripe_transaction_methods')->whereIntegerInRaw('invoice_transaction_id', $ids)
             ->get(['invoice_transaction_id', 'label', 'failure_reason'])->mapWithKeys(fn ($row) => [(int) $row->invoice_transaction_id => [
