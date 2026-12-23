@@ -95,22 +95,21 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     check(!in_array([true, false], FeeQuery::$readLocks, true), 'First fee insertion never takes a missing-key gap lock');
     $reset(); $balance['exchange_rate'] = null; $deliver();
     DB::$tables['ae_stripe_payment_fees']['pi_recovery']['created_at'] = time() - 72 * 3600;
-    $notices = count(Notification::$rows); $audits = count(Audit::$rows); $calls = count(Http::$calls);
+    $notices = count(Notification::$rows); $audits = count(Audit::$rows);
     Notification::$fail = true;
     invoke($gateway, 'retryPaymentFees');
-    check(count(Http::$calls) === $calls, '72 hour deadline prevents another remote attempt');
-    check(!$pending() && count(Audit::$rows) === $audits + 1 && count(pendingOutbox()) === 1 && count(Notification::$rows) === $notices,
+    check($pending() && count(Audit::$rows) === $audits + 1 && count(pendingOutbox()) === 1 && count(Notification::$rows) === $notices,
         'Notice failure preserves the committed review and pending delivery');
     Notification::$fail = false;
     dueOutbox();
     invoke($gateway, 'retryPaymentNotices');
     invoke($gateway, 'retryPaymentFees'); $deliver(); invoke($gateway, 'retryPaymentFees');
     check(count(Notification::$rows) === $notices + 1 && count(Audit::$rows) === $audits + 1,
-        'Give up retains one audit and one staff inbox notice');
-    check(end(Notification::$rows)['body'] === 'Fee missing on invoice INV-12.'
-        && end(Audit::$rows)['new_values']['payment_intent_id'] === 'pi_recovery'
-        && str_contains(end(Audit::$rows)['new_values']['next_step'], 'balance transaction'),
-        'Fee bell uses the invoice number while the invoice audit retains the payment and next step');
+        'Repeated fee checks leave one audit and one staff inbox notice');
+    same('Fee review identifies the payment', 'pi_recovery', end(Audit::$rows)['new_values']['payment_intent_id']);
+    $balance['exchange_rate'] = 150;
+    invoke($gateway, 'retryPaymentFees');
+    same('The hourly task records a late fee and ends recovery', [false, 0.67], [$pending(), ExtensionHelper::$fees['pi_recovery'] ?? null]);
     $reset(); $balance = ['fee' => 42, 'currency' => 'usd'];
     $deliver();
     check(ExtensionHelper::$fees['pi_recovery'] === 0.42, 'Same-currency fee needs no rate');

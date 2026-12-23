@@ -63,13 +63,15 @@ final class Attempt
     }
 
     /**
-     * Invoice ids for the recovery scan: stored debits, oldest first, then renewal schedules, waiting ones first by
-     * retry time. The scan reads each row again under the invoice owner's lock.
+     * Invoice ids for the recovery scan: debits that need a customer or staff go last, oldest first within each group.
+     * Renewal schedules follow, waiting first by retry time.
+     * The scan reads each row again under the invoice owner's lock.
      */
     public static function due(int $limit): array
     {
         $ids = [];
-        foreach ([DB::table(self::TABLE)->orderBy('created_at'),
+        foreach ([DB::table(self::TABLE)->orderByRaw('state in (?, ?)', [AttemptState::Action->value, AttemptState::Hold->value])
+                ->orderBy('created_at'),
             DB::table(self::RENEWALS)->orderByDesc('state')->orderBy('due_at')] as $rows) {
             foreach ($rows->limit($limit)->get() as $row) $ids[] = (int) $row->invoice_id;
         }

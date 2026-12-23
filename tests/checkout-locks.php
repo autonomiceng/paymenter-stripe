@@ -558,6 +558,10 @@ $earlierRefusal = function () use ($gateway, $invoice) {
 $earlierId = $earlierRefusal();
 $posts = [];
 $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$intent, &$posts) {
+    if ($verb === 'get' && preg_match('~^/payment_intents/pi_bank(\d+)$~', $path, $match)) {
+        return ['id' => basename($path), 'status' => 'requires_action', 'amount' => 2000, 'amount_received' => 0,
+            'currency' => 'usd', 'customer' => 'cus_owner', 'metadata' => ['invoice_id' => $match[1], 'ae_stripe_gateway' => '1']];
+    }
     if ($verb === 'get' && $path === '/payment_intents/pi_renewal381') return $intent;
     if ($verb === 'get' && $path === '/payment_methods/pm_renewal381') return nativeCard('pm_renewal381');
     if ($verb === 'get' && $path === '/charges/ch_declined381') return ['id' => 'ch_declined381', 'payment_intent' => $intent->id, 'status' => 'failed'];
@@ -638,6 +642,13 @@ foreach ([true, false] as $automatic) {
         check($pending === true && count($posts) === 1 && $writes === 0 && checkoutCommand($invoice) === $stored
             && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
             'Competing console dispatch returns pending without writing Stripe or recording a local payment');
+    }
+    // The interrupted customer send must be recovered in one scan even behind a full batch of bank checks.
+    if (!$automatic) {
+        for ($id = 12000; $id < 12100; ++$id) {
+            seedCheckoutCommand(nativeInvoice($id), ['state' => 'action', 'intent_id' => 'pi_bank' . $id,
+                'amount_minor' => 2000, 'step' => 1, 'sent_at' => time() - 600, 'created_at' => time() - 600]);
+        }
     }
     try { $next = $gateway->retryChargeAttempts(); } catch (Throwable $e) { $next = get_class($e) . ': ' . $e->getMessage(); }
     $stored = checkoutCommand($invoice);

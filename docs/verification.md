@@ -245,7 +245,7 @@ This also means core's successful-charge counter includes pending console outcom
 
 The five-minute recovery task reads unresolved payments and retries interrupted operations
 using the current balance and active agreement. Each run checks stored debits oldest first,
-then renewal schedules, those waiting for a retry first by retry time, and stops its batch on
+those waiting for the customer or staff last, then renewal schedules, those waiting for a retry first by retry time, and stops its batch on
 a Stripe outage. Keep Paymenter's
 scheduler running. Notification failures are retried separately after settlement commits.
 A definite create refusal clears a no-ID creation and tells the customer how to pay. A 401/403 retains the unsent instruction; recovery resumes after access is fixed. Refused reads also retain recovery. A repeated refusal stops the batch and alerts staff once per configured key across invoices, after commit; only staff can restore Stripe access. Lookup errors never prove a charge failed.
@@ -411,7 +411,7 @@ Fee recovery uses the `ae_stripe_payment_fees` extension table, created on insta
 Keep Paymenter's scheduler running every minute. A row is a fee not yet
 on the native transaction: it holds only the PaymentIntent and when the fee was first
 seen. A fee on the native transaction, zero included, is final and ends the row.
-The hourly recovery task checks the oldest 100 pending fees. Each check reads the
+The hourly recovery task checks the newest 100 pending fees. Each check reads the
 PaymentIntent once, with its latest charge and balance transaction expanded.
 A missing balance transaction, missing fee data or invalid conversion rate stays pending; errors go to the application log.
 Any Stripe request refused for the API key raises the gateway's staff notice, once per key.
@@ -419,7 +419,7 @@ Pending funds already have a final fee. No rate is estimated.
 Stripe lookups finish before user and invoice locks serialize webhook and task writes.
 After 72 hours without a fee, staff receive one native inbox notice per recipient,
 the invoice Audit Log keeps a `ae_stripe_fee_review` entry with the PaymentIntent and
-next step, and the row ends. Record the verified fee on the original transaction.
+a note that no action is needed. Hourly checks continue until the fee is recorded.
 A payment staff delete drops its pending fee without blocking the next fee.
 Existing webhook endpoints may keep `charge.updated`; new endpoints also include
 `charge.succeeded`. A charge belonging to this gateway and awaiting native settlement returns 409 for retry.

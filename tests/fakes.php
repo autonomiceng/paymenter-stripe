@@ -814,7 +814,7 @@ namespace {
         public static $beforeRead = null;
         private $filters = [], $locked = false, $limit = 100, $order = [];
         public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-        public function orderBy($key) { $this->order[] = $key; return $this; }
+        public function orderByDesc($key) { $this->order[] = $key; return $this; }
         public function limit($value) { $this->limit = $value; return $this; }
         public function lockForUpdate() { $this->locked = true; return $this; }
         public function get() {
@@ -823,7 +823,7 @@ namespace {
                 foreach ($this->filters as $key => $value) if ($row[$key] !== $value) continue 2;
                 $rows[] = (object) $row;
             }
-            usort($rows, function ($a, $b) { foreach ($this->order as $key) { if ($a->$key !== $b->$key) return $a->$key <=> $b->$key; } return 0; });
+            usort($rows, function ($a, $b) { foreach ($this->order as $key) { if ($a->$key !== $b->$key) return $b->$key <=> $a->$key; } return 0; });
             return array_slice($rows, 0, $this->limit);
         }
         public function first() {
@@ -1040,6 +1040,7 @@ namespace {
                     + ['by_customer' => false, 'needs_auto_pay' => false]);
         }
         public function orderBy($key) { return $this; }
+        public function orderByRaw($sql, $bindings) { return $this; }
         public function orderByDesc($key) { return $this; }
         public function limit($value) { return $this; }
         public function exists() { return (bool) $this->get(); }
