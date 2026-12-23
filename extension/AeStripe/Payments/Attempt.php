@@ -118,12 +118,14 @@ final class Attempt
      * Reserves a debit on the invoice's row and returns it. $debit: key, agreement_id, card, customer, amount_minor,
      * by_customer, needs_auto_pay and the Create body as request. The schedule stays; an idle form it replaces is dropped.
      */
-    public static function admit($user, $invoice, array $debit): object
+    public static function admit($user, $invoice, array $debit, array $confirm = []): object
     {
         $previous = DB::table(self::TABLE)->where('invoice_id', $invoice->id)->where('user_id', $user->id);
         if ($previous->exists()) $previous->delete();
+        $request = ['create' => $debit['request']];
+        if ($confirm) $request['confirm'] = $confirm;
         DB::table(self::TABLE)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id, 'state' => AttemptState::Prepared->value,
-            'created_at' => time(), 'request' => json_encode(['create' => $debit['request']], JSON_THROW_ON_ERROR)] + $debit);
+            'created_at' => time(), 'request' => json_encode($request, JSON_THROW_ON_ERROR)] + $debit);
         return self::find($user, $invoice);
     }
 
