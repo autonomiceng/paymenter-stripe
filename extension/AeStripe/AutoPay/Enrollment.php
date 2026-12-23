@@ -105,7 +105,8 @@ final class Enrollment
      * Authenticated account switch, independent of paying any invoice. Off needs no consent. On links every recurring
      * service to the chosen card; off unlinks them all, including links set per service before the account switch.
      * Open invoices are never charged by this: native renewal charges happen only when an invoice is issued, and either
-     * way the switch stops any waiting renewal retry. Stripe subscriptions keep their own billing.
+     * way the switch stops any waiting renewal retry. TurnOn::turnOnAutoPayAndPay is the call that turns it on and pays
+     * the open invoices the customer chose. Stripe subscriptions keep their own billing.
      */
     public static function saveAutoPayDefault(Request $request)
     {
