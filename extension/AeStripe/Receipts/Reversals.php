@@ -180,14 +180,14 @@ final class Reversals
         return $invoice->exists ? self::invoiceReversalReviewsFor([$invoice])[$invoice->id] : [];
     }
 
-    /** The same for many invoices, by invoice id in the order given. Two reads, and four more when a won dispute has a bill. */
+    /** The same for many invoices, by invoice id in the order given. The number of reads does not grow with the list. */
     public static function invoiceReversalReviewsFor(iterable $invoices, array $kinds = [EntryKind::Refund, EntryKind::Dispute]): array
     {
         $invoices = collect($invoices)->keyBy('id');
-        $entries = Ledger::receiptRows()->whereIn('invoice_id', $invoices->keys())->orderBy('allocation_key')->get()->map(Ledger::receiptRow(...));
-        $siblings = $entries->groupBy('payment_intent_id');
-        $rows = $entries->filter(fn ($row) => in_array(EntryKind::from($row->kind), $kinds, true))->groupBy('invoice_id');
-        $credits = InvoiceTransaction::whereIn('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')->get()->groupBy('invoice_id');
+        $rows = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $invoices->keys())->whereIn('kind', array_column($kinds, 'value'))
+            ->orderBy('allocation_key')->get()->map(Ledger::receiptRow(...))->groupBy('invoice_id');
+        $siblings = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $rows->keys())->get()->groupBy('intent_id'); // As stored: a damaged one is evidence.
+        $credits = InvoiceTransaction::whereIntegerInRaw('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')->get()->groupBy('invoice_id');
         $wins = $rows->flatten(1)->filter(self::billOf(...))->sortByDesc('updated_at');
         $bills = Invoice::with(['items', 'adjustmentNotes', 'transactions'])->findMany($wins->pluck('bill_invoice_id')->unique())->keyBy('id');
         $billPaid = fn ($invoice, $row) => match ($billId = self::billOf($row)) {
@@ -196,7 +196,7 @@ final class Reversals
             default => self::netPaid($bills->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->get($billId)?->transactions->where('status.value', 'succeeded') ?? [], $row->currency),
         };
         return $invoices->map(fn ($invoice, $id) => $rows->get($id, collect())->mapWithKeys(fn ($row) => [$row->kind . ':' . Ledger::stripeId($row) =>
-            self::judge($row, (array) $row, $siblings[$row->payment_intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
+            self::judge($row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
     }
 
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void

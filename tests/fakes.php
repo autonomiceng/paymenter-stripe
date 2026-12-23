@@ -391,18 +391,18 @@ namespace App\Models {
         public static function create($row) { $credit = new self(...$row); $credit->id = count(self::$rows) + 1; return self::$rows[$row['user_id'] . ':' . $row['currency_code']] = $credit; }
         public function update($row) { $this->amount = $row['amount']; }
     }
-    #[\AllowDynamicProperties]
     /** The unlocked facts of an invoice without a receipt find no rows. The native suites read those of a receipt. */
     class AdjustmentNote {
-        public static function whereIn($key, $ids) {
+        public static function whereIntegerInRaw($key, $ids) {
             if (count($ids)) throw new \RuntimeException('Read the unlocked facts of a receipt in a native suite');
             return new class { public function __call($name, $args) { return $name === 'get' ? collect() : $this; } };
         }
     }
+    #[\AllowDynamicProperties]
     class InvoiceTransaction {
         public static $eventsSuppressed = false;
-        public static function with($relation) { return self::whereIn('invoice_id', []); }
-        public static function whereIn($key, $ids) { return AdjustmentNote::whereIn($key, $ids); }
+        public static function with($relation) { return self::whereIntegerInRaw('invoice_id', []); }
+        public static function whereIntegerInRaw($key, $ids) { return AdjustmentNote::whereIntegerInRaw($key, $ids); }
         public $exists = false; // No recorded payment method.
         public function __construct(array $values = []) { foreach ($values as $key => $value) $this->$key = $value; }
         public static function withoutEvents($callback) {
@@ -1065,6 +1065,7 @@ namespace {
             return $this;
         }
         public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key] ?? null, collect($values)->all()); return $this; }
+        public function whereIntegerInRaw($key, $values) { return $this->whereIn($key, $values); }
         public function whereNotNull($key) { $this->filters[] = fn ($row) => isset($row[$key]); return $this; }
         public function orderBy($key) { $this->order[] = $key; return $this; }
         public function limit($value) { $this->limit = $value; return $this; }

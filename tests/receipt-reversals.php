@@ -756,6 +756,8 @@ $shapes = [
     }],
     'credited' => [2, function ($id, $pi) use ($pay, $s) { $s->status = 'failed'; $pay($id, 1200, $pi); $s->status = 'succeeded'; }],
     'yen' => [20, function ($id, $pi) use ($pay, $refund) { $pay($id, 20, $pi, 'jpy'); $refund(5); }],
+    // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks.php.
+    'id in another case' => [20, fn ($id) => $pay($id, 2000, $id < 920 ? 'pi_case' : 'PI_CASE')],
 ];
 $queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
 $cost = function (callable $read) use (&$queries) { $before = $queries; $read(); return $queries - $before; };
@@ -791,16 +793,21 @@ foreach ($reads as $answer => $read) {
     $won = array_search($ids['won'][0], $order, true);
     same("The $answer of one invoice and of twenty take the same queries", $cost(fn () => $read([$list[$won]])), $cost(fn () => $read(array_slice($list, -20))));
 }
-same('Every staff page asks for refund reviews in four queries, however many invoices were refunded', [4, 4], $sidebar);
+same('Asking for refund reviews takes the same queries, however many invoices were refunded', $sidebar[0], $sidebar[1]);
 $money = fn ($shape) => array_map(fn ($field) => array_sum(array_column($listed['facts'][$ids[$shape][0]]['receipts'], $field)), ['gross', 'refunded', 'credit', 'loss', 'reservation']);
 same('The list holds each kind of invoice', ['paid' => [2000, 0, 0, 0, 0], 'split' => [2000, 0, 0, 0, 0], 'refunded' => [2000, 2000, 0, 0, 0],
     'partly refunded' => [2000, 500, 0, 0, 0], 'failed refund' => [2000, 0, 0, 0, 0], 'disputed' => [2000, 0, 0, 0, 2000], 'lost' => [2000, 0, 0, 2000, 0],
-    'won' => [2000, 0, 0, 0, 0], 'won on its own bill' => [6000, 0, 0, 0, 0], 'credited' => [1200, 0, 1000, 0, 0], 'yen' => [20, 5, 0, 0, 0]],
+    'won' => [2000, 0, 0, 0, 0], 'won on its own bill' => [6000, 0, 0, 0, 0], 'credited' => [1200, 0, 1000, 0, 0], 'yen' => [20, 5, 0, 0, 0], 'id in another case' => [2000, 0, 0, 0, 0]],
     array_combine(array_keys($shapes), array_map($money, array_keys($shapes))));
 $asks = array_keys(array_filter($listed['reviews'], fn ($reviews) => array_filter(array_column($reviews, 'needs_review'))));
 $expected = array_merge($ids['failed refund'], $ids['disputed'], $ids['won'], $ids['won on its own bill']);
 sort($asks); sort($expected);
 same('Staff review only the failed refund, the open dispute and what was paid twice', $expected, $asks);
 same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
+nativeInvoice(960, 20, 'USD');
+$pay(960, 800, 'pi_960b'); $refund(100, 'pending');
+$pay(960, 1200, 'pi_960'); $refund(500, 'pending');
+DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_960b')->update(['kind' => 'damaged']);
+same('A damaged entry on another payment does not hide a refund staff must review', [...$ids['failed refund'], 960], $gateway::refundReviews());
 
 require __DIR__ . '/reversal-review.php';

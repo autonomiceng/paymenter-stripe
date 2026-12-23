@@ -76,7 +76,7 @@ final class Ledger
     public static function receiptLedgerProjectionFor(iterable $invoices): array
     {
         $ids = collect($invoices)->pluck('id');
-        $rows = self::receiptRows()->whereIn('invoice_id', $ids)->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy('invoice_id');
+        $rows = self::receiptRows()->whereIntegerInRaw('invoice_id', $ids)->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy('invoice_id');
         return $ids->mapWithKeys(fn ($id) => [$id => $rows->get($id, collect())->map(fn ($row) => (array) self::receiptRow($row))->all()])->all();
     }
 
@@ -134,24 +134,24 @@ final class Ledger
             fn (string $key, ?string $status) => PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $key), $status, $native));
     }
 
-    /** The unlocked facts of many invoices, by invoice id in the order given. Four reads, however many invoices there are. */
+    /** The unlocked facts of many invoices, by invoice id in the order given. The number of reads does not grow with the list. */
     public static function receiptPostingFactsFor(iterable $invoices): array
     {
         $invoices = collect($invoices)->keyBy('id');
         $receipts = self::receiptHeaders()->leftJoin('ae_stripe_receipt_entries', 'payment_intent_id', '=', 'intent_id')
-            ->whereIn('invoice_id', $invoices->keys())->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy(['invoice_id', 'intent_id']);
+            ->whereIntegerInRaw('invoice_id', $invoices->keys())->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy(['invoice_id', 'intent_id']);
         $ids = $receipts->keys();
-        $notes = AdjustmentNote::whereIn('invoice_id', $ids)->where('type', 'credit')->where('status', 'active')->get()->groupBy('invoice_id');
-        // Other invoices' rows count too: only a transaction id that no other row has, in any case as MariaDB compares it, proves a posting.
-        $rows = InvoiceTransaction::with('gateway')->whereIn('transaction_id', InvoiceTransaction::whereIn('invoice_id', $ids)->select('transaction_id'))->orderBy('id')->get();
+        $notes = AdjustmentNote::whereIntegerInRaw('invoice_id', $ids)->where('type', 'credit')->where('status', 'active')->get()->groupBy('invoice_id');
+        $rows = InvoiceTransaction::with('gateway')->join('invoice_transactions as own', 'own.transaction_id', '=', 'invoice_transactions.transaction_id')
+            ->whereIntegerInRaw('own.invoice_id', $ids)->get(['invoice_transactions.*', 'own.transaction_id as asked']);
         $payments = $rows->where('status.value', 'succeeded')->groupBy('invoice_id');
-        $named = $rows->groupBy(fn ($row) => strtolower($row->transaction_id));
+        $matches = $rows->groupBy('asked');
         return $invoices->map(fn ($invoice, $id) => self::postingFacts($invoice, $notes->get($id, collect())->pluck('amount', 'id'), $payments->get($id, collect())->all(),
             $receipts->get($id, collect())->map(fn ($rows) => [$rows->first(), $rows->whereNotNull('kind')]), false,
-            fn (string $key, ?string $status) => $named->get(strtolower($key), collect())->when($status, fn ($rows) => $rows->where('status.value', $status))->values()->all()))->all();
+            fn (string $key, ?string $status) => $matches->get($key, collect())->when($status, fn ($rows) => $rows->where('status.value', $status))->values()->all()))->all();
     }
 
-    /** The one rule for posting facts. $find reads every transaction with an id, in one status or in any. */
+    /** The one rule for posting facts. $find gives every row the database matches to an id, on any invoice, in one status or in any: only a lone row proves a posting. */
     private static function postingFacts(Invoice $invoice, $noteAmounts, array $transactions, iterable $groups, bool $locked, callable $find): array
     {
         $payments = array_column($transactions, null, 'transaction_id');
