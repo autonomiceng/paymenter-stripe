@@ -408,7 +408,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function accountDisputes(User $user): array
     {
-        return Disputes::accountDisputes((int) $user->id);
+        return Disputes::accountDisputesFor([$user->id])[$user->id];
+    }
+
+    public function accountDisputesFor(iterable $users): array
+    {
+        return Disputes::accountDisputesFor(collect($users)->pluck('id'));
     }
 
     /** @return list<int> Services held until the account's disputes and bills are settled. */
