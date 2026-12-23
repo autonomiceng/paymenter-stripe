@@ -2,13 +2,10 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, ExtensionLocks};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, Client};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Refusals, Settlement};
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, TransactionMethods};
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\{Auth, DB};
@@ -18,18 +15,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 /** Money going back from a receipt: each return reserved, sent, checked and recorded. */
 final class Returns
 {
-    private const UNVERIFIED = 'Could not verify the return. Check Stripe access and this payment in the invoice Audit Log. Automatic checks continue. Do not send another refund or credit.';
-    private const UNKNOWN = 'The refund outcome is unknown. Check this payment in Stripe and the invoice Audit Log. Do not send another refund or credit.';
-    private const ACTION = 'Complete the refund instructions in Stripe. Do not issue account credit while this refund is open.';
-
     private bool $receiptStripeUnavailable = false;
 
     public function __construct(private Client $client, private Refusals $refusals) {}
-
-    private static function entry(string $id, string $key)
-    {
-        return Ledger::receiptEntries()->where('payment_intent_id', $id)->where('kind', EntryKind::Allocation->value)->where('allocation_key', $key);
-    }
 
     /** Under caller locks, reserve from the current ledger. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
@@ -124,7 +112,7 @@ final class Returns
             } catch (\Throwable $e) {
                 report($e);
                 // Unusable native bindings cannot send money; keep them off the due queue.
-                self::entry($row->payment_intent_id, $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
+                Ledger::receiptEntry($row->payment_intent_id, EntryKind::Allocation, $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
                     'reason' => 'Automatic checks for this return stopped. Check the error log. Compare the invoice and its customer with Stripe and restore them if they changed. Do not send another refund or credit until it is fixed.']);
             }
             if ($this->receiptStripeUnavailable) break;
@@ -134,12 +122,8 @@ final class Returns
     /** A webhook for our own refund runs its return's step at once. False: the refund is not one of this ledger's returns. */
     public function advanceReturnOnRefund($refund): bool
     {
-        $row = null;
-        foreach (Ledger::receiptRows()->where('payment_intent_id', $refund->payment_intent ?? '')->where('kind', EntryKind::Allocation->value)->get() as $own) {
-            if (Ledger::returnKey($own->payment_intent_id, $own->allocation_key, (int) $own->amount_minor) === ($refund->metadata->ae_stripe_return ?? null)) {
-                $row = Ledger::receiptRow($own);
-            }
-        }
+        $row = Ledger::receiptRows()->where('payment_intent_id', $refund->payment_intent ?? '')->where('kind', EntryKind::Allocation->value)->get()
+            ->map(Ledger::receiptRow(...))->firstWhere('return_key', '===', $refund->metadata->ae_stripe_return ?? null);
         if (!$row || ($refund->payment_intent ?? null) !== $row->payment_intent_id || ($refund->amount ?? null) !== (int) $row->amount_minor
             || strtolower($refund->currency ?? '') !== $row->currency || empty($refund->id)
             || $row->refund_id !== null && $row->refund_id !== $refund->id) return false;
@@ -154,7 +138,7 @@ final class Returns
         if (in_array($a['state'], ['credited', 'void'], true)) return;
         [$a['state'], $a['reason']] = ['review', $reason];
         $this->writeReceipt($user, $receipt['payment_intent_id'], $receipt, $key);
-        $this->queueReceiptReturn($user, $current, $receipt, $key);
+        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable);
         DB::afterCommit(fn () => $this->processReceiptReturns($current, $receipt['payment_intent_id'], $key));
     }
 
@@ -186,7 +170,7 @@ final class Returns
         $snapshot = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
             $receipt = Ledger::readReceipt($user, $id);
             abort_unless(($receipt['invoice_id'] ?? null) === $current->id, 409);
-            self::entry($id, $key)->whereNotNull('due_at')->update(['due_at' => time()]);
+            Ledger::receiptEntry($id, EntryKind::Allocation, $key)->whereNotNull('due_at')->update(['due_at' => time()]);
             return $receipt;
         });
         $allocation = $snapshot['allocations'][$key];
@@ -226,11 +210,11 @@ final class Returns
                 if (in_array($a['state'], ['credited', 'void'], true)
                     || $a['state'] === 'refunded' && (!$refundEvent || $this->receiptStripeUnavailable)) return;
                 // The row was last written at Stripe's last answer. Until the claim window ends, it stays due as it is and nobody is told.
-                if ($this->receiptStripeUnavailable && Claim::live((int) self::entry($id, $key)->first()->updated_at)) return;
+                if ($this->receiptStripeUnavailable && Claim::live((int) Ledger::receiptEntry($id, EntryKind::Allocation, $key)->first()->updated_at)) return;
                 $a['state'] = 'review';
-                $a['reason'] = self::UNVERIFIED;
+                $a['reason'] = ReturnNotices::UNVERIFIED;
                 $this->writeReceipt($user, $id, $receipt, $key);
-                $this->queueReceiptReturn($user, $current, $receipt, $key);
+                ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable);
             });
             throw $e;
         }
@@ -289,7 +273,7 @@ final class Returns
         if (!$external && (!is_object($charge) || !isset($charge->disputed) || $disputeBlocks
             || $hold || !$found && $a['refund_id'] !== null)) {
             $a['state'] = $canVoid && ($disputeBlocks ? $hasDispute : $hold) ? 'void' : 'review';
-            $a['reason'] = $a['state'] === 'void' ? null : Ledger::heldReturnReason($receipt, $reversals, array_filter([$refund]));
+            $a['reason'] = $a['state'] === 'void' ? null : ReturnNotices::heldReturnReason($receipt, $reversals, array_filter([$refund]));
             if ($a['state'] === 'void' && $staffReturn) {
                 $conflict = $openDispute ? EntryKind::Dispute->value : 'other refund';
                 $a['reason'] = "No refund was sent for this request. Check the $conflict in Stripe against Transactions and the invoice Audit Log before moving money.";
@@ -300,7 +284,7 @@ final class Returns
             $this->writeReceipt($user, $id, $receipt, $key);
             return true;
         } elseif (!$found && !Claim::live($a['sent_at'])) {
-            $a['state'] = 'review'; $a['reason'] = self::UNKNOWN;
+            $a['state'] = 'review'; $a['reason'] = ReturnNotices::UNKNOWN;
         } elseif (!$found) {
             // Send under the lock that made this decision, for one bounded request, never in a caller's transaction.
             abort_unless(DB::transactionLevel() === 1, 409);
@@ -321,8 +305,8 @@ final class Returns
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
                 unset($a['reason']);
             } else {
-                $a['reason'] = $a['state'] === 'review' ? Ledger::heldReturnReason($receipt, $reversals, [$found])
-                    : ($read === RefundRead::NeedsAction ? self::ACTION : 'Stripe is processing the refund. We will check it automatically.');
+                $a['reason'] = $a['state'] === 'review' ? ReturnNotices::heldReturnReason($receipt, $reversals, [$found])
+                    : ($read === RefundRead::NeedsAction ? ReturnNotices::ACTION : 'Stripe is processing the refund. We will check it automatically.');
             }
         }
         $this->recordReturnPass($user, $current, $receipt, $id, $key, $found, $read);
@@ -361,7 +345,7 @@ final class Returns
             ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
             Settlement::release($current);
         }
-        $this->queueReceiptReturn($user, $current, $receipt, $key, $read === RefundRead::NeedsAction, $facts);
+        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable, $read === RefundRead::NeedsAction, $facts);
     }
 
     /**
@@ -399,106 +383,5 @@ final class Returns
             abort_unless($next && $next !== $cursor, 409); $cursor = $next;
         }
         abort(409); // Truncated history cannot prove it is safe to send.
-    }
-
-    /**
-     * What a whole-invoice return was for, from the invoice's charged items: "<first>[ and N other items]".
-     * A return records no invoice lines, so a partial return, or any payment that differs from the items (debit note,
-     * partial payment, overpayment), names nothing.
-     */
-    private static function wholeInvoice(Invoice $invoice, array $receipt, string $key): ?string
-    {
-        // The items' total: the invoice total also counts the credit note this refund has already posted.
-        $issued = 0; $named = [];
-        foreach ($invoice->items as $item) {
-            $issued += Money::toMinorUnits($item->price, $receipt['currency']) * (int) $item->quantity;
-            if ($item->price > 0 && trim((string) $item->description) !== '') $named[] = rtrim(trim($item->description), '.');
-        }
-        // Only a return of everything this payment received, when that payment was exactly the items, covers every item.
-        if ($key === 'excess' || !$named || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']
-            || $receipt['received_minor'] !== $issued) return null;
-        $others = count($named) - 1;
-        return $named[0]
-            . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
-    }
-
-    /** The customer's words for a refund Stripe confirmed. $order: what the cancelled order it returns was for, when known. */
-    private static function refundSent($user, $current, array $receipt, int $minor, ?string $order = null): array
-    {
-        $payment = InvoiceTransaction::where('transaction_id', $receipt['payment_intent_id'])->where('invoice_id', $current->id)->first();
-        $card = Details::endingIn($payment ? TransactionMethods::recorded($payment)['label'] ?? null : null) ?? 'the payment method';
-        $refunded = Money::display($minor, $receipt['currency'], $current) . ' was refunded to ' . $card . '.';
-        return ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current), 'title' => 'Refund sent',
-            'body' => $order === null ? $refunded : 'The order for ' . $order . ' was cancelled and ' . $refunded];
-    }
-
-    /**
-     * A refund made in Stripe sends the mail of a refund made here. Both name the Stripe refund as their source, so one that
-     * a return is later matched to sends nothing more. Dispute prevention's own mail says what else it did, in either order.
-     */
-    public static function queueOutsideRefundMail($user, $current, array $receipt, string $refundId, int $minor): void
-    {
-        self::queueReturnMail('refunded', $refundId, $current, self::refundSent($user, $current, $receipt, $minor));
-    }
-
-    private static function queueReturnMail(string $state, string $source, $current, array $notice): void
-    {
-        $number = (string) ($current->number ?: $current->id);
-        $notice['link_label'] = __('Open invoice :number', ['number' => preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number]);
-        Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $state, 'source' => $source], $notice);
-    }
-
-    /** $needsAction: Stripe asks for a step on the refund, so staff are told while the return is still pending. $facts: what the return did to dispute holds. */
-    private function queueReceiptReturn($user, $current, array $receipt, string $key, bool $needsAction = false, array $facts = []): void
-    {
-        $a = $receipt['allocations'][$key];
-        $id = $receipt['payment_intent_id'];
-        $outcome = ['payment_intent_id' => $id, 'allocation' => $key, 'state' => $a['state'],
-            'reason' => $a['reason'] ?? '', 'staff_only' => (int) $this->receiptStripeUnavailable];
-        // Even a void return with no recipients has a recorded outcome.
-        $entry = self::entry($id, $key);
-        $noticeKey = hash('sha256', json_encode($outcome, JSON_THROW_ON_ERROR));
-        if ((ExtensionLocks::currentRead($entry)->first()->notice_key ?? null) === $noticeKey) return;
-        $entry->update(['notice_key' => $noticeKey]);
-        Audit::create(['event' => 'ae_stripe_receipt_return', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
-            'old_values' => [], 'new_values' => $outcome + $a + $facts]);
-        $kind = 'ae_stripe_receipt_return:' . $a['state'];
-        $source = $a['refund_id'] ?? $a['key'];
-        $amount = Money::display($a['amount_minor'], $receipt['currency'], $current);
-        if (!$this->receiptStripeUnavailable && $a['state'] !== 'void') {
-            // Pending until Stripe confirms the refund. A review, or a step Stripe asks staff to take on a pending refund,
-            // needs review: its own notice, so a refund already said to be pending still tells the customer.
-            $said = $a['state'] === 'pending' && $needsAction ? 'review' : $a['state'];
-            $whole = self::wholeInvoice($current, $receipt, $key);
-            // The invoice's owner returns money only for an order it closed (docs/receipt-returns.md), so its return means the
-            // order was cancelled. Excess and staff refunds have other reasons. A renewal line has no service to name it.
-            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null : DomainsRenewal::cancelledOrder($current) ?? $whole;
-            $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order)
-                : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
-                'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
-                'pending' => ['title' => 'Refund pending', 'body' => $amount . ' should reach your payment method in 5 to 10 business days.'],
-                default => ['title' => 'Refund needs review', 'body' => 'Our staff are reviewing your ' . $amount . ' refund.'],
-            };
-            Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
-            if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                if ($whole !== null && ($said === 'credited' || $order === null)) $notice['body'] = substr($notice['body'], 0, -1) . ' for ' . $whole . '.';
-                self::queueReturnMail($a['state'], $source, $current, $notice);
-            }
-        }
-        if ($a['state'] === 'review' || $needsAction) {
-            $identity = ['kind' => $kind . ':detail:' . hash('sha256', $a['reason'] ?? ''), 'source' => $source];
-            $title = 'Payment return needs review';
-            // Detailed Stripe evidence belongs in the invoice audit, never in a bell.
-            $body = in_array($a['reason'], [self::UNVERIFIED, self::UNKNOWN, self::ACTION], true) ? $a['reason'] : Ledger::REVIEW_REFUND;
-        } elseif (Ledger::isStaffReturn($key) && in_array($a['state'], ['credited', 'void'], true)) {
-            $identity = ['kind' => $kind, 'source' => $a['key']];
-            $title = $a['state'] === 'credited' ? 'Refund added as account credit' : 'Refund stopped';
-            $body = $a['state'] === 'credited'
-                ? "The refund failed, so the customer received $amount in account credit. Do not send another refund or credit."
-                : $a['reason'];
-        } else return;
-        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
-            'title' => $title, 'url' => Staff::adminInvoiceUrl($current),
-            'body' => 'Invoice ' . Staff::invoiceLabel($current) . '. ' . $body]));
     }
 }

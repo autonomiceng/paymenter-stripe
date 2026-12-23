@@ -23,8 +23,9 @@ Each folder under `extension/AeStripe/` owns one kind of decision; put new code 
 - `Payments/`: checkout, charges and payment attempts. `AttemptState` and `RenewalState` name the stored states.
   `Attempt::step` decides whether an invoice may take a confirmation. Only `Settlement` adds native payments,
   fees, credit or `invoice_transactions` rows.
-- `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), the refunds and
-  disputes Stripe reports (`Observations`) and the refunds and disputes staff review (`Reversals`).
+- `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), what
+  each return says (`ReturnNotices`), the refunds and disputes Stripe reports (`Observations`) and the refunds and
+  disputes staff review (`Reversals`).
 - `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, notices (`CardNoticeState`)
   and the method a service pays with. Only `Cards/Saves.php` stores save receipts.
   `Cards/Index.php` owns verified copies, availability and survivor reservations.

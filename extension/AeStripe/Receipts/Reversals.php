@@ -162,8 +162,7 @@ final class Reversals
             if (!$review['needs_review']) continue;
             [$reason, $bellText] = self::failedRefundWords($current, $receipt, (int) $row->amount_minor);
             // Only the reason changes: the refund's review evidence stays as recorded.
-            Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id)->where('kind', EntryKind::Refund->value)
-                ->where('allocation_key', $row->allocation_key)->update(['reason' => $reason]);
+            Ledger::receiptEntry($row->payment_intent_id, EntryKind::Refund, $row->allocation_key)->update(['reason' => $reason]);
             Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
                 'old_values' => ['status' => 'failed'], 'new_values' => $review + ['kind' => EntryKind::Refund->value, 'status' => 'failed',
                     'invoice_id' => $current->id, 'user_id' => $current->user_id, 'customer' => $receipt['customer'],
@@ -224,7 +223,7 @@ final class Reversals
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($actor, $paymentId, $id, $kind, $reviewKey, $note) {
             $receipt = Ledger::readReceipt($user, $paymentId);
             abort_unless($receipt && $receipt['invoice_id'] === $current->id && $receipt['currency'] === strtolower($current->currency_code), 409);
-            $entry = Ledger::receiptEntries()->where('payment_intent_id', $paymentId)->where('kind', $kind->value)->where('allocation_key', 'stripe:' . $kind->value . ':' . $id);
+            $entry = Ledger::receiptEntry($paymentId, $kind, 'stripe:' . $kind->value . ':' . $id);
             $row = ExtensionLocks::currentRead($entry)->first();
             abort_unless($row, 409);
             $review = self::reversalReview($current, $row, $receipt);

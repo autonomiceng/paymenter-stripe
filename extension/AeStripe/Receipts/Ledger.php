@@ -29,6 +29,11 @@ final class Ledger
         return DB::table('ae_stripe_receipt_entries');
     }
 
+    public static function receiptEntry(string $id, EntryKind $kind, string $key)
+    {
+        return self::receiptEntries()->where('payment_intent_id', $id)->where('kind', $kind->value)->where('allocation_key', $key);
+    }
+
     public static function receiptRows()
     {
         return self::receiptEntries()->join('ae_stripe_receipts', 'intent_id', '=', 'payment_intent_id');
@@ -253,18 +258,6 @@ final class Ledger
                 'sent_at' => $entry->sent_at === null ? null : (int) $entry->sent_at, 'reason' => $entry->reason];
         }
         return $receipt;
-    }
-
-    /** Staff evidence for a held return: our own refund, then each recorded Stripe refund and dispute. No manual refund step. */
-    public static function heldReturnReason(array $receipt, iterable $reversals, array $own): string
-    {
-        $money = fn ($amount) => Money::display((int) $amount, $receipt['currency']);
-        $found = array_map(fn ($r) => 'refund ' . $r->id . ' (' . $money($r->amount ?? 0) . ', ' . ($r->status ?? 'unknown') . ')', $own);
-        foreach ($reversals as $row) {
-            $found[] = $row->kind . ' ' . self::stripeId($row) . ' (' . (EntryKind::from($row->kind) === EntryKind::Refund ? $money($row->amount_minor) . ', ' : '') . $row->state . ')';
-        }
-        return 'Stripe shows ' . ($found ? implode(', ', $found) : 'a disputed or changed charge') . ' on this payment. '
-            . 'Checks continue automatically. Do not send another refund or credit.';
     }
 
     /** The receipt's own payment among every succeeded transaction with its id. */
