@@ -57,9 +57,8 @@ function loadStripe() {
 // The alert stays mounted so screen readers announce new text; an error stays until the
 // customer edits the form or submits again. A load error stays until Try again, because
 // editing cannot fix it. Options cover what only one form needs:
-// locked keeps the form and its error in place after a decline that needs a refresh,
 // inertUntilReady keeps the fields closed until Stripe is ready, and onRetry runs Try again.
-function stripeFormControls(form, {onRetry, onLoading = () => {}, locked = () => false, isDisposed = () => false,
+function stripeFormControls(form, {onRetry, onLoading = () => {}, isDisposed = () => false,
     inertUntilReady = false, scrollToMessage = false, busyLabel = 'Processing...'} = {}) {
     const submit = form.querySelector('#submit');
     const submitLabel = submit?.textContent;
@@ -87,18 +86,18 @@ function stripeFormControls(form, {onRetry, onLoading = () => {}, locked = () =>
         if (scrollToMessage) alert.scrollIntoView({block: 'nearest', behavior: 'instant'});
     };
     controls.clearMessage = () => {
-        if (isDisposed() || locked() || !controls.ready) return;
+        if (isDisposed() || !controls.ready) return;
         alert?.replaceChildren();
     };
     controls.setLoading = (isLoading) => {
         controls.loading = isLoading;
         if (isDisposed()) return;
-        const closed = isLoading || locked() || (inertUntilReady && !controls.ready);
+        const closed = isLoading || (inertUntilReady && !controls.ready);
         for (const field of fields) field.inert = closed;
         // While one confirms, the button stays in place and says so, Link is dimmed, and the page can lock its own
         // close button from the ae-stripe:busy event.
         if (submit) {
-            submit.disabled = isLoading || locked() || !controls.ready;
+            submit.disabled = isLoading || !controls.ready;
             // A form can change its label (Pay and turn on Auto Pay) through data-label.
             submit.textContent = isLoading ? busyLabel : (submit.dataset.label || submitLabel);
             submit.setAttribute('aria-busy', isLoading ? 'true' : 'false');
@@ -157,7 +156,7 @@ function stripeAttempts(form, controls, {open, onRelease = () => {}, isDisposed 
 // A form with its own saving consent passes ownTerms, so Stripe's card terms do not repeat it.
 // linkDisplay 'above_card' keeps Link out of the card fields, where Stripe adds its own save box, and offers it as the
 // separate Link button instead.
-function createStripeElements(stripe, options, {linkDisplay, name, email, businessName, allowExpress = true, ownTerms = false, onLinkAvailability}) {
+function createStripeElements(stripe, options, {linkDisplay, name, email, businessName, ownTerms = false, onLinkAvailability}) {
     // Without a name, Stripe shows the Stripe account's name to the customer.
     const business = businessName ? {business: {name: businessName}} : {};
     // With card as the only tab, Stripe shows the card fields alone, without a tab or panel around them.
@@ -167,9 +166,9 @@ function createStripeElements(stripe, options, {linkDisplay, name, email, busine
         ...business,
     };
     if (ownTerms) paymentOptions.terms = {card: 'never'};
-    const expressLink = allowExpress && linkDisplay === 'above_card';
+    const expressLink = linkDisplay === 'above_card';
     // Keep returning Link users in the separate Link button, leaving the card fields visible.
-    if (linkDisplay === 'above_card') paymentOptions.wallets = {link: 'never'};
+    if (expressLink) paymentOptions.wallets = {link: 'never'};
     if (linkDisplay === 'inside_card_with_email') paymentOptions.defaultValues.billingDetails.email = email;
     const elements = stripe.elements(options);
     const paymentElement = elements.create('payment', paymentOptions);

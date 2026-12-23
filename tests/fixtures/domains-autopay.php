@@ -31,8 +31,6 @@ class TestDomainsAutoPay implements RenewalAuthority
         if ($bound) $GLOBALS['fakeBindings'][RenewalAuthority::class] = self::class;
         else unset($GLOBALS['fakeBindings'][RenewalAuthority::class]);
     }
-    // The pinned contract still declares it and nothing here calls it. Remove it with the next pin.
-    public function calendar(\App\Models\Service $service, array $dates): array { return [$dates, null]; }
     public function renewalAutoPayContext(int $invoiceId): ?array
     {
         check(\Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Domains enrollment runs outside payment transactions');

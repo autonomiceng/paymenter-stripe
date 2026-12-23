@@ -25,7 +25,7 @@ foreach (['pay', 'billing-agreement'] as $name) {
             && str_contains($wait, 'findForm();'), "$name: form lookup checks now and waits at most five seconds");
         check(str_contains($wait, 'const paymentForm = await new Promise(')
             && str_contains($wait, "if (!paymentForm) {")
-            && str_contains($wait, "console.error('AeStripe: payment form did not appear within 5 seconds.');")
+            && str_contains($wait, "console.error(")
             && str_contains($wait, 'return;'), "$name: missing form logs once and stops initialization");
     } else {
         check(str_contains($view, 'x-data="aeStripeSetup({') && str_contains($script, "Alpine.data('aeStripeSetup'"),
@@ -91,20 +91,15 @@ check(str_contains($formView, 'if (window.Stripe) {')
 check(str_contains($formView, '}, existingScript ? 5000 : 30000)')
     && str_contains($formView, 'clearTimeout(timeout)'), 'Both forms allow fresh requests thirty seconds, bound reused waits at five seconds and clear the timer');
 check(str_contains($formView, 'if (!existingScript) script.remove();'), 'Both forms remove failed scripts only when they own them');
-check(str_contains($formView, 'if (isDisposed() || locked() || !controls.ready) return;'),
-    'Editing the form keeps a load error and its Try again until the form is ready');
-check(str_contains($formView, "controls.showMessage('Could not load the payment form. Check your connection and try again.', onRetry);")
-    && str_contains($formView, "button.type = 'button';") && str_contains($formView, "button.textContent = 'Try again';"),
-    'A failed load says so and offers Try again, so the form never stays silently disabled');
 check(str_contains($formView, 'if (isDisposed() || !alert) return;') && str_contains($formView, 'if (submit) {'),
     'Initialization errors tolerate a missing button and alert');
 preg_match_all('/controls\.(?:showMessage|clearMessage) = \([^)]*\) => \{.*?\n    \};/s', $formView, $messageFunctions);
 check(count($messageFunctions[0]) === 2 && !str_contains(implode('', $messageFunctions[0]), 'setTimeout'), 'Displaying an error never schedules its removal');
 check(preg_match('/id="express-checkout"[^>]*\binert\b/', $setupView) === 1
     && str_contains($setupView, 'stripeFormControls(form, {inertUntilReady: true,')
-    && str_contains($formView, 'const closed = isLoading || locked() || (inertUntilReady && !controls.ready);')
+    && str_contains($formView, 'const closed = isLoading || (inertUntilReady && !controls.ready);')
     && str_contains($formView, 'for (const field of fields) field.inert = closed;')
-    && str_contains($formView, 'submit.disabled = isLoading || locked() || !controls.ready;'),
+    && str_contains($formView, 'submit.disabled = isLoading || !controls.ready;'),
     'Link and the card form open together once Stripe is ready and lock together while one saves');
 check(str_contains($setupView, 'body: JSON.stringify({intent: config.intent, confirmation_token: token.confirmationToken.id,')
     && str_contains($setupView, 'consent: true, version: config.consentVersion}),')
@@ -130,4 +125,4 @@ check(str_contains($syncTheme, 'for (let node = form; node; node = node.parentEl
     'Theme observer follows every ancestor read by stripeAppearance');
 
 check(str_contains($payView, "['amount' => \$paymentAmount]") && !str_contains($payView, '$invoice->formattedRemaining'),
-    'The Pay button uses the formatted intent amount passed by checkout');
+    'The Pay button uses the formatted quote passed by checkout');

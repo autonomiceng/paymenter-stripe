@@ -5,14 +5,14 @@
     </div>
     {{-- One box always, so the form's script has one path. A one-time-only account gets it hidden and unticked. --}}
     <label class="mt-4 flex items-center gap-2" @unless($saveOffered ?? true) hidden @endunless>
-        <input type="checkbox" id="save-card" class="ae-stripe-save-card" @checked($resuming && ($intent->metadata->ae_stripe_consent ?? null) === '1') disabled />
+        <input type="checkbox" id="save-card" class="ae-stripe-save-card" disabled />
         {{ __('Save this card') }}
     </label>
     {{-- Offered only while Auto Pay is off. Its line is the consent, so it shows before the tick and never moves. --}}
     @if($autoPay)
     <div id="auto-pay-choice" class="ae-stripe-auto-pay-choice mt-2">
         <label class="flex items-center gap-2">
-            <input type="checkbox" id="auto-pay" class="ae-stripe-auto-pay" aria-describedby="auto-pay-terms" @checked($resuming && ($intent->metadata->ae_stripe_auto_pay ?? '') !== '') disabled />
+            <input type="checkbox" id="auto-pay" class="ae-stripe-auto-pay" aria-describedby="auto-pay-terms" disabled />
             {{ $autoPay['label'] }}
         </label>
         {{-- An inline indent lines the line up under the label in themes built without a padding class for it. --}}
@@ -59,18 +59,12 @@ async function initializePaymentForm() {
     }
     const form = paymentForm;
     form.addEventListener('submit', (event) => event.preventDefault());
-    const resuming = @js($resuming);
-    const savedConsent = @js(($intent->metadata->ae_stripe_consent ?? null) === '1');
-    const savedAutoPay = @js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '');
-    let intentId = @js($intent?->id);
     const savedNoticeToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-    let canSave = resuming && savedConsent;
+    let canSave = false;
     let linkAvailable = false;
-    let refreshRequired = false;
     let complete = false;
-    // A declined resumed payment keeps the form and its error until the customer refreshes.
     const controls = stripeFormControls(form, {
-        scrollToMessage: true, locked: () => refreshRequired, onLoading: updateSaveCard, onRetry: () => attempts.start(),
+        scrollToMessage: true, onLoading: updateSaveCard, onRetry: () => attempts.start(),
     });
     const {showMessage, clearMessage, setLoading} = controls;
     const refreshPayment = document.getElementById('refresh-payment');
@@ -86,7 +80,7 @@ async function initializePaymentForm() {
         if (!controls.loading) submitButton.textContent = submitButton.dataset.label;
     }
     function updateSaveCard() {
-        const closed = resuming || controls.loading || !(canSave || linkAvailable);
+        const closed = controls.loading || !(canSave || linkAvailable);
         saveCard.disabled = closed;
         if (autoPay) autoPay.disabled = closed;
         if (!(canSave || linkAvailable)) {
@@ -114,7 +108,7 @@ async function initializePaymentForm() {
     const attempts = stripeAttempts(form, controls, {
         // Link and the card choice belong to the attempt; the next one starts without them.
         onRelease() {
-            canSave = resuming && savedConsent;
+            canSave = false;
             updateLinkAvailability(false);
         },
         open({signal, current}) {
@@ -142,7 +136,6 @@ async function initializePaymentForm() {
                 name: {{ \Illuminate\Support\Js::from(auth()->user()->name) }},
                 email: {{ \Illuminate\Support\Js::from(auth()->user()->email) }},
                 businessName: @js($businessName),
-                allowExpress: !resuming,
                 onLinkAvailability: current(updateLinkAvailability),
             });
             const {elements, paymentElement, expressCheckout} = created;
@@ -153,18 +146,12 @@ async function initializePaymentForm() {
                 // The theme can show the new failed row without reloading the open dialog.
                 form.dispatchEvent(new CustomEvent('ae-stripe:payment-failed', {bubbles: true}));
                 refreshPayment.hidden = false;
-                if (resuming) {
-                    paymentElement.clear();
-                    complete = false;
-                    refreshRequired = true;
-                }
             }
             // https://docs.stripe.com/js/element/events/on_change?type=paymentElement
             paymentElement.on('change', current((event) => {
-                // Clearing a declined resumed payment also reports an empty form.
                 if (!controls.loading && event.empty !== true) clearMessage();
                 complete = event.complete === true;
-                canSave = resuming ? savedConsent : ['card', 'link'].includes(event.value?.type);
+                canSave = ['card', 'link'].includes(event.value?.type);
                 updateSaveCard();
             }));
 
@@ -175,14 +162,14 @@ async function initializePaymentForm() {
             expressCheckout?.on('confirm', (event) => confirmPayment(event));
 
             async function confirmPayment(expressEvent = null) {
-                if (signal.aborted || !controls.ready || controls.loading || refreshRequired) {
+                if (signal.aborted || !controls.ready || controls.loading) {
                     expressEvent?.paymentFailed({reason: 'fail'});
                     return;
                 }
                 // Link uses the same explicit opt-in, even when another method is selected below it.
-                const save = resuming ? savedConsent : (expressEvent !== null || canSave) && saveCard.checked;
+                const save = (expressEvent !== null || canSave) && saveCard.checked;
                 // Auto Pay turns on only after this payment succeeds, with the card it saves.
-                const turnOnAutoPay = resuming ? savedAutoPay : save && autoPay?.checked === true;
+                const turnOnAutoPay = save && autoPay?.checked === true;
                 function failPayment(message) {
                     showMessage(message);
                     expressEvent?.paymentFailed({reason: 'fail'});
@@ -194,42 +181,39 @@ async function initializePaymentForm() {
                 try {
                     // An unfinished card shows its field errors from Stripe.js, with no server request and no second
                     // copy of the first error under the form.
-                    if (!resuming && !expressEvent && !complete) {
+                    if (!expressEvent && !complete) {
                         const checked = await elements.submit();
                         if (checked.error?.type === 'validation_error') return;
                         if (checked.error) throw checked.error;
                     }
-                    let token = null;
+                    // Deferred Elements and confirmation must agree on the customer's saving choice.
+                    // Current releases return a Promise; older releases signal update-end.
+                    await new Promise((resolve, reject) => {
+                        // Both report a failed update as an error on the result instead of rejecting.
+                        const finish = (result) => {
+                            if (finishOptionsUpdate !== finish) return;
+                            finishOptionsUpdate = null;
+                            clearTimeout(timer);
+                            result?.error ? reject(new Error('Payment options did not update.')) : resolve();
+                        };
+                        const timer = setTimeout(() => finish({error: true}), 5000);
+                        finishOptionsUpdate = finish;
+                        try {
+                            const updating = elements.update({paymentMethodOptions: {
+                                card: {setup_future_usage: save ? 'off_session' : 'none'},
+                                link: {setup_future_usage: save ? 'off_session' : 'none'},
+                            }});
+                            if (typeof updating?.then === 'function') {
+                                updating.then(finish, () => finish({error: true}));
+                            }
+                        } catch { finish({error: true}); }
+                    });
+                    const submitted = await elements.submit();
+                    if (submitted.error) throw submitted.error;
+                    const created = await stripe.createConfirmationToken({elements});
+                    if (created.error) throw created.error;
+                    let confirmation = {confirmation_token: created.confirmationToken.id, currency: @js($quote->currency)};
                     let authFailed = false;
-                    if (!resuming) {
-                        // Deferred Elements and confirmation must agree on the customer's saving choice.
-                        // Current releases return a Promise; older releases signal update-end.
-                        await new Promise((resolve, reject) => {
-                            // Both report a failed update as an error on the result instead of rejecting.
-                            const finish = (result) => {
-                                if (finishOptionsUpdate !== finish) return;
-                                finishOptionsUpdate = null;
-                                clearTimeout(timer);
-                                result?.error ? reject(new Error('Payment options did not update.')) : resolve();
-                            };
-                            const timer = setTimeout(() => finish({error: true}), 5000);
-                            finishOptionsUpdate = finish;
-                            try {
-                                const updating = elements.update({paymentMethodOptions: {
-                                    card: {setup_future_usage: save ? 'off_session' : 'none'},
-                                    link: {setup_future_usage: save ? 'off_session' : 'none'},
-                                }});
-                                if (typeof updating?.then === 'function') {
-                                    updating.then(finish, () => finish({error: true}));
-                                }
-                            } catch { finish({error: true}); }
-                        });
-                        const submitted = await elements.submit();
-                        if (submitted.error) throw submitted.error;
-                        const created = await stripe.createConfirmationToken({elements});
-                        if (created.error) throw created.error;
-                        token = created.confirmationToken.id;
-                    }
                     // The first confirmation checks the balance. Automatic 3DS completes at that amount;
                     // the next server call reads its result. Native manual payments may need reconfirmation.
                     for (let step = 0; step < 3; step++) {
@@ -238,19 +222,15 @@ async function initializePaymentForm() {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json', 'Accept': 'application/json',
                                 'X-CSRF-TOKEN': @js(csrf_token())},
-                            body: JSON.stringify({invoice: @js($invoice->id), ...(token
-                                ? {confirmation_token: token, currency: @js($quote->currency)} : {intent: intentId}),
+                            body: JSON.stringify({invoice: @js($invoice->id), ...confirmation,
                                 amount: @js($quote->amount), save, auto_pay: turnOnAutoPay, saved_notice: savedNoticeToken,
                                 ...(turnOnAutoPay ? {auto_pay_version: @js($autoPay['version'] ?? null)} : {})}),
                         });
                         const result = await response.json();
-                        if (result.intent) intentId = result.intent;
                         if (!response.ok) {
-                            // A resumed payment needs a fresh checkout before it can accept a new card.
                             // After a failed bank check the reason is that check, even when Stripe no longer reports it.
                             if (result.declined) handleDeclinedPayment();
-                            failPayment(refreshRequired ? 'This payment was declined. Refresh the payment form to try another card.'
-                                : authFailed && result.declined ? 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'
+                            failPayment(authFailed && result.declined ? 'Your bank did not confirm this payment. You were not charged. Try again or use a different card.'
                                 : result.message || 'Could not confirm your payment. Refresh the invoice for its status.');
                             return;
                         }
@@ -265,7 +245,7 @@ async function initializePaymentForm() {
                             // A card that passed the check can still be declined; the server then names that decline.
                             const declined = next.error?.type === 'card_error' && next.error.code !== 'payment_intent_authentication_failure';
                             authFailed = Boolean(next.error) && !declined;
-                            token = null;
+                            confirmation = {intent: result.intent};
                             continue;
                         }
                         if (['succeeded', 'processing', 'requires_capture'].includes(result.status)) {
@@ -276,20 +256,17 @@ async function initializePaymentForm() {
                             return;
                         }
                         handleDeclinedPayment();
-                        failPayment(refreshRequired ? 'This payment was declined. Refresh the payment form to try another card.'
-                            : 'This payment was declined. Try a different card or payment method.');
+                        failPayment('This payment was declined. Try a different card or payment method.');
                         return;
                     }
                     failPayment('Payment still needs authentication. Refresh the invoice to continue.');
                 } catch (error) {
-                    if (resuming && error?.type === 'card_error') handleDeclinedPayment();
                     // Stripe.js already shows a validation error beside its field.
                     if (error?.type === 'validation_error') {
                         expressEvent?.paymentFailed({reason: 'fail'});
                         return;
                     }
-                    failPayment(refreshRequired ? 'This payment was declined. Refresh the payment form to try another card.'
-                        : ['card_error', 'validation_error'].includes(error?.type) && error.message
+                    failPayment(error?.type === 'card_error' && error.message
                         ? error.message : sent ? 'Could not check the payment. Refresh the invoice for its status.'
                         : 'Could not start this payment. You were not charged. Try again.');
                 } finally {
