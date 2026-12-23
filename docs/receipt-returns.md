@@ -446,6 +446,8 @@ scoped to the stored invoice, owner and currency, with `kind`, `id`, `status`,
 `currency`, `cash_confirmed`, `provider_created_at` and `recorded_at` (epoch seconds).
 `note_id` is the credit note that refund created, or null. `review` is true while our own
 return for it is in review, even when Stripe still reports the refund as open.
+A dispute's row also has `fee_minor`, the fee Stripe took for that dispute in the invoice currency's minor units, which a
+win does not return. It is null until Stripe shows the fee and 0 only when Stripe took none. Refund rows have no such key.
 `provider_created_at` is Stripe's creation date, stored once from its refund/dispute
 response. Later status changes never move it. Same-state observations fill missing
 dates without another audit/notice. Owned refund responses also supply this date.
