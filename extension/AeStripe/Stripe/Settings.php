@@ -248,6 +248,9 @@ final class Settings
         \Filament\Forms\Components\Select::configureUsing(function ($field) {
             $default = ['settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
             if ($default) self::showDefaultWhenBlank($field, $default)->selectablePlaceholder(false);
+            // The amount may hide with this choice, and a hidden field with no valid amount would stop the save without a visible reason.
+            if ($field->getName() === 'settings.stripe_3ds_when') $field->afterStateUpdated(fn ($get, $set) => $get('settings.stripe_3ds_over') >= 1
+                || $set('settings.stripe_3ds_over', self::THREE_D_SECURE_OVER));
         });
     }
 
