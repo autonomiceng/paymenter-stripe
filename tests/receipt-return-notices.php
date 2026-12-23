@@ -265,7 +265,7 @@ $inboxUp();
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
-    $baseline = count(notices());
+    $baseline = count(notices()); $reviews = [$gateway::refundReviews()];
     current($s->refunds)->status = 'requires_action';
     invoke($gateway, 'retryReceiptReturns'); invoke($gateway, 'retryReceiptReturns');
     $gateway->webhook(eventRequest(clone current($s->refunds), type: 'refund.updated'));
@@ -275,6 +275,9 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
         'A pending refund that needs staff action tells the customer once that it needs review and staff once per detail, even when replayed');
     check(count($s->posts) === 1 && !credits() && $status($i)['state'] === 'pending',
         'Instruction notices cannot change the return money or state');
+    $reviews[] = $gateway::refundReviews();
+    current($s->refunds)->status = 'succeeded'; invoke($gateway, 'retryReceiptReturns');
+    same('A refund that waits for staff at Stripe is in the review list until it settles', [[], [$i->id], []], [...$reviews, $gateway::refundReviews()]);
 }
 
 // A failed bell delivery and an accepted mail job must both recheck the invoice owner on retry.

@@ -202,12 +202,14 @@ final class Reversals
         return Ledger::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
     }
 
-    /** Read-only: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return list<int> */
+    /** Read-only: the invoices with a refund that needs review: ours in review, or pending on a step staff owe at Stripe, until it settles; an outside one until staff mark it resolved. @return list<int> */
     public static function refundReviews(): array
     {
         $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
         $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
-        return array_values(array_unique([...Ledger::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
+        $own = Ledger::receiptRows()->where('kind', EntryKind::Allocation->value)->whereIn('state', ['pending', 'review'])
+            ->where(fn ($rows) => $rows->where('state', 'review')->orWhere('reason', ReturnNotices::ACTION))->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
+        return array_values(array_unique([...$own, ...array_keys($outside)]));
     }
 
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
