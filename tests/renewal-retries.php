@@ -616,14 +616,25 @@ try {
         $service = $renewalFixture($invoice, $stripe);
         $calls = count(Http::$calls);
         $initialRefusal($invoice);
-        $asks = function ($minor, $over, $by = 7) use ($gateway, $invoice) {
-            [$gateway->config['stripe_3ds_over'], Illuminate\Support\Facades\Auth::$id] = [$over, $by]; // null: never saved; '': cleared.
-            try { return invoke($gateway, 'newCommand', $invoice, new PaymentRequest(Payer::Form), 'cus_owner', $minor, true)['request']['payment_method_options']['card']['request_three_d_secure'] ?? null; }
-            finally { Illuminate\Support\Facades\Auth::$id = 7; }
+        // What a hosting payment of 200.00 and of 200.01, a saved card's of 200.01, Auto Pay's and staff's of 200.01, and a domain order of 20.00 send.
+        $asks = function (array $saved) use ($gateway, $invoice, $service) {
+            $config = $gateway->config; $status = $service->status;
+            $gateway->config = $saved + $config;
+            $ask = function ($minor, $payer = Payer::Form, $by = 7) use ($gateway, $invoice) {
+                Illuminate\Support\Facades\Auth::$id = $by;
+                return isset(invoke($gateway, 'newCommand', $invoice, new PaymentRequest($payer, agreementId: $payer === Payer::Form ? null : 4), 'cus_owner', $minor)['request']['payment_method_options']['card']['request_three_d_secure']) ? 'any' : '-';
+            };
+            try {
+                $hosting = [$ask(20000), $ask(20001), $ask(20001, Payer::SavedCard), $ask(20001, Payer::Renewal), $ask(20001, Payer::Form, 99)];
+                // The invoice's line now names a pending Domains service, as a registration's does.
+                $service->product->server = (object) ['extension' => 'Domains']; $service->status = Service::STATUS_PENDING;
+                return implode(' ', [...$hosting, $ask(2000), $ask(2000, Payer::SavedCard), $ask(2000, Payer::Renewal)]);
+            } finally { $service->product->server = null; $service->status = $status; $gateway->config = $config; Illuminate\Support\Facades\Auth::$id = 7; }
         };
-        same('A hosting payment the customer makes over the set amount, 200 when never saved, asks for 3D Secure; one at it, with the field cleared, or by staff does not', ['any', null, 'any', null, null, null], [$asks(2001, '20'), $asks(2000, '20'), $asks(20001, null), $asks(20000, null), $asks(20001, ''), $asks(20001, null, 99)]);
-        unset($gateway->config['stripe_3ds_over']);
-        // The invoice's line now names a pending Domains service, as a registration's does.
+        foreach (['- any any - - any any -' => [[], ['stripe_3ds_when' => 'domain_and_large_payments', 'stripe_3ds_over' => '200']],
+            'any any any - - any any -' => [['stripe_3ds_when' => 'every_payment'], ['stripe_3ds_over' => '100']],
+            '- - - - - - - -' => [['stripe_3ds_when' => 'bank_decides']]] as $sent => $choices)
+            foreach ($choices as $saved) same('Payments ask for 3D Secure as the setting says: ' . json_encode($saved), $sent, $asks($saved));
         $service->product->server = (object) ['extension' => 'Domains']; $service->status = Service::STATUS_PENDING;
         $GLOBALS['fakeConsole'] = false;
         $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;

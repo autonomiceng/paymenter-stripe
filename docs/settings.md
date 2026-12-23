@@ -6,13 +6,16 @@
 - **Send address and phone to Stripe**: off by default. Includes optional address,
   phone and company details for Stripe Tax and addresses on Stripe receipts. Customer creation failures stop checkout rather than
   falling back to an anonymous PaymentIntent.
-- **Request 3D Secure for domain purchases**: on by default. When the customer pays an invoice
-  for a domain registration or transfer, the PaymentIntent sets
-  `payment_method_options[card][request_three_d_secure]=any`. Renewals and automatic charges never do,
-  since no customer is there to answer.
-- **Request 3D Secure for payments over**: 200 by default; clearing the field turns it off. A card payment the
-  customer makes now for more than this amount asks for 3D Secure the same way. The amount is compared in the
-  invoice's own currency, with no conversion. A saved-card payment that asks, by either setting, confirms with
+- **Ask for 3D Secure**: which payments a customer makes set
+  `payment_method_options[card][request_three_d_secure]=any` on the PaymentIntent. Automatic charges and staff payments
+  never do, since no customer is there to answer.
+  - *Domain purchases and large payments*, the default: an invoice for a domain registration or transfer, or any payment
+    for more than **Ask for 3D Secure on payments over** (200 by default, at least 1). The amount is compared in the
+    invoice's own currency, with no conversion, and shows only with this choice.
+  - *Every payment a customer makes*.
+  - *Only if the bank or Stripe requires it*: AE Stripe never asks; the bank, Stripe or your Radar rules still can.
+
+  A saved-card payment that asks confirms with
   the customer present, so a bank step opens in the page where they paid, with its messages under that card rather
   than in notices. Their Pay of the same payment (same card, the balance still due, the same Auto Pay choice) opens an
   unfinished step again, or finishes one that passed; any other Pay of theirs cancels it first, and one quoting a balance

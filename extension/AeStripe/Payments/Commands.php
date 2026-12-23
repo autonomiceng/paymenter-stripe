@@ -219,15 +219,17 @@ final class Commands
 
     /**
      * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now (ownerPays), for
-     * a domain purchase or more than the set amount in the invoice's own currency. Create carries the answer, and Confirm
-     * reads it from the frozen Create.
+     * the payments the setting names. Create carries the answer, and Confirm reads it from the frozen Create.
      */
     private function asksThreeDSecure($invoice, int $amount, PaymentRequest $request): bool
     {
         if (!self::ownerPays($invoice, $request)) return false;
-        $over = $this->settings->threeDSecureOver();
-        return $this->settings->domainThreeDSecure() && DomainsRenewal::buysDomain($invoice)
-            || $over !== null && $amount > Money::toMinorUnits($over, $invoice->currency_code);
+        return match ($this->settings->config('stripe_3ds_when')) {
+            'every_payment' => true,
+            'bank_decides' => false,
+            default => DomainsRenewal::buysDomain($invoice) // domain_and_large_payments, also when never saved.
+                || $amount > Money::toMinorUnits($this->settings->threeDSecureOver(), $invoice->currency_code),
+        };
     }
 
     /**

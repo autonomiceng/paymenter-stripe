@@ -86,17 +86,11 @@ final class Settings
         return in_array($value, ['above_card', 'inside_card', 'inside_card_with_email'], true) ? $value : 'above_card';
     }
 
-    // An unset value reads as on.
-    public function domainThreeDSecure(): bool
+    // Read only for domain_and_large_payments, in the invoice's own currency.
+    public function threeDSecureOver(): float
     {
-        return (bool) ($this->config('stripe_domain_3ds') ?? true);
-    }
-
-    // In the invoice's own currency. An unset value reads the default; a cleared field saves as empty, which turns it off.
-    public function threeDSecureOver(): ?float
-    {
-        $value = $this->config('stripe_3ds_over') ?? self::THREE_D_SECURE_OVER;
-        return is_numeric($value) ? (float) $value : null;
+        $value = $this->config('stripe_3ds_over');
+        return (float) (is_numeric($value) ? $value : self::THREE_D_SECURE_OVER);
     }
 
     // What a customer pays for a lost dispute, in the invoice's own currency. Unset or empty charges nothing.
@@ -152,21 +146,25 @@ final class Settings
                 'required' => false,
             ],
             [
-                'name' => 'stripe_domain_3ds',
-                'label' => 'Request 3D Secure for domain purchases',
-                'type' => 'checkbox',
-                'default' => true,
-                'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
+                'name' => 'stripe_3ds_when',
+                'label' => 'Ask for 3D Secure',
+                'type' => 'select',
+                'options' => ['domain_and_large_payments' => 'Domain purchases and large payments',
+                    'every_payment' => 'Every payment a customer makes', 'bank_decides' => 'Only if the bank or Stripe requires it'],
+                'default' => 'domain_and_large_payments',
+                'live' => true,
+                'description' => 'After 3D Secure, the card issuer usually covers fraud disputes.',
                 'required' => false,
             ],
+            // Shown only for the choice that reads it (configureSecretSettings).
             [
                 'name' => 'stripe_3ds_over',
-                'label' => 'Request 3D Secure for payments over',
+                'label' => 'Ask for 3D Secure on payments over',
                 'type' => 'number',
-                'min_value' => 0,
+                'min_value' => 1,
                 'default' => self::THREE_D_SECURE_OVER,
-                'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
-                'required' => false,
+                'description' => 'In the invoice\'s own currency, with no conversion.',
+                'required' => true,
             ],
             [
                 'name' => 'stripe_dispute_fee',
@@ -235,27 +233,26 @@ final class Settings
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
-            // Core saves a blank field as null, which reads as the default, so a cleared one saves as empty.
-            if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenNeverSaved($field, self::THREE_D_SECURE_OVER)
-                ->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
+            // Kept while hidden, so the amount is still there when its choice is picked again.
+            if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenBlank($field, self::THREE_D_SECURE_OVER)
+                ->visible(fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments')->dehydratedWhenHidden();
             if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
         });
-        \Filament\Forms\Components\Checkbox::configureUsing(function ($field) {
-            if ($field->getName() === 'settings.stripe_domain_3ds') self::showDefaultWhenNeverSaved($field, true);
+        \Filament\Forms\Components\Select::configureUsing(function ($field) {
+            $default = ['settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
+            if ($default) self::showDefaultWhenBlank($field, $default)->selectablePlaceholder(false);
         });
     }
 
-    // The editor fills no default for a setting never saved, so it shows it here and a save keeps it.
-    private static function showDefaultWhenNeverSaved($field, mixed $default)
+    // The editor fills no default for a setting never saved, so it shows the one in use here and a save keeps it.
+    private static function showDefaultWhenBlank($field, string $default)
     {
-        $name = preg_replace('/^settings\./', '', $field->getName(), 1);
-        return $field->afterStateHydrated(function ($component, $record) use ($name, $default) {
-            if ($record instanceof \App\Models\Gateway && $record->extension === 'AeStripe'
-                && !$record->settings()->where('key', $name)->exists()) $component->state($default);
+        return $field->afterStateHydrated(function ($component, $state) use ($default) {
+            if (blank($state)) $component->state($default);
         });
     }
 
