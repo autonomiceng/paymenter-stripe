@@ -52,11 +52,16 @@ $app = getenv('PAYMENTER_TEST_APP');
 if (!$app || !is_file($app . '/vendor/brick/math/src/BigDecimal.php')) {
     throw new RuntimeException('Set PAYMENTER_TEST_APP to the pinned Paymenter release with its Composer dependencies installed');
 }
-// Load only Brick Math alongside the offline fakes.
+// Load only Brick Math and Laravel's collections alongside the offline fakes.
 require_once $app . '/vendor/composer/ClassLoader.php';
 $loader = new \Composer\Autoload\ClassLoader();
 $loader->addPsr4('Brick\\Math\\', $app . '/vendor/brick/math/src');
+$laravel = $app . '/vendor/laravel/framework/src/Illuminate/';
+$loader->addPsr4('Illuminate\\Support\\', [$laravel . 'Collections', $laravel . 'Macroable', $laravel . 'Conditionable']);
+$loader->addPsr4('Illuminate\\Contracts\\Support\\', $laravel . 'Contracts/Support');
 $loader->register();
+require_once $laravel . 'Collections/functions.php';
+require_once $laravel . 'Collections/helpers.php';
 
 require __DIR__ . '/fakes.php';
 require __DIR__ . '/../extension/AeStripe/AeStripe.php';

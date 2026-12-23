@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use App\Models\{Invoice, InvoiceTransaction};
+use App\Models\{AdjustmentNote, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 
 /** The receipt ledger: receipts and their entries as other extensions read them, the posting plan they prove, and the funding and balance of an invoice. */
@@ -66,17 +66,18 @@ final class Ledger
     public static function receiptLedger(Invoice $invoice): array
     {
         $ledger = [];
-        foreach (self::receiptGroups($invoice, true) as [$header, $entries]) {
+        foreach (self::receiptGroups($invoice) as [$header, $entries]) {
             foreach ($entries as $entry) $ledger[] = (array) self::receiptRow((object) ((array) $entry + (array) $header));
         }
         return $ledger;
     }
 
-    /** Advisory joined ledger read, including inside an enclosing transaction. */
-    public static function receiptLedgerProjection(Invoice $invoice): array
+    /** Advisory joined ledger rows by invoice id in the order given, from one read, including inside an enclosing transaction. */
+    public static function receiptLedgerProjectionFor(iterable $invoices): array
     {
-        return self::receiptRows()->where('invoice_id', $invoice->id)->orderBy('intent_id')->orderBy('allocation_key')
-            ->get()->map(fn ($row) => (array) self::receiptRow($row))->all();
+        $ids = collect($invoices)->pluck('id');
+        $rows = self::receiptRows()->whereIn('invoice_id', $ids)->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy('invoice_id');
+        return $ids->mapWithKeys(fn ($id) => [$id => $rows->get($id, collect())->map(fn ($row) => (array) self::receiptRow($row))->all()])->all();
     }
 
     /** Stable discovery pages; recent observations remain behind the five-minute cutoff. */
@@ -111,29 +112,51 @@ final class Ledger
         });
     }
 
-    public static function receiptGroups(Invoice $invoice, bool $locked): iterable
+    /** Each receipt with its entries, locked one receipt at a time as the caller reaches it. */
+    private static function receiptGroups(Invoice $invoice): iterable
     {
-        abort_if($locked && DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
-        $headers = self::receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id');
-        foreach (($locked ? $headers->lockForUpdate() : $headers)->get() as $header) {
-            $entries = self::receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key');
-            yield [$header, ($locked ? $entries->lockForUpdate() : $entries)->get()];
+        abort_if(DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
+        foreach (self::receiptHeaders()->where('invoice_id', $invoice->id)->orderBy('intent_id')->lockForUpdate()->get() as $header) {
+            yield [$header, self::receiptEntries()->where('payment_intent_id', $header->intent_id)->orderBy('allocation_key')->lockForUpdate()->get()];
         }
     }
 
     /** Verified local posting facts. Pass locked: true only with the caller's invoice lock held. */
     public static function receiptPostingFacts(Invoice $invoice, bool $locked = false): array
     {
-        abort_if($locked && DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
-        $notes = $invoice->adjustmentNotes()->where('type', 'credit')->where('status', 'active')->orderBy('id');
-        $noteAmounts = ($locked ? $notes->lockForUpdate() : $notes)->pluck('amount', 'id');
+        if (!$locked) return self::receiptPostingFactsFor([$invoice])[$invoice->id];
+        abort_if(DB::transactionLevel() === 0, 409, self::NEEDS_LOCK);
+        $noteAmounts = $invoice->adjustmentNotes()->where('type', 'credit')->where('status', 'active')->orderBy('id')->lockForUpdate()->pluck('amount', 'id');
         $native = !ExtensionLocks::holdsUser($invoice->user_id);
-        $transactions = self::receiptTransactions($invoice->transactions(), 'succeeded', $native, $locked);
-        if ($locked) $invoice->setRelation('transactions', collect($transactions));
-        $payments = [];
-        foreach ($transactions as $payment) $payments[$payment->transaction_id] = true;
+        $transactions = PaymentLock::lockedTransactions($invoice->transactions(), 'succeeded', $native);
+        $invoice->setRelation('transactions', collect($transactions));
+        return self::postingFacts($invoice, $noteAmounts, $transactions, self::receiptGroups($invoice), true,
+            fn (string $key, ?string $status) => PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $key), $status, $native));
+    }
+
+    /** The unlocked facts of many invoices, by invoice id in the order given. Four reads, however many invoices there are. */
+    public static function receiptPostingFactsFor(iterable $invoices): array
+    {
+        $invoices = collect($invoices)->keyBy('id');
+        $receipts = self::receiptHeaders()->leftJoin('ae_stripe_receipt_entries', 'payment_intent_id', '=', 'intent_id')
+            ->whereIn('invoice_id', $invoices->keys())->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy(['invoice_id', 'intent_id']);
+        $ids = $receipts->keys();
+        $notes = AdjustmentNote::whereIn('invoice_id', $ids)->where('type', 'credit')->where('status', 'active')->get()->groupBy('invoice_id');
+        // Other invoices' rows count too: only a transaction id that no other row has, in any case as MariaDB compares it, proves a posting.
+        $rows = InvoiceTransaction::with('gateway')->whereIn('transaction_id', InvoiceTransaction::whereIn('invoice_id', $ids)->select('transaction_id'))->orderBy('id')->get();
+        $payments = $rows->where('status.value', 'succeeded')->groupBy('invoice_id');
+        $named = $rows->groupBy(fn ($row) => strtolower($row->transaction_id));
+        return $invoices->map(fn ($invoice, $id) => self::postingFacts($invoice, $notes->get($id, collect())->pluck('amount', 'id'), $payments->get($id, collect())->all(),
+            $receipts->get($id, collect())->map(fn ($rows) => [$rows->first(), $rows->whereNotNull('kind')]), false,
+            fn (string $key, ?string $status) => $named->get(strtolower($key), collect())->when($status, fn ($rows) => $rows->where('status.value', $status))->values()->all()))->all();
+    }
+
+    /** The one rule for posting facts. $find reads every transaction with an id, in one status or in any. */
+    private static function postingFacts(Invoice $invoice, $noteAmounts, array $transactions, iterable $groups, bool $locked, callable $find): array
+    {
+        $payments = array_column($transactions, null, 'transaction_id');
         $receipts = []; $hold = false; $invalid = false;
-        foreach (self::receiptGroups($invoice, $locked) as [$header, $entries]) {
+        foreach ($groups as [$header, $entries]) {
             $id = $header->intent_id; $gross = (int) $header->received_minor;
             $cashNotes = 0;
             foreach ($entries as $entry) {
@@ -141,7 +164,7 @@ final class Ledger
                     $cashNotes -= Money::toMinorUnits($noteAmounts[$entry->note_id], $invoice->currency_code);
                 }
             }
-            $payment = self::receiptPayment($invoice, $id, $gross, $native, $locked);
+            $payment = self::receiptPayment($invoice, $id, $gross, $find($id, 'succeeded'));
             if (!$payment || strtolower($header->currency_code) !== strtolower($invoice->currency_code) || (int) $header->user_id !== (int) $invoice->user_id) {
                 $receipts[$id] = ['receipt_id' => null, 'cash_notes_minor' => $cashNotes, 'invalid' => true, 'hold' => true,
                     'reason' => 'The original payment is missing or does not match the invoice. Check the transaction against Stripe before recording another payment or return.'];
@@ -150,7 +173,7 @@ final class Ledger
             $plan = self::receiptPostingPlan($id, $gross, $entries);
             $plan['invalid'] = $plan['invalid'] || Money::toMinorUnits($payment->refunded_amount ?? 0, $invoice->currency_code) !== $plan['refunded'];
             foreach ($plan['movements'] as $key => [$minor, $credit]) {
-                $row = isset($payments[$key]) ? self::receiptMovement($invoice, $key, $credit, $native, $locked) : null;
+                $row = isset($payments[$key]) ? self::receiptMovement($invoice, $key, $credit, $find($key, null)) : null;
                 $plan['invalid'] = $plan['invalid'] || $row === false || ($minor === null ? $row !== null
                     : Money::toMinorUnits($row->amount ?? 0, $invoice->currency_code) !== $minor);
             }
@@ -251,17 +274,11 @@ final class Ledger
             . 'Checks continue automatically. Do not send another refund or credit.';
     }
 
-    public static function receiptTransactions($query, ?string $status, bool $native, bool $locked): array
+    /** The receipt's own payment among every succeeded transaction with its id. */
+    public static function receiptPayment(Invoice $invoice, string $id, int $gross, array $payments)
     {
-        if ($locked) return PaymentLock::lockedTransactions($query, $status, $native);
-        return ($status === null ? $query : $query->where('status', $status))->orderBy('id')->get()->all();
-    }
-
-    public static function receiptPayment(Invoice $invoice, string $id, int $gross, bool $native = false, bool $locked = true)
-    {
-        $payments = self::receiptTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded', $native, $locked);
         $payment = $payments[0] ?? null;
-        return count($payments) === 1 && $payment->transaction_id === $id && $payment->invoice->id === $invoice->id
+        return count($payments) === 1 && $payment->transaction_id === $id && (int) $payment->invoice_id === (int) $invoice->id
             && ($payment->gateway->extension ?? null) === 'AeStripe' && !$payment->is_credit_transaction
             && Money::toMinorUnits($payment->amount, $invoice->currency_code) === $gross ? $payment : null;
     }
@@ -350,13 +367,12 @@ final class Ledger
             'hold' => $hold, 'invalid' => $invalid];
     }
 
-    /** A missing movement differs from a conflicting identity. */
-    public static function receiptMovement(Invoice $invoice, string $key, bool $credit, bool $native = false, bool $locked = true)
+    /** The movement among every transaction with its key. A missing movement differs from a conflicting identity. */
+    public static function receiptMovement(Invoice $invoice, string $key, bool $credit, array $rows)
     {
-        $rows = self::receiptTransactions(InvoiceTransaction::where('transaction_id', $key), null, $native, $locked);
         if (!$rows) return null;
         $row = $rows[0];
-        return count($rows) === 1 && $row->transaction_id === $key && $row->invoice->id === $invoice->id && ($row->gateway->extension ?? null) === 'AeStripe'
+        return count($rows) === 1 && $row->transaction_id === $key && (int) $row->invoice_id === (int) $invoice->id && ($row->gateway->extension ?? null) === 'AeStripe'
             && ($row->status->value ?? $row->status) === 'succeeded' && (bool) $row->is_credit_transaction === $credit
             && $row->amount <= 0 && (float) ($row->refunded_amount ?? 0) === 0.0 ? $row : false;
     }

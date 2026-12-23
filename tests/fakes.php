@@ -392,8 +392,17 @@ namespace App\Models {
         public function update($row) { $this->amount = $row['amount']; }
     }
     #[\AllowDynamicProperties]
+    /** The unlocked facts of an invoice without a receipt find no rows. The native suites read those of a receipt. */
+    class AdjustmentNote {
+        public static function whereIn($key, $ids) {
+            if (count($ids)) throw new \RuntimeException('Read the unlocked facts of a receipt in a native suite');
+            return new class { public function __call($name, $args) { return $name === 'get' ? collect() : $this; } };
+        }
+    }
     class InvoiceTransaction {
         public static $eventsSuppressed = false;
+        public static function with($relation) { return self::whereIn('invoice_id', []); }
+        public static function whereIn($key, $ids) { return AdjustmentNote::whereIn($key, $ids); }
         public $exists = false; // No recorded payment method.
         public function __construct(array $values = []) { foreach ($values as $key => $value) $this->$key = $value; }
         public static function withoutEvents($callback) {
@@ -440,7 +449,7 @@ namespace App\Models {
             public function get() {
                 $rows = [];
                 foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) if (in_array(crc32($key), $this->ids, true)) $rows[crc32($key)] = (object) [...$row, 'id' => crc32($key), 'fee' => \App\Helpers\ExtensionHelper::$fees[substr($key, strpos($key, ':') + 1)] ?? null,
-                    'transaction_id' => substr($key, strpos($key, ':') + 1), 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway'] ?? 'AeStripe']];
+                    'transaction_id' => substr($key, strpos($key, ':') + 1), 'invoice_id' => (int) explode(':', $key)[0], 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway'] ?? 'AeStripe']];
                 ksort($rows);
                 return array_values($rows);
             }
@@ -781,7 +790,6 @@ namespace {
             \Illuminate\Support\Facades\DB::$tables['ae_stripe_transaction_methods'][$row['invoice_transaction_id']] ??= $row;
         }
     }
-    function collect($values) { return $values; }
     function report($error) { $GLOBALS['reportedErrors'][] = $error; }
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
     function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
@@ -1050,12 +1058,13 @@ namespace {
         private $filters = [], $order = [], $limit = PHP_INT_MAX, $joined = false;
         public function __construct(private string $table) {}
         public function join(...$args) { $this->joined = true; return $this; }
+        public function leftJoin(...$args) { return $this; } // Only an invoice without a receipt is read this way: see AdjustmentNote.
         public function where($key, $operator, $value = null) {
             if (func_num_args() === 2) return $this->whereIn($key, [$operator]);
             $this->filters[] = fn ($row) => $row[$key] !== null && $row[$key] <= $value;
             return $this;
         }
-        public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key] ?? null, $values); return $this; }
+        public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key] ?? null, collect($values)->all()); return $this; }
         public function whereNotNull($key) { $this->filters[] = fn ($row) => isset($row[$key]); return $this; }
         public function orderBy($key) { $this->order[] = $key; return $this; }
         public function limit($value) { $this->limit = $value; return $this; }
@@ -1072,7 +1081,7 @@ namespace {
                 $rows[] = (object) $row;
             }
             usort($rows, function ($a, $b) { foreach ($this->order as $key) if ($a->$key !== $b->$key) return $a->$key <=> $b->$key; return 0; });
-            return array_slice($rows, 0, $this->limit);
+            return collect(array_slice($rows, 0, $this->limit));
         }
         public function first() { return $this->get()[0] ?? null; }
         public function exists() { return $this->first() !== null; }

@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 
 use App\Models\{Audit, Credit, Invoice, InvoiceTransaction};
-use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\{Collection, Facades\Auth};
 
 /** Refunds and disputes recorded on a receipt as staff see them: history, cash summary, review decisions and their resolution. */
 final class Reversals
@@ -123,14 +123,15 @@ final class Reversals
             && $receipt['currency'] === strtolower($invoice->currency_code), 409);
         $receipt['allocations'] = $rows->where('kind', EntryKind::Allocation->value)->map(fn ($row) => (array) $row)->all();
         $credit = Credit::where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->first();
+        $reviews = self::invoiceReversalReviews($invoice);
         $result = [];
         foreach ($rows->whereIn('kind', [EntryKind::Refund->value, EntryKind::Dispute->value]) as $row) {
-            $result[] = self::receiptReversalDetails($invoice->user, $invoice, $receipt, $row, $credit, recording: false) + ['next_step' => $row->reason];
+            $result[] = self::receiptReversalDetails($invoice->user, $invoice, $receipt, $row, $credit, $reviews[$row->kind . ':' . Ledger::stripeId($row)]) + ['next_step' => $row->reason];
         }
         return $result;
     }
 
-    public static function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, bool $recording = true): array
+    public static function receiptReversalDetails($user, $invoice, array $receipt, $row, ?Credit $credit, ?array $review = null): array
     {
         return ['kind' => $row->kind, 'id' => Ledger::stripeId($row), 'status' => $row->state,
             'invoice_id' => $invoice->id, 'user_id' => $user->id, 'customer' => $receipt['customer'],
@@ -138,7 +139,7 @@ final class Reversals
             'amount_minor' => (int) $row->amount_minor,
             'credited_minor' => array_sum(array_map(fn ($a) => $a['state'] === 'credited' ? $a['amount_minor'] : 0, $receipt['allocations'])),
             'credit_balance_minor' => $credit ? Money::toMinorUnits($credit->amount, $receipt['currency']) : 0]
-            + self::reversalReview($invoice, $row, $receipt, locked: $recording, recording: $recording);
+            + ($review ?? self::reversalReview($invoice, $row, $receipt, recording: true));
     }
 
     /** Staff words for a failed outside refund on a payment with a voided return: its own amount, nothing derived. */
@@ -176,14 +177,26 @@ final class Reversals
     /** Read-only staff display; callers authorize the invoice. No provider calls or schema changes. */
     public static function invoiceReversalReviews(Invoice $invoice): array
     {
-        if (!$invoice->exists) return [];
-        $reviews = [];
-        foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
-            ->where('currency_code', $invoice->currency_code)->whereIn('kind', [EntryKind::Refund->value, EntryKind::Dispute->value])->get() as $row) {
-            $row = Ledger::receiptRow($row);
-            $reviews[$row->kind . ':' . Ledger::stripeId($row)] = self::reversalReview($invoice, $row, (array) $row, false);
-        }
-        return $reviews;
+        return $invoice->exists ? self::invoiceReversalReviewsFor([$invoice])[$invoice->id] : [];
+    }
+
+    /** The same for many invoices, by invoice id in the order given. Two reads, and four more when a won dispute has a bill. */
+    public static function invoiceReversalReviewsFor(iterable $invoices, array $kinds = [EntryKind::Refund, EntryKind::Dispute]): array
+    {
+        $invoices = collect($invoices)->keyBy('id');
+        $entries = Ledger::receiptRows()->whereIn('invoice_id', $invoices->keys())->orderBy('allocation_key')->get()->map(Ledger::receiptRow(...));
+        $siblings = $entries->groupBy('payment_intent_id');
+        $rows = $entries->filter(fn ($row) => in_array(EntryKind::from($row->kind), $kinds, true))->groupBy('invoice_id');
+        $credits = InvoiceTransaction::whereIn('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')->get()->groupBy('invoice_id');
+        $wins = $rows->flatten(1)->filter(self::billOf(...))->sortByDesc('updated_at');
+        $bills = Invoice::with(['items', 'adjustmentNotes', 'transactions'])->findMany($wins->pluck('bill_invoice_id')->unique())->keyBy('id');
+        $billPaid = fn ($invoice, $row) => match ($billId = self::billOf($row)) {
+            0 => 0,
+            (int) $invoice->id => self::surplus($bills[$billId], $row, $wins->where('invoice_id', $billId)->where('bill_invoice_id', $billId)),
+            default => self::netPaid($bills->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->get($billId)?->transactions->where('status.value', 'succeeded') ?? [], $row->currency),
+        };
+        return $invoices->map(fn ($invoice, $id) => $rows->get($id, collect())->mapWithKeys(fn ($row) => [$row->kind . ':' . Ledger::stripeId($row) =>
+            self::judge($row, (array) $row, $siblings[$row->payment_intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
     }
 
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
@@ -211,28 +224,44 @@ final class Reversals
         });
     }
 
-    /** Each win records the surplus at the time. Only the most recent win carries the live invoice review. */
-    private static function originalInvoiceSurplus(Invoice $invoice, object $row, iterable $payments, bool $locked, bool $recording): int
+    /** The invoice that billed a won dispute's loss, or 0. On the original invoice only a surplus is due back. A separate bill was entirely for the loss and its dispute fee. */
+    private static function billOf(object $row): int
     {
-        $query = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', $invoice->id)
-            ->where('kind', EntryKind::Dispute->value)->where('state', 'won')->orderByDesc('updated_at')->orderBy('allocation_key');
-        $wins = ($locked ? ExtensionLocks::currentRead($query) : $query)->get(['allocation_key', 'amount_minor']);
-        if (!$recording && $wins->first()?->allocation_key !== $row->allocation_key) return 0;
-
-        $bill = $locked ? clone $invoice : $invoice->withoutRelations();
-        $bill->setRelation('transactions', collect($payments));
-        return max(0, min($wins->sum('amount_minor'), -Money::toMinorUnits($bill->remaining, $invoice->currency_code)));
+        return $row->state === 'won' ? (int) ($row->bill_invoice_id ?? 0) : 0;
     }
 
-    private static function reversalReview(Invoice $invoice, object $row, array $receipt, bool $locked = true, bool $recording = false): array
+    /** Each win records the surplus at the time. Only the most recent win, the first in $wins, carries the live invoice review. */
+    private static function surplus(Invoice $bill, object $row, $wins, bool $recording = false): int
     {
-        $query = Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id);
-        $rows = [];
-        foreach (($locked ? ExtensionLocks::currentRead($query) : $query)->get() as $sibling) {
-            $rows[$sibling->allocation_key] = $sibling;
-        }
-        $rows[$row->allocation_key] = $row; // Also supports a canonical event before its observation is written.
-        ksort($rows);
+        if (!$recording && $wins->first()?->allocation_key !== $row->allocation_key) return 0;
+        return max(0, min($wins->sum('amount_minor'), -Money::toMinorUnits($bill->remaining, $bill->currency_code)));
+    }
+
+    private static function netPaid(iterable $payments, string $currency): int
+    {
+        return collect($payments)->sum(fn ($payment) => Money::toMinorUnits($payment->amount, $currency) - Money::toMinorUnits($payment->refunded_amount ?? 0, $currency));
+    }
+
+    /** One reversal's review from current reads, under the payment lock. */
+    private static function reversalReview(Invoice $invoice, object $row, array $receipt, bool $recording = false): array
+    {
+        $siblings = ExtensionLocks::currentRead(Ledger::receiptEntries()->where('payment_intent_id', $row->payment_intent_id))->get();
+        $payments = PaymentLock::lockedTransactions($invoice->transactions());
+        $wins = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', $invoice->id)
+            ->where('kind', EntryKind::Dispute->value)->where('state', 'won')->orderByDesc('updated_at')->orderBy('allocation_key');
+        return self::judge($row, $receipt, $siblings, $payments, match ($billId = self::billOf($row)) {
+            0 => 0,
+            (int) $invoice->id => self::surplus((clone $invoice)->setRelation('transactions', collect($payments)), $row,
+                ExtensionLocks::currentRead($wins)->get(['allocation_key', 'amount_minor']), $recording),
+            default => self::netPaid(PaymentLock::lockedTransactions(InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
+                ->whereHas('invoice', fn ($q) => $q->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)), current: true), $receipt['currency']),
+        });
+    }
+
+    /** The one rule for whether staff must review a reversal, from its payment's entries and the invoice's transactions. */
+    private static function judge(object $row, array $receipt, Collection $siblings, iterable $payments, int $billPaid): array
+    {
+        $rows = $siblings->keyBy('allocation_key')->put($row->allocation_key, $row)->sortKeys(); // Also supports a canonical event before its observation is written.
         $safe = str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $row->state === 'refunded';
         $evidence = []; $refunds = []; $void = $own = false;
         foreach ($rows as $key => $sibling) {
@@ -264,7 +293,6 @@ final class Reversals
             }
         }
         if (array_sum($refunds) > (int) $receipt['received_minor']) $safe = false;
-        $payments = $locked ? PaymentLock::lockedTransactions($invoice->transactions()) : $invoice->transactions()->get();
         $creditEvidence = [];
         foreach ($payments as $payment) {
             if ($payment->is_credit_transaction ?? false) {
@@ -277,20 +305,7 @@ final class Reversals
         // Its review covers only that refund, so later payment evidence never reopens a resolved review.
         $failedReview = $row->state === 'failed' && str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $void && !$own;
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
-        // Only a surplus is due back on the original invoice. The separate bill was entirely for the loss and its dispute fee.
-        $billPaid = 0;
-        if ($row->state === 'won' && ($billId = (int) ($row->bill_invoice_id ?? 0))) {
-            if ($billId === (int) $invoice->id) {
-                $billPaid = self::originalInvoiceSurplus($invoice, $row, $payments, $locked, $recording);
-            } else {
-                $query = InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
-                    ->whereHas('invoice', fn ($q) => $q->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code));
-                foreach (($locked ? PaymentLock::lockedTransactions($query, current: true) : $query->get()) as $payment) {
-                    $billPaid += Money::toMinorUnits($payment->amount, $receipt['currency']) - Money::toMinorUnits($payment->refunded_amount ?? 0, $receipt['currency']);
-                }
-            }
-            $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
-        }
+        if ($billId = self::billOf($row)) $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
         $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
         if ($billPaid > 0) $cleared = false;

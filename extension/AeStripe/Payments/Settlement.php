@@ -200,7 +200,7 @@ final class Settlement
         abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
             && $receipt['currency'] === strtolower($invoice->currency_code), 409);
         $id = $receipt['payment_intent_id'];
-        $payment = Ledger::receiptPayment($invoice, $id, $receipt['received_minor']);
+        $payment = Ledger::receiptPayment($invoice, $id, $receipt['received_minor'], PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded'));
         abort_unless($payment, 409);
         $receiptEntries = Ledger::receiptEntries()->where('payment_intent_id', $id);
         $entries = ExtensionLocks::currentRead((clone $receiptEntries)->orderBy('allocation_key'))->get();
@@ -276,7 +276,7 @@ final class Settlement
     /** True when this posts the movement's row for the first time. */
     private static function postReceiptMovement(Invoice $invoice, array $receipt, string $key, int $minor, bool $credit): bool
     {
-        $row = Ledger::receiptMovement($invoice, $key, $credit);
+        $row = Ledger::receiptMovement($invoice, $key, $credit, PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $key)));
         abort_if($row === false, 409);
         if ($row) {
             if (Money::toMinorUnits($row->amount, $receipt['currency']) !== $minor) {
