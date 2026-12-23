@@ -283,7 +283,9 @@ check($kept->fresh()->status === 'suspended' && $marked($kept), 'A dispute on a 
 // Two disputes on one payment: the hold is the account's, so it lasts until neither is open nor has an unpaid bill.
 [$i, $s] = $withPayment(2000, 20);
 $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)]);
-$disputed = fn ($id, $status) => $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1000, 'status' => $status];
+$disputed = function ($id, $status) use (&$s) {
+    return $s->dispute = (object) ['id' => $id, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1000, 'status' => $status];
+};
 foreach (['du_first', 'du_second'] as $id) $gateway->webhook(eventRequest($disputed($id, 'needs_response'), type: 'charge.dispute.created'));
 $gateway->webhook(eventRequest($disputed('du_first', 'lost'), type: 'charge.dispute.closed'));
 check($kept->fresh()->status === 'suspended' && $kept->fresh()->expires_at === null && $marked($kept),
@@ -295,6 +297,11 @@ App\Helpers\ExtensionHelper::addPayment($billB, null, 10);
 check($afterOne === ['suspended', $billB->due_at->toDateString()] && $kept->fresh()->status === 'active' && !$marked($kept)
     && $kept->fresh()->expires_at->toDateString() === now()->addDays(10)->toDateString(),
     'Paying one of two loss bills keeps the service held to the other\'s due date; paying both resumes it with its paid days');
+// The second dispute opens after the first was lost: core must not terminate the service at that loss's due date meanwhile.
+[$i, $s] = $withPayment(2000, 20); $kept = nativeService([$i]);
+$gateway->webhook(eventRequest($disputed('du_first', 'lost'), type: 'charge.dispute.closed')); $due = $kept->fresh()->expires_at;
+$gateway->webhook(eventRequest($disputed('du_second', 'needs_response'), type: 'charge.dispute.created'));
+check($due !== null && $kept->fresh()->expires_at === null && $marked($kept), 'A second dispute empties the expiry that the first loss\'s bill set');
 
 [$i, $s] = $withPayment(2000, 20);
 $s->dispute = (object) ['id' => 'du_prevented', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',

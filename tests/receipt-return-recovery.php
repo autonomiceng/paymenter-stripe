@@ -381,6 +381,13 @@ check($a['state'] === 'refunded' && $a['refund_id'] === 're_after_win' && count(
     && count(payments()) === 1 && $net() === 0.0,
     'After a won dispute, one Stripe refund of the whole receipt completes the refused return');
 
+// Our own refund is still pending when staff refund the whole receipt in Stripe: it may yet pay out, so it stays the return's refund.
+[$i, $s] = $setup(); $i->update(['status' => 'cancelled']); $s->status = 'pending'; $deliver($s);
+$own = $status($i)['refund_id']; $outsideRefund($s, 're_beside_ours', 2000);
+$a = $status($i);
+check($own !== null && $a['refund_id'] === $own && $a['state'] === 'review' && count($s->posts) === 1 && !credits(),
+    'An outside refund never replaces our own refund unless ours failed');
+
 // A caller that waives a line before returning its money keeps one credit note. Native manual actions cannot alter owned receipts.
 [$i, $s] = $withPayment(10000, 100);
 $waiver = $i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -30]);
@@ -512,6 +519,17 @@ check($status($i)['state'] === 'review' && $status($i)['sent_at'] === null && !$
     'Incomplete history cannot start the replay timer, send money or create credit');
 $GLOBALS['stripeHandler'] = $normal; invoke($gateway, 'retryReceiptReturns');
 check($status($i)['state'] === 'refunded' && count($s->posts) === 1, 'Restoring readable history automatically returns the reserved excess');
+// A list still unfinished after ten pages. It shows only another return of ours: an outside refund would hold the send by itself.
+[$i, $s] = $withPayment(2000, 20); $gateway->allocateReceiptReturn($i, 'pi_return', 'first', 500);
+$normal = $GLOBALS['stripeHandler']; $pages = 0;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $s, &$pages) {
+    if ($verb !== 'get' || $path !== '/refunds') return $normal($verb, $path, $data, $request);
+    return (object) ['data' => [(object) (['id' => 're_page_' . ++$pages] + (array) current($s->refunds))], 'has_more' => true];
+};
+$a = $gateway->allocateReceiptReturn($i, 'pi_return', 'second', 500);
+check($pages === 10 && $a['state'] === 'review' && $a['sent_at'] === null && count($s->posts) === 1 && !credits(),
+    'A refund list longer than ten pages stops the send');
+$GLOBALS['stripeHandler'] = $normal;
 
 [$i, $s] = $setup(); $inboxDown(); $deliver($s); $inboxUp();
 invoke($gateway, 'retryReceiptReturns');
