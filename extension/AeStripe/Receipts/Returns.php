@@ -402,11 +402,11 @@ final class Returns
     }
 
     /**
-     * The refund and account credit mails name what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
+     * What a whole-invoice return was for, from the invoice's charged items: "<first>[ and N other items]".
      * A return records no invoice lines, so a partial return, or any payment that differs from the items (debit note,
      * partial payment, overpayment), names nothing.
      */
-    private static function forWholeInvoice(Invoice $invoice, array $receipt, string $key): string
+    private static function wholeInvoice(Invoice $invoice, array $receipt, string $key): ?string
     {
         // The items' total: the invoice total also counts the credit note this refund has already posted.
         $issued = 0; $named = [];
@@ -416,13 +416,13 @@ final class Returns
         }
         // Only a return of everything this payment received, when that payment was exactly the items, covers every item.
         if ($key === 'excess' || !$named || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']
-            || $receipt['received_minor'] !== $issued) return '';
+            || $receipt['received_minor'] !== $issued) return null;
         $others = count($named) - 1;
-        return ' for ' . $named[0]
+        return $named[0]
             . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
     }
 
-    /** The customer's words for a refund Stripe confirmed. $order: the cancelled domain order it returns, when known. */
+    /** The customer's words for a refund Stripe confirmed. $order: what the cancelled order it returns was for, when known. */
     private static function refundSent($user, $current, array $receipt, int $minor, ?string $order = null): array
     {
         $payment = InvoiceTransaction::where('transaction_id', $receipt['payment_intent_id'])->where('invoice_id', $current->id)->first();
@@ -469,8 +469,10 @@ final class Returns
             // Pending until Stripe confirms the refund. A review, or a step Stripe asks staff to take on a pending refund,
             // needs review: its own notice, so a refund already said to be pending still tells the customer.
             $said = $a['state'] === 'pending' && $needsAction ? 'review' : $a['state'];
-            // Only the invoice's owner returns a cancelled order; excess and staff refunds have other reasons.
-            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null : DomainsRenewal::cancelledOrder($current);
+            $whole = self::wholeInvoice($current, $receipt, $key);
+            // The invoice's owner returns money only for an order it closed (docs/receipt-returns.md), so its return means the
+            // order was cancelled. Excess and staff refunds have other reasons. A renewal line has no service to name it.
+            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null : DomainsRenewal::cancelledOrder($current) ?? $whole;
             $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order)
                 : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
                 'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
@@ -479,8 +481,7 @@ final class Returns
             };
             Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                // A cancelled order's refund already names its domain. A renewal line names no service, so its own words do.
-                if (($said === 'credited' || $order === null) && $for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
+                if ($whole !== null && ($said === 'credited' || $order === null)) $notice['body'] = substr($notice['body'], 0, -1) . ' for ' . $whole . '.';
                 self::queueReturnMail($a['state'], $source, $current, $notice);
             }
         }
