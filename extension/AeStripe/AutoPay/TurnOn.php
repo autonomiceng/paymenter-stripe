@@ -25,6 +25,7 @@ final class TurnOn
      * result carries `bank_check` (Checkout::bankCheck) and the message says so. The caller then sends the same request
      * with $intent, that check's payment: it continues that payment only (Checkout::continueBankCheck), and then pays
      * the other invoices once Auto Pay is on with this card. Its own consent decides, so an Off since then still wins.
+     * A later invoice's `bank_check` carries no consent: the caller confirms that payment alone, at the check's own `url`.
      *
      * @param  array<int, array{0: Invoice, 1: string}>  $invoices  invoice and accepted amount, oldest first
      * @return array{enabled: bool, invoices: array<int, array{id: int, status: string, message?: string, bank_check?: array}>, message: ?string}
@@ -72,7 +73,7 @@ final class TurnOn
             $result['enabled'] = true;
             foreach (array_slice($invoices, 1) as [$invoice, $amount]) {
                 // A later invoice that is not paid keeps its own reason.
-                $result['invoices'][] = array_intersect_key($pay($invoice, fn () => $this->charges->chargeAutoPayAccepted($invoice, $amount, $agreement)), array_flip(['id', 'status', 'message']));
+                $result['invoices'][] = array_intersect_key($pay($invoice, fn () => $this->charges->chargeAutoPayAccepted($invoice, $amount, $agreement)), array_flip(['id', 'status', 'message', 'bank_check']));
             }
             return $result;
         }

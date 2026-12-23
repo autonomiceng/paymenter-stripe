@@ -54,7 +54,11 @@ passed check allows, returns `bank_check` again while the check is still open, a
 refusal `message` when the check failed or the payment was replaced. It never starts a
 payment, so a new attempt needs a new Turn on. Auto Pay turns on only with that payment's own
 consent: after a later Off the payment stands, Auto Pay stays off and the `message` says so.
-Once Auto Pay is on with that card, it pays the other invoices. Only the invoice's customer
+Once Auto Pay is on with that card, it pays the other invoices. A later invoice's result can have its own
+`bank_check`. Open each in turn the same way, then POST `bank_check.body` as JSON to `bank_check.url` with the page's
+X-CSRF-TOKEN, whether or not the check passed. That confirms the one payment and returns its `status`: `succeeded` paid
+the invoice, `processing` is on its way, and anything else leaves it open for the customer to pay. It never charges
+another invoice and carries no Auto Pay consent. Only the invoice's customer
 gets `bank_check`. A newer Pay
 of theirs replaces any check they left pending. Themes must require `turnOnAutoPayAndPay()`
 before offering to pay open invoices from the Turn on dialog.
