@@ -137,9 +137,8 @@ async function initializePaymentForm() {
 
             // The server still checks the invoice balance before confirming.
             const created = createStripeElements(stripe, options, {
-                linkDisplay: @js($linkDisplay),
                 // Saving is this form's own box, so Link's own save box stays out of the card fields.
-                linkInCard: false,
+                linkDisplay: 'above_card',
                 name: {{ \Illuminate\Support\Js::from(auth()->user()->name) }},
                 email: {{ \Illuminate\Support\Js::from(auth()->user()->email) }},
                 businessName: @js($businessName),

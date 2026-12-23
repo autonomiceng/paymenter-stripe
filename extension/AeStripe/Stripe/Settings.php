@@ -79,23 +79,18 @@ final class Settings
         return $name === '' ? null : $name;
     }
 
+    // Only the Add card form reads it: the pay form always offers the separate Link button.
     public function stripeLinkDisplay(): string
     {
         $value = $this->config('stripe_link_display');
-        return in_array($value, ['above_card', 'inside_card', 'stripe_default'], true) ? $value : 'above_card';
+        return in_array($value, ['above_card', 'inside_card', 'inside_card_with_email'], true) ? $value : 'above_card';
     }
 
-    // An unset value reads as on.
-    public function domainThreeDSecure(): bool
+    // Read only for domain_and_large_payments, in the invoice's own currency.
+    public function threeDSecureOver(): float
     {
-        return (bool) ($this->config('stripe_domain_3ds') ?? true);
-    }
-
-    // In the invoice's own currency. An unset value reads the default; a cleared field saves as empty, which turns it off.
-    public function threeDSecureOver(): ?float
-    {
-        $value = $this->config('stripe_3ds_over') ?? self::THREE_D_SECURE_OVER;
-        return is_numeric($value) ? (float) $value : null;
+        $value = $this->config('stripe_3ds_over');
+        return (float) (is_numeric($value) ? $value : self::THREE_D_SECURE_OVER);
     }
 
     // What a customer pays for a lost dispute, in the invoice's own currency. Unset or empty charges nothing.
@@ -109,10 +104,10 @@ final class Settings
     {
         // Paymenter's config reader requires a saved gateway. Create builds its fields before that row exists.
         $state = self::gatewayQuery()->exists() ? $this->savedContinuityState() : [];
-        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
-            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Created automatically when you enable the gateway.';
         $savedKey = $this->savedSecretSetting('stripe_secret_key');
         $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
+        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
+            ? 'Webhooks: Stripe CLI forwarding (test mode)' : ($savedWebhookSecret === '' ? 'Created automatically for a new webhook.' : '');
         return [
             [
                 'name' => 'stripe_secret_key',
@@ -121,9 +116,9 @@ final class Settings
                 'type' => 'password',
                 'encrypted' => true,
                 // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
-                'description' => fn () => new \Illuminate\Support\HtmlString('Find your API keys in the '
-                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe dashboard') . '. What else to set in Stripe: '
-                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'setup guide') . '.'),
+                'description' => fn () => new \Illuminate\Support\HtmlString('<span style="display: inline-flex; flex-wrap: wrap; column-gap: 16px"><span>'
+                    . self::externalLink('https://dashboard.stripe.com/apikeys', 'Stripe Dashboard') . '</span><span>'
+                    . self::externalLink('https://github.com/autonomiceng/paymenter-stripe/blob/main/docs/stripe-setup.md', 'Setup guide') . '</span></span>'),
                 // A saved key stays when the field is left blank.
                 'required' => $savedKey === '',
             ],
@@ -135,45 +130,49 @@ final class Settings
                 'required' => true,
             ],
             [
-                'name' => 'stripe_create_customers',
-                'label' => 'Send address and phone to Stripe',
+                'name' => 'stripe_send_address',
+                'label' => 'Send address, phone and company name to Stripe',
                 'type' => 'checkbox',
-                'description' => 'Sent once with the company name, when the customer is first created in Stripe. Stripe prints them on receipts.',
+                'description' => 'Only when creating a customer in Stripe.',
                 'required' => false,
             ],
             [
                 'name' => 'stripe_link_display',
-                'label' => 'Link at checkout',
+                'label' => 'Link wallet on the Add card form',
                 'type' => 'select',
-                'options' => ['above_card' => 'Small Link button below the form', 'inside_card' => 'Inside card form',
-                    'stripe_default' => 'Stripe default'],
+                'options' => ['above_card' => 'Button above the card fields', 'inside_card' => 'Inside the card fields',
+                    'inside_card_with_email' => 'In the card fields, email prefilled'],
                 'default' => 'above_card',
-                'description' => 'Stripe default also prefills the customer email.',
                 'required' => false,
             ],
             [
-                'name' => 'stripe_domain_3ds',
-                'label' => 'Request 3D Secure for domain purchases',
-                'type' => 'checkbox',
-                'default' => true,
-                'description' => 'A domain cannot be taken back once registered, and a fraud dispute on a payment that passed 3D Secure usually falls on the card issuer.',
+                'name' => 'stripe_3ds_when',
+                'label' => 'Request 3D Secure for customer payments',
+                'type' => 'select',
+                'options' => ['domain_and_large_payments' => 'Domains or large payments (default)',
+                    'every_payment' => 'Every payment the customer makes', 'bank_decides' => 'Let Stripe and the bank decide'],
+                'default' => 'domain_and_large_payments',
+                'live' => true,
+                'description' => fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments'
+                    ? 'Domain registrations and transfers qualify at any amount.' : null,
                 'required' => false,
             ],
+            // Shown only for the choice that reads it (configureFields).
             [
                 'name' => 'stripe_3ds_over',
-                'label' => 'Request 3D Secure for payments over',
+                'label' => 'Large payments are those over',
                 'type' => 'number',
-                'min_value' => 0,
+                'min_value' => 1,
                 'default' => self::THREE_D_SECURE_OVER,
-                'description' => 'Compared with the amount in the invoice\'s own currency, with no conversion; leave empty to turn it off.',
-                'required' => false,
+                'description' => 'In the invoice currency, without conversion.',
+                'required' => true,
             ],
             [
                 'name' => 'stripe_dispute_fee',
-                'label' => 'Dispute fee charged to the customer',
+                'label' => 'Customer fee for a lost dispute (invoice currency)',
                 'type' => 'number',
                 'min_value' => 0,
-                'description' => 'Added to the new invoice for a lost dispute when Stripe charged you a fee for it. In that invoice\'s own currency, with no conversion; leave empty to charge nothing.',
+                'description' => 'New invoices only, if Stripe charged a fee. Blank or 0 adds nothing.',
                 'required' => false,
             ],
             [
@@ -189,7 +188,7 @@ final class Settings
                 'name' => 'stripe_revoke_previous_secrets',
                 'label' => 'Revoke previous signing secrets',
                 'type' => 'checkbox',
-                'description' => 'If a secret leaked, save its replacement and select this to stop accepting old secrets immediately. Clears after saving.',
+                'description' => 'Stops accepting old secrets on save. Resets after saving.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.
@@ -224,38 +223,42 @@ final class Settings
 
     private function savedSecretPlaceholder(string $value): string
     {
-        return 'Saved, ends in ' . substr($value, -4) . '. Leave blank to keep it.';
+        return 'Leave blank to keep ••••' . substr($value, -4);
     }
 
     // The native gateway editor fills every saved setting into the page and saves blank fields as empty.
     // Keep saved secrets out of the page, and keep the saved value when the field is left blank.
-    public function configureSecretSettings(): void
+    public function configureFields(): void
     {
         if (!class_exists(\Filament\Forms\Components\TextInput::class)) return;
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
-            // Core saves a blank field as null, which reads as the default, so a cleared one saves as empty.
-            if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenNeverSaved($field, self::THREE_D_SECURE_OVER)
-                ->dehydrateStateUsing(fn ($state) => blank($state) ? '' : $state);
+            // Kept while hidden, so the amount is still there when its choice is picked again.
+            if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenBlank($field, self::THREE_D_SECURE_OVER)
+                ->visible(fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments')->dehydratedWhenHidden();
+            // Starts a row, so it stays put when the amount above it hides.
+            if ($count && $name === 'stripe_dispute_fee') $field->columnStart(1);
             if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
             $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
         });
-        \Filament\Forms\Components\Checkbox::configureUsing(function ($field) {
-            if ($field->getName() === 'settings.stripe_domain_3ds') self::showDefaultWhenNeverSaved($field, true);
+        \Filament\Forms\Components\Select::configureUsing(function ($field) {
+            $default = ['settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
+            if ($default) self::showDefaultWhenBlank($field, $default)->selectablePlaceholder(false);
+            // The amount may hide with this choice, and a hidden field with no valid amount would stop the save without a visible reason.
+            if ($field->getName() === 'settings.stripe_3ds_when') $field->afterStateUpdated(fn ($get, $set) => $get('settings.stripe_3ds_over') >= 1
+                || $set('settings.stripe_3ds_over', self::THREE_D_SECURE_OVER));
         });
     }
 
-    // The editor fills no default for a setting never saved, so it shows it here and a save keeps it.
-    private static function showDefaultWhenNeverSaved($field, mixed $default)
+    // The editor fills no default for a setting never saved, so it shows the one in use here and a save keeps it.
+    private static function showDefaultWhenBlank($field, string $default)
     {
-        $name = preg_replace('/^settings\./', '', $field->getName(), 1);
-        return $field->afterStateHydrated(function ($component, $record) use ($name, $default) {
-            if ($record instanceof \App\Models\Gateway && $record->extension === 'AeStripe'
-                && !$record->settings()->where('key', $name)->exists()) $component->state($default);
+        return $field->afterStateHydrated(function ($component, $state) use ($default) {
+            if (blank($state)) $component->state($default);
         });
     }
 

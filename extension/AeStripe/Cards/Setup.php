@@ -28,7 +28,7 @@ final class Setup
         abort_unless(Auth::id() == $user->id, 403);
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
-        $includeDetails = (bool) $this->settings->config('stripe_create_customers');
+        $includeDetails = (bool) $this->settings->config('stripe_send_address');
         $customer = $this->customers->createOrGetStripeCustomer($user, $includeDetails);
 
         $setupIntent = $this->accountSetupIntent($user, [

@@ -46,7 +46,6 @@ $verifyEndpoint = fn ($verb, $path) => match ([$verb, $path]) {
         'status' => 'enabled', 'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
 };
 $GLOBALS['stripeHandler'] = $refuseWebhook = fn ($verb, $path) => $path === '/webhook_endpoints' ? throw new StripeFixtureError(403) : $verifyEndpoint($verb, $path);
-$neverSaved = !$nativeGateway->settings()->where('key', 'stripe_domain_3ds')->exists();
 Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
 $legacy = $listed();
 $paymentGateway = App\Helpers\ExtensionHelper::getExtension('gateway', 'AeStripe', $nativeGateway->fresh()->settings);
@@ -70,7 +69,7 @@ foreach (['stripe_secret_key', 'stripe_webhook_secret'] as $key) {
     $field = $page->instance()->form->getComponentByStatePath('settings.' . $key);
     check($page->get('data.settings.' . $key) === null && !str_contains($html, $credentials[$key]),
         "The editor never sends the saved $key to the page");
-    check($field->isPassword() && $field->getPlaceholder() === 'Saved, ends in ' . substr($credentials[$key], -4) . '. Leave blank to keep it.',
+    check($field->isPassword() && str_ends_with($field->getPlaceholder(), '••••' . substr($credentials[$key], -4)),
         "The $key field is masked and says a saved value stays");
 }
 check($page->get('data.settings.stripe_publishable_key') === $credentials['stripe_publishable_key'], 'The publishable key still shows');
@@ -83,13 +82,20 @@ check(!$page->instance()->getErrorBag()->any(), 'A save with blank secret fields
 foreach ($credentials as $key => $value) check($saved($key) === $value, "A blank save keeps the saved $key");
 check($saved('ae_stripe_webhook_continuity') === $continuity, 'A blank save keeps webhook continuity byte-for-byte');
 same('Keeping the saved credentials needs no Stripe verification', $calls, count($GLOBALS['stripeCalls']));
-// The 3D Secure settings, never saved before this page, showed their defaults; a host who clears them keeps them cleared on later saves.
-check($neverSaved && (bool) $saved('stripe_domain_3ds'), 'An unrelated save keeps 3D Secure for domain purchases on when it was never saved');
-$shown = $page->get('data.settings.stripe_3ds_over');
-$page->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_domain_3ds', false)->call('save');
-Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
-check($shown == 200 && $saved('stripe_3ds_over') === '' && ($off = $saved('stripe_domain_3ds')) !== null && !$off,
-    'The 3D Secure amount shows 200 until saved, and cleared settings stay cleared');
+same('An unrelated save keeps the choices in use when they were never saved', ['domain_and_large_payments', '200', 'above_card'],
+    [$saved('stripe_3ds_when'), $saved('stripe_3ds_over'), $saved('stripe_link_display')]);
+foreach (['', '0'] as $amount) {
+    $page->set('data.settings.stripe_3ds_over', $amount)->call('save');
+    check($page->instance()->getErrorBag()->has('data.settings.stripe_3ds_over') && $saved('stripe_3ds_over') === '200', "A 3D Secure amount of '$amount' is refused");
+}
+$page->set('data.settings.stripe_3ds_over', '150')->set('data.settings.stripe_3ds_when', 'bank_decides')->call('save');
+$other = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
+$amountShows = fn () => $other->instance()->form->getComponentByStatePath('settings.stripe_3ds_over') !== null;
+same('A choice that reads no amount hides it and keeps it for later', [false, 'bank_decides', '150', true],
+    [$amountShows(), $saved('stripe_3ds_when'), $saved('stripe_3ds_over'), $other->set('data.settings.stripe_3ds_when', 'domain_and_large_payments') && $amountShows()]);
+$other->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_3ds_when', 'every_payment')->call('save');
+same('An empty amount goes back to the default when it hides, so it can\'t stop the save', [false, 'every_payment', '200'],
+    [$other->instance()->getErrorBag()->any(), $saved('stripe_3ds_when'), $saved('stripe_3ds_over')]);
 foreach (['-5', '25,00'] as $amount) {
     $page->set('data.settings.stripe_dispute_fee', $amount)->call('save');
     check($page->instance()->getErrorBag()->has('data.settings.stripe_dispute_fee') && blank($saved('stripe_dispute_fee')), "A dispute fee of $amount is refused");
@@ -107,7 +113,7 @@ check($saved('stripe_webhook_secret') === 'whsec_replaced' && $saved('stripe_sec
 $fresh = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
 check($fresh->get('data.settings.stripe_webhook_secret') === null && !str_contains($fresh->html(), 'whsec_replaced')
     && !str_contains($fresh->html(), 'whsec_savedsecret')
-    && $fresh->instance()->form->getComponentByStatePath('settings.stripe_webhook_secret')->getPlaceholder() === 'Saved, ends in aced. Leave blank to keep it.',
+    && str_ends_with($fresh->instance()->form->getComponentByStatePath('settings.stripe_webhook_secret')->getPlaceholder(), '••••aced'),
     'The replaced secret is masked when the editor opens again');
 
 // Create is different from an upgrade. A new gateway has no working settings to fall back on.
