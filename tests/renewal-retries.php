@@ -622,7 +622,7 @@ try {
             $gateway->config = $saved + $config;
             $ask = function ($minor, $payer = Payer::Form, $by = 7) use ($gateway, $invoice) {
                 Illuminate\Support\Facades\Auth::$id = $by;
-                return isset(invoke($gateway, 'newCommand', $invoice, new PaymentRequest($payer, agreementId: $payer === Payer::Form ? null : 4), 'cus_owner', $minor)['request']['payment_method_options']['card']['request_three_d_secure']) ? 'any' : '-';
+                return invoke($gateway, 'newCommand', $invoice, new PaymentRequest($payer, agreementId: $payer === Payer::Form ? null : 4), 'cus_owner', $minor)['request']['payment_method_options']['card']['request_three_d_secure'] ?? '-';
             };
             try {
                 $hosting = [$ask(20000), $ask(20001), $ask(20001, Payer::SavedCard), $ask(20001, Payer::Renewal), $ask(20001, Payer::Form, 99)];

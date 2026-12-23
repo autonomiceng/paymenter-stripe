@@ -93,6 +93,9 @@ $other = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->c
 $amountShows = fn () => $other->instance()->form->getComponentByStatePath('settings.stripe_3ds_over') !== null;
 same('A choice that reads no amount hides it and keeps it for later', [false, 'bank_decides', '150', true],
     [$amountShows(), $saved('stripe_3ds_when'), $saved('stripe_3ds_over'), $other->set('data.settings.stripe_3ds_when', 'domain_and_large_payments') && $amountShows()]);
+$other->set('data.settings.stripe_3ds_over', '')->set('data.settings.stripe_3ds_when', 'every_payment')->call('save');
+same('An empty amount goes back to the default when it hides, so it can\'t stop the save', [false, 'every_payment', '200'],
+    [$other->instance()->getErrorBag()->any(), $saved('stripe_3ds_when'), $saved('stripe_3ds_over')]);
 foreach (['-5', '25,00'] as $amount) {
     $page->set('data.settings.stripe_dispute_fee', $amount)->call('save');
     check($page->instance()->getErrorBag()->has('data.settings.stripe_dispute_fee') && blank($saved('stripe_dispute_fee')), "A dispute fee of $amount is refused");
