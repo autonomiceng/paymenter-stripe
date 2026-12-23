@@ -810,6 +810,19 @@ $asks = array_keys(array_filter($listed['reviews'], fn ($reviews) => array_filte
 $expected = array_merge($ids['failed refund'], $ids['disputed'], $ids['won'], $ids['won on its own bill']);
 sort($asks); sort($expected);
 same('Staff review only the failed refund, the open dispute and what was paid twice', $expected, $asks);
+// The second copy's payments go to another customer. Each account's disputes read the same alone and beside the others.
+$gateway->withReceiptScope($staff->id, function () use ($ids, $staff) {
+    DB::statement('PRAGMA defer_foreign_keys = ON'); // A receipt and its invoice name the same customer.
+    foreach (['ae_stripe_receipts' => 'invoice_id', 'invoices' => 'id'] as $table => $key) DB::table($table)->whereIn($key, array_column($ids, 1))->update(['user_id' => $staff->id]);
+});
+$accounts = [$staff, $restricted[0], $owner];
+$alone = [];
+foreach ($accounts as $account) $alone[$account->id] = $gateway->accountDisputes($account);
+same("A list gives each account the disputes it has alone, in the list's order", $alone, $gateway->accountDisputesFor($accounts));
+$disputed = fn (int $copy) => [[$ids['disputed'][$copy], 'open'], [$ids['lost'][$copy], 'lost'], [$ids['won'][$copy], 'won'], [$ids['won on its own bill'][$copy], 'won']];
+same('Each account has only its own disputes, and one without any has none', [$disputed(1), [], $disputed(0)],
+    array_values(array_map(fn ($rows) => array_map(fn ($row) => [$row['invoice_id'], $row['state']], $rows), $alone)));
+same('The disputes of one account and of three take one query', [1, 1], [$cost(fn () => $gateway->accountDisputes($owner)), $cost(fn () => $gateway->accountDisputesFor($accounts))]);
 same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');

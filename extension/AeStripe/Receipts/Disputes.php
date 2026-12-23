@@ -119,7 +119,7 @@ final class Disputes
     {
         // Usually no service is held at all, and a refund then locks none.
         if (!DB::table(self::HOLDS)->exists()) return [];
-        $disputes = self::accountDisputes($userId);
+        $disputes = self::accountDisputesFor([$userId])[$userId];
         $open = in_array('open', array_column($disputes, 'state'), true);
         $bills = array_filter(array_map(fn ($dispute) => $dispute['state'] === 'lost' ? $dispute['bill_invoice_id'] : null, $disputes));
         $held = self::heldServices($userId)->lockForUpdate()->get();
@@ -274,20 +274,20 @@ final class Disputes
     }
 
     /**
-     * Each dispute on the account that took or holds money, oldest invoice first. A loss is closed once its bill is paid,
-     * cancelled or deleted. Read-only, no provider call, safe inside the caller's transaction.
-     * @return list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>
+     * Each dispute on these accounts that took or holds money, oldest invoice first, by user id in the order given, from one
+     * read. A loss is closed once its bill is paid, cancelled or deleted. No provider call, safe inside the caller's transaction.
+     * @return array<int, list<array{invoice_id: int, dispute: string, amount_minor: int, state: 'open'|'won'|'lost'|'closed', bill_invoice_id: ?int}>>
      */
-    public static function accountDisputes(int $userId): array
+    public static function accountDisputesFor(iterable $userIds): array
     {
-        $disputes = [];
-        foreach (Ledger::receiptRows()->leftJoin('invoices as bill', 'bill.id', '=', 'bill_invoice_id')->where('ae_stripe_receipts.user_id', $userId)
+        $disputes = collect($userIds)->mapWithKeys(fn ($id) => [$id => []])->all();
+        foreach (Ledger::receiptRows()->leftJoin('invoices as bill', 'bill.id', '=', 'bill_invoice_id')->whereIntegerInRaw('ae_stripe_receipts.user_id', array_keys($disputes))
             ->where('kind', EntryKind::Dispute->value)->whereIn('state', ['open', 'won', 'lost'])->orderBy('ae_stripe_receipts.invoice_id')->orderBy('allocation_key')
-            ->get(['ae_stripe_receipts.invoice_id', 'allocation_key', 'amount_minor', 'state', 'bill_invoice_id', 'bill.status as bill_status']) as $row) {
+            ->get(['ae_stripe_receipts.user_id', 'ae_stripe_receipts.invoice_id', 'allocation_key', 'amount_minor', 'state', 'bill_invoice_id', 'bill.status as bill_status']) as $row) {
             // A bill staff deleted no longer asks for anything, so its loss is closed.
             $closed = $row->state === 'lost'
                 && in_array($row->bill_status, [null, Invoice::STATUS_PAID, Invoice::STATUS_CANCELLED], true);
-            $disputes[] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
+            $disputes[$row->user_id][] = ['invoice_id' => (int) $row->invoice_id, 'dispute' => $row->allocation_key, 'amount_minor' => (int) $row->amount_minor,
                 'state' => $closed ? 'closed' : $row->state, 'bill_invoice_id' => $row->bill_invoice_id ? (int) $row->bill_invoice_id : null];
         }
         return $disputes;
