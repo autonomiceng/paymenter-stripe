@@ -408,6 +408,26 @@ $run('turn-on-and-pay-bank-check', fn ($invoice, $stripe) => turnOnBankCheck($ga
         'After the check passes, its continuation pays that payment once, turns Auto Pay on and pays the next invoice: ' . json_encode($again));
 }));
 
+foreach (['passed' => ['requires_confirmation', 'succeeded'], 'left open' => ['requires_action', 'requires_action']] as $case => [$checked, $status]) {
+    $run('turn-on-and-pay-later-bank-check', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn, $second) use ($gateway, $stripe, $case, $checked, $status) {
+        $stripe->intents['pi_test1']->status = 'requires_confirmation';
+        $stripe->beforeConfirm = fn ($intent) => $stripe->status = $intent->id === 'pi_test1' ? 'succeeded' : 'requires_action';
+        $again = $turnOn('pi_test1');
+        $consent = autoPayRow(User::$row);
+        $check = $again['invoices'][1]['bank_check']['body'] ?? [];
+        same('A later invoice gives its customer its own bank check, with no Auto Pay choice',
+            [true, 922, 'pi_test2', false, false], [$again['enabled'], $check['invoice'] ?? null, $check['intent'] ?? null, $check['save'] ?? null, $check['auto_pay'] ?? null]);
+        $stripe->beforeConfirm = null; $stripe->intents['pi_test2']->status = $checked; $stripe->status = 'succeeded';
+        $answer = $gateway->confirmPayment(new Request($check));
+        $first = ['pi_test1', 2000, 'pm_test'];
+        same("A later bank check $case moves that payment alone", [$status, $status === 'succeeded' ? [$first, ['pi_test2', 2000, 'pm_test']] : [$first]], [$answer['data']['status'] ?? null, $stripe->charges]);
+        same("A later bank check $case leaves the saved Auto Pay consent as it is", $consent, autoPayRow(User::$row));
+        if ($status === 'succeeded') return;
+        $gateway->charge($second, 20, new BillingAgreement);
+        same('An invoice whose bank check was left open can still be paid, once', ['canceled', [$first, ['pi_test3', 2000, 'pm_test']]], [$stripe->intents['pi_test2']->status, $stripe->charges]);
+    }));
+}
+
 $run('turn-on-and-pay-bank-check-settled', fn ($invoice, $stripe) => turnOnBankCheck($gateway, $invoice, $stripe, function ($turnOn) use ($gateway, $invoice, $stripe) {
     // The checked payment settles first, here through the confirm route, which turns Auto Pay on with its consent.
     $stripe->intents['pi_test1']->status = 'requires_confirmation'; $stripe->status = 'succeeded';

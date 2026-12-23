@@ -549,6 +549,22 @@ $s->dispute->status = 'warning_under_review';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 same('A terminal dispute never regresses to inquiry', 'won', $gateway->receiptReversalProjection($i, 'pi_return')[0]['status']);
 
+// Two cases on one invoice: staff get the earliest date with the case it belongs to.
+foreach (['needs_response', 'warning_needs_response'] as $later) {
+    [$i, $s] = $withPayment(2000, 20);
+    $case = function (string $id, string $status, int $due) use ($gateway, $s, &$i): array {
+        $s->dispute = (object) ['id' => $id, 'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 500, 'created' => 1793400000,
+            'status' => $status, 'evidence_details' => (object) ['due_by' => $due], 'balance_transactions' => []];
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+        return array_values(array_intersect_key($gateway->invoiceReversalSummary($i), ['evidence_due' => 0, 'evidence_case' => 0]));
+    };
+    $case('du_later', $later, 1794268799);
+    same('The date and its case follow the reply owed first, beside a later ' . $later,
+        ['inquiry due first' => [1794182399, 'du_first'], 'inquiry answered' => [1794268799, 'du_later'], 'both answered' => [null, null]],
+        ['inquiry due first' => $case('du_first', 'warning_needs_response', 1794182399), 'inquiry answered' => $case('du_first', 'warning_under_review', 1794182399),
+            'both answered' => $case('du_later', str_replace('needs_response', 'under_review', $later), 1794268799)]);
+}
+
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     [$i, $s] = $withPayment(2000, 20);
     $s->dispute = (object) ['id' => 'du_inquiry', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
@@ -558,6 +574,12 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
     same('An open inquiry lists its invoice', [$i->id], $gateway::openDisputes());
+    $replyDue = fn () => [$gateway->invoiceReversalSummary($i)['evidence_due'], $gateway::evidenceDue()];
+    foreach ([$inquiry, 'warning_under_review', $inquiry] as $s->dispute->status) {
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+        same('Staff see the date an inquiry is due while a reply is owed, and none once it is sent',
+            $s->dispute->status === 'warning_needs_response' ? [1794182399, [$i->id => 1794182399]] : [null, []], $replyDue());
+    }
     same('A dispute without balance entries has an unknown fee, not zero', ['du_inquiry' => null], $rowFees($i));
     check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');

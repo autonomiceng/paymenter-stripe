@@ -72,8 +72,8 @@ final class Reversals
 
     /**
      * Gross Stripe cash position, before fees, and the dispute fees Stripe took. A refund and a dispute can take a
-     * payment twice, so net_received can be negative. evidence_due: the earliest evidence due date of an open dispute, in
-     * epoch seconds, or null.
+     * payment twice, so net_received can be negative. evidence_due: the earliest date a dispute or inquiry needs a
+     * reply, in epoch seconds, and evidence_case, the Stripe ID of that one; or null.
      */
     public static function invoiceReversalSummary(Invoice $invoice): array
     {
@@ -104,10 +104,11 @@ final class Reversals
             $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
-        $due = collect($entries)->where('kind', EntryKind::Dispute->value)->where('state', 'open')->min('evidence_due_at');
+        $due = collect($entries)->where('kind', EntryKind::Dispute->value)->whereIn('state', Disputes::UNDECIDED)
+            ->whereNotNull('evidence_due_at')->sortBy('evidence_due_at')->first();
         return ['rows' => $rows, 'totals' => array_map(fn ($amount) => Money::fromMinorUnits($amount, $invoice->currency_code), $totals),
             'overlap' => $overlap, 'dispute_fees' => Money::fromMinorUnits((int) collect($entries)->sum('fee_minor'), $invoice->currency_code),
-            'evidence_due' => $due === null ? null : (int) $due];
+            'evidence_due' => $due ? (int) $due->evidence_due_at : null, 'evidence_case' => $due?->dispute_id];
     }
 
     /** Advisory reversal details from the local ledger, without entering the payment lock. */
@@ -201,12 +202,14 @@ final class Reversals
         return Ledger::invoicesWith([EntryKind::Refund, EntryKind::Allocation], ['reserved', 'pending', 'open', 'review'], undecided: true);
     }
 
-    /** Read-only: the invoices with a refund that needs review: ours until it settles, an outside one until staff mark it resolved. @return list<int> */
+    /** Read-only: the invoices with a refund that needs review: ours in review, or pending on a step staff owe at Stripe, until it settles; an outside one until staff mark it resolved. @return list<int> */
     public static function refundReviews(): array
     {
         $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
         $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
-        return array_values(array_unique([...Ledger::invoicesWith([EntryKind::Allocation], ['review']), ...array_keys($outside)]));
+        $own = Ledger::receiptRows()->where('kind', EntryKind::Allocation->value)->whereIn('state', ['pending', 'review'])
+            ->where(fn ($rows) => $rows->where('state', 'review')->orWhere('reason', ReturnNotices::ACTION))->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
+        return array_values(array_unique([...$own, ...array_keys($outside)]));
     }
 
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void

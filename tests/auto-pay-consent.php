@@ -340,8 +340,8 @@ check($result['enabled'] === true && $result['message'] === null
 // The invoice page says when Auto Pay will not pay an open invoice.
 $open = new Invoice($user); $open->id = 33;
 check($payer->autoPayCoversInvoice($open) === false, 'With Auto Pay on, an open invoice with no planned renewal charge is not covered');
-seedRenewalSchedule($open, ['state' => RenewalState::Waiting, 'authority' => ['generation' => $payer->autoPayGeneration($user)]]);
-check($payer->autoPayCoversInvoice($open) === true, 'A renewal retry still planned covers the invoice');
+seedRenewalSchedule($open, ['state' => RenewalState::Active, 'authority' => ['generation' => $payer->autoPayGeneration($user)]]);
+check($payer->autoPayCoversInvoice($open) === true, 'A renewal charge already started covers the invoice');
 DB::$tables['ae_stripe_renewals'] = [];
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check($payer->autoPayCoversInvoice($open) === null, 'With Auto Pay off there is nothing to say');

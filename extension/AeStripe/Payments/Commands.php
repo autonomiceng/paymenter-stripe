@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index, SavedCardCheck};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index, SavedCardCheck, Saving};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -24,7 +24,7 @@ final class Commands
     private const METHOD_REMOVED = 'This payment method was removed. Choose another payment method.';
     private const METHOD_DETACHED = 'This payment method is no longer saved. Choose another payment method.';
 
-    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings, private Saving $saving) {}
 
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
@@ -269,11 +269,11 @@ final class Commands
         try {
             $intent = $this->client->request('get', '/payment_intents/' . $intentId);
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
-            $method = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
-                ? $this->client->request('get', '/payment_methods/' . $fact->card) : null;
+            $check = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
+                ? $this->saving->readSavedCard($fact->card, $intent->customer) : null;
             // Under the lock: what to send (the intent when nothing is owed, a refusal, the claimed send to replay or a
             // new claim) and the stored command.
-            [$send, $command] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $method, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering) {
+            [$send, $command] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $check, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering) {
                 $stored = Attempt::find($user, $current);
                 $renewal = Attempt::schedule($user, $current);
                 Renewals::requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
@@ -281,7 +281,7 @@ final class Commands
                 if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $user, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return [$intent, $stored]; // Nothing to send: the read below already decides.
-                $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $method);
+                $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $check);
                 return [$revoked ?? $this->claimConfirm($user, $current, $stored, $step, $intent, $params, $expectedAmount, $expectedCurrency), $stored];
             });
             if (!$send instanceof DisplayException && $send !== $intent) {
@@ -335,9 +335,9 @@ final class Commands
 
     /**
      * Revoked authority (the renewal's, Auto Pay's, the saved card's): a claimed send is then canceled, not replayed.
-     * If it reached Stripe, the cancel fails and its own outcome settles. Only a card Stripe shows is detached has its own type.
+     * If it reached Stripe, the cancel fails and its own outcome settles. Only a card Stripe proves gone ($check) has its own type.
      */
-    private function revokedConfirm($user, $current, object $stored, ?object $renewal, $intent, $method): ?DisplayException
+    private function revokedConfirm($user, $current, object $stored, ?object $renewal, $intent, ?SavedCardCheck $check): ?DisplayException
     {
         [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === AttemptState::Sent];
         if (Attempt::automatic($stored, $renewal)) {
@@ -350,9 +350,8 @@ final class Commands
         if (!$elements && $revoked === null) {
             $card = $stored->card;
             if (!Index::chargeable($user, $stored->agreement_id, $card, $intent->customer) || ($intent->payment_method ?? null) !== $card) $revoked = self::METHOD_REMOVED;
-            elseif (($method->customer ?? null) !== $intent->customer) {
-                return $method && SavedCardCheck::ofReply($method, $card, $intent->customer) === SavedCardCheck::Gone
-                    ? new SavedCardDetachedException(self::METHOD_DETACHED) : new DisplayException(self::METHOD_DETACHED);
+            elseif ($check !== SavedCardCheck::Usable) {
+                return $check === SavedCardCheck::Gone ? new SavedCardDetachedException(self::METHOD_DETACHED) : new DisplayException(self::METHOD_DETACHED);
             }
         }
         return $revoked === null ? null : new DisplayException($revoked);

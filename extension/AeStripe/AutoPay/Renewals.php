@@ -32,10 +32,15 @@ final class Renewals
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
-        // Domains answers only inside a transaction, and a page or mail has none open.
-        if ($renewal?->state !== RenewalState::Waiting || !BundledGateway::takesPayments()
-            || DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false)) === false) return null;
+        if ($renewal?->state !== RenewalState::Waiting || !BundledGateway::takesPayments() || self::retryRefused($user, $invoice, $renewal)) return null;
         return $renewal->due_at > time() ? (int) $renewal->due_at : null; // A payment hold can keep the job from trying.
+    }
+
+    /** Whether the job's own authority refuses this waiting retry now. An unknown Domains answer refuses nothing. Read only. */
+    public static function retryRefused(User $user, Invoice $invoice, object $renewal): bool
+    {
+        // Domains answers only inside a transaction, and a page or mail has none open.
+        return DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false)) === false;
     }
 
     /**
@@ -104,7 +109,7 @@ final class Renewals
 
     /**
      * Check consent, calendar and balance. Initial native reservations already hold the order and service locks. Only a
-     * page or mail that says when the next try is reads without locks; the debit checks again under them.
+     * page or mail that says whether and when the next try comes reads without locks; the debit checks again under them.
      */
     public static function renewalAuthority(User $user, $invoice, object $renewal, ?array $services = null, bool $lock = true): ?bool
     {

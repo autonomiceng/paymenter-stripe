@@ -51,7 +51,7 @@ discovery and the independent receipt presence read remain separate checks.
 | `lostDisputeInvoices()` | The invoices with a lost dispute, paid again or not, for the same lists. |
 | `pendingRefundInvoices()` | The invoices with a refund still on its way, ours or one started in Stripe, for the same lists. Ours in `review` counts until Stripe says how it ended. |
 | `paymentReturned($service)` | Whether everything paid for the service's current term went back to the customer. If so, only its own new invoice restarts it. |
-| `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees` and `evidence_due` (below). For display only. |
+| `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees`, `evidence_due` and `evidence_case` (below). For display only. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
 | `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, requiring published Domains authority. Returns whether payment work remains open. The legacy console dispatch is refused. |
@@ -359,7 +359,7 @@ Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disp
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
 `charge.dispute.funds_reinstated`) are recorded in the same receipt ledger under `stripe:refund:<id>` or
 `stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
-evidence due date Stripe gave until evidence is submitted (`evidence_due_at`, epoch seconds),
+date Stripe wants a reply to a dispute or inquiry until it is sent (`evidence_due_at`, epoch seconds),
 the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
@@ -487,8 +487,10 @@ Stripe.” This is a stored gross cash summary, not a fee calculation or account
 journal. Customer refunds and their completed-only total stay separate.
 `dispute_fees` totals the fees on the disputes' own balance transactions, in any state, won ones included, in major
 units. A fee Stripe charges apart from them, such as one for countering a dispute, is not in it.
-`evidence_due` is the earliest evidence due date of an open dispute, in epoch seconds,
-cleared once evidence is submitted; null when no dispute is open or Stripe gave none.
+`evidence_due` is the earliest date a reply to an open dispute or inquiry is due, in epoch seconds,
+cleared once evidence is submitted; null when neither is open or Stripe gave none.
+`evidence_case` is the Stripe ID (`du_...`) of the dispute or inquiry that date belongs to. Link that one: an invoice can
+have several.
 
 `receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:

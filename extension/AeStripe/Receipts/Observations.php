@@ -167,7 +167,7 @@ final class Observations
             if ($previous->state === 'lost' && $state === 'lost') $returned = max(0, (int) $previous->amount_minor - $minor);
             // Older wins kept the bill link but never reconciled the bill. Repair one on its next verified delivery.
             if ($previous->state === $state && ($state === 'lost' ? !$returned : (int) $previous->amount_minor === $minor) && (!$billId || $previous->notice_key)) {
-                if ($kind === EntryKind::Dispute && $state === 'open') Disputes::storeEvidenceDue($current, $latest, $key);
+                if ($kind === EntryKind::Dispute && in_array($state, Disputes::UNDECIDED, true)) Disputes::storeEvidenceDue($current, $latest, $key);
                 return false;
             }
         }

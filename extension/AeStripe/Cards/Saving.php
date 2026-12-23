@@ -59,11 +59,17 @@ final class Saving
         if (!$gateway || !$customer || !$reference || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id
             || $agreement->trashed()) return SavedCardCheck::Unknown;
         try {
-            $method = $this->readSavedMethod($reference);
+            return $this->readSavedCard($reference, $customer);
         } catch (RequestException $e) {
             ErrorRead::report($e, 'saved card check', ['agreement_id' => $agreement->id]);
             return SavedCardCheck::Unknown;
         }
+    }
+
+    /** What Stripe says now about the card $reference, which should belong to $customer. No answer throws. */
+    public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
+    {
+        $method = $this->readSavedMethod($reference);
         return $method ? SavedCardCheck::ofReply($method, $reference, $customer) : SavedCardCheck::Gone;
     }
 
