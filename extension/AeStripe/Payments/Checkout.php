@@ -143,7 +143,6 @@ final class Checkout
             'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
             'resuming' => $intent !== null,
             'paymentAmount' => Money::display(($intent ?? $quote)->amount, ($intent ?? $quote)->currency, $invoice),
-            'autoPayDates' => Account::invoiceAutoPayDates($invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
             'linkDisplay' => $this->settings->stripeLinkDisplay(),

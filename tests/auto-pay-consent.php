@@ -191,57 +191,6 @@ check($gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$ag
 check($gateway->autoPayCard($user) === null, 'Removing the chosen card clears its saved preference');
 Http::$handler = null;
 
-// Hosting dates follow the real native cron setting. A pending invoice is not a new automatic debit.
-$service = $newService(); $service->expires_at = new \DateTimeImmutable('2026-12-15');
-$dates = $gateway->autoPayDates($service);
-check($dates['invoice_on'] === '2026-12-08' && $dates['charge_on'] === '2026-12-08'
-    && $dates['state'] === 'scheduled', 'Hosting invoice and charge date use native seven-day default');
-$GLOBALS['fakeConfig']['settings.cronjob_invoice'] = 10;
-check($gateway->autoPayDates($service)['charge_on'] === '2026-12-05', 'Opt-in dates follow a changed native invoice offset');
-unset($GLOBALS['fakeConfig']['settings.cronjob_invoice']);
-$service->expires_at = new \DateTimeImmutable('2026-10-30');
-$dates = $gateway->autoPayDates($service);
-check($dates['state'] === 'next_billing_run' && $dates['charge_on'] === null, 'Overdue schedule never promises a charge in the past or a guessed run date');
-$service->expires_at = null;
-check($gateway->autoPayDates($service)['state'] === 'missing', 'Missing expiry remains missing');
-$service->pendingInvoices = [(object) ['id' => 18, 'created_at' => new \DateTimeImmutable('2026-10-28')]];
-$dates = $gateway->autoPayDates($service);
-check($dates['state'] === 'existing_invoice' && $dates['invoice_on'] === '2026-10-28'
-    && $dates['charge_on'] === null && $dates['invoice_id'] === 18, 'Existing invoice discloses its actual date without promising a debit from opt-in');
-$service->pendingInvoices = [];
-$service->product->server = (object) ['extension' => 'Domains'];
-$service->expires_at = new \DateTimeImmutable('2026-12-15');
-require_once __DIR__ . '/fixtures/domains-autopay.php';
-TestDomainsAutoPay::bind();
-TestDomainsAutoPay::$calendar = [[], '2026-11-24'];
-$dates = $gateway->autoPayDates($service);
-check($dates['invoice_on'] === '2026-11-24' && $dates['charge_on'] === '2026-11-24', 'Domain opt-ins use actual Domains issue calendar, never hosting offset or due date');
-TestDomainsAutoPay::$calendar = [[], '2026-10-25'];
-$dates = $gateway->autoPayDates($service);
-check($dates['state'] === 'next_billing_run' && $dates['invoice_on'] === '2026-10-25' && $dates['charge_on'] === null,
-    'A past Domains issue date does not promise a past charge');
-TestDomainsAutoPay::$calendar = [['state' => 'existing_invoice', 'invoice_url' => 'https://paymenter.example.com/invoices/retained'], null];
-$dates = $gateway->autoPayDates($service);
-check($dates['state'] === 'existing_invoice' && $dates['invoice_url'] === TestDomainsAutoPay::$calendar[0]['invoice_url']
-    && $dates['charge_on'] === null, 'Retained domain invoice stays payable from its exact link without a new debit promise');
-TestDomainsAutoPay::$calendar = [[], null];
-check($gateway->autoPayDates($service)['state'] === 'missing', 'Missing domain calendar does not fall back to hosting');
-TestDomainsAutoPay::$calendar = [['state' => 'not_scheduled'], null];
-check($gateway->autoPayDates($service)['state'] === 'not_scheduled', 'Stopped domain renewal has no promised charge');
-TestDomainsAutoPay::$calendar = [[], null];
-$service->product->server = null;
-$service->cancellation = (object) ['id' => 1];
-check($gateway->autoPayDates($service)['state'] === 'not_scheduled', 'Cancellation removes future charge promise');
-$service->cancellation = null;
-$service->price = 0;
-check($gateway->autoPayDates($service)['state'] === 'not_scheduled', 'Free service has no charge date');
-$service->price = 10;
-$invoiceDates = new Invoice($user);
-$foreign = clone $service; $foreign->id = 42; $foreign->user_id = 99;
-$invoiceDates->items = [(object) ['reference_type' => Service::class, 'reference' => $service],
-    (object) ['reference_type' => Service::class, 'reference' => $foreign],
-    (object) ['reference_type' => null, 'reference' => $service]];
-check(array_keys(invoke($gateway, 'invoiceAutoPayDates', $invoiceDates)) === [41], 'Invoice opt-in dates cover only owner-matching service lines, without invoice-level Auto Pay');
 // Turn on and pay: the first ticked invoice is charged before Auto Pay turns on, so a card that declines leaves
 // Auto Pay off and the dialog gets the reason; a paid first invoice turns it on and pays the rest as Auto Pay.
 $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key' => 'fake-secret']) extends AeStripe {

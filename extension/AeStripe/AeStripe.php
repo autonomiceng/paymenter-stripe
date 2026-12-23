@@ -311,11 +311,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Account::autoPayCardLabel($agreement);
     }
 
-    public function autoPayDates(Service $service): array
-    {
-        return Account::autoPayDates($service);
-    }
-
     public function autoPayCoversInvoice(Invoice $invoice): ?bool
     {
         return Account::autoPayCoversInvoice($invoice);
