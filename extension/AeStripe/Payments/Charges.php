@@ -81,6 +81,7 @@ class Charges
             $this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $stored->key, scan: $scan, automated: true);
             return;
         }
+        // Only a first send uses these parameters. A replay uses the body frozen when the send was claimed.
         $this->commands->confirmAttempt($invoice, $resumed->intent->id, ['off_session' => 'true'], $stored->key,
             expectedRenewalKey: $domains ? $stored->key : null, recovering: true, scan: $scan);
     }
@@ -230,12 +231,7 @@ class Charges
             }
             $payment = $this->commands->checkoutIntent($invoice, $request, reserved: $reserved);
             $command = $payment->command;
-            // A Create that asks for 3D Secure (Commands::asksThreeDSecure) is the customer's own payment: confirming with them
-            // present turns the bank step into an action the page that sent this Pay finishes (Checkout::bankCheck), where
-            // off session it would be a decline.
-            $params = isset($command->request['create']['payment_method_options']['card']['request_three_d_secure'])
-                ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id]), 'use_stripe_sdk' => 'true']
-                : ['off_session' => 'true'];
+            $params = $command->request['confirm'] ?? ['off_session' => 'true'];
             // Only this request's own command: its key claims the one send of the frozen card, quote and consent.
             $new = $payment->outcome === null;
             if ($new) $payment = $this->commands->confirmAttempt($invoice, $payment->intent->id, $params, $command->key);

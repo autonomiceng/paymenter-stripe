@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{DB, Http};
+use Illuminate\Support\Facades\{Auth, DB, Http};
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
 
@@ -373,6 +373,64 @@ foreach ([
             [$result['id'], $result['status'], isset($result['message']), $result['bank_check']['body']['intent'] ?? null, count($stripe->charges)]);
     });
 }
+
+// This bank asks for a check even on a small payment. With no customer present it refuses instead.
+$bank = function ($intent, $params) {
+    if (isset($params['off_session'])) {
+        $intent->last_payment_error = (object) ['code' => 'authentication_required'];
+        throw new RequestException(402, ['error' => ['code' => 'authentication_required']]);
+    }
+    check(isset($params['return_url']) && $params['use_stripe_sdk'] === 'true', 'The customer can open the bank check and return');
+};
+
+$run('pay-accepted-bank-check', function ($invoice, $stripe) use ($gateway, $bank) {
+    $stripe->beforeConfirm = $bank;
+    $stripe->status = 'requires_action';
+    $card = new BillingAgreement;
+    $first = $gateway->payAccepted($invoice, 20, $card);
+    same('Pay all can open a bank check below the 3D Secure threshold', 'bank_check', $first['status']);
+    check(!isset(checkoutCommand($invoice)['request']['create']['payment_method_options']['card']['request_three_d_secure']),
+        'The customer can answer without asking Stripe to challenge every card');
+    $stripe->intents['pi_test1']->status = 'requires_confirmation';
+    $stripe->status = 'succeeded';
+    $answer = $gateway->confirmPayment(new Request($first['bank_check']['body']));
+    $next = new Invoice(User::$row); $next->id = 922; Invoice::$rows[922] = $next;
+    try { $second = $gateway->payAccepted($next, 20, $card); }
+    finally { unset(Invoice::$rows[922]); }
+    same('Pay all finishes the check and pays the next invoice without a second check',
+        ['paid', 'paid', [['pi_test1', 2000, 'pm_test'], ['pi_test2', 2000, 'pm_test']]],
+        [$answer['data']['invoice_status'], $second['status'], $stripe->charges]);
+});
+
+$run('staff-bank-refusal', function ($invoice, $stripe) use ($gateway, $bank) {
+    Auth::$id = 99;
+    $stripe->beforeConfirm = $bank;
+    try {
+        same('A staff charge stays off session and reports the refusal',
+            'Your bank did not confirm this payment. You were not charged. Try again or use a different card.',
+            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)));
+    } finally { Auth::$id = 7; }
+});
+
+$run('recover-customer-confirm', function ($invoice, $stripe) use ($gateway) {
+    $stripe->beforeConfirm = function ($intent, $params) use (&$first) {
+        $first = [end(Http::$calls)[3]['Idempotency-Key'], $params];
+        throw new ConnectionException('No confirmation answer');
+    };
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+    $stripe->beforeConfirm = null;
+    ageCheckoutSend($invoice);
+    $gateway->retryChargeAttempts();
+    check(isset($first[1]['use_stripe_sdk']) && count($stripe->charges) === 1, 'Recovery finishes one customer charge');
+    same('Recovery replays the exact customer Confirm with its key', $first, array_slice($stripe->confirms[0], 0, 2));
+});
+
+$run('recover-first-confirm', function ($invoice, $stripe) use ($gateway) {
+    $stripe->loseCreate = true;
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+    $gateway->retryChargeAttempts();
+    same('Recovery sends an unclaimed Confirm off session', ['payment_method' => 'pm_test', 'off_session' => 'true'], $stripe->confirms[0][1]);
+});
 
 $run('pay-accepted-twice', function ($invoice, $stripe) use ($gateway) {
     // A second tab pays the same invoice while the first tab's Confirm is at Stripe.

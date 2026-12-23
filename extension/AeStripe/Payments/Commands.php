@@ -159,7 +159,11 @@ final class Commands
                     ?? throw new DisplayException(self::AUTO_PAY_STOPPED);
                 Attempt::start($user, $current, $renewal);
             }
-            $command = Attempt::admit($user, $current, $command);
+            // A bank can require a check even when Create did not request one. Freeze how the owner can answer it.
+            $confirm = $command['agreement_id'] !== null && self::ownerPays($current, $request)
+                ? ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $current->id]), 'use_stripe_sdk' => 'true']
+                : [];
+            $command = Attempt::admit($user, $current, $command, $confirm);
             return new Reservation($command, false, $amount, $current->currency_code);
         });
     }
