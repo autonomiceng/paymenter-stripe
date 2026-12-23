@@ -169,7 +169,8 @@ exceed `received_minor`, including reserved and pending amounts but excluding
 `void`. AE Stripe owns refund requests, retry keys, recovery, native refund records, loss rows and credit fallback.
 Callers must prove the failed invoice line and its return entitlement, net prior
 refunds/credits outside this ledger, allocate it across positive receipts, and
-retire/correct the failed obligation first: a return of the whole invoice tells the customer that the order was cancelled. Do not independently create credit or negative
+retire/correct the failed obligation first: the email about a card refund of the whole invoice says that the order was
+cancelled. Do not independently create credit or negative
 transactions for an allocation handled here except as permitted by `void`. This API
 does not infer line ownership or refund another gateway's receipts. A foreign refund prevents another return.
 
