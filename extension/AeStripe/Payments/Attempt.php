@@ -33,8 +33,15 @@ final class Attempt
     /** The state and intent of many invoices' debits, by invoice id, for the owners find() reads them for. */
     public static function statesFor(Collection $invoices): Collection
     {
-        return DB::table(self::TABLE)->whereIntegerInRaw('invoice_id', $invoices->keys())->get(['invoice_id', 'user_id', 'intent_id', 'state'])->keyBy('invoice_id')
+        return DB::table(self::TABLE)->whereIntegerInRaw('invoice_id', $invoices->keys())->get(['invoice_id', 'user_id', 'intent_id', 'state', 'sent_at'])->keyBy('invoice_id')
             ->filter(fn ($row, $id) => (int) $row->user_id === (int) $invoices[$id]->user_id)->each(fn ($row) => $row->state = AttemptState::from($row->state));
+    }
+
+    /** Only a bank check or confirmed decline answers a live Confirm without taking funds. Settlement and verified cancellation end the row. */
+    public static function paymentBlock(object $row): ?string
+    {
+        if ($row->sent_at === null || in_array($row->state, [AttemptState::Action, AttemptState::Declined], true)) return null;
+        return $row->state === AttemptState::Funds ? 'processing' : 'checking';
     }
 
     /** Whether any invoice has a debit or a renewal schedule: this gateway has started taking payments. */
@@ -249,12 +256,10 @@ final class Attempt
     }
 
     /**
-     * Applies the rule to the invoice's row. A read of the row's own intent also moves the row: funds on the way, which
-     * end a retirement, authentication owed on a sent Confirm, or a staff hold with its reason. A held row stays held
-     * until Stripe reports where the money ended. Settlement posts a paid or declined read, and a release ends the row,
-     * after this.
+     * A declined form stays open until cancellation. Only a direct answer can mark it declined with the failed
+     * payment. A webhook can describe an earlier Confirm, before another tab tried the same intent again.
      */
-    public static function observe($user, $invoice, IntentFact $fact): Outcome
+    public static function observe($user, $invoice, IntentFact $fact, bool $directDecline = false): Outcome
     {
         $outcome = self::rule($fact);
         $row = self::find($user, $invoice);
@@ -265,8 +270,11 @@ final class Attempt
             $fact->lost => self::LOST,
             default => 'Stripe received part of this payment. Check the funds before replacing it.',
         });
+        elseif ($directDecline && $outcome === Outcome::Declined && $row->agreement_id === null
+            && in_array($row->state, [AttemptState::Sent, AttemptState::Action], true)) self::move($invoice, ['state' => AttemptState::Declined->value]);
+        elseif ($outcome === Outcome::Pending && $row->state === AttemptState::Declined) self::move($invoice, ['state' => AttemptState::Sent->value]);
         elseif ($outcome === Outcome::Funds && $row->state !== AttemptState::Funds) self::move($invoice, ['state' => AttemptState::Funds->value, 'reason' => null]);
-        elseif ($outcome === Outcome::Action && $row->state === AttemptState::Sent) self::move($invoice, ['state' => AttemptState::Action->value]);
+        elseif ($outcome === Outcome::Action && in_array($row->state, [AttemptState::Sent, AttemptState::Declined], true)) self::move($invoice, ['state' => AttemptState::Action->value]);
         return $outcome;
     }
 }

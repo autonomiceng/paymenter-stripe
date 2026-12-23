@@ -62,14 +62,6 @@ final class Checkout
             fn ($event) => $event->serialize() !== $toast)));
     }
 
-    /** The invoices that take no card until staff check a payment, by our own records: invoice id => Pay's words. The number of reads does not grow with the list. */
-    public function cardRefusals(iterable $invoices): array
-    {
-        $invoices = collect($invoices)->keyBy('id');
-        $attempts = Attempt::statesFor($invoices);
-        return collect(Ledger::receiptPostingFactsFor($invoices))->filter(fn ($facts, $id) => Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Rules::REVIEW)->all();
-    }
-
     public function pay($invoice, $total)
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
@@ -201,6 +193,7 @@ final class Checkout
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid) $noticeToken = $this->afterPayment->saveConsentedMethod($intent, $noticeToken);
             return response()->json(['intent' => $intent->id, 'status' => $intent->status, 'saved_notice' => $noticeToken,
+                'invoice_status' => $outcome === Outcome::Paid ? $invoice->fresh()->status : null,
                 'client_secret' => $outcome === Outcome::Action ? $intent->client_secret : null]);
         } catch (DisplayException $e) {
             $declined = $e instanceof \Paymenter\Extensions\Gateways\AeStripe\PaymentDeclinedException;

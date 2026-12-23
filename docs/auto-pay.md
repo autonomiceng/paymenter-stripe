@@ -25,6 +25,21 @@ To pay an open invoice the customer accepted with a saved method, call
 saved-method charge with an accepted amount stored in the payment reservation before
 Stripe requests. Confirmation refuses a different balance under the payment lock
 ("The amount due changed."), including after interrupted creation or replacement.
+A page that shows each payment's result calls `payAccepted($invoice, $amount, $agreement)` instead. It makes the same
+charge and returns `id` and `status`:
+
+| `status` | Meaning | Page |
+| --- | --- | --- |
+| `paid` | The invoice is paid | Only a new charge confirmed here has `charged`, in invoice currency units. Count other paid invoices without claiming an amount. |
+| `cancelled`, `pending` | The invoice did not settle as paid | Reload the invoice |
+| `processing` | The payment is on its way | Offer no payment |
+| `failed` | No money moved; `message` says why | Offer another payment |
+| `bank_check` | The bank asks the customer to confirm | Open `bank_check` as for a later invoice below |
+| `checking` | The outcome is not known yet | Offer no payment |
+
+Treat any other answer, such as a lost response, as `checking`. A second call for the same invoice never charges it
+twice. Check ownership and holds first, as for every charge.
+
 For the account Auto Pay open-invoice offer, use
 `chargeAutoPayAccepted($invoice, $amount, $agreement)`. It also checks the account
 Auto Pay card while reserving and confirming the payment. Both transactions lock
@@ -45,7 +60,7 @@ not turn it on. While the first payment is processing, the other open invoices w
 customer `message` when the first payment or the switch failed; keep the dialog open and
 show that message. Later invoice results have an optional `message` when a payment
 fails. A `processing` result means the payment is pending and may have no message;
-show it as processing, not as a failure. When the customer's bank asks them to confirm the
+A `checking` result means the outcome is unknown. Offer no further payment in either case. When the customer's bank asks them to confirm the
 first payment, that invoice's result also has `bank_check`: open it with Stripe.js
 `handleNextAction({clientSecret: bank_check.secret})` under `bank_check.key`. Whether or
 not the check passes, send the same request again with `intent` set to
@@ -56,8 +71,9 @@ payment, so a new attempt needs a new Turn on. Auto Pay turns on only with that 
 consent: after a later Off the payment stands, Auto Pay stays off and the `message` says so.
 Once Auto Pay is on with that card, it pays the other invoices. A later invoice's result can have its own
 `bank_check`. Open each in turn the same way, then POST `bank_check.body` as JSON to `bank_check.url` with the page's
-X-CSRF-TOKEN, whether or not the check passed. That confirms the one payment and returns its `status`: `succeeded` paid
-the invoice, `processing` is on its way, and anything else leaves it open for the customer to pay. It never charges
+X-CSRF-TOKEN, whether or not the check passed. That confirms the one payment and returns its `status`: `succeeded` reports the updated
+`invoice_status`, `processing` is on its way and `requires_action` still needs the customer to confirm that payment.
+Only a confirmed decline offers another Pay. It never charges
 another invoice and carries no Auto Pay consent. Only the invoice's customer
 gets `bank_check`. A newer Pay
 of theirs replaces any check they left pending. Themes must require `turnOnAutoPayAndPay()`
