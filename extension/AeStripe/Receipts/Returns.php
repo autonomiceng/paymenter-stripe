@@ -402,7 +402,7 @@ final class Returns
     }
 
     /**
-     * The account credit mail names what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
+     * The refund and account credit mails name what a whole-invoice return was for, from the invoice's charged items: " for <first>[ and N other items]".
      * A return records no invoice lines, so a partial return, or any payment that differs from the items (debit note,
      * partial payment, overpayment), names nothing.
      */
@@ -479,7 +479,8 @@ final class Returns
             };
             Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
             if (in_array($a['state'], ['refunded', 'credited'], true)) {
-                if ($said === 'credited' && $for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
+                // A cancelled order's refund already names its domain. A renewal line names no service, so its own words do.
+                if (($said === 'credited' || $order === null) && $for = self::forWholeInvoice($current, $receipt, $key)) $notice['body'] = substr($notice['body'], 0, -1) . $for . '.';
                 self::queueReturnMail($a['state'], $source, $current, $notice);
             }
         }
