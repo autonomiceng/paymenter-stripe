@@ -70,7 +70,10 @@ linked to a saved card, the customer pays one time only, or payments are paused)
 Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an open
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, a renewal whose retries stopped, a
-payment staff must check, or payments paused for the whole gateway).
+payment staff must check, or payments paused for the whole gateway). A retry still to come
+also needs its authority now, with the same check as `autoPayRetryAt()`: Auto-renew turned
+off at Domains, a changed card or a cancelled service makes it false. An authority Domains
+could not give leaves it true.
 
 Read `autoPayRetryAt($invoice)` for the time (epoch seconds) the next try of a declined renewal invoice is scheduled.
 Show its day in the customer's own time zone. It is null when the retries stopped, Auto Pay is off, the invoice was paid,

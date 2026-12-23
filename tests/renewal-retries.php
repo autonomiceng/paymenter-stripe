@@ -536,7 +536,10 @@ try {
         $run('renewal-stop-' . $stop, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $stop, $initialRefusal, $nextTry) {
             $service = $renewalFixture($invoice, $stripe);
             $initialRefusal($invoice);
+            foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id; // Auto Pay reads On.
+            unset($row);
             same('A declined renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
+            same('Auto Pay covers a renewal it will try again', true, $gateway->autoPayCoversInvoice($invoice));
             Gateway::$enabled = false;
             same('Paused payments publish no next try', null, $nextTry($invoice));
             Gateway::$enabled = true;
@@ -550,6 +553,7 @@ try {
                 'new-calendar' => $service->expires_at = new DateTimeImmutable('2026-12-07'),
             };
             same('A renewal the retry job would not charge publishes no next try: ' . $stop, null, $nextTry($invoice));
+            check($gateway->autoPayCoversInvoice($invoice) !== true, 'Auto Pay does not cover a renewal the retry job would not charge: ' . $stop);
             $dueRetry();
             seedAutoPay(User::$row, 4);
             $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
@@ -657,6 +661,7 @@ try {
     $run('renewal-domains-revoked', function ($invoice, $stripe) use ($gateway, $cutoverFixture, $dueRetry, $nextTry) {
         $cutoverFixture($invoice, $stripe);
         TestDomainsAutoPay::$ownerOn = true; TestDomainsAutoPay::$checks = 0;
+        ExtensionHelper::$agreements['pm_test']['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id; // Auto Pay reads On.
         try {
             $gateway->chargeDomainsRenewal($invoice);
             $attempt = renewalSchedule($invoice);
@@ -664,8 +669,12 @@ try {
                 && $attempt['state'] === RenewalState::Waiting, 'A Domains decline freezes retained authority and schedules the shared retry');
             TestDomainsAutoPay::$planned = true;
             same('A declined domain renewal publishes the day of its next try', '2026-11-02', $nextTry($invoice));
-            TestDomainsAutoPay::$ownerOn = false;
+            same('Auto Pay covers a domain renewal it will try again', true, $gateway->autoPayCoversInvoice($invoice));
+            TestDomainsAutoPay::$unavailable = true;
+            same('An answer Domains could not give is no refusal', ['2026-11-02', true], [$nextTry($invoice), $gateway->autoPayCoversInvoice($invoice)]);
+            [TestDomainsAutoPay::$unavailable, TestDomainsAutoPay::$ownerOn] = [false, false];
             same('With Auto-renew off at Domains no next try is published', null, $nextTry($invoice));
+            same('With Auto-renew off at Domains Auto Pay no longer covers the waiting renewal', false, $gateway->autoPayCoversInvoice($invoice));
             [TestDomainsAutoPay::$ownerOn, TestDomainsAutoPay::$planned] = [true, false];
             $dueRetry();
             $stripe->beforeCreate = function () { TestDomainsAutoPay::$ownerOn = false; };

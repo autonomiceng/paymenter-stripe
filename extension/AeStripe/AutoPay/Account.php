@@ -259,6 +259,8 @@ final class Account
         if (!in_array($renewal?->state, [RenewalState::Active, RenewalState::Waiting], true)) return false;
         // The retry job collects nothing while payments are paused, or while staff must check the payment it started.
         if (!BundledGateway::takesPayments() || Attempt::find($user, $invoice)?->state === AttemptState::Hold) return false;
+        // A retry still to come needs its authority now, like the date of the next try. A payment already started keeps its answer.
+        if ($renewal->state === RenewalState::Waiting) return !Renewals::retryRefused($user, $invoice, $renewal);
         // A native renewal collects only under the consent it was reserved with (renewalAuthority).
         return isset($renewal->authority[DomainsRenewal::CONTEXT])
             || ($renewal->authority['generation'] ?? null) === self::autoPayGeneration($user);
