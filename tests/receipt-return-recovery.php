@@ -694,18 +694,33 @@ $i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 15, 'description' 
 $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:items-sum', 3000);
 check($status($i, 'domains:items-sum')['state'] === 'credited' && !preg_match('/example\.(com|net)/', $returnMail()),
     'A refund equal to the items but not the whole payment names no item when a debit note was also paid');
-// Only the return of a cancelled domain order says so. The card is the one the payment recorded.
+// The owner's return says the order was cancelled; a staff refund does not. The card is the one the payment recorded.
 $permissions = $staffRole->permissions; $staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
 $registrar = App\Models\Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
+$card = fn ($payment) => DB::table('ae_stripe_transaction_methods')->updateOrInsert(['invoice_transaction_id' => $payment], ['label' => 'Visa **** 4242']);
+$staffRefund = function ($i, $payment) use ($gateway, $owner) {
+    auth()->login(App\Models\User::findOrFail(99));
+    $gateway->refundPayment($i, $payment, 'staff:' . Illuminate\Support\Str::uuid(), 1500, 'Customer asked for it'); auth()->login($owner);
+};
+// A renewal line has no service. Its owner returns it only once cancelled; staff can refund one that still stands.
+$named = [];
+foreach (['cancelled', 'staff'] as $case) {
+    [$i, $s] = $setup(1500, 15); $i->items()->update(['description' => 'example.org renewal']); $deliver($s);
+    $payment = $i->transactions()->where('transaction_id', 'pi_return')->value('id'); $card($payment);
+    if ($case === 'staff') $staffRefund($i, $payment); else $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:renewal', 1500);
+    $named[$case] = [str_contains($returnMail(), 'example.org renewal'), str_contains($returnMail(), 'cancelled')];
+}
+same('The refund mail of a renewal names its line, and says it was cancelled only when its owner returned it', ['cancelled' => [true, true], 'staff' => [true, false]], $named);
 foreach (['cancelled' => ['cancelled', 'domains:order'], 'active' => ['active', 'domains:order'], 'staff' => ['cancelled', null]] as $case => [$state, $key]) {
     [$i, $s] = $setup(1500, 15); $deliver($s);
     $domain = nativeService([$i]); $domain->product->update(['server_id' => $registrar->id]);
     $domain->properties()->create(['name' => 'Domain', 'key' => 'domain', 'value' => 'example.net']); $domain->update(['status' => $state]);
     $payment = $i->transactions()->where('transaction_id', 'pi_return')->value('id');
-    DB::table('ae_stripe_transaction_methods')->updateOrInsert(['invoice_transaction_id' => $payment], ['label' => 'Visa **** 4242']);
+    $card($payment);
     if ($key) $gateway->allocateReceiptReturn($i, 'pi_return', $key, 1500);
-    else { auth()->login(App\Models\User::findOrFail(99)); $gateway->refundPayment($i, $payment, 'staff:' . Illuminate\Support\Str::uuid(), 1500, 'Customer asked for it'); auth()->login($owner); }
-    same("A refund names the card, and the domain only for its cancelled order: $case", [true, $case === 'cancelled'], [str_contains($returnMail(), '4242'), str_contains($returnMail(), 'example.net')]);
+    else $staffRefund($i, $payment);
+    same("A refund names the card, and either its cancelled order's domain or its line: $case", [true, $case === 'cancelled', $case !== 'cancelled'],
+        [str_contains($returnMail(), '4242'), str_contains($returnMail(), 'example.net'), str_contains($returnMail(), 'Fixture')]);
     $domain->product->update(['server_id' => null]);
 }
 $registrar->delete(); $staffRole->update(['permissions' => $permissions]);
