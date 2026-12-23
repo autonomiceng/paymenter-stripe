@@ -154,8 +154,9 @@ Elements opens with a quote and a Customer Session when available. It creates an
 intent at submit after checking the invoice, amount and currency shown in that tab.
 Saving consent goes on Create. The ConfirmationToken goes in the first Confirm
 with the method-specific saving choice. Confirm runs outside the locks after rechecking
-the balance and claiming the send. Fresh Elements submissions retire older idle or
-declined forms with verified cancellation before creating a replacement.
+the balance and claiming the send. Opening a new form leaves an earlier bank check open.
+Submitting the form uses the new card and its own saving choice. Stripe must confirm
+cancellation of an earlier unfunded check, idle form or declined payment before replacement.
 Processing and partial payments keep the invoice slot until their funds are accounted for.
 
 Elements uses deferred `mode: payment` with integer minor units, lowercase currency
@@ -209,8 +210,8 @@ signatures, disabled handling and monotonic successful payments. Amounts use
 integer minor units with half-up rounding and Stripe zero-decimal currencies
 (including the UGX/ISK whole-unit, two-decimal API compatibility representation).
 Settlement serializes on the customer and uses locking current
-reads to skip a successful transaction globally, so one PaymentIntent cannot settle two local invoices. A resumed
-3DS attempt shows and preserves its existing consent without changing payment preferences.
+reads to skip a successful transaction globally, so one PaymentIntent cannot settle two local invoices.
+A bank check in the same form keeps the consent given on that payment.
 
 Successful transactions and review records use the PaymentIntent's `amount_received`,
 in its original currency. Processing and failed

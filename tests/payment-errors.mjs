@@ -10,16 +10,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const views = new URL('../extension/AeStripe/resources/views/', import.meta.url);
 // The views print the shipped form script; the fixture prints the same file.
 const formScript = readFileSync(new URL('../js/stripe-form.js', views), 'utf8');
-function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hosting', resuming = false, savedConsent = false, amount = 2000, destination = 'https://example.com/return',
-    {autoPay = false, savedAutoPay = false} = {}) {
+function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hosting', amount = 2000, destination = 'https://example.com/return',
+    {autoPay = false} = {}) {
     let source = readFileSync(new URL(`${name}.blade.php`, views), 'utf8')
         .replace(/\{\{--[\s\S]*?--\}\}/g, '')
         // The Auto Pay box is drawn only while Auto Pay is off for the account.
         .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/, (_, box) => autoPay ? box : '')
         .replace(/ @unless\(\$saveOffered \?\? true\) hidden @endunless/, '')
         .replace(/@include\('gateways\.ae-stripe::auto-pay-line'[^\n]*\)/, '<span id="auto-pay-terms">Fixture line</span>')
-        .replace(/(id="auto-pay"[^\n]*?)@checked\([^\n]+? disabled/, (_, start) => start + (resuming && savedAutoPay ? 'checked disabled' : 'disabled'))
-        .replace("@js(($intent->metadata->ae_stripe_auto_pay ?? '') !== '')", JSON.stringify(savedAutoPay))
         .replace('@js($saveConsentVersion)', "'off_session_v3'")
         .replace("@js($autoPay['version'] ?? null)", "'auto_pay_account_v3'")
         .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
@@ -30,15 +28,11 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace('@js(csrf_token())', "'fixture-csrf'")
         .replaceAll('@js($stripePublishableKey)', "'fixture-key'")
         .replace('@js($intent)', "'fixture-intent'").replace('@js($currency)', "'usd'")
-        .replace('@js($intent?->id)', resuming ? "'fixture-intent'" : 'null')
         .replace('@js($invoice->id)', '12')
         .replace('@js($customerSessionSecret)', 'null')
         .replace('@js($linkDisplay)', JSON.stringify(linkDisplay))
         .replace('@js($businessName)', JSON.stringify(businessName))
-        .replace('@js($resuming)', JSON.stringify(resuming))
         .replaceAll('@js($quote->amount)', JSON.stringify(amount)).replaceAll("@js($quote->currency)", "'usd'")
-        .replace("@js(($intent->metadata->ae_stripe_consent ?? null) === '1')", JSON.stringify(savedConsent))
-        .replace(/@checked\([^\n]+? disabled/, resuming && savedConsent ? 'checked disabled' : 'disabled')
         .replace(/\{\{[^\n]+?\}\}/g, "'Fixture'")
         .replaceAll('@script', '').replaceAll('@endscript', '');
     assert(!/@js|@checked|\{\{|@include/.test(source), 'Blade expressions are rendered');
@@ -420,59 +414,6 @@ try {
             assert.deepEqual([...returns], savedReturn);
         }
     }
-    // A resumed manual intent has no new token. After a proven decline the customer must
-    // refresh into a new checkout before a different card can be submitted.
-    for (const decline of ['response', 'status', 'sdk-error']) {
-        await openFixture({viewport: desktop, url: 'https://example.com/resume'});
-        await page.evaluate(decline => {
-            window.requests = []; window.tokens = 0; window.handlers = {}; window.actions = 0;
-            window.$wire = {on() {}};
-            window.fetch = async (_, options) => {
-                requests.push(JSON.parse(options.body));
-                if (requests.length === 1) return {ok: true, async json() {
-                    return {intent: 'fixture-intent', status: 'requires_action', client_secret: 'fixture-secret'};
-                }};
-                return {ok: decline !== 'response', async json() { return decline === 'response'
-                    ? {message: 'Your bank declined this card.', declined: true}
-                    : {status: 'requires_payment_method'}; }};
-            };
-            window.Stripe = () => ({
-                elements: () => ({on() {}, update() {}, async submit() {return {};}, create(type) {
-                    if (type !== 'payment') throw new Error('A resumed payment cannot offer Express Checkout');
-                    return {on(name, fn) {handlers[name] = fn;}, mount() {handlers.ready();},
-                        clear() {handlers.change?.({empty: true});}, destroy() {}};
-                }}),
-                async handleNextAction() {actions++; return decline === 'sdk-error'
-                    ? {error: {type: 'card_error', message: 'Authentication declined.'}} : {};},
-                async createConfirmationToken() {tokens++; return {confirmationToken: {id: 'ctoken_new'}};},
-            });
-        }, decline);
-        await page.setContent(render('pay', 'above_card', 'Fixture Hosting', true, true));
-        await formReady();
-        assert.equal(await page.locator('#save-card').isChecked(), true, 'Resume keeps the original save consent');
-        await submitForm();
-        await page.waitForFunction(() => requests.length >= 1 && !document.querySelector('#submit').classList.contains('hidden'));
-        assert.equal(await page.locator('#submit').isDisabled(), true,
-            'A declined resumed payment cannot submit another card in tokenless mode');
-        assert.match(await page.locator('[role=alert]').textContent(), /[Rr]efresh/);
-        assert.equal(await page.locator('#refresh-payment').isVisible(), true, 'A visible refresh action prepares a new card checkout');
-        assert.equal(await page.locator('#payment-element').evaluate(element => element.inert), true);
-        await page.evaluate(() => {
-            handlers.change({empty: false, value: {type: 'card'}});
-            document.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
-        });
-        // A failed bank check still asks the server, which reads the refusal; it never opens the check again.
-        const requestCount = 2;
-        assert.equal(await page.evaluate(() => actions), 1, 'The bank check opens once');
-        assert.equal(await page.evaluate(() => requests.length), requestCount, 'A second card cannot send another tokenless request');
-        assert.equal(await page.evaluate(() => tokens), 0);
-        assert.deepEqual((await page.evaluate(() => requests)).map(paymentFields), Array.from({length: requestCount}, () => ({
-            invoice: 12, intent: 'fixture-intent', amount: 2000, save: true, auto_pay: false,
-        })), 'Authentication keeps the resumed intent, amount and consent');
-        await page.route('https://example.com/resume', route => route.fulfill({contentType: 'text/html', body: 'Fresh payment checkout'}));
-        await page.locator('#refresh-payment').click();
-        await page.getByText('Fresh payment checkout').waitFor();
-    }
     // A new card's failed or cancelled bank check reads as a decline from the server, never as an unknown outcome.
     // While it runs, Pay stays in place reading Processing... An unfinished card shows field errors with no request.
     // A card that passes the check and is then declined shows the server's decline reason instead.
@@ -525,6 +466,9 @@ try {
         assert.equal((await page.locator('#submit').textContent()).trim(), "'Fixture'", 'Pay reads its amount again');
         assert.equal(await page.locator('#submit').isEnabled(), true, 'The form is ready for another card');
     }
+    // Refresh after a decline reloads checkout, even though Pay can also retry in place.
+    await page.route('https://example.com/bank', route => route.fulfill({contentType: 'text/html', body: ''}));
+    await Promise.all([page.waitForEvent('load'), page.locator('#refresh-payment').click()]);
     // Add card offers two choices under one consent line: the Link wallet, or a card. Each saves at once, phone and desktop.
     for (const viewport of [{width: 390, height: 844}, {width: 1440, height: 900}]) {
         await openFixture({viewport});
@@ -620,7 +564,7 @@ try {
         }, scenario);
         const offered = scenario.startsWith('auto-pay');
         const autoPay = offered && scenario !== 'auto-pay-unticked';
-        await page.setContent(render('pay', 'above_card', 'Fixture Hosting', false, false, 1099, undefined, {autoPay: offered}));
+        await page.setContent(render('pay', 'above_card', 'Fixture Hosting', 1099, undefined, {autoPay: offered}));
         await formReady();
         // A filled card reports complete, so Pay goes straight to the saving choice and the token.
         await page.evaluate(() => handlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
@@ -739,7 +683,7 @@ try {
         await page.evaluate(() => {
             window.fetch = async () => ({ok: true, async json() { return {status: 'succeeded', saved_notice: 'b'.repeat(32)}; }});
         });
-        await page.setContent(render('pay', 'above_card', 'Fixture', false, false, 2000, destination));
+        await page.setContent(render('pay', 'above_card', 'Fixture', 2000, destination));
         await page.waitForFunction(() => !document.querySelector('#submit').disabled);
         await submitForm();
         const expected = new URL(destination);

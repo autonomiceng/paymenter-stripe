@@ -44,6 +44,36 @@ foreach (['requires_payment_method', 'requires_action', 'processing', 'partial']
     });
 }
 
+foreach (['open', 'paid'] as $check) {
+    $run('new-card-after-check-'.$check, function ($invoice, $stripe) use ($gateway, $check) {
+        $stripe->status = 'requires_action';
+        $first = $stripe->intents[submitElements($gateway, $invoice, ['confirmation_token' => 'ctoken_first'])['data']['intent']];
+        $first->payment_method = 'pm_first';
+        $form = $gateway->pay($invoice, 20)['data'];
+        check(!isset($form['intent']) && $form['quote']->amount === 2000 && $first->status === 'requires_action',
+            'New card offers a fresh quote and leaves the earlier bank check open until Pay');
+
+        $stripe->status = 'succeeded';
+        if ($check === 'paid') { // The original tab completed the bank check before the new Pay.
+            $first->status = 'succeeded';
+            $first->amount_received = $first->amount;
+        }
+        $result = submitElements($gateway, $invoice, ['confirmation_token' => 'ctoken_second', 'save' => true]);
+        $paid = $stripe->intents[$result['data']['intent']];
+        check(count(ExtensionHelper::$payments) === 1 && ExtensionHelper::$payments['920:'.$paid->id]['status'] === 'succeeded',
+            'The invoice records one successful payment');
+        if ($check === 'paid') {
+            check($paid === $first && count($stripe->confirms) === 1 && !$stripe->charges && !isset(ExtensionHelper::$agreements['pm_first']),
+                'The earlier success settles without a second debit or the new saving choice');
+        } else {
+            check($first->status === 'canceled' && count($stripe->charges) === 1 && $stripe->charges[0][0] === $paid->id
+                && $stripe->confirms[1][1]['confirmation_token'] === 'ctoken_second' && $paid->metadata->ae_stripe_consent === '1'
+                && isset(ExtensionHelper::$agreements[$paid->payment_method]) && !isset(ExtensionHelper::$agreements['pm_first']),
+                'Pay cancels the open check, charges the second card once and saves only that card');
+        }
+    });
+}
+
 $run('new-card-decline', function ($invoice, $stripe) use ($gateway) {
     $stripe->strictElements = true;
     $stripe->beforeConfirm = function ($current) {
@@ -112,14 +142,14 @@ $run('elements-replacement-currency', function ($invoice, $stripe) use ($gateway
 });
 
 foreach (['usd' => '20.00 USD', 'jpy' => '20 JPY', 'ugx' => '20 UGX', 'isk' => '20 ISK'] as $currency => $label) {
-    $run('displayed-resume-'.$currency, function ($invoice, $stripe) use ($gateway, $currency, $label) {
+    $run('displayed-quote-'.$currency, function ($invoice, $stripe) use ($gateway, $currency, $label) {
         $invoice->currency_code = $currency;
         $stripe->status = 'requires_action';
         submitElements($gateway, $invoice, ['amount' => invoke($gateway, 'toMinorUnits', 20, $currency)]);
         $stale = clone $invoice; $stale->total = 99;
         $view = $gateway->pay($stale, 99);
-        check(($view['data']['paymentAmount'] ?? null) === $label && $view['data']['intent']->id === 'pi_test1',
-            'A resumed payment displays its exact amount and currency despite a stale caller invoice');
+        check(($view['data']['paymentAmount'] ?? null) === $label,
+            'New card displays the current balance and currency despite a stale caller invoice');
     });
 }
 
@@ -692,7 +722,7 @@ foreach (['form', 'other-card'] as $by) {
     $run('saved-card-authentication-lost-confirm-'.$by, function ($invoice, $stripe) use ($gateway, $by) {
         passedBankCheck($gateway, $invoice, $stripe);
         if ($by === 'form') {
-            check($gateway->pay($invoice, 20)['data']['intent'] === null, 'The card form opens beside a bank check that passed');
+            check(isset($gateway->pay($invoice, 20)['data']['quote']), 'The card form opens beside a bank check that passed');
             $paid = submitElements($gateway, $invoice)['data']['intent'] ?? null;
         } else {
             $gateway->chargeAccepted($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']));
@@ -714,7 +744,7 @@ $run('authentication', function ($invoice, $stripe) use ($gateway) {
     $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     check(str_contains($message, 'needs you to confirm this payment'), '402 action-required explains authentication rather than a decline');
     $view = $gateway->pay($invoice, 20);
-    check($view['data']['intent'] === null && count($stripe->intents) === 1, 'The card form beside a saved card waiting on its bank takes a new card');
+    check(!isset($view['data']['intent']) && isset($view['data']['quote']) && count($stripe->intents) === 1, 'The card form beside a saved card waiting on its bank takes a new card');
     $stripe->intents['pi_test1']->status = 'requires_confirmation';
     $result = $gateway->confirmPayment(new Request(['intent' => 'pi_test1', 'save' => false, 'amount' => 2000]));
     check($result['data']['status'] === 'succeeded' && count($stripe->charges) === 1, 'After 3DS the server rechecks and confirms the same intent');
@@ -805,7 +835,7 @@ $run('observed-customer-changed', function ($invoice, $stripe) use ($gateway) {
 $run('observed-native-new-tab', function ($invoice, $stripe) use ($gateway) {
     $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     [$stripe->intents['pi_test1']->status, $stripe->status] = ['requires_confirmation', 'succeeded'];
-    check($gateway->pay($invoice, 20)['data']['intent'] === null && count($stripe->confirms) === 1, 'A new tab\'s card form opens beside a passed bank check and sends nothing');
+    check(isset($gateway->pay($invoice, 20)['data']['quote']) && count($stripe->confirms) === 1, 'A new tab\'s card form opens beside a passed bank check and sends nothing');
     $gateway->finishPayment(new Request(['payment_intent' => 'pi_test1', 'payment_intent_client_secret' => 'pi_test1_secret']));
     check(count($stripe->confirms) === 2 && count($stripe->charges) === 1, 'The bank return then sends the second Confirm once');
 });

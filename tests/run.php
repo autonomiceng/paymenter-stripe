@@ -252,7 +252,7 @@ rejects(fn () => invoke(new class { private function start() {} }, 'start'), 'in
 $view = $gateway->pay($invoice, 20);
 check($view['data']['customerSessionSecret'] === 'cuss_test_secret', 'Session secret passed to Elements');
 $calls = Http::$calls;
-check($calls[1][2]['customer'] === 'cus_owner' && $view['data']['intent'] === null,
+check($calls[1][2]['customer'] === 'cus_owner' && !isset($view['data']['intent']),
     'Pay starts a Customer Session for the invoice owner without an intent');
 check($calls[1][2]['components']['payment_element']['features'] === [
     'payment_method_redisplay' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_remove' => 'disabled',

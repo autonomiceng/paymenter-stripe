@@ -42,7 +42,7 @@ Http::$handler = function ($verb, $path) {
 $view = $gateway->pay($invoice, 20);
 check($view['data']['customerSessionSecret'] === null && $view['data']['quote']->amount === 2000,
     'Customer Session connection failure still renders checkout');
-check($view['data']['intent'] === null, 'A fresh checkout has no intent even when Customer Session is unavailable');
+check(!isset($view['data']['intent']), 'A fresh checkout has no intent even when Customer Session is unavailable');
 check(end(Log::$warnings) === ['AeStripe customer session unavailable', ['invoice_id' => 916, 'http_status' => null, 'code' => null]],
     'Connection failure logs invoice and absent status without exception payload');
 $user->props->values = [];

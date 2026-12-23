@@ -92,14 +92,11 @@ final class Checkout
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : Rules::PROCESSING]);
         }
-        // The form opens beside a saved card's bank check that passed: its submit cancels that payment first.
+        // Opening the form leaves a bank check alone. Only a new Pay can replace it through Commands.
         if ($outcome === Outcome::Pending && $attempt->step !== null && !Attempt::authenticated($attempt, $fact)) {
             Rules::paymentPending(Rules::CHECKING_EARLIER);
         }
-        // Only an authentication the customer still owes on an earlier form continues that payment. A saved card's opens
-        // again from its own Pay, so this form takes a new card and its submit cancels the saved card's payment.
-        if ($outcome !== Outcome::Action || $attempt->agreement_id !== null) $intent = null;
-        if ($quote->hold && !$intent) Rules::paymentReconcileMessage();
+        if ($quote->hold) Rules::paymentReconcileMessage();
         // Do not fall back to an anonymous intent: saved methods require this customer.
         try {
             $customer = $this->customers->createOrGetStripeCustomer($invoice->user, (bool) $this->settings->config('stripe_send_address'));
@@ -109,7 +106,7 @@ final class Checkout
             ]);
             throw $e instanceof DisplayException ? $e : new DisplayException(self::NOT_PREPARED);
         }
-        if ($intent && $intent->customer !== $customer->id) Rules::paymentPending();
+        if ($outcome === Outcome::Action && $attempt->agreement_id === null && $intent->customer !== $customer->id) Rules::paymentPending();
         // API assumptions must be verified against the pinned API version in a sandbox.
         // https://docs.stripe.com/api/customer_sessions/create
         // Removal is disabled: native agreements may still reference a removed method.
@@ -132,9 +129,8 @@ final class Checkout
         }
 
         return view('gateways.ae-stripe::pay', [
-            'invoice' => $invoice, 'total' => $total, 'intent' => $intent, 'quote' => $intent ?? $quote,
-            'resuming' => $intent !== null,
-            'paymentAmount' => Money::display(($intent ?? $quote)->amount, ($intent ?? $quote)->currency, $invoice),
+            'invoice' => $invoice, 'total' => $total, 'quote' => $quote,
+            'paymentAmount' => Money::display($quote->amount, $quote->currency, $invoice),
             'customerSessionSecret' => $session?->client_secret,
             'stripePublishableKey' => $this->settings->config('stripe_publishable_key'),
             'businessName' => $this->settings->stripeBusinessName(),
@@ -164,7 +160,7 @@ final class Checkout
             $invoice = Invoice::findOrFail($request->input('invoice') ?? $intent->metadata->invoice_id ?? null);
             $customer = Customers::id($invoice->user);
             abort_unless(Auth::id() == $invoice->user_id && $customer, 403);
-            // Saving needs a fresh choice here; a resumed payment keeps the one it started with and its save is refused later.
+            // A bank check keeps the original choice. The save itself checks eligibility again.
             if ($token && $save && Rules::oneTimeOnly($invoice->user)) throw new DisplayException(Rules::ONE_TIME_PAYMENT);
             $params = ['return_url' => route('extensions.gateways.ae-stripe.payment-return', ['invoice' => $invoice->id, 'saved_notice' => $noticeToken]), 'use_stripe_sdk' => 'true'];
             if ($token) {
