@@ -756,6 +756,12 @@ $shapes = [
     }],
     'credited' => [2, function ($id, $pi) use ($pay, $s) { $s->status = 'failed'; $pay($id, 1200, $pi); $s->status = 'succeeded'; }],
     'yen' => [20, function ($id, $pi) use ($pay, $refund) { $pay($id, 20, $pi, 'jpy'); $refund(5); }],
+    // Another listed invoice keeps a failed try under this payment's id.
+    'failed copy elsewhere' => [20, function ($id, $pi) use ($pay, &$ids) {
+        $pay($id, 2000, $pi);
+        $copy = InvoiceTransaction::where('transaction_id', $pi)->sole()->replicate()->fill(['invoice_id' => $ids['paid'][$id < 920 ? 0 : 1], 'status' => 'failed']);
+        $copy->saveQuietly();
+    }],
     // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks.php.
     'id in another case' => [20, fn ($id) => $pay($id, 2000, $id < 920 ? 'pi_case' : 'PI_CASE')],
 ];
@@ -797,7 +803,8 @@ same('Asking for refund reviews takes the same queries, however many invoices we
 $money = fn ($shape) => array_map(fn ($field) => array_sum(array_column($listed['facts'][$ids[$shape][0]]['receipts'], $field)), ['gross', 'refunded', 'credit', 'loss', 'reservation']);
 same('The list holds each kind of invoice', ['paid' => [2000, 0, 0, 0, 0], 'split' => [2000, 0, 0, 0, 0], 'refunded' => [2000, 2000, 0, 0, 0],
     'partly refunded' => [2000, 500, 0, 0, 0], 'failed refund' => [2000, 0, 0, 0, 0], 'disputed' => [2000, 0, 0, 0, 2000], 'lost' => [2000, 0, 0, 2000, 0],
-    'won' => [2000, 0, 0, 0, 0], 'won on its own bill' => [6000, 0, 0, 0, 0], 'credited' => [1200, 0, 1000, 0, 0], 'yen' => [20, 5, 0, 0, 0], 'id in another case' => [2000, 0, 0, 0, 0]],
+    'won' => [2000, 0, 0, 0, 0], 'won on its own bill' => [6000, 0, 0, 0, 0], 'credited' => [1200, 0, 1000, 0, 0], 'yen' => [20, 5, 0, 0, 0],
+    'failed copy elsewhere' => [2000, 0, 0, 0, 0], 'id in another case' => [2000, 0, 0, 0, 0]],
     array_combine(array_keys($shapes), array_map($money, array_keys($shapes))));
 $asks = array_keys(array_filter($listed['reviews'], fn ($reviews) => array_filter(array_column($reviews, 'needs_review'))));
 $expected = array_merge($ids['failed refund'], $ids['disputed'], $ids['won'], $ids['won on its own bill']);

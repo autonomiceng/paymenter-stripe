@@ -145,7 +145,7 @@ final class Ledger
         $rows = InvoiceTransaction::with('gateway')->join('invoice_transactions as own', 'own.transaction_id', '=', 'invoice_transactions.transaction_id')
             ->whereIntegerInRaw('own.invoice_id', $ids)->get(['invoice_transactions.*', 'own.transaction_id as asked']);
         $payments = $rows->where('status.value', 'succeeded')->groupBy('invoice_id');
-        $matches = $rows->groupBy('asked');
+        $matches = $rows->groupBy('asked')->map->unique('id'); // Two listed rows under one id each match the same payment.
         return $invoices->map(fn ($invoice, $id) => self::postingFacts($invoice, $notes->get($id, collect())->pluck('amount', 'id'), $payments->get($id, collect())->all(),
             $receipts->get($id, collect())->map(fn ($rows) => [$rows->first(), $rows->whereNotNull('kind')]), false,
             fn (string $key, ?string $status) => $matches->get($key, collect())->when($status, fn ($rows) => $rows->where('status.value', $status))->values()->all()))->all();
