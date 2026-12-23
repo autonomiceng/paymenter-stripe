@@ -59,6 +59,10 @@ gets `bank_check`. A newer Pay
 of theirs replaces any check they left pending. Themes must require `turnOnAutoPayAndPay()`
 before offering to pay open invoices from the Turn on dialog.
 
+Read `autoPayOffered($user)` before offering Turn on beside a payment: false when
+`turnOnAutoPayAndPay()` would refuse it (Auto Pay is on, a service that isn't cancelled is
+linked to a saved card, the customer pays one time only, or payments are paused).
+
 Read `autoPayCoversInvoice($invoice)` before saying whether Auto Pay pays an open
 invoice: null while Auto Pay is off, true while a renewal charge or retry is planned for
 it, false otherwise (a new order's first invoice, a renewal whose retries stopped, a
