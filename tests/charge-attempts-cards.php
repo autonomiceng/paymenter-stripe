@@ -1,10 +1,12 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use App\Helpers\ExtensionHelper;
-use App\Models\{Properties, User};
-use Illuminate\Http\Client\ConnectionException;
+use App\Models\{BillingAgreement, Properties, User};
+use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck;
+use Paymenter\Extensions\Gateways\AeStripe\SavedCardDetachedException;
 
 $run('customer-claim-list-history', function () use ($gateway) {
     $owner = User::$row;
@@ -194,4 +196,51 @@ $run('checkout-notice-return', function ($invoice, $stripe) use ($gateway) {
 $run('checkout-no-save', function ($invoice, $stripe) use ($gateway) {
     $response = submitElements($gateway, $invoice);
     check($response['data']['status'] === 'succeeded' && !isset(ExtensionHelper::$agreements['pm_paid']), 'Paying without Save ticked saves no card');
+});
+
+// Another extension pays with the first copy of a card that Stripe still has, one copy at a time.
+$run('saved-card-detached-after-check', function ($invoice, $stripe) use ($gateway) {
+    [$first, $second] = [new BillingAgreement(['id' => 4, 'external_reference' => 'pm_test', 'user_id' => 7, 'gateway_id' => 2]),
+        new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other', 'user_id' => 7, 'gateway_id' => 2])];
+    $handler = Http::$handler; $reply = null;
+    Http::$handler = function ($verb, $path, $data) use ($handler, &$reply) {
+        return $reply && $path === '/payment_methods/pm_test' ? (object) $reply : $handler($verb, $path, $data);
+    };
+    $pay = function ($card) use ($gateway, $invoice) {
+        try { return $gateway->charge($invoice, 20, $card); } catch (\App\Exceptions\DisplayException $e) { return $e::class; }
+    };
+    same('A card Stripe still has can be charged', SavedCardCheck::Usable, $gateway->checkSavedCard(User::$row, $first));
+    $reply = ['id' => 'pm_test'];
+    same('A confirmation Stripe answers without the customer is no proof that the card is gone', \App\Exceptions\DisplayException::class, $pay($first));
+    $reply = ['id' => 'pm_test', 'customer' => null];
+    same('A card detached between the check and the confirmation has its own refusal', SavedCardDetachedException::class, $pay($first));
+    check(!$stripe->confirms && array_unique(array_column($stripe->intents, 'status')) === ['canceled'], 'Both refused payments end canceled with no confirmation sent');
+    same('The next copy pays', true, $pay($second));
+    check(count($stripe->confirms) === 1 && array_column($stripe->charges, 2) === ['pm_other'], 'One confirmation is sent in all, and one card is charged');
+});
+
+$run('saved-card-check', function () use ($gateway) {
+    $row = ['id' => 4, 'external_reference' => 'pm_test', 'user_id' => 7, 'gateway_id' => 2];
+    $answer = function ($reply, array $agreement = []) use ($gateway, $row) {
+        Http::$handler = fn () => $reply instanceof \Throwable ? throw $reply : (object) $reply;
+        return $gateway->checkSavedCard(User::$row, new BillingAgreement($agreement + $row));
+    };
+    $card = ['id' => 'pm_test', 'customer' => 'cus_owner'];
+    foreach ([
+        'A timeout' => new ConnectionException('Stripe did not answer'),
+        'A 404 that does not name the card missing' => new RequestException(404),
+        'Another card in the reply' => ['id' => 'pm_other'] + $card,
+        'A reply without the customer' => ['id' => 'pm_test'],
+    ] as $case => $reply) same($case . ' proves nothing', SavedCardCheck::Unknown, $answer($reply));
+    same('A card Stripe says it does not have is gone', SavedCardCheck::Gone, $answer(new RequestException(404, ['error' => ['code' => 'resource_missing']])));
+    foreach (['another customer' => 'cus_other', 'no customer' => null] as $case => $customer) {
+        same('A card that belongs to ' . $case . ' is gone', SavedCardCheck::Gone, $answer(['customer' => $customer] + $card));
+    }
+    $calls = count(Http::$calls);
+    foreach (['another user' => ['user_id' => 8], 'another gateway' => ['gateway_id' => 3], 'a removed card' => ['deleted_at' => '2026-10-23 12:00:00']] as $case => $agreement) {
+        same('The agreement of ' . $case . ' is not known', SavedCardCheck::Unknown, $answer($card, $agreement));
+    }
+    User::$row->props = new Properties('');
+    same('A user with no Stripe customer is not known', SavedCardCheck::Unknown, $answer($card));
+    same('None of those asks Stripe', $calls, count(Http::$calls));
 });

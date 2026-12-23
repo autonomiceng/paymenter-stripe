@@ -2,12 +2,12 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException};
+use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException, SavedCardDetachedException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index, SavedCardCheck};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -23,6 +23,7 @@ final class Commands
     private const AMOUNT_CHANGED = 'The amount due changed. Refresh the invoice before paying.';
     private const AUTO_PAY_CARD_CHANGED = 'The Auto Pay card changed. Refresh Payment methods before paying.';
     private const METHOD_REMOVED = 'This payment method was removed. Choose another payment method.';
+    private const METHOD_DETACHED = 'This payment method is no longer saved. Choose another payment method.';
 
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
@@ -283,8 +284,7 @@ final class Commands
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return [$intent, $stored]; // Nothing to send: the read below already decides.
                 $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $method);
-                return [$revoked !== null ? new DisplayException($revoked)
-                    : $this->claimConfirm($user, $current, $stored, $step, $intent, $params, $expectedAmount, $expectedCurrency), $stored];
+                return [$revoked ?? $this->claimConfirm($user, $current, $stored, $step, $intent, $params, $expectedAmount, $expectedCurrency), $stored];
             });
             if (!$send instanceof DisplayException && $send !== $intent) {
                 $command = $send;
@@ -337,9 +337,9 @@ final class Commands
 
     /**
      * Revoked authority (the renewal's, Auto Pay's, the saved card's): a claimed send is then canceled, not replayed.
-     * If it reached Stripe, the cancel fails and its own outcome settles.
+     * If it reached Stripe, the cancel fails and its own outcome settles. Only a card Stripe shows is detached has its own type.
      */
-    private function revokedConfirm($user, $current, object $stored, ?object $renewal, $intent, $method): ?string
+    private function revokedConfirm($user, $current, object $stored, ?object $renewal, $intent, $method): ?DisplayException
     {
         [$revoked, $elements, $replay] = [null, $stored->agreement_id === null, $stored->state === AttemptState::Sent];
         if (Attempt::automatic($stored, $renewal)) {
@@ -353,9 +353,12 @@ final class Commands
         if (!$elements && $revoked === null) {
             $card = $stored->card;
             if (!Index::chargeable($user, $stored->agreement_id, $card, $intent->customer) || ($intent->payment_method ?? null) !== $card) $revoked = self::METHOD_REMOVED;
-            elseif (($method->customer ?? null) !== $intent->customer) $revoked = 'This payment method is no longer saved. Choose another payment method.';
+            elseif (($method->customer ?? null) !== $intent->customer) {
+                return $method && SavedCardCheck::ofReply($method, $card, $intent->customer) === SavedCardCheck::Gone
+                    ? new SavedCardDetachedException(self::METHOD_DETACHED) : new DisplayException(self::METHOD_DETACHED);
+            }
         }
-        return $revoked;
+        return $revoked === null ? null : new DisplayException($revoked);
     }
 
     /** A changed balance, account or form refuses the send; a claimed send replays; otherwise this caller claims the Confirm. */

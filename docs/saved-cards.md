@@ -37,7 +37,7 @@ has no transaction attribute for them, so a theme that wants to show the label o
 
 Other extensions and themes read saved-card state through the configured AE Stripe gateway, which implements
 `Paymenter\Extensions\Gateways\AeStripe\Contracts\SavedCardOwner`. Storage is private to the gateway.
-Neither method calls Stripe.
+Neither of these two methods calls Stripe.
 
 - `savedCards(User $user, iterable $agreements): array` returns one entry per agreement that belongs to the user,
   is not deleted and uses the AE Stripe gateway, keyed by agreement id: `['identity' => ?string, 'usable' => bool,
@@ -49,6 +49,26 @@ Neither method calls Stripe.
   card with this `external_reference` missing or attached to another customer. It changes nothing and returns false
   unless the card's verified record still has that `version` and is usable. A missing card keeps its identity and
   can still be bound; the next verified save of that card makes it usable again.
+
+### Paying with one copy of a card
+
+Two copies of one card are two agreements, and Stripe can lose one of them. To pay with a copy it still has, ask the
+gateway about one copy, then charge it. These two calls reach Stripe and are not part of `SavedCardOwner`.
+
+`checkSavedCard(User $user, BillingAgreement $agreement)` reads that card at Stripe once and changes no card. When our own
+records already rule the card out, it answers without asking Stripe. A key Stripe refuses alerts staff. It returns a
+`Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck`:
+
+| Answer | Meaning | What the caller may do |
+| --- | --- | --- |
+| `Usable` | The card belongs to the user's Stripe customer. | Charge it. The charge checks again. |
+| `Gone` | Stripe answered 404 `resource_missing`, or the card belongs to another customer or to none. | Mark it with `markSavedCardMissing` and try another copy. |
+| `Unknown` | No proof: Stripe did not answer, refused the key or left out part of the card, the user has no Stripe customer, or the agreement is another user's, another gateway's or removed. | Stop and let the customer try again. Never try another card. |
+
+`charge` throws `Paymenter\Extensions\Gateways\AeStripe\SavedCardDetachedException`, a `DisplayException`, when its own read
+before the confirmation shows the card is no longer the customer's. Nothing was charged, so the caller may mark the card and
+try another copy. On any other exception, stop and never try another copy: a `PaymentPendingException` may still take the
+money. Compare the type, never the message.
 
 ## Copies, removal and cleanup
 

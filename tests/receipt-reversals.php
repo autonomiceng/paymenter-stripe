@@ -176,6 +176,7 @@ check($work['status'] === 'open' && $work['needs_review'] && $work['credited_min
     && count($noticesTo(99)) === $before[1] + 1,
     'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
 same('The summary gives staff the evidence deadline', 1794182399, $gateway->invoiceReversalSummary($i)['evidence_due']);
+$rowFees = fn ($invoice) => array_column($gateway->invoiceReversalHistory($invoice), 'fee_minor', 'id');
 same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
@@ -274,6 +275,7 @@ check($stays($hosting, $term) === ['suspended', true, false] && $gateway->accoun
 $s->dispute->status = 'won'; $s->dispute->balance_transactions[] = disputeEntry(12000);
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 same('A won dispute keeps the fee Stripe does not return', 15.0, $gateway->invoiceReversalSummary($i)['dispute_fees']);
+same('That fee is on the dispute row and on no refund row', ['du_again' => 1500], $rowFees($i));
 check($gateway->invoiceReversalSummary($i)['totals'] === ['refunded' => 120.0, 'open_disputes' => 0.0, 'lost_disputes' => 0.0, 'net_received' => 0.0]
     && $gateway->invoiceReversalReviews($i)['dispute:du_again']['bill_paid_minor'] === 12000, 'A later win reverses the whole loss and flags the paid bill');
 // The refund can reach us after the dispute opened, or after its loss was billed. Neither a paid bill nor a win restarts the hosting.
@@ -399,6 +401,7 @@ $s->dispute->balance_transactions = [disputeEntry(-2000), disputeEntry(2000)];
 $gateway->webhook($closed); $gateway->webhook($closed);
 check($returns()['pi_return:stripe:dispute:du_none']['state'] === 'lost' && Invoice::count() === 1 && !$loss('du_none') && $net() === 20.0
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'A loss of which Stripe kept nothing is closed with no bill');
+same('A dispute Stripe charged nothing for has a known fee of zero', ['du_none' => 0], $rowFees($i));
 
 // The bank's exchange rate can make a dispute larger than its payment. It is held and billed like any other.
 [$i, $s] = $setup(10000, 100); $deliver($s);
@@ -559,11 +562,13 @@ same('A terminal dispute never regresses to inquiry', 'won', $gateway->receiptRe
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
     [$i, $s] = $setup(2000, 20); $deliver($s);
     $s->dispute = (object) ['id' => 'du_inquiry', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
-        'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry, 'evidence_details' => (object) ['due_by' => 1794182399]];
+        'currency' => 'usd', 'amount' => 2000, 'created' => 1793400000, 'status' => $inquiry, 'evidence_details' => (object) ['due_by' => 1794182399],
+        'balance_transactions' => []]; // Stripe takes nothing for an inquiry, so it shows no entries.
     $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
     $inquiryRow = $gateway->receiptReversalProjection($i, 'pi_return')[0];
     $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:inquiry', 500);
     same('An open inquiry lists its invoice', [$i->id], $gateway::openDisputes());
+    same('A dispute without balance entries has an unknown fee, not zero', ['du_inquiry' => null], $rowFees($i));
     check($inquiryRow['status'] === 'inquiry' && $inquiryRow['needs_review'] && $return['state'] === 'void' && !$s->posts,
         'Inquiry has its own state and still requires review/holds automatic returns without claiming money was taken');
     $normal = $GLOBALS['stripeHandler']; $interleaved = false; $committed = null; $counts = null;
