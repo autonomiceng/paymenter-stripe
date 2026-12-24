@@ -129,12 +129,20 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         same('Another customer\'s card, an unknown card and a wallet change nothing', [$stored, $indexed], [ExtensionHelper::$agreements, $index()]);
         $reply = $reissued;
         $reissued->customer = 'cus_owner';
+        // While a save, removal or cleanup holds the customer's cards, the event stays unacknowledged for Stripe to send again.
+        $cards = \Illuminate\Support\Facades\Cache::lock('ae-stripe-save-method-' . $stored['pm_old']['user_id'], 600);
+        $cards->get();
+        try { $deliver(); $answer = 'acknowledged'; } catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodBusyException) { $answer = 'busy'; }
+        same('A reissue during another card change waits and changes nothing', ['busy', $stored, $indexed], [$answer, ExtensionHelper::$agreements, $index()]);
+        $cards->release();
         foreach (['first', 'second'] as $delivery) {
+            $revision = $index()['pm_old']['version'];
             same('A reissue is acknowledged: ' . $delivery, 200, $deliver());
             same('Only the reissued card takes the new name and expiry: ' . $delivery,
                 array_replace_recursive($stored, ['pm_old' => ['name' => 'Visa **** 1881', 'expiry' => '2036-09-30']]), ExtensionHelper::$agreements);
             same('The reissued card takes its new identity and keeps its save and marks: ' . $delivery,
-                array_replace_recursive($indexed, ['pm_old' => ['identity' => hash('sha256', 'card:fp_reissued')]]), $index());
+                array_replace_recursive($indexed, ['pm_old' => ['identity' => hash('sha256', 'card:fp_reissued'), 'version' => $index()['pm_old']['version']]]), $index());
+            check($index()['pm_old']['version'] !== $revision, 'The reissued card takes a new revision: ' . $delivery);
         }
         // A card moved from the bundled gateway has no index row until something verifies it.
         DB::$tables['ae_stripe_card_methods'] = array_filter(DB::$tables['ae_stripe_card_methods'], fn ($row) => $row['reference'] !== 'pm_old');

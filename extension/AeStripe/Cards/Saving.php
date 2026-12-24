@@ -88,13 +88,18 @@ final class Saving
     public function refreshSavedCard(string $reference): void
     {
         $gateway = Settings::gatewayQuery()->first();
-        $agreement = $gateway ? BillingAgreement::where('gateway_id', $gateway->id)->where('external_reference', $reference)->first() : null;
-        $method = $agreement ? $this->readSavedMethod($reference) : null;
-        $user = $agreement ? User::where('id', $agreement->user_id)->first() : null;
-        if (($method->type ?? null) !== 'card' || !Customers::owns($user, $method)) return;
-        ExtensionLocks::user($user->id, function () use ($user, $gateway, $agreement, $method) {
-            $agreement->update(Details::getPaymentDetails($method));
-            Index::identify($user, $method->id, $method->customer, $gateway, Details::savedMethodIdentity($method));
+        $saved = fn () => $gateway ? BillingAgreement::where('gateway_id', $gateway->id)->where('external_reference', $reference)->first() : null;
+        if (!$owner = $saved()?->user_id) return;
+        // Read and stored under the lock of every save, removal and cleanup. While one runs this throws, and Stripe sends the event again.
+        Index::withSavedMethodBindingLock((int) $owner, function () use ($gateway, $saved, $owner, $reference) {
+            $agreement = $saved();
+            $method = $agreement ? $this->readSavedMethod($reference) : null;
+            $user = User::where('id', $owner)->first();
+            if (($method->type ?? null) !== 'card' || !Customers::owns($user, $method)) return;
+            ExtensionLocks::user($user->id, function () use ($user, $gateway, $agreement, $method) {
+                $agreement->update(Details::getPaymentDetails($method));
+                Index::identify($user, $method->id, $method->customer, $gateway, Details::savedMethodIdentity($method));
+            });
         });
     }
 
