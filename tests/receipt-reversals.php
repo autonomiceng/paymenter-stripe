@@ -172,7 +172,14 @@ $rowFees = fn ($invoice) => array_column($gateway->invoiceReversalHistory($invoi
 same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
 // A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
 $disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
+// What Stripe says of each dispute itself, by its ID.
+$disputeFacts = fn ($invoice) => array_map(fn ($row) => array_intersect_key($row, ['dispute_reason' => 0, 'reply_sent_at' => 0, 'evidence_due' => 0]),
+    array_column(array_filter($gateway->invoiceReversalSummary($invoice)['rows'], fn ($row) => $row['kind'] === 'dispute'), null, 'id'));
+same('A dispute Stripe gave no reason has none, and its own due date',
+    [$s->dispute->id => ['dispute_reason' => null, 'reply_sent_at' => null, 'evidence_due' => 1794182399]], $disputeFacts($i));
+$s->dispute->reason = 'a_reason_stripe_adds_later';
 $disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
+same('A later event fills in the missing reason, in whatever word Stripe sends', 'a_reason_stripe_adds_later', $disputeFacts($i)[$s->dispute->id]['dispute_reason']);
 check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && $gateway::evidenceDue()[$i->id] === 1794182399 && count(audits()) === $before[0] + 1
     && count($noticesTo(99)) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
 $audits = audits(); $audit = end($audits)['new_values']; $notices = $noticesTo(99);
@@ -182,9 +189,14 @@ check(!str_contains(end($notices)['body'], 'cus_owner')
     && $audit['credited_minor'] === 1000,
     'Staff reconciliation details stay in the invoice audit rather than the bell');
 // Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue.
+$firstSeen = now();
 $s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
     && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
+Carbon::setTestNow($firstSeen->copy()->addMinute()); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+Carbon::setTestNow($firstSeen);
+same('Submitted evidence has the time it was first seen sent, which the next event keeps',
+    ['dispute_reason' => 'a_reason_stripe_adds_later', 'reply_sent_at' => $firstSeen->getTimestamp(), 'evidence_due' => null], $disputeFacts($i)[$s->dispute->id]);
 same('An open dispute lists its invoice', [$i->id], $gateway::openDisputes());
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;
@@ -560,9 +572,14 @@ foreach (['needs_response', 'warning_needs_response'] as $later) {
     };
     $case('du_later', $later, 1794268799);
     same('The date and its case follow the reply owed first, beside a later ' . $later,
-        ['inquiry due first' => [1794182399, 'du_first'], 'inquiry answered' => [1794268799, 'du_later'], 'both answered' => [null, null]],
-        ['inquiry due first' => $case('du_first', 'warning_needs_response', 1794182399), 'inquiry answered' => $case('du_first', 'warning_under_review', 1794182399),
+        ['inquiry due first' => [1794182399, 'du_first'], 'each its own date' => ['du_first' => 1794182399, 'du_later' => 1794268799],
+            'inquiry answered' => [1794268799, 'du_later'], 'both answered' => [null, null]],
+        ['inquiry due first' => $case('du_first', 'warning_needs_response', 1794182399), 'each its own date' => array_map(fn ($facts) => $facts['evidence_due'], $disputeFacts($i)),
+            'inquiry answered' => $case('du_first', 'warning_under_review', 1794182399),
             'both answered' => $case('du_later', str_replace('needs_response', 'under_review', $later), 1794268799)]);
+    $answered = $disputeFacts($i)['du_first']['reply_sent_at']; $case('du_first', $later === 'needs_response' ? 'won' : 'warning_closed', 1794182399);
+    same('An answered inquiry keeps its reply time when it closes, and not when it is first seen as a decided dispute',
+        [true, $later === 'needs_response' ? null : $answered], [$answered !== null, $disputeFacts($i)['du_first']['reply_sent_at']]);
 }
 
 foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
@@ -604,7 +621,13 @@ foreach (['warning_needs_response', 'warning_under_review'] as $inquiry) {
         && $summary['totals']['open_disputes'] === 20.0 && $summary['totals']['net_received'] === 0.0
         && [count(audits()), count(notices())] === $counts && [payments(), moneyRows(), credits()] === $settled,
         'A delayed inquiry cannot replace an open dispute, overstate cash or repeat its notice');
-
+    $reply = fn () => array_intersect_key($disputeFacts($i)['du_inquiry'], ['evidence_due' => 0, 'reply_sent_at' => 0]);
+    same('An answered inquiry that becomes a dispute owes a new reply', ['reply_sent_at' => null, 'evidence_due' => 1794182399], $reply());
+    Carbon::setTestNow($sent = now());
+    $s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+    Carbon::setTestNow($sent->copy()->addMinute()); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+    Carbon::setTestNow();
+    same("The dispute's own reply has its own time, which the next event keeps", ['reply_sent_at' => $sent->getTimestamp(), 'evidence_due' => null], $reply());
 }
 
 [$i, $s] = $withPayment(2000, 20);
