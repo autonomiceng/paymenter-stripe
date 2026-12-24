@@ -49,6 +49,16 @@ final class Index
         ]);
     }
 
+    /** Under the user lock: a card its network changed takes the identity Stripe holds now. A known one keeps its save and marks. */
+    public static function identify($user, string $reference, $customer, $gateway, ?string $identity): void
+    {
+        if (!self::savedMethodIndex($user, $reference, $customer, $gateway)) {
+            self::replace($user, $reference, $customer, $gateway, $identity, null);
+            return;
+        }
+        self::scoped($user, $customer, $gateway)->where('reference', $reference)->update(['identity' => $identity]);
+    }
+
     public static function removed($user, string $reference, $customer, $gateway, string $clicked): void
     {
         self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('removing', $clicked)

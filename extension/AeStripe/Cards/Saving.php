@@ -84,6 +84,20 @@ final class Saving
         }
     }
 
+    /** The card network changed a saved card: stores what Stripe holds now, so adding it again finds this row. Bindings stay. */
+    public function refreshSavedCard(string $reference): void
+    {
+        $gateway = Settings::gatewayQuery()->first();
+        $agreement = $gateway ? BillingAgreement::where('gateway_id', $gateway->id)->where('external_reference', $reference)->first() : null;
+        $method = $agreement ? $this->readSavedMethod($reference) : null;
+        $user = $agreement ? User::where('id', $agreement->user_id)->first() : null;
+        if (($method->type ?? null) !== 'card' || !Customers::owns($user, $method)) return;
+        ExtensionLocks::user($user->id, function () use ($user, $gateway, $agreement, $method) {
+            $agreement->update(Details::getPaymentDetails($method));
+            Index::identify($user, $method->id, $method->customer, $gateway, Details::savedMethodIdentity($method));
+        });
+    }
+
     /** A finished save's answer from its receipt, with no read of its incoming copy, which may be detached. Null while unfinished. */
     public function finishedSave($user, string $source, string $incomingId)
     {

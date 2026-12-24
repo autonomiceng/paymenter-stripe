@@ -40,6 +40,7 @@ final class Webhook
         'charge.dispute.closed' => [EntryKind::Dispute->value, false],
         'charge.dispute.funds_reinstated' => [EntryKind::Dispute->value, false],
         'radar.early_fraud_warning.created' => ['fraudWarning', false],
+        'payment_method.automatically_updated' => ['cardUpdated', false],
     ];
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
@@ -127,6 +128,9 @@ final class Webhook
                 break;
             case 'fraudWarning':
                 $this->observations->noticeFraudWarning($object);
+                break;
+            case 'cardUpdated':
+                if (is_string($object->id ?? null)) $this->saving->refreshSavedCard($object->id);
                 break;
             case 'chargeFee':
                 if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);
