@@ -45,8 +45,8 @@ final class Disputes
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
-        // An inquiry's reply does not answer the dispute it becomes.
-        if ($previous === 'inquiry' && $state === 'open') self::entry($current, $key)->update(['sent_at' => null]);
+        // An inquiry's reply does not answer the dispute it becomes, also one first seen decided.
+        if ($previous === 'inquiry' && in_array($state, ['open', 'won', 'lost'], true)) self::entry($current, $key)->update(['sent_at' => null]);
         self::storeFacts($current, $dispute, $key, $state);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
         $fee = DisputeRead::fee($dispute, $current->currency_code);
