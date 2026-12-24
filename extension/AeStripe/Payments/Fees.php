@@ -11,7 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
 
-/** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row, or handed to staff. */
+/** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row. */
 final class Fees
 {
     public function __construct(private Client $client) {}
@@ -24,7 +24,8 @@ final class Fees
     public function retryPaymentFees(): void
     {
         if (!BundledGateway::recordsPayments()) return;
-        foreach ($this->feeRows()->orderBy('created_at')->limit(100)->get() as $row) {
+        // Newest first, so fees Stripe never supplies cannot keep a readable one waiting.
+        foreach ($this->feeRows()->orderByDesc('created_at')->limit(100)->get() as $row) {
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();
                 if (!$transaction?->invoice || ($transaction->gateway->extension ?? null) !== 'AeStripe') {
@@ -36,12 +37,12 @@ final class Fees
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'payment fee retry', ['invoice_id' => ($transaction ?? null)?->invoice?->id]);
                 if (time() - $row->created_at < 72 * 3600) continue;
-                // The failed transaction rolled back. Past the deadline, staff record the fee.
+                // The failed transaction rolled back. Alert staff under the fee row lock.
                 try {
                     ExtensionLocks::transaction('gateway', function () use ($row) {
                         $current = $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->lockForUpdate()->first();
                         $invoice = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first()?->invoice;
-                        if ($current && $invoice) $this->stopPaymentFee($row->payment_intent_id, $invoice);
+                        if ($current && $invoice) $this->alertMissingFee($row->payment_intent_id, $invoice);
                     });
                 } catch (\Throwable $failure) { report($failure); }
             }
@@ -73,16 +74,13 @@ final class Fees
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
             return true;
         }
-        $pending = $this->feeRows()->where('payment_intent_id', $paymentId)->get()[0] ?? null;
         $balance = null;
-        if (!$pending || time() - $pending->created_at < 72 * 3600) {
-            try {
-                $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
-                abort_unless(($intent->id ?? null) === $paymentId, 409);
-                $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
-            } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
-                Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + ErrorRead::ofRequest($e)->context());
-            }
+        try {
+            $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
+            abort_unless(($intent->id ?? null) === $paymentId, 409);
+            $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
+        } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
+            Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + ErrorRead::ofRequest($e)->context());
         }
         PaymentLock::withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
             $current = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
@@ -100,17 +98,16 @@ final class Fees
                 $row = (object) ['payment_intent_id' => $paymentId, 'created_at' => time()];
                 $this->feeRows()->insert((array) $row);
             }
-            if (time() - $row->created_at >= 72 * 3600) {
-                $this->stopPaymentFee($paymentId, $invoice);
-                return;
-            }
             try {
                 $fee = $balance ? self::paymentFeeAmount($balance, $invoice->currency_code) : null;
             } catch (\InvalidArgumentException $e) {
                 report($e);
+                $fee = null;
+            }
+            if ($fee === null) {
+                if (time() - $row->created_at >= 72 * 3600) $this->alertMissingFee($paymentId, $invoice);
                 return;
             }
-            if ($fee === null) return;
             Settlement::fee($invoice, $paymentId, $fee);
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
         });
@@ -124,19 +121,21 @@ final class Fees
         return Money::fromBalance($balance, 'fee', $currency);
     }
 
-    private function stopPaymentFee(string $paymentId, $invoice): void
+    private function alertMissingFee(string $paymentId, $invoice): void
     {
-        Audit::create([
-            'event' => 'ae_stripe_fee_review', 'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
-            'old_values' => [], 'new_values' => ['payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id,
-                'next_step' => 'Check the invoice Audit Log and the balance transaction in Stripe. Record the verified fee on the original transaction.'],
-        ]);
-        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fee_review', 'source' => $paymentId], Staff::staffPaymentNotices('invoice', [
-            'title' => 'Stripe fee missing',
+        $identity = ['kind' => 'ae_stripe_fee_review', 'source' => $paymentId];
+        if (Outbox::queued($identity)) return;
+        $step = 'The panel checks Stripe hourly and records the fee automatically. No action needed.';
+        $notices = Staff::staffPaymentNotices('invoice', [
+            'title' => 'Stripe fee pending',
             'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => Staff::invoiceNoticeBody('fee', 'Fee missing on invoice ' . Staff::invoiceLabel($invoice) . '.',
-                'Stripe fee missing for invoice ' . Staff::invoiceLabel($invoice) . '. Check the invoice Audit Log and the balance transaction in Stripe.'),
-        ]));
-        $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
+            'body' => 'Invoice ' . Staff::invoiceLabel($invoice) . '. The payment went through. ' . $step,
+        ]);
+        if (!$notices) return;
+        Audit::create([
+            'event' => $identity['kind'], 'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
+            'old_values' => [], 'new_values' => ['payment_intent_id' => $paymentId, 'invoice_id' => $invoice->id, 'next_step' => $step],
+        ]);
+        Outbox::queuePaymentNotices($identity, $notices);
     }
 }
