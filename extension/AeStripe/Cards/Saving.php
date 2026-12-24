@@ -28,28 +28,6 @@ final class Saving
 
     public function __construct(private Client $client) {}
 
-    /** Read-only identities for retained agreements, scoped to this customer and gateway. */
-    public function savedMethodIdentities($user, iterable $agreements): array
-    {
-        $gateway = Settings::gatewayQuery()->firstOrFail();
-        $customer = Customers::id($user);
-        $identities = [];
-        if (!$customer) return $identities;
-        foreach ($agreements as $agreement) {
-            if ($agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id || $agreement->trashed()) continue;
-            try {
-                $method = $this->client->request('get', '/payment_methods/' . $agreement->external_reference);
-                if (($method->id ?? null) === $agreement->external_reference && ($method->customer ?? null) === $customer && ($identity = Details::savedMethodIdentity($method))) {
-                    $identities[$agreement->id] = $identity;
-                }
-            } catch (RequestException $e) {
-                // A provider outage must not hide methods or prevent turning Auto Pay off.
-                Log::warning('AeStripe saved card identity read failed', ['agreement_id' => $agreement->id, 'error' => get_class($e)]);
-            }
-        }
-        return $identities;
-    }
-
     /** Asks Stripe whether this user's live agreement can still be charged. Reads only; docs/saved-cards.md names the contract. */
     public function checkSavedCard($user, BillingAgreement $agreement): SavedCardCheck
     {
