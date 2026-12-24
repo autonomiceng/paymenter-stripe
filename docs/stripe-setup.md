@@ -24,6 +24,7 @@ mode: set them up in test mode first, then again in live mode.
 | `charge.succeeded`, `charge.updated` | Records Stripe's fee on the payment |
 | `refund.created`, `refund.updated`, `refund.failed` | Records refunds, including ones made in the Dashboard |
 | `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_reinstated` | Records disputes and money the bank gives back; keeps the customer's hosting suspended while a dispute is open or a dispute bill is unpaid |
+| `payment_method.automatically_updated` | Stores the new expiry and last four digits of a saved card after its bank reissues it |
 | `radar.early_fraud_warning.created` | Tells staff about an [early fraud warning](#early-fraud-warnings) on a payment |
 
 If you edit the endpoint, keep these events. If an update of AE Stripe adds one, save the gateway once and it is added to
