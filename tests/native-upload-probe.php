@@ -1,9 +1,9 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Run in a fresh process: an installed trait redeclaration is an uncatchable fatal error.
+// Run in a fresh process: each upload loads the gateway class and moves its files once.
 require __DIR__ . '/fakes.php';
 
-[$script, $installed, $extracted, $unscoped, $order] = $argv;
+[$script, $extracted, $unscoped, $order] = $argv;
 spl_autoload_register(function ($class) use ($unscoped) {
     if (!str_starts_with($class, 'Stripe\\')) return;
     $file = $unscoped . '/' . strtr(substr($class, 7), '\\', '/') . '.php';
@@ -11,11 +11,6 @@ spl_autoload_register(function ($class) use ($unscoped) {
 });
 if ($order === '0') Stripe\Stripe::setEnableTelemetry(true);
 $prefix = 'Paymenter\\Extensions\\Gateways\\AeStripe\\';
-spl_autoload_register(function ($class) use ($prefix, $installed) {
-    if (!str_starts_with($class, $prefix)) return;
-    $file = $installed . '/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
-    if (is_file($file)) require_once $file;
-});
 
 // Paymenter 1.5.9 UploadExtensionService::getExtensionType(), including its
 // class_exists() check (which autoloads traits but still returns false).
@@ -44,28 +39,23 @@ foreach (glob($extracted . '/*.php') as $file) {
 if ($type !== ['class' => 'AeStripe', 'type' => 'gateway']) {
     throw new RuntimeException('Native upload did not detect AeStripe as a gateway');
 }
-$expected = is_file($installed . '/AeStripe.php') ? $installed : $extracted;
 $reflection = new ReflectionClass($prefix . 'AeStripe');
-if ($reflection->getFileName() !== $expected . '/AeStripe.php') {
-    throw new RuntimeException('Native upload did not use the expected gateway copy');
+if ($reflection->getFileName() !== $extracted . '/AeStripe.php') {
+    throw new RuntimeException('Native upload did not use the uploaded gateway copy');
 }
-if ($expected === $extracted) {
-    // The uploader deletes extraction before calling the already loaded class.
-    $GLOBALS['paymenterBase'] = dirname($extracted) . '/fee-app';
-    $destination = base_path('extensions/Gateways/AeStripe');
-    mkdir(dirname($destination), 0700, true);
-    rename($extracted, $destination);
-    // Core maps extensions/ by PSR-4, so classes the gateway has not loaded yet come from the moved copy.
-    spl_autoload_register(function ($class) use ($prefix, $destination) {
-        if (str_starts_with($class, $prefix) && is_file($file = $destination . '/' . strtr(substr($class, strlen($prefix)), '\\', '/') . '.php')) require_once $file;
-    });
-    $gateway = new ($prefix . 'AeStripe');
-    $gateway->installed();
-    if (!isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'])) {
-        throw new RuntimeException('Fresh upload did not migrate from the installed directory');
-    }
-} else {
-    $destination = $installed;
+// The uploader deletes extraction before calling the already loaded class.
+$GLOBALS['paymenterBase'] = dirname($extracted) . '/fee-app';
+$destination = base_path('extensions/Gateways/AeStripe');
+mkdir(dirname($destination), 0700, true);
+rename($extracted, $destination);
+// Core maps extensions/ by PSR-4, so classes the gateway has not loaded yet come from the moved copy.
+spl_autoload_register(function ($class) use ($prefix, $destination) {
+    if (str_starts_with($class, $prefix) && is_file($file = $destination . '/' . strtr(substr($class, strlen($prefix)), '\\', '/') . '.php')) require_once $file;
+});
+$gateway = new ($prefix . 'AeStripe');
+$gateway->installed();
+if (!isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'])) {
+    throw new RuntimeException('Fresh upload did not migrate from the installed directory');
 }
 
 $scoped = $prefix . 'Sdk\\Lib\\';

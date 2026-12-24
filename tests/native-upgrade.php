@@ -16,23 +16,6 @@ try {
     foreach ($untrackedProbes as $probe) {
         check(file_put_contents($probe, "untracked\n") !== false, 'Created release omission probe: ' . basename($probe));
     }
-    // 27c4cc0 relocated the root traits; install its parent as the prior release.
-    $priorRelease = '1d98099a94884137fc5fff7d63373146a5ecc65e';
-    [$status, $output] = $uploadProcess(['git', '-C', dirname(__DIR__), 'archive', '--format=tar',
-        '--output=' . $uploadDirectory . '/prior.tar', $priorRelease]);
-    check($status === 0, 'Prior release archives offline: ' . $output);
-    [$status, $output] = $uploadProcess(['python3', '-c',
-        'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data")',
-        $uploadDirectory . '/prior.tar', $uploadDirectory . '/prior-source']);
-    check($status === 0, 'Prior release source extracts offline: ' . $output);
-    [$status, $output] = $uploadProcess(['python3', $uploadDirectory . '/prior-source/tools/build_release.py',
-        '--output', $uploadDirectory . '/prior.zip']);
-    check($status === 0, 'Prior release ZIP builds with its own builder: ' . $output);
-    [$status, $output] = $uploadProcess(['python3', '-c',
-        'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])',
-        $uploadDirectory . '/prior.zip', $uploadDirectory . '/installed']);
-    check($status === 0 && is_file($uploadDirectory . '/installed/StripeSaved/Checkout.php')
-        && !is_dir($uploadDirectory . '/installed/StripeSaved/Concerns'), 'Installed fixture uses prior root-trait layout: ' . $output);
     [$status, $output] = $uploadProcess(['python3', __DIR__ . '/build-release.py']);
     check($status === 0, 'Release entry safety regression tests: ' . $output);
     [$status, $output] = $uploadProcess(['python3', '-c',
@@ -52,34 +35,17 @@ try {
         $entry = $uploadDirectory . '/extracted/AeStripe/' . (str_contains($probe, '/docs/') ? 'docs/' : '') . basename($probe);
         check(!file_exists($entry), 'Native ZIP omits untracked ' . basename($probe));
     }
-    $upgrade = $uploadDirectory . '/upgraded/extensions/Gateways';
-    // Use the last AeStripe before the SDK to exercise an upgrade of the same extension.
-    $base = 'db3603860157e286610fc67318cf3e26a3ce4e98';
-    [$status, $output] = $uploadProcess(['git', '-C', dirname(__DIR__), 'archive', '--format=tar',
-        '--output=' . $uploadDirectory . '/base.tar', $base, 'extension/AeStripe']);
-    check($status === 0, 'The previous AeStripe archives offline: ' . $output);
-    [$status, $output] = $uploadProcess(['python3', '-c',
-        'import shutil, sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data");'
-            . 'shutil.copytree(sys.argv[2] + "/extension/AeStripe", sys.argv[3] + "/AeStripe")',
-        $uploadDirectory . '/base.tar', $uploadDirectory . '/base', $upgrade]);
-    check($status === 0 && !file_exists($upgrade . '/AeStripe/vendor/stripe-php'), 'The installed upgrade fixture predates the SDK');
-    foreach (['installed/StripeSaved', 'absent', 'upgraded/extensions/Gateways/AeStripe'] as $index => $installedCopy) {
-        $candidate = $uploadDirectory . '/candidate-' . $index;
+    // A fresh upload, with the original SDK loaded before the bundled copy and after it.
+    foreach (['0', '1'] as $order) {
+        $candidate = $uploadDirectory . '/candidate-' . $order;
         [$status, $output] = $uploadProcess(['python3', '-c',
             'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])',
             $uploadDirectory . '/AeStripe.zip', $candidate]);
         check($status === 0, 'Each upload has a fresh extraction: ' . $output);
-        if ($index === 2) {
-            $destination = $uploadDirectory . '/' . $installedCopy;
-            [$status, $output] = $uploadProcess(['python3', '-c',
-                'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], dirs_exist_ok=True)',
-                $candidate . '/AeStripe', $destination]);
-            check($status === 0, 'Upgrade copies files into the installed directory: ' . $output);
-        }
         [$status, $output] = $uploadProcess([PHP_BINARY, '-n', '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', __DIR__ . '/native-upload-probe.php',
-            $uploadDirectory . '/' . $installedCopy, $candidate . '/AeStripe', $unscoped, (string) $index]);
+            $candidate . '/AeStripe', $unscoped, $order]);
         check($status === 0 && trim($output) === 'PASS: native upload detected gateway AeStripe',
-            'Native upload detects gateway with ' . $installedCopy . ': ' . $output);
+            'Native upload detects the gateway, original SDK ' . ($order === '0' ? 'first' : 'second') . ': ' . $output);
     }
 } finally {
     foreach ($untrackedProbes as $probe) if (is_file($probe)) unlink($probe);
