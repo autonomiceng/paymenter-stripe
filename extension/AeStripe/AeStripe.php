@@ -249,11 +249,6 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->removal->cancelBillingAgreement($billingAgreement);
     }
 
-    public function savedMethodIdentities($user, iterable $agreements): array
-    {
-        return $this->saving->savedMethodIdentities($user, $agreements);
-    }
-
     public function savedCards(User $user, iterable $agreements): array
     {
         return Cards\Index::savedCards($user, $agreements);
