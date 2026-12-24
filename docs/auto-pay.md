@@ -119,6 +119,11 @@ A 200 returns `ok`; switch requests also return `enabled` and, when on,
 `services` (how many were linked). A 409 carries a `message` to show the customer. Preserve the
 control on errors. No default is inferred from setup completion.
 
+A recorded consent stays valid when the words change: a new `auto_pay_account_` version applies to new consents, and the
+saved one still says which words the customer saw. Words that ask for more than the old ones need the customer to agree
+again: that release renames the scope on purpose. `autoPayDefault()` then returns null for an older consent and new
+services no longer inherit it, but services already linked still renew, so the switch shows On for them as below.
+
 The user's `ae_stripe_auto_pay` row records the card, and while Auto Pay is on, the consent version, server
 acceptance time and the choice count it was given at. On links every recurring, uncancelled service of the user to
 the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.

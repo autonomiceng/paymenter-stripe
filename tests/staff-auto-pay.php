@@ -47,7 +47,11 @@ check($gateway->autoPayCard($user) === 81, 'Another customer\'s card cannot beco
 
 // On (the customer's own consent): staff move it to another of the customer's cards. Consent version and time stay.
 $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 81, 'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT]));
+// The words changed since: the older consent still counts, and keeps the version the customer saw.
+foreach (DB::$tables['ae_stripe_auto_pay'] as &$row) if ($row['user_id'] == 7) $row['consent_version'] = 'auto_pay_account_v2';
+unset($row);
 $before = $gateway->autoPayDefault($user);
+same('A consent in older words keeps Auto Pay on', 'auto_pay_account_v2', $before['version'] ?? null);
 $notices = fn () => array_filter(Notification::$rows, fn ($notice) => $notice['user_id'] === 7);
 $shown = count($notices());
 $result = $gateway->staffSetAutoPayCard($user, $agreement(82), 5);

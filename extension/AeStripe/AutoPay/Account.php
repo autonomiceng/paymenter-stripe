@@ -17,7 +17,9 @@ use Illuminate\Support\Facades\DB;
  */
 final class Account
 {
-    // Account scope: every recurring service, current and new. The sentence is in autoPayConsent().
+    // Account scope: every recurring service, current and new. The sentence is in autoPayConsent(). A new version
+    // keeps the recorded consents of this scope; words that ask for more need a new scope name (docs/auto-pay.md).
+    private const SCOPE = 'auto_pay_account_';
     public const AUTO_PAY_CONSENT = 'auto_pay_account_v3';
     private const TABLE = 'ae_stripe_auto_pay';
     private const PENDING = 'ae_stripe_auto_pay_pending';
@@ -132,11 +134,11 @@ final class Account
     /** Whether $agreementId is the card Auto Pay charges now. No card (null) matches Auto Pay off. */
     public static function autoPayCharges(User $user, ?int $agreementId): bool { return (int) (self::autoPayDefault($user)['agreement_id'] ?? 0) === (int) $agreementId; }
 
-    /** The account's row while it holds a consent in our words for this customer's saved card here; null otherwise. */
+    /** The account's row while it holds a consent of this scope, at any version, for this customer's saved card here; null otherwise. */
     public static function consented(User $user): ?AccountRow
     {
         $row = self::row($user);
-        return $row?->consentVersion === self::AUTO_PAY_CONSENT && self::ownCard($user, $row->cardId) ? $row : null;
+        return str_starts_with((string) $row?->consentVersion, self::SCOPE) && self::ownCard($user, $row->cardId) ? $row : null;
     }
 
     /** The customer's saved choice, independent of charging consent; while Auto Pay is on, the card it charges. */
@@ -162,21 +164,22 @@ final class Account
 
     /**
      * Consent to charge $agreementId, given at $acceptedAt (by phone when $staffId took it), recorded as choice
-     * $generation; $cardSetBy staff moved it to this card. The only writer of consent: it sets every part at once.
+     * $generation, in the words of $version; $cardSetBy staff moved it to this card. The only writer of consent: it sets
+     * every part at once.
      */
     public static function storeAutoPayConsent(User $user, int $agreementId, int $acceptedAt, int $generation, ?int $staffId = null,
-        ?int $cardSetBy = null): void
+        ?int $cardSetBy = null, string $version = self::AUTO_PAY_CONSENT): void
     {
-        self::save($user, ['card_id' => $agreementId, 'consent_version' => self::AUTO_PAY_CONSENT, 'consented_at' => $acceptedAt,
+        self::save($user, ['card_id' => $agreementId, 'consent_version' => $version, 'consented_at' => $acceptedAt,
             'consent_generation' => $generation, 'consent_staff_id' => $staffId, 'card_set_by' => $cardSetBy,
             'card_set_at' => $cardSetBy === null ? null : time()]);
     }
 
-    /** Staff move the customer's consent to another card: the acceptance stays; the card, its count and who moved it are new. */
+    /** Staff move the customer's consent to another card: the acceptance and its words stay; the card, its count and who moved it are new. */
     public static function storeStaffAutoPayCard(User $user, int $agreementId, int $generation, int $staffId): void
     {
         $consent = self::consented($user) ?? throw new \LogicException('Staff can move only a recorded Auto Pay consent.');
-        self::storeAutoPayConsent($user, $agreementId, $consent->consentedAt, $generation, $consent->consentStaffId, $staffId);
+        self::storeAutoPayConsent($user, $agreementId, $consent->consentedAt, $generation, $consent->consentStaffId, $staffId, $consent->consentVersion);
     }
 
     /** Off keeps the card as the customer's choice. */

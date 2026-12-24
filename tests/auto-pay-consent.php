@@ -135,12 +135,12 @@ $service = $newService(); Gateway::$enabled = false; $created($service);
 check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a new service'); Gateway::$enabled = true;
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
-// Consent in older words, or with its acceptance time or count missing.
+// Consent of another scope, or with its acceptance time or count missing.
 foreach ([['consent_version' => 'off_session_v1'], ['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => null],
     ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
     seedAutoPay($user, 91, columns: $columns);
     $service = $newService(); $created($service);
-    check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Consent in older words or missing a part reads as off and grants no new service scope');
+    check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Consent of another scope or missing a part reads as off and grants no new service scope');
 }
 $gateway->saveAutoPayDefault(new Request($choice));
 BillingAgreement::$snapshot = ExtensionHelper::$agreements;
