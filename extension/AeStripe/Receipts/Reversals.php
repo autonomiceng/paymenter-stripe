@@ -63,7 +63,9 @@ final class Reversals
                 'recorded_at' => (int) $row->updated_at,
                 'cash_confirmed' => isset($plans[$row->payment_intent_id]['confirmed_refunds'][$key])];
             if ($status === 'credited') $result[$key]['return_key'] = $row->return_key;
-            if ($kind === EntryKind::Dispute) $result[$key]['fee_minor'] = isset($row->fee_minor) ? (int) $row->fee_minor : null;
+            if ($kind === EntryKind::Dispute) $result[$key] += ['fee_minor' => isset($row->fee_minor) ? (int) $row->fee_minor : null,
+                'dispute_reason' => $row->dispute_reason, 'reply_sent_at' => isset($row->sent_at) ? (int) $row->sent_at : null,
+                'evidence_due' => in_array($status, Disputes::UNDECIDED, true) && isset($row->evidence_due_at) ? (int) $row->evidence_due_at : null];
         }
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);

@@ -14,9 +14,10 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A dispute is its ledger row: Stripe's id in dispute_id, the date its reply is due (epoch seconds) in
- * evidence_due_at, the fee Stripe took for it, which a win does not return, in fee_minor, and once lost, its bill's
- * invoice id in bill_invoice_id.
+ * A dispute is its ledger row: Stripe's id in dispute_id, the bank's reason as Stripe words it in dispute_reason (the
+ * row's reason is our next step for staff), the date its reply is due in evidence_due_at and when that reply was first
+ * seen sent in sent_at (epoch seconds), the fee Stripe took for it, which a win does not return, in fee_minor, and
+ * once lost, its bill's invoice id in bill_invoice_id.
  * What a dispute does to the account. It runs once per new dispute state or amount, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.
@@ -44,7 +45,9 @@ final class Disputes
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
         if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
-        if (in_array($state, self::UNDECIDED, true)) self::storeEvidenceDue($current, $dispute, $key);
+        // An inquiry's reply does not answer the dispute it becomes.
+        if ($previous === 'inquiry' && $state === 'open') self::entry($current, $key)->update(['sent_at' => null]);
+        self::storeFacts($current, $dispute, $key, $state);
         if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
         $fee = DisputeRead::fee($dispute, $current->currency_code);
         if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $fee ? Money::toMinorUnits($customerFee ?? 0, $current->currency_code) : 0);
@@ -56,10 +59,17 @@ final class Disputes
         return $facts + self::settle((int) $user->id);
     }
 
-    /** Also on a replay of an open dispute or inquiry. None is due once the reply is sent, or when Stripe names no date. */
-    public static function storeEvidenceDue(Invoice $current, object $dispute, string $key): void
+    /**
+     * What Stripe says of the dispute itself, also on a replay: the bank's reason once Stripe names one, and for an open
+     * dispute or inquiry the date its reply is due (none once it is sent, or when Stripe names no date) and the time the
+     * reply was first seen sent, which no later event of the same state moves.
+     */
+    public static function storeFacts(Invoice $current, object $dispute, string $key, string $state): void
     {
-        self::entry($current, $key)->update(['evidence_due_at' => DisputeRead::due($dispute)]);
+        $facts = is_string($dispute->reason ?? null) ? ['dispute_reason' => $dispute->reason] : [];
+        if (in_array($state, self::UNDECIDED, true)) $facts['evidence_due_at'] = DisputeRead::due($dispute);
+        if (DisputeRead::replied($dispute)) $facts['sent_at'] = DB::raw('coalesce(sent_at, ' . time() . ')');
+        if ($facts) self::entry($current, $key)->update($facts);
     }
 
     /**

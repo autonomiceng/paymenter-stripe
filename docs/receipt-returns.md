@@ -359,8 +359,10 @@ with API reads.
 Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disputes
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
 `charge.dispute.funds_reinstated`) are recorded in the same receipt ledger under `stripe:refund:<id>` or
-`stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the
-date Stripe wants a reply to a dispute or inquiry until it is sent (`evidence_due_at`, epoch seconds),
+`stripe:dispute:<id>`. A dispute row also keeps its Stripe ID (`dispute_id`), the bank's reason as Stripe words it
+(`dispute_reason`; the row's `reason` is the next step for staff), the
+date Stripe wants a reply to a dispute or inquiry until it is sent (`evidence_due_at`, epoch seconds), when that reply
+was first seen sent (`sent_at`, epoch seconds),
 the fee Stripe took for it (`fee_minor`, kept after a win) and, once lost, its bill (`bill_invoice_id`). These rows do not
 consume allocation budget and never enter the money-return worker. Owned return refunds keep their existing reconciliation.
 Foreign refund history still prevents another return, even if that refund failed.
@@ -455,8 +457,13 @@ scoped to the stored invoice, owner and currency, with `kind`, `id`, `status`,
 `note_id` is the credit note that refund created, or null. `review` is true while our own
 return for it is in review, even when Stripe still reports the refund as open.
 A dispute's row also has `fee_minor`: the fees Stripe took for that dispute less any it gave back, as last recorded, in the
-invoice currency's minor units. It is null until Stripe shows a fee, and 0 when the fees come to nothing. Refund rows have
-no such key.
+invoice currency's minor units. It is null until Stripe shows a fee, and 0 when the fees come to nothing.
+It has `dispute_reason` too: the bank's reason in Stripe's own word (`fraudulent`, `product_not_received`, or one this
+version does not know), null until an event names one. `evidence_due` is the date that dispute's or inquiry's own reply
+is due, in epoch seconds: null once the reply is sent, when Stripe gave no date, and once the bank has decided.
+`reply_sent_at` is when AE Stripe first read that the reply was sent, in epoch seconds, and stays after the decision;
+it is null when no event arrived between the reply and the decision, and again once an answered inquiry becomes a
+dispute, which needs a reply of its own. Refund rows have none of these keys.
 `provider_created_at` is Stripe's creation date, stored once from its refund/dispute
 response. Later status changes never move it. Same-state observations fill missing
 dates without another audit/notice. Owned refund responses also supply this date.
@@ -491,7 +498,7 @@ units. A fee Stripe charges apart from them, such as one for countering a disput
 `evidence_due` is the earliest date a reply to an open dispute or inquiry is due, in epoch seconds,
 cleared once evidence is submitted; null when neither is open or Stripe gave none.
 `evidence_case` is the Stripe ID (`du_...`) of the dispute or inquiry that date belongs to. Link that one: an invoice can
-have several.
+have several, and each one's row has its own `evidence_due`.
 
 `receiptReversalProjection()` reads one local invoice/receipt for the configured gateway instance. It returns `[]` when nothing has been observed,
 never proof that no reversal exists in Stripe. Each result has:

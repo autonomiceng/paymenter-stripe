@@ -92,6 +92,7 @@ return new class extends Migration
             $table->unsignedBigInteger('due_at')->nullable()->index();
             $table->text('reason')->nullable();
             $table->string('dispute_id')->nullable();
+            $table->string('dispute_reason')->nullable();
             $table->unsignedBigInteger('evidence_due_at')->nullable();
             $table->unsignedBigInteger('bill_invoice_id')->nullable();
             $table->unsignedBigInteger('fee_minor')->nullable();
