@@ -41,8 +41,8 @@ config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_d
     'settings.tax_enabled' => false, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');
 Http::preventStrayRequests();
-Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
-foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php') as $migration) (require $migration)->up();
+require_once __DIR__ . '/Support/native-schema.php';
+nativeSchema();
 foreach (['default_currency' => 'USD', 'tax_enabled' => '0', 'mail_disable' => '1'] as $key => $value) {
     App\Models\Setting::withoutEvents(fn () => App\Models\Setting::create(['key' => $key, 'value' => $value]));
 }

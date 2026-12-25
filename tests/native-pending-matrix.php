@@ -10,6 +10,9 @@ $app = getenv('PAYMENTER_TEST_APP');
 if (!$app || !is_file($app . '/vendor/autoload.php')) throw new RuntimeException('Native CI requires provisioned Paymenter dependencies (PAYMENTER_TEST_APP).');
 if (getenv('PAY_NOTICE_THEME') && !is_file(getenv('PAY_NOTICE_THEME') . '/views/invoices/show.blade.php')) throw new RuntimeException('The selected private integration theme is unavailable.');
 putenv('PAY_NATIVE_PINNED_APP=' . $app);
+// Every child builds the same schema; the first to migrate shares it with the rest (tests/Support/native-schema.php).
+require_once __DIR__ . '/temporary-root.php';
+putenv('PAY_NATIVE_SCHEMA=' . TemporaryRoot::create('ae-stripe-schema-') . '/schema.sql');
 $cases = ['transaction', 'checkout', 'subscription', 'pending-removing', 'pending-reserved', 'pending-survivor', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
     'polish-owner', 'polish-owner-callback', 'polish-generation', 'polish-storage', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
     'polish-select-service', 'polish-select-invoice', 'polish-select-account', 'polish-deferred', 'polish-deferred-first', 'polish-deferred-before',
