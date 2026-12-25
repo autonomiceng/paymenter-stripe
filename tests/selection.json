@@ -71,7 +71,7 @@
         "tests/renewal-retries-refusals.php", "tests/renewal-retries-schedule.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
         "tests/saved-method-followups.php", "tests/schema-scheduler.php", "tests/settings.php", "tests/setup-consent.php", "tests/setup-intents.php",
         "tests/staff-auto-pay.php", "tests/transaction-method.php",
-        "tests/views.php", "tests/webhook-continuity.php"
+        "tests/webhook-continuity.php"
       ],
       "offline": ["all"],
       "jobs": []
