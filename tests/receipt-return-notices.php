@@ -144,7 +144,7 @@ check(DB::table('jobs')->count() === 2, 'Repeated recovery can queue duplicate j
 $drainReturnMail();
 check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class, fn ($mail) =>
     $mail->hasTo($owner->email) && str_contains($mail->mail['body'], '$20.00')
-    && substr_count(strip_tags($mail->mail['body']), e($i->number)) === 1
+    && str_contains(strip_tags($mail->mail['body']), e($i->number))
     && str_contains($mail->mail['body'], e(route('invoices.show', $i))))->count() === 1
     && $mailRows()->where('state', 'sent')->where('payload', '{}')->count() === 1
     && DB::table('email_logs')->where('user_id', $owner->id)->where('status', 'sent')->whereNotNull('sent_at')->count() === 1
@@ -180,6 +180,53 @@ check($status($i)['state'] === 'credited'
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 2
     && $mailRows()->count() === 2,
     'A real later change to account credit sends one different completion email');
+// Hosting and a domain on one invoice with a debit note, and the domain's order is cancelled: Domains credits the line's
+// share of the adjusted bill, and the email of the refund of that share names the domain. Another amount does not.
+Illuminate\Support\Facades\Mail::fake();
+[$i, $s] = $setup(3499, 20);
+$domain = nativeService();
+$registrar = App\Models\Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
+$domain->update(['product_id' => App\Models\Product::create(['category_id' => $domain->product->category_id,
+    'name' => 'Domain', 'slug' => 'returned-domain', 'server_id' => $registrar->id])->id]);
+$domain->properties()->create(['key' => 'domain', 'value' => 'returned.example']);
+$i->items()->create(['quantity' => 1, 'price' => 10.99, 'description' => 'Registration', 'reference_type' => App\Models\Service::class, 'reference_id' => $domain->id]);
+$i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 4]);
+$deliver($s);
+$i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -12.41, 'description' => 'Waived domain line #' . $i->items()->max('id')]);
+$domain->fresh()->update(['status' => 'cancelled']);
+foreach (['domains:part' => 500, 'domains:line' => 1241] as $key => $minor) $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', $key, $minor);
+$drainReturnMail();
+// The sentence without its link, as an inbox shows it.
+$sentences = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
+$told = array_map(fn ($sentence) => str_contains($sentence, 'returned.example'), $sentences);
+same('Only the refund of exactly the cancelled domain\'s share names the domain', [false, true], $told);
+check(str_contains($sentences[0], e($i->number)), 'A refund that names no order names its invoice in the sentence');
+check(!array_filter(['$12.41', 'returned.example', e($i->number)], fn ($fact) => !str_contains($sentences[1], $fact)),
+    'The refund of a cancelled order names its amount, domain and invoice in the sentence');
+// A staff refund of the whole invoice in every state it can reach: each notice says the amount and the invoice.
+Illuminate\Support\Facades\Mail::fake();
+[$i, $s] = $withPayment(2000, 20);
+DB::table('ae_stripe_transaction_methods')->updateOrInsert(['invoice_transaction_id' => $i->transactions()->sole()->id], ['label' => 'Visa **** 4242']);
+$s->status = 'pending';
+$permissions = $staffRole->permissions;
+$staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
+auth()->login($staff);
+$gateway->refundPayment($i, $i->transactions()->sole()->id, 'staff:' . Illuminate\Support\Str::uuid(), 2000, 'Duplicate service');
+auth()->logout();
+$staffRole->update(['permissions' => $permissions]);
+foreach (['requires_action', 'succeeded', 'failed'] as $stripeSays) {
+    current($s->refunds)->status = $stripeSays;
+    $gateway->webhook(eventRequest(clone current($s->refunds), type: $stripeSays === 'failed' ? 'refund.failed' : 'refund.updated'));
+}
+$drainReturnMail();
+$told = $noticesTo($owner->id);
+$mailed = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
+same('Pending, review, sent and credited are each told once, and the last two by email', [4, 2], [count($told), count($mailed)]);
+foreach ([...array_column($told, 'body'), ...$mailed] as $sentence) check(str_contains($sentence, '$20.00') && str_contains($sentence, $i->number),
+    'Every refund notice names its amount and invoice: ' . $sentence);
+$item = rtrim($i->items()->first()->description, '.');
+check(str_contains($mailed[0], '4242') && str_contains($mailed[0], e($item)) && str_contains($mailed[1], e($item)),
+    'A refund of the whole invoice names the card it went to, and what was billed');
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);

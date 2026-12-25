@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service, User};
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\{Auth, DB, Session};
 
 /**
  * The account's Auto Pay state and the consent a payment carries to turn it on; the only reader and writer of the
@@ -96,15 +96,25 @@ final class Account
     }
 
     /**
+     * The staff member who gives a consent while acting as the customer, or null for the customer's own. Paymenter's
+     * impersonation makes the customer the request's user; the session's sign-in stays the staff member's.
+     */
+    public static function actingStaff(): ?int
+    {
+        return Session::get('impersonating') === null ? null : (int) Session::get(Auth::getName());
+    }
+
+    /**
      * An Auto Pay consent as PaymentIntent metadata, from the pay dialog or a saved card's turn-on and pay: the words'
-     * version, when it was given, and the choice count then. Its payment turns Auto Pay on only while the count is
-     * unchanged (Enrollment::enableFromPayment).
+     * version, when it was given, the choice count then and the staff member who acted as the customer. Its payment turns
+     * Auto Pay on only while the count is unchanged (Enrollment::enableFromPayment).
      */
     public static function autoPayIntentConsent(User $user, bool $autoPay): array
     {
         return ['ae_stripe_auto_pay' => $autoPay ? self::AUTO_PAY_CONSENT : '',
             'ae_stripe_auto_pay_at' => $autoPay ? (string) time() : '',
-            'ae_stripe_auto_pay_gen' => $autoPay ? (string) self::autoPayGeneration($user) : ''];
+            'ae_stripe_auto_pay_gen' => $autoPay ? (string) self::autoPayGeneration($user) : '',
+            'ae_stripe_auto_pay_staff' => $autoPay ? (string) self::actingStaff() : ''];
     }
 
     /** Whether payment metadata (autoPayIntentConsent) carries an Auto Pay consent. */
@@ -113,10 +123,13 @@ final class Account
         return ($metadata['ae_stripe_auto_pay'] ?? '') !== '';
     }
 
-    /** Whether two payments' metadata (autoPayIntentConsent) carry the same Auto Pay choice: none, or the same consent words under the same choice count. */
+    /**
+     * Whether two payments' metadata (autoPayIntentConsent) carry the same Auto Pay choice: none, or the same consent words
+     * under the same choice count from the same person.
+     */
     public static function sameAutoPayConsent(array $metadata, array $other): bool
     {
-        $choice = fn (array $consent) => [$consent['ae_stripe_auto_pay'] ?? '', $consent['ae_stripe_auto_pay_gen'] ?? ''];
+        $choice = fn (array $consent) => [$consent['ae_stripe_auto_pay'] ?? '', $consent['ae_stripe_auto_pay_gen'] ?? '', $consent['ae_stripe_auto_pay_staff'] ?? ''];
         return $choice($metadata) === $choice($other);
     }
 
@@ -161,7 +174,7 @@ final class Account
     }
 
     /**
-     * Consent to charge $agreementId, given at $acceptedAt (by phone when $staffId took it), recorded as choice
+     * Consent to charge $agreementId, given at $acceptedAt (through staff when $staffId is set), recorded as choice
      * $generation, in the words of $version; $cardSetBy staff moved it to this card. The only writer of consent: it sets
      * every part at once.
      */

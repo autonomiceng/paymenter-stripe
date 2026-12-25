@@ -23,8 +23,8 @@ final class Enrollment
      * On with the chosen card: links every recurring service to it, stores the consent and queues the "Auto Pay is on"
      * email, or with $cardSetBy, staff move the existing consent to the card and queue the card-changed email. The same
      * card already on is the same enrollment: services are linked again, the consent stays and no second email goes out.
-     * Every On stops old renewal work. $consentStaffId: the staff member who took the consent by phone. The caller
-     * holds the user row lock.
+     * Every On stops old renewal work. $consentStaffId: the staff member who took the consent by phone or gave
+     * it while acting as the customer. The caller holds the user row lock.
      */
     public static function enableAutoPay(User $user, int $agreementId, ?int $acceptedAt = null, ?int $consentStaffId = null,
         ?int $cardSetBy = null): int
@@ -71,7 +71,8 @@ final class Enrollment
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
-        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time());
+        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(),
+            (int) ($metadata->ae_stripe_auto_pay_staff ?? 0) ?: null);
     }
 
     /**
@@ -129,7 +130,7 @@ final class Enrollment
             }
             abort_unless($request->boolean('consent'), 422);
             Account::assertConsentShown($request->input('version'));
-            $services = self::enableAutoPay($user, (int) $request->input('agreement_id'));
+            $services = self::enableAutoPay($user, (int) $request->input('agreement_id'), consentStaffId: Account::actingStaff());
             return response()->json(['ok' => true, 'enabled' => true, 'services' => $services]);
         });
         try {

@@ -18,7 +18,7 @@ function nativeSchema(): void
     foreach (glob(__DIR__ . '/../../extension/AeStripe/database/migrations/*.php') as $migration) (require $migration)->up();
     if (!$copy) return;
     // Cases start side by side; each writes the same bytes and the rename makes the copy whole before anyone reads it.
-    file_put_contents($copy . '.' . getmypid(), nativeSchemaSql());
+    if (file_put_contents($copy . '.' . getmypid(), $sql = nativeSchemaSql()) !== strlen($sql)) throw new RuntimeException('The shared native schema was not written whole');
     rename($copy . '.' . getmypid(), $copy);
 }
 

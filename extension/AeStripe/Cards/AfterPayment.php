@@ -89,7 +89,8 @@ final class AfterPayment
         if (($intent->payment_method_options->{$method->type}->setup_future_usage ?? null) !== 'off_session') return;
         // The pay dialog's "Turn on Auto Pay" for this card: the save turns it on, for a payment that succeeded only.
         return $this->saving->persistAgreement($invoice->user, $method, ['source' => $intent->id,
-            'version' => Saving::SAVE_CONSENT, 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id],
+            'version' => Saving::SAVE_CONSENT, 'accepted_at' => (int) ($intent->metadata->ae_stripe_consent_at ?? $intent->created ?? time()), 'user_id' => $invoice->user_id,
+            'staff_id' => (int) ($intent->metadata->ae_stripe_consent_staff ?? 0) ?: null],
             IntentRead::classify($intent) === IntentRead::Succeeded ? $intent->metadata : null);
     }
 

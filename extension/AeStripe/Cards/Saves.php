@@ -21,7 +21,8 @@ final class Saves
     {
         if ($save = self::find($user, $source, $incoming)) return $save;
         $row = ['user_id' => $user->id, 'source' => $source, 'incoming' => $incoming,
-            'consent_version' => $consent['version'] ?? null, 'accepted_at' => $consent['accepted_at'] ?? time()];
+            'consent_version' => $consent['version'] ?? null, 'consent_staff_id' => $consent['staff_id'] ?? null,
+            'accepted_at' => $consent['accepted_at'] ?? time()];
         $id = DB::table('ae_stripe_card_saves')->insertGetId($row);
         return (object) ($row + ['id' => $id, 'kept' => null, 'retired' => false]);
     }

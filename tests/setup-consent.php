@@ -3,7 +3,7 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\Gateway;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{Auth, Http};
+use Illuminate\Support\Facades\{Auth, DB, Http, Session};
 
 Gateway::$enabled = true;
 $consentAgreements = ExtensionHelper::$agreements;
@@ -59,14 +59,19 @@ same('The server confirms the card the page collected', ['confirmation_token' =>
     'return_url' => 'https://paymenter.example.com/extensions/ae-stripe/setup-agreement', 'use_stripe_sdk' => 'true'], end($confirmations));
 same('A bank check gets the client secret Stripe.js needs to open it', ['status' => 'requires_action', 'client_secret' => 'seti_consent_secret_fixture'], $answer);
 $confirmedAs = 'succeeded';
+// Staff acting as the customer save the next card.
+Session::put('impersonating', 7); Session::put(Auth::getName(), 6);
 same('A setup left at its bank check takes the next card, and a saved card gets no client secret',
     ['status' => 'succeeded', 'client_secret' => null], $confirm(['confirmation_token' => 'ctoken_next'])['data']);
+Session::forget('impersonating'); Session::forget(Auth::getName());
 $agreementIntent->status = 'requires_payment_method';
 rejects(fn () => $confirm(['version' => 'unknown']), 'HTTP 422');
 $agreementIntent->status = 'succeeded';
 $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
 $gateway->setupAgreement(new Request(['setup_intent' => 'seti_consent']));
 check(isset(ExtensionHelper::$agreements['pm_consent']), 'Recorded consent permits agreement on webhook and redirect');
+same('A card staff saved while acting as the customer names the staff member', 6,
+    DB::table('ae_stripe_card_saves')->where('source', 'seti_consent')->first()->consent_staff_id ?? null);
 unset(ExtensionHelper::$agreements['pm_consent']);
 foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae_stripe_setup_consent_at' => ''] as $key => $invalid) {
     $target = $key === 'customer' ? $agreementIntent : $agreementIntent->metadata;

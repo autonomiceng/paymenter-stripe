@@ -4,8 +4,9 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\{BillingAgreement, Gateway, Notification, Service};
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{Auth, DB};
-use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Illuminate\Support\Facades\{Auth, DB, Session};
+use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 
 (function () use ($user, $gateway) {
 $oldAgreements = ExtensionHelper::$agreements;
@@ -78,6 +79,24 @@ check($result['enabled'] === true && $result['turned_on'] === true && $record['a
 check(count($mails('on')) === $onBefore + 1, 'A phone turn-on sends the existing Auto Pay is on email');
 rejects(fn () => $gateway->staffSetAutoPayCard($user, $agreement(83), 6, customerAgreed: true), 'HTTP 403');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+
+// Staff acting as the customer turn Auto Pay on, with the switch or with a payment that settles after they stopped: the
+// consent names the staff member, as by phone. The customer's own next consent names nobody.
+$switchOn = fn () => $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 81, 'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT]));
+$named = [];
+foreach (['switch', 'payment'] as $way) {
+    Session::put('impersonating', 7); Session::put(Auth::getName(), 6);
+    if ($way === 'switch') $switchOn();
+    else $paid = (object) invoke($gateway, 'autoPayIntentConsent', $user, true);
+    Session::forget('impersonating'); Session::forget(Auth::getName());
+    if ($way === 'payment') ExtensionLocks::user(7, fn () => Enrollment::enableFromPayment($user, 'pm_staff_81', $paid));
+    $named[$way] = $gateway->autoPayDefault($user)['consent_staff'] ?? null;
+    $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+}
+$switchOn();
+$named['customer'] = $gateway->autoPayDefault($user)['consent_staff'] ?? null;
+$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+same('A consent given while staff act as the customer names the staff member', ['switch' => 6, 'payment' => 6, 'customer' => null], $named);
 
 // On through a service linked on its own, with no account record: a card pick without agreement is refused, links stay.
 $service->billing_agreement_id = 81;

@@ -52,7 +52,7 @@ namespace Illuminate\Support\Facades {
     class View { public static function addNamespace($name, $path) {} }
     class Event { public static $listeners = []; public static function listen($type, $callback) { foreach ((array) $type as $event) self::$listeners[$event] = $callback; } }
     class Gate { public static function before($callback) {} }
-    class Auth { public static $id = 7; public static function id() { return self::$id; } public static function user() { return self::$id ? \App\Models\User::$row : null; } }
+    class Auth { public static $id = 7; public static function id() { return self::$id; } public static function getName() { return 'login_web'; } public static function user() { return self::$id ? \App\Models\User::$row : null; } }
     class Session {
         public static array $values = [], $flashes = [];
         public static function put($key, $value) { self::$values[$key] = $value; }

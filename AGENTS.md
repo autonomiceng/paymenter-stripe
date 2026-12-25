@@ -95,7 +95,8 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 
 ## Small changes
 Each test command runs alone with `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline
-suite, `php -n tests/run.php`, takes seconds. One native matrix case runs with
+suite, `php -n tests/run.php`, takes seconds. `python3 tools/select_tests.py --base main` prints the test commands
+your change needs, uncommitted edits included; `--run` runs them. One native matrix case runs with
 `PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=<case>[,<case>...] php tests/run.php`. Compare values with `same($label, $expected, $actual)`,
 which prints both on failure.
 
@@ -107,7 +108,7 @@ which prints both on failure.
 | A dispute fact: its bill, evidence deadline or what `accountDisputes` returns | `Receipts/Disputes.php`, which reads and writes the dispute's row in `ae_stripe_receipt_entries` (a new column needs a migration); `Receipts/Observations.php` records the row; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; its hosting and bill in `PAY_NATIVE_SUITE=dispute-hosting php tests/run.php` |
 | A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `php -n tests/run.php` (cases in `tests/handlers.php`) |
 | When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS`, `retryDue()` and `nextRetry()`; `docs/auto-pay.md` | `PAY_OFFLINE_SUITE=charge-attempts php -n tests/run.php` (cases in `tests/renewal-retries*.php`) |
-| Saved-card notice retention or retry | `Cards/SavedNotices.php`: `RETENTION` (also the oldest payment that queues a notice, read by `Cards/AfterPayment.php`) and `deferSavedNotice()` (backoff and the 20-attempt cap); rows in `ae_stripe_card_notices`; `docs/saved-cards.md` | `PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=followup-retention php tests/run.php`; retries: the same with `final-backoff` and `followup-queue-terminal` |
+| Saved-card notice retention or retry | `Cards/SavedNotices.php`: `RETENTION` (also the oldest payment that queues a notice, read by `Cards/AfterPayment.php`) and `deferSavedNotice()` (backoff and the 20-attempt cap); rows in `ae_stripe_card_notices`; `docs/saved-cards.md` | `PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=followup-retention php tests/run.php`; retries: the same with `followup-queue-outage-503` |
 
 ## Tests
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
