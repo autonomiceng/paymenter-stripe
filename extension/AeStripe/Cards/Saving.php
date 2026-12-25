@@ -239,14 +239,7 @@ final class Saving
                 throw new DisplayException(self::REMOVED);
             }
         }
-        $current = [];
-        foreach (BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get() as $candidate) {
-            $row = BillingAgreement::where('id', $candidate->id)->where('external_reference', $candidate->external_reference)->first();
-            if (!$row || $row->user_id != $user->id || $row->gateway_id != $gateway->id) {
-                throw new SavedMethodRetryException(Index::CHANGED_RETRY);
-            }
-            $current[] = $row;
-        }
+        $current = BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get();
         $references = static function ($items) {
             $result = [];
             foreach ($items as $item) $result[$item->id] = $item->external_reference;
