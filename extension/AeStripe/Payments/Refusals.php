@@ -73,9 +73,8 @@ final class Refusals
     {
         DB::afterCommit(function () use ($key) {
             try {
-                $id = Settings::gatewayQuery()->firstOrFail()->id;
-                ExtensionLocks::transaction('gateway', function () use ($id, $key) {
-                    $gateway = $this->settings->gatewayRowForUpdate($id)->firstOrFail();
+                ExtensionLocks::transaction('gateway', function () use ($key) {
+                    $gateway = Settings::gatewayQuery()->firstOrFail();
                     $fingerprint = hash('sha256', $key ?? $this->settings->config('stripe_secret_key'));
                     $identity = ['kind' => 'ae_stripe_access_refused', 'source' => $fingerprint];
                     if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),

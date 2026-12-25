@@ -40,12 +40,6 @@ final class Settings
         return $gateway->settings()->where('key', self::SETUP_PENDING)->exists();
     }
 
-    public function gatewayRowForUpdate(?int $id)
-    {
-        // The caller holds the gateway extension scope. Core gateway rows stay free for payment foreign keys.
-        return self::gatewayQuery()->where('id', $id);
-    }
-
     public function continuityState(): array
     {
         $value = $this->coreConfig(self::WEBHOOK_STATE);
@@ -54,9 +48,14 @@ final class Settings
 
     public function savedContinuityState(): array
     {
-        $gateway = self::gatewayQuery()->first();
+        return $this->storedContinuityState(self::gatewayQuery()->first()) ?? $this->continuityState();
+    }
+
+    /** The continuity record saved on this gateway's row, or null while it has none. */
+    public function storedContinuityState($gateway): ?array
+    {
         $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
-        return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : $this->continuityState();
+        return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : null;
     }
 
     public function config($key)
