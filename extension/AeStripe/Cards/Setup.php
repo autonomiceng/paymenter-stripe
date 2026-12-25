@@ -111,7 +111,7 @@ final class Setup
                 'return_url' => route('extensions.gateways.ae-stripe.setup-agreement'), 'use_stripe_sdk' => 'true',
             ]);
         } catch (RequestException $e) {
-            $code = ErrorRead::ofRequest($e)->code;
+            $code = $e->error->code;
             if ($e->error->unknown || ($e->error->type !== 'card_error' && !CardLimits::bankCheck($code))) throw $e;
             if (!CardLimits::bankCheck($code)) CardLimits::failed($request);
             // Stripe writes card errors for the customer, as Stripe.js showed them when the page confirmed.

@@ -61,7 +61,7 @@ final class Commands
                 $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
                     : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
             } catch (RequestException $e) {
-                $error = ErrorRead::ofRequest($e);
+                $error = $e->error;
                 if (!$error->unknown && $creating && !$error->accessRefused()) {
                     $reason = Rules::paymentFailureReason($error, $invoice);
                     $notified = $this->refusals->endCommand($invoice, $attempt, notice: $automated ? $reason : null);
@@ -295,7 +295,7 @@ final class Commands
                 try { $result = $this->client->request('post', '/payment_intents/' . $intentId . '/confirm',
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
-                    $refusal = ErrorRead::ofRequest($e);
+                    $refusal = $e->error;
                     if ($refusal->unknown || $refusal->stopsRun()) throw $e; // Nothing about this payment was decided: its claimed send waits.
                     $result = $this->client->request('get', '/payment_intents/' . $intentId);
                 }

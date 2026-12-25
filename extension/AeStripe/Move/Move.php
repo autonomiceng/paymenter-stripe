@@ -144,7 +144,7 @@ final class Move
             try {
                 $account = $this->endpoint->accountOf($key);
             } catch (RequestException $e) {
-                Log::warning('AeStripe move refused: the account check failed', ErrorRead::ofRequest($e)->context());
+                Log::warning('AeStripe move refused: the account check failed', $e->error->context());
                 throw new DisplayException(sprintf(self::UNCHECKED, $row->id));
             }
             if ($account !== $ours) throw new DisplayException(sprintf(self::WRONG_ACCOUNT, $row->id));

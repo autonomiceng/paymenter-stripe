@@ -76,7 +76,7 @@ final class Checkout
             if ($status !== 'pending' || $quote->amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             $intent = $attempt?->intent_id ? $this->client->request('get', '/payment_intents/' . $attempt->intent_id) : null;
         } catch (RequestException $e) {
-            $error = ErrorRead::ofRequest($e);
+            $error = $e->error;
             Rules::paymentPending($error->accessRefused() ? Rules::paymentFailureReason($error, $invoice)
                 : Rules::CHECKING_EARLIER);
         } catch (\Throwable $e) {
@@ -125,7 +125,7 @@ final class Checkout
                 ]],
             ]);
         } catch (RequestException $e) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', ['invoice_id' => $invoice->id] + ErrorRead::ofRequest($e)->context());
+            \Illuminate\Support\Facades\Log::warning('AeStripe customer session unavailable', ['invoice_id' => $invoice->id] + $e->error->context());
         }
 
         return view('gateways.ae-stripe::pay', [
