@@ -219,7 +219,8 @@ foreach (['php', 'node'] as $stub) {
 $stubbed = array_replace(array_diff_key($inherited, ['LIVEWIRE_SCRIPT' => true]), ['PAYMENTER_TEST_APP' => $fixture . '/app', 'PAY_NATIVE_PINNED_APP' => $fixture . '/other',
     'PAYMENTER_TEST_PHP' => $fixture . '/php', 'PAYMENTER_TEST_NODE' => $fixture . '/node', 'PAY_NATIVE_SELECTION_OUTPUT' => $output,
     'PAY_CHECKOUT_NATIVE' => 'stale', 'PAY_CLEANUP_CASE' => 'stale', 'PAY_BINDING_CASE' => 'stale', 'PAY_NATIVE_SUITE' => 'stale', 'PAY_CI_SELECTION_PARENT' => '1']);
-$prepend = '-d auto_prepend_file=' . __DIR__ . '/entered.php';
+// Each PHP child also gets the run's compile cache: a fresh ae-stripe-opcache- directory, written here as <run cache>.
+$prepend = '-d auto_prepend_file=' . __DIR__ . '/entered.php -d opcache.enable_cli=1 -d opcache.file_cache=<run cache> -d opcache.file_cache_only=1';
 $row = fn ($stub, $selections, $arguments, $livewire = '') => implode("\t", [$stub, $selections[0] ?? '', $selections[1] ?? '', $selections[2] ?? '', $selections[3] ?? '', '', $fixture . '/app', $livewire, $arguments]);
 $suiteRuns = array_map(fn ($suite) => $row('php', [3 => $suite], $prepend . ' -d memory_limit=512M ' . __DIR__ . '/native-suite.php'), require __DIR__ . '/native-suites.php');
 $early = [...$suiteRuns,
@@ -233,7 +234,8 @@ foreach (['1' => [__DIR__ . '/run.php'], 'browser' => [__DIR__ . '/run.php'], ''
     if (is_file($output)) unlink($output);
     $environment = $mode === 'unset' ? $stubbed : array_replace($stubbed, ['PAY_PENDING_MATRIX' => (string) $mode]);
     [$status, $printed] = $launch([PHP_BINARY, '-n', ...$entry], $environment);
-    $selected[$mode] = is_file($output) ? file($output, FILE_IGNORE_NEW_LINES) : [];
+    $selected[$mode] = preg_replace('~opcache\.file_cache=' . preg_quote(sys_get_temp_dir(), '~') . '/ae-stripe-opcache-[0-9a-f]{12} ~', 'opcache.file_cache=<run cache> ',
+        is_file($output) ? file($output, FILE_IGNORE_NEW_LINES) : []);
     check($status === 0 && $printed === 'PASS: ' . count($selected[$mode]) . " isolated native runs\n", 'Matrix mode ' . $mode . ' finishes every successful child and reports the count: ' . $printed);
 }
 check($selected['browser'] === $browser, 'The browser matrix runs final-browser, payment-errors.mjs and setup-modal.mjs with only their own selections and the release Livewire script');

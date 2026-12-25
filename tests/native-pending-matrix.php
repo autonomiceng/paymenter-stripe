@@ -35,9 +35,11 @@ foreach (['transfer-race', 'transfer-order', 'method-404', 'rotation', 'row-400'
     'replacement', 'prune-isolation', 'terminal-status', 'diagnostics-account', 'method-row-400', 'logging', 'clean-log', 'render-pcre'] as $suffix) $cases[] = 'final-' . $suffix;
 foreach (['403', 'connection'] as $error) $cases[] = 'final-method-' . $error;
 foreach (['retry', 'prune', 'orphans'] as $suffix) $cases[] = 'final-residual-' . $suffix;
-// Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence.
+// Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence. With OPcache loaded,
+// the children also share one compile cache for the run; without it PHP ignores those settings.
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
-$record = ['-d', 'auto_prepend_file=' . __DIR__ . '/entered.php'];
+$compiled = ['-d', 'opcache.enable_cli=1', '-d', 'opcache.file_cache=' . TemporaryRoot::create('ae-stripe-opcache-'), '-d', 'opcache.file_cache_only=1'];
+$record = ['-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', ...$compiled];
 $runner = [$php, ...$record, '-d', 'memory_limit=256M', __DIR__ . '/run.php'];
 $runs = [];
 if ($mode === 'browser') {
