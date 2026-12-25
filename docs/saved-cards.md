@@ -75,7 +75,8 @@ money. Compare the type, never the message.
 The native agreement is the selectable payment method. A bundled Stripe import can be listed and bound
 before it has a verified copy. The gateway cannot mark it missing until a save verifies it.
 
-Each save keeps a receipt of its consent terms and time; receipts survive removal and user deletion.
+Each save keeps a receipt of its consent terms and time, and of the staff member who agreed while acting as the
+customer (`consent_staff_id`); receipts survive removal and user deletion.
 
 Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
 Stripe customer and AE Stripe gateway, skipping one that is being removed; a card without a fingerprint matches nothing. Link saves match the full

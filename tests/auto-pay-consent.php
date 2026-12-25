@@ -382,7 +382,7 @@ $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 // The metadata the pay dialog's confirm puts on the PaymentIntent when Auto Pay is ticked.
 $dialogConsent = fn () => invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), true);
 check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && invoke($gateway, 'autoPayIntentConsent', \App\Models\User::where('id', 7)->firstOrFail(), false)
-    === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => ''], 'The pay dialog records Auto Pay consent only when ticked');
+    === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => '', 'ae_stripe_auto_pay_staff' => ''], 'The pay dialog records Auto Pay consent only when ticked');
 $paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status, 'customer' => 'cus_owner',
     'payment_method' => 'pm_turn_on', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
     'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];

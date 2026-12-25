@@ -172,6 +172,7 @@ final class Checkout
                         'ae_stripe_consent' => $save ? '1' : '0',
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
+                        'ae_stripe_consent_staff' => $save ? (string) Account::actingStaff() : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay));
                 $payment = $this->commands->checkoutIntent($invoice, $form, reserved: $reserved);
                 $intent = $payment->intent;

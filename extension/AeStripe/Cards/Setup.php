@@ -104,6 +104,8 @@ final class Setup
             'ae_stripe_setup_consent' => Saving::SAVE_CONSENT,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),
+            // Always sent: an empty value clears the staff member of an earlier try.
+            'ae_stripe_setup_consent_staff' => (string) Account::actingStaff(),
         ]]);
         try {
             $intent = $this->client->request('post', '/setup_intents/' . $intent->id . '/confirm', [

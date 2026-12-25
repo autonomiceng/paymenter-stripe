@@ -125,7 +125,8 @@ again: that release renames the scope on purpose. `autoPayDefault()` then return
 services no longer inherit it, but services already linked still renew, so the switch shows On for them as below.
 
 The user's `ae_stripe_auto_pay` row records the card, and while Auto Pay is on, the consent version, server
-acceptance time and the choice count it was given at. On links every recurring, uncancelled service of the user to
+acceptance time, the choice count it was given at and, in `consent_staff_id`, the staff member who took it by phone or
+gave it while acting as the customer. On links every recurring, uncancelled service of the user to
 the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.
 Stripe subscriptions keep their own billing either way.
 Native Service Created records pending inheritance with each new recurring service

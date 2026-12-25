@@ -112,6 +112,8 @@ return new class extends Migration
             $table->string('source');
             $table->string('incoming');
             $table->string('consent_version', 40)->nullable();
+            // The staff member who agreed to the save while acting as the customer.
+            $table->unsignedBigInteger('consent_staff_id')->nullable();
             $table->unsignedBigInteger('accepted_at');
             $table->string('kept')->nullable();
             $table->text('message')->nullable();
@@ -240,7 +242,8 @@ return new class extends Migration
             $table->unsignedBigInteger('consented_at')->nullable();
             // The count when this consent was recorded. A turn-on with the same card moves the count, not the consent.
             $table->unsignedInteger('consent_generation')->nullable();
-            // The staff member who took the consent on a phone call, and the last one who moved it to another card.
+            // The staff member who took the consent on a phone call or gave it while acting as the customer, and the last one
+            // who moved it to another card.
             $table->unsignedBigInteger('consent_staff_id')->nullable();
             $table->unsignedBigInteger('card_set_by')->nullable();
             $table->unsignedBigInteger('card_set_at')->nullable();

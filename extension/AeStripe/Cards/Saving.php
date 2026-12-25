@@ -354,6 +354,7 @@ final class Saving
         // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
         return $this->persistAgreement($user, (object) ['id' => $setupIntent->payment_method], ['source' => $setupIntent->id,
             'version' => $setupIntent->metadata->ae_stripe_setup_consent,
-            'accepted_at' => (int) $setupIntent->metadata->ae_stripe_setup_consent_at, 'user_id' => $user->id]);
+            'accepted_at' => (int) $setupIntent->metadata->ae_stripe_setup_consent_at, 'user_id' => $user->id,
+            'staff_id' => (int) ($setupIntent->metadata->ae_stripe_setup_consent_staff ?? 0) ?: null]);
     }
 }
