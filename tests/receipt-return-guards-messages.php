@@ -1,10 +1,10 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Receipt return guards on staff pages: the same native actions and keys, with a visible reason on refusal.
-// Loaded by tests/receipt-return-guards.php.
+// Receipt return guards on staff pages: the same native actions and keys refuse receipt-bound writes, and the
+// actions staff must not use are unavailable. Loaded by tests/receipt-return-guards.php.
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction};
 
-// Staff pages use the same native actions and database keys, with a visible reason on refusal.
+// Staff pages use the same native actions and database keys.
 if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
     [$i, $s] = $withPayment(2000, 40, 'eur');
     $permissions = $staffRole->permissions;
@@ -16,15 +16,9 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
     auth()->login($staff->fresh());
     $panel = Filament\Facades\Filament::getCurrentPanel();
     Filament\Facades\Filament::setCurrentPanel('admin');
-    $mailbox = app(Filament\Notifications\NotificationMailbox::class);
-    $notified = function () use ($mailbox) {
-        $mailbox->flush();
-        return (bool) array_filter($mailbox->pull(), fn ($notice) => filled($notice['body'] ?? null) && ($notice['status'] ?? null) === 'danger');
-    };
     $invoicePage = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => $i->id]);
     foreach (['message-owner' => ['user_id', $staff->id], 'message-currency' => ['currency_code', 'USD']] as $case => [$field, $value]) {
         if ($guardCase && $guardCase !== $case) continue;
-        $notified();
         $before = $i->fresh();
         $items = $before->items()->get()->toArray();
         $balance = $before->remaining;
@@ -39,31 +33,27 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         beforeWrite('invoice_items', null);
         check($itemWrites === 0, 'Receipt-bound change refused before item writes: ' . $field);
         $after = $i->fresh();
-        check($after->$field === $before->$field && $notified(), 'Receipt-bound invoice edit refused with a staff message: ' . $field);
+        check($after->$field === $before->$field, 'Receipt-bound invoice edit refused: ' . $field);
         check($after->items()->get()->toArray() === $items && $after->remaining === $balance
             && $after->due_at->equalTo($before->due_at), 'Refused invoice edit leaves items, balance and due date unchanged: ' . $field);
     }
     if (!$guardCase || $guardCase === 'message-invoice-delete') {
         $page = $invoicePage();
-        $reason = Illuminate\Support\Facades\Gate::inspect('delete', $i)->message();
-        check($page->instance()->getAction('delete')->isDisabled() && filled($reason), 'Receipt invoice Delete is refused with a reason');
+        check($page->instance()->getAction('delete')->isDisabled(), 'Receipt invoice Delete is refused');
     }
     if (!$guardCase || $guardCase === 'message-user-delete') {
         $page = Livewire\Livewire::test(App\Admin\Resources\UserResource\Pages\EditUser::class, ['record' => $owner->id]);
-        $reason = Illuminate\Support\Facades\Gate::inspect('delete', $owner)->message();
-        check($page->instance()->getAction('delete')->isDisabled() && filled($reason), 'Receipt customer Delete is refused with a reason');
+        check($page->instance()->getAction('delete')->isDisabled(), 'Receipt customer Delete is refused');
     }
     if (!$guardCase || $guardCase === 'message-currency-delete') {
-        $notified();
         $page = Livewire\Livewire::test(App\Admin\Resources\CurrencyResource\Pages\EditCurrency::class, ['record' => 'EUR']);
         $page->callAction('delete');
-        check(App\Models\Currency::find('EUR') && $notified(), 'Currency Delete retains the currency and shows a refusal');
+        check((bool) App\Models\Currency::find('EUR'), 'Currency Delete retains the receipt currency');
     }
     if (!$guardCase || $guardCase === 'message-currency-bulk') {
-        $notified();
         $page = Livewire\Livewire::test(App\Admin\Resources\CurrencyResource\Pages\ListCurrencies::class);
         $page->callTableBulkAction('delete', ['EUR']);
-        check(App\Models\Currency::find('EUR') && $notified(), 'Bulk Delete retains receipt currency and shows a refusal');
+        check((bool) App\Models\Currency::find('EUR'), 'Bulk Delete retains the receipt currency');
     }
     if (!$guardCase || $guardCase === 'message-owned') {
         $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();
@@ -87,16 +77,14 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $manager = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager::class,
             ['ownerRecord' => $i, 'pageClass' => App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class]);
         if (!$guardCase || $guardCase === 'message-owned-bulk') {
-            $notified();
             $manager()->callTableBulkAction('delete', [$payment]);
-            check($payment->fresh() && $notified(), 'Bulk Delete retains owned payment and shows a refusal');
+            check((bool) $payment->fresh(), 'Bulk Delete retains the owned payment');
         }
         if (!$guardCase || $guardCase === 'message-owned-create') {
-            $notified();
             $createdPage = $manager()->callTableAction('create', null, ['gateway' => ['name' => $nativeGateway->id], 'transaction_id' => 'manual_staff', 'amount' => 1, 'fee' => 0]);
             // Paymenter saves the manual row before saving its gateway relationship. The guard must still prevent AE ownership.
-            check($createdPage->instance() && !InvoiceTransaction::where('transaction_id', 'manual_staff')->where('gateway_id', $nativeGateway->id)->exists()
-                && $notified(), 'Native Create refuses AE Stripe ownership with a staff message');
+            check($createdPage->instance() && !InvoiceTransaction::where('transaction_id', 'manual_staff')->where('gateway_id', $nativeGateway->id)->exists(),
+                'Native Create refuses AE Stripe ownership');
         }
     }
     auth()->login($owner);

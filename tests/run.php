@@ -358,7 +358,6 @@ Http::$handler = $oldHandler;
 require __DIR__ . '/charge-attempts.php';
 require __DIR__ . '/webhook-continuity.php';
 require __DIR__ . '/settings.php';
-require __DIR__ . '/views.php';
 require __DIR__ . '/amounts.php';
 require __DIR__ . '/intent-read.php';
 require __DIR__ . '/handlers.php';

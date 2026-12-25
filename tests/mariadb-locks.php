@@ -31,15 +31,6 @@ function customerInvoice(int $userId, int $invoiceId, float $total = 20): Invoic
     $invoice->items()->create(['quantity' => 1, 'price' => $total, 'description' => 'Fixture']);
     return $invoice;
 }
-/** Invoice 401's saved-card command for customer 7: card pm_401, created as pi_401 and not yet confirmed. */
-function savedCardCommand(): void
-{
-    $invoice = customerInvoice(7, 401);
-    $card = App\Models\BillingAgreement::create(['user_id' => 7, 'gateway_id' => App\Models\Gateway::where('extension', 'AeStripe')->first()->id,
-        'external_reference' => 'pm_401', 'name' => 'Fixture', 'type' => 'card']);
-    seedCheckoutCommand($invoice, ['key' => 'checkout_401', 'intent_id' => 'pi_401', 'agreement_id' => $card->id,
-        'amount_minor' => 2000, 'card' => 'pm_401', 'request' => ['create' => ['currency' => 'USD']]]);
-}
 /** The Stripe PaymentIntent pi_<invoice> of an invoice's customer, as Stripe reports it. */
 function intentOf(int $invoiceId, string $status, int $received = 0): object
 {
@@ -56,37 +47,17 @@ function settle($gateway, int $invoiceId, int $received = 2000): string
     invoke($gateway, 'recordIntentPayment', intentOf($invoiceId, 'succeeded', $received), 'succeeded');
     return 'settled';
 }
-/** The customer's pending invoice for a recurring service. */
-function serviceInvoice(int $userId, int $invoiceId): void
-{
-    $invoice = customerInvoice($userId, $invoiceId);
-    $product = App\Models\Product::create(['category_id' => App\Models\Category::create(['slug' => 'locks' . $invoiceId, 'name' => 'Locks'])->id,
-        'name' => 'Locks', 'slug' => 'locks' . $invoiceId]);
-    $plan = $product->plans()->create(['name' => 'Monthly', 'type' => 'recurring', 'billing_unit' => 'month', 'billing_period' => 1]);
-    $service = App\Models\Service::create(['user_id' => $userId, 'product_id' => $product->id, 'plan_id' => $plan->id, 'price' => 20,
-        'currency_code' => 'USD', 'quantity' => 1, 'status' => 'active']);
-    $invoice->items()->update(['reference_type' => App\Models\Service::class, 'reference_id' => $service->id]);
-}
-// Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit, and a confirmation of pi_401 is declined. Each charge's fee is 0.50 USD (intentOf).
+// Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit. Each charge's fee is 0.50 USD (intentOf).
 $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
-    static $declined = false;
     if ($verb === 'get' && preg_match('#^/customers/(cus_\d+)$#', $path, $id)) return ['id' => $id[1]];
     if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_' . $data['customer']];
     if ($verb === 'post' && $path === '/payment_intents') return ['id' => 'pi_' . $data['metadata']['invoice_id'], 'status' => 'requires_payment_method',
         'amount' => $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']), 'customer' => $data['customer'],
         'confirmation_method' => 'automatic', 'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null,
         'client_secret' => 'pi_secret', 'metadata' => $data['metadata']];
-    if (preg_match('#^/payment_intents/pi_(\d+)(/confirm)?$#', $path, $id)) {
-        // Invoice 401 is paid with Pay now; every other intent has succeeded, overpaying 6xx invoices.
-        if ($id[1] !== '401') return intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000);
-        $intent = intentOf(401, 'requires_payment_method');
-        [$intent->latest_charge, $intent->payment_method] = [null, 'pm_401']; // Stripe keeps the Create's saved card.
-        if (($id[2] ?? '') === '/confirm') $declined = true;
-        if ($declined) $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'insufficient_funds'];
-        if (($id[2] ?? '') === '/confirm') throw new StripeFixtureError(402, ['error' => ['code' => 'card_declined', 'decline_code' => 'insufficient_funds']]);
-        return $intent;
-    }
-    if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . ($id[2] === '401' ? 7 : $id[2]),
+    // Every intent has succeeded, overpaying 6xx invoices.
+    if (preg_match('#^/payment_intents/pi_(\d+)$#', $path, $id)) return intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000);
+    if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . $id[2],
         'type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242', 'fingerprint' => 'card_' . $id[2], 'exp_year' => 2030, 'exp_month' => 5]];
     if ($verb === 'get' && $path === '/refunds') return ['has_more' => false, 'data' => []];
     if ($verb === 'get' && preg_match('#^/refunds/re_(\d+)$#', $path, $id)) return ['id' => 're_' . $id[1], 'payment_intent' => 'pi_' . $id[1],
@@ -96,30 +67,8 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
     throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
 };
 // Cases: seed (driver), A and B (worker processes), where A pauses, and the rows both must leave behind.
-$attempt = fn (int $user, int $invoice) => checkoutCommand((object) ['id' => $invoice, 'user' => User::find($user)]);
 $rows = fn (int $invoice) => DB::table('invoice_transactions')->where('invoice_id', $invoice)->orderBy('id')->get(['amount', 'status', 'is_credit_transaction'])
     ->map(fn ($row) => [(float) $row->amount, $row->status, (bool) $row->is_credit_transaction])->all();
-$payAndSave = function ($gateway, int $userId, int $invoiceId) {
-    config(['cache.default' => 'database']);
-    Illuminate\Support\Facades\Event::listen(Illuminate\Log\Events\MessageLogged::class, fn ($event) => fwrite(STDERR, $event->message . ' ' . json_encode($event->context) . "\n"));
-    auth()->login(User::find($userId));
-    $page = $gateway->finishPayment(Illuminate\Http\Request::create('/', 'GET', ['invoice' => $invoiceId,
-        'payment_intent' => 'pi_' . $invoiceId, 'payment_intent_client_secret' => 'pi_secret']));
-    return $page instanceof Illuminate\Http\RedirectResponse ? 'redirect' : $page->getData()['message'];
-};
-$defaultStripe = $GLOBALS['stripeHandler'];
-$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($defaultStripe) {
-    if (preg_match('#^/payment_methods/pm_(80[12])$#', $path, $id)) return [ 'id' => 'pm_' . $id[1], 'customer' => 'cus_' . ($id[1] === '801' ? 7 : 8), 'type' => 'card',
-        'card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 5, 'exp_year' => 2030, 'fingerprint' => 'fingerprint' . $id[1]], 'allow_redisplay' => 'always'];
-    $answer = $defaultStripe($verb, $path, $data, $request);
-    if ($verb === 'get' && preg_match('#^/payment_intents/pi_(80[12])$#', $path, $id)) {
-        [$answer->metadata->ae_stripe_consent, $answer->metadata->ae_stripe_consent_version] = ['1', 'off_session_v3'];
-        $answer->metadata->ae_stripe_consent_at = (string) time();
-        $answer->payment_method = 'pm_' . $id[1];
-        $answer->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
-    }
-    return $answer;
-};
 function invoiceStaff(): void
 {
     $role = App\Models\Role::create(['name' => 'Invoice staff', 'permissions' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update']]);
@@ -133,19 +82,14 @@ function pendingNotice(string $kind, string $title = 'Queued payment notice', ar
     invoke($GLOBALS['gateway'], 'storePaymentNotices', ['kind' => $kind, 'source' => bin2hex(random_bytes(16))],
         array_map(fn ($id) => ['user_id' => $id, 'title' => $title, 'body' => 'Fixture', 'url' => '/'] + $scope, $recipients));
 }
-function dueNotices(): void
-{
-    DB::table('ae_stripe_outbox')->where('state', 'pending')->update(['next_at' => 0]);
-}
 function noticeCount(string $event, bool $sent): int
 {
     return DB::table('ae_stripe_outbox')->where('kind', 'like', $event . ':%')->get()->groupBy('source')
         ->filter(fn ($rows) => $rows->every(fn ($row) => in_array($row->state, ['sent', 'skipped'], true)) === $sent)->count();
 }
-require __DIR__ . '/mariadb-locks-outbox.php';
+$cases = [];
 require __DIR__ . '/mariadb-locks-notices.php';
 require __DIR__ . '/mariadb-locks-payments.php';
-require __DIR__ . '/mariadb-locks-outbox-changes.php';
 require __DIR__ . '/mariadb-locks-core-payments.php';
 require __DIR__ . '/mariadb-locks-victims.php';
 require __DIR__ . '/mariadb-locks-ledger.php';

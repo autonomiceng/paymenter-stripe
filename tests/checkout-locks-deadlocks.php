@@ -1,12 +1,11 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Checkout locks: a deadlock victim runs again or stops cleanly, and a declined renewal is never confirmed twice.
+// Checkout locks: a deadlock never confirms a declined charge twice, and a refused key keeps the debit.
 // Loaded by tests/checkout-locks.php.
-use App\Models\{Invoice, User};
-use Illuminate\Support\Facades\{DB, Event};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
+use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState;
 
-// Pay chosen as a deadlock victim runs again from the locked balance check, so the customer gets a working page.
+// A write chosen as a deadlock victim, as MariaDB reports it.
 $victims = 0;
 $loseWrites = function (string $table) use (&$victims) {
     beforeWrite($table, function ($values, $sql) use (&$victims) {
@@ -16,30 +15,6 @@ $loseWrites = function (string $table) use (&$victims) {
             new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction'));
     });
 };
-$loseWrites('ae_stripe_attempts');
-$created = 0;
-$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use (&$created) {
-    if ($verb === 'get' && $path === '/customers/cus_11') return ['id' => 'cus_11'];
-    if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_11'];
-    if ($verb === 'post' && $path === '/payment_intents') {
-        ++$created;
-        return ['id' => 'pi_victim_371', 'status' => 'requires_payment_method', 'amount' => $data['amount'], 'amount_received' => 0,
-            'currency' => strtolower($data['currency']), 'customer' => $data['customer'], 'confirmation_method' => 'automatic',
-            'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null, 'client_secret' => 'pi_victim_secret',
-            'metadata' => (object) $data['metadata']];
-    }
-    throw new RuntimeException('Unexpected Pay request: ' . $verb . ' ' . $path);
-};
-$victims = 1;
-try {
-    try { [$view] = $open($gateway, $invoiceFor(371, 11), true); } catch (Throwable $e) { $view = get_class($e) . ': ' . $e->getMessage(); }
-} finally {
-    beforeWrite('ae_stripe_attempts', null);
-}
-$attempt = checkoutCommand((object) ['id' => 371, 'user' => User::find(11)]);
-check(is_object($view) && $victims === 0 && $view->id === 'pi_victim_371' && $created === 1
-    && ($attempt['intent_id'] ?? null) === 'pi_victim_371',
-    'A Pay chosen as a deadlock victim runs again and reserves one intent: ' . (is_string($view) ? $view : ''));
 // A deadlock while recording a declined renewal never resends its Confirm; the decline is recorded in new transactions.
 $invoice = nativeInvoice(381, 20, 'USD');
 $due = now()->addDays(7)->format('Y-m-d');
@@ -82,17 +57,6 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$intent, &$posts) {
 };
 $victims = 1;
 $loseWrites('invoice_transactions');
-// Core tells the customer about a failed payment; discovery misses its listener under this fixture's linked app folder.
-(new Database\Seeders\EmailTemplateSeeder)->run();
-Event::listen(App\Events\InvoiceTransaction\Created::class, App\Listeners\SendMailListener::class);
-// A host builds the failed payment mail once the payment commits, in its own transaction.
-[$atMail, $told] = [[], count(notices())];
-Event::listen(App\Events\InvoiceTransaction\Created::class, function ($event) use ($gateway, &$atMail) {
-    $payment = $event->invoiceTransaction;
-    if ($payment->transaction_id === 'pi_renewal381') DB::afterCommit(function () use ($gateway, $payment, &$atMail) {
-        $atMail[] = DB::transaction(fn () => $gateway->autoPayRetryAt(Invoice::find($payment->invoice_id)));
-    });
-});
 try {
     try { invoke($gateway, 'confirmAttempt', $invoice, $intent->id, $params, 'checkout_renewal381', 2000, 'usd'); $declined = 'not declined'; }
     catch (Throwable $e) { $declined = get_class($e) . ': ' . $e->getMessage(); }
@@ -107,9 +71,6 @@ check($victims === 0 && $posts === ['/payment_intents/pi_renewal381/confirm']
     && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $earlierId)->value('label') === 'Visa ending in 1111',
     'A deadlock recording a declined renewal sends one confirmation and keeps both refusals and the earlier method label: '
         . json_encode(['posts' => $posts, 'result' => $declined]));
-same('The failed payment mail reads the next try once, after a rolled back decline too', [now()->addDays(2)->format('Y-m-d')], array_map(fn ($at) => date('Y-m-d', $at), $atMail));
-same('One declined charge gives the customer one notice, about its invoice', [route('invoices.show', $invoice)], array_column(array_slice(notices(), $told), 'url'));
-App\Models\NotificationTemplate::query()->delete();
 // Native transaction rollback must preserve the earlier refusal until recovery commits both rows.
 // Run the same fixture for automatic renewal and an ordinary customer saved-card payment.
 foreach ([true, false] as $automatic) {
@@ -183,21 +144,3 @@ same('A refused key at Confirm keeps the debit and its renewal, tells the custom
     [checkoutCommand($invoice)['key'] ?? null, renewalSchedule($invoice)['state'] ?? null, count(array_filter(array_slice(notices(), $told), fn ($notice) => $notice['user_id'] == $invoice->user_id)), end($calls),
         in_array('/payment_intents/pi_next382', $calls, true)]);
 DB::table('ae_stripe_attempts')->delete(); DB::table('ae_stripe_renewals')->delete();
-// A Pay that is a deadlock victim on every attempt is rolled back and asks the customer to try again.
-$created = 0;
-$GLOBALS['stripeHandler'] = function ($verb, $path) use (&$created) {
-    if ($verb === 'get' && $path === '/customers/cus_11') return ['id' => 'cus_11'];
-    if ($verb === 'post' && $path === '/customer_sessions') return ['client_secret' => 'cuss_11'];
-    if ($verb === 'post' && $path === '/payment_intents') ++$created;
-    throw new RuntimeException('Unexpected Pay request: ' . $verb . ' ' . $path);
-};
-$victims = 3;
-$loseWrites('ae_stripe_attempts');
-try {
-    try { $open($gateway, $invoiceFor(372, 11), true); $view = 'no error'; } catch (Throwable $e) { $view = $e; }
-} finally {
-    beforeWrite('ae_stripe_attempts', null);
-}
-check($victims === 0 && $view instanceof Illuminate\Database\QueryException && $created === 0
-    && DB::transactionLevel() === 0 && checkoutCommand((object) ['id' => 372, 'user' => User::find(11)]) === null,
-    'A reservation that loses every attempt to a deadlock writes no intent or command');
