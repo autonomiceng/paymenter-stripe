@@ -202,6 +202,7 @@ check($result['type'] === 'danger' && str_contains($result['message'], 'removed'
     && count(agreements()) === 1 && agreements()['pm_old']['deleted_at'] !== null,
     'Duplicate setup receipts preserve removal of the retained agreement');
 
-// The same fixture then fails comparisons and finds candidates, one process for the subject.
+// The same fixture then fails comparisons, finds candidates and meets concurrent writers, one process for the subject.
 require __DIR__ . '/card-dedupe-failures.php';
 require __DIR__ . '/card-dedupe-candidates.php';
+require __DIR__ . '/card-dedupe-races.php';

@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
+// Card dedupe races, loaded by tests/card-dedupe.php on the native fixture.
 // Concurrent writers commit between the save's transactions (afterNextCommit), as another process would.
 use App\Models\BillingAgreement;
 use Illuminate\Support\Facades\{Cache, DB};
