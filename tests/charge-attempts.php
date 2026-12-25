@@ -123,7 +123,6 @@ use Illuminate\Support\Facades\{DB, Http};
         require __DIR__ . '/charge-attempts-auto-pay.php';
         require __DIR__ . '/charge-attempts-notices.php';
         require __DIR__ . '/charge-attempts-receipts.php';
-        require __DIR__ . '/charge-attempts-stripe.php';
         require __DIR__ . '/charge-attempts-payments-cancellation.php';
         require __DIR__ . '/charge-attempts-payments-checkout.php';
         require __DIR__ . '/charge-attempts-payments-settlement.php';

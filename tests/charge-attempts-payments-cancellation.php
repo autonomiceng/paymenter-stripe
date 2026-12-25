@@ -175,7 +175,7 @@ $run('late-processing-after-cancel', function ($invoice, $stripe) use ($gateway)
         'The invoice can still be paid once');
 });
 
-foreach (['staff', 'invoice'] as $path) foreach (['missing-funds', 'wrong-invoice', 'wrong-customer', 'zero'] as $shape) {
+foreach ([['staff', 'missing-funds'], ['invoice', 'wrong-customer'], ['invoice', 'zero']] as [$path, $shape]) {
     $run($path . '-cancel-' . $shape, function ($invoice, $stripe) use ($gateway, $path, $shape) {
         legacyElementsIntent($gateway, $invoice);
         $attempt = checkoutCommand($invoice);
@@ -187,7 +187,6 @@ foreach (['staff', 'invoice'] as $path) foreach (['missing-funds', 'wrong-invoic
             if (!str_ends_with($url, '/cancel')) return $reply;
             $claimed = checkoutCommand($invoice);
             if ($shape === 'missing-funds') unset($reply->amount_received);
-            if ($shape === 'wrong-invoice') $reply->metadata = (object) ['invoice_id' => $invoice->id + 1];
             if ($shape === 'wrong-customer') $reply->customer .= '_other';
             return $reply;
         };

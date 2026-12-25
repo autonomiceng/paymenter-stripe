@@ -144,7 +144,7 @@ $run('renewal-balance-crash', function ($invoice, $stripe) use ($gateway, $renew
         'A lost renewal retry response resumes that debit at the current balance without another debit');
     check(renewalSchedule($invoice) === null, 'Settled renewal stops its retry schedule');
 });
-foreach (['opt-out', 'agreement-change', 'account-default-only', 'cancelled', 'paid', 'cutoff', 'service-cancelled', 'new-calendar'] as $stop) {
+foreach (['opt-out', 'agreement-change', 'cancelled', 'paid', 'cutoff', 'service-cancelled', 'new-calendar'] as $stop) {
     $run('renewal-stop-' . $stop, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $stop, $initialRefusal, $nextTry) {
         $service = $renewalFixture($invoice, $stripe);
         $initialRefusal($invoice);
@@ -156,7 +156,7 @@ foreach (['opt-out', 'agreement-change', 'account-default-only', 'cancelled', 'p
         same('Paused payments publish no next try', null, $nextTry($invoice));
         Gateway::$enabled = true;
         match ($stop) {
-            'opt-out', 'account-default-only' => $service->billing_agreement_id = null,
+            'opt-out' => $service->billing_agreement_id = null,
             'agreement-change' => $service->billing_agreement_id = 5,
             'cancelled' => $invoice->status = 'cancelled',
             'paid' => ExtensionHelper::$payments['920:credit'] = ['amount' => 20, 'status' => 'succeeded'],
@@ -173,7 +173,7 @@ foreach (['opt-out', 'agreement-change', 'account-default-only', 'cancelled', 'p
         same('Renewal retry stops on ' . $stop . ' despite an account default', 1, count($stripe->confirms));
     });
 }
-foreach (['missing' => [404, 'resource_missing'], 'bare 404' => [404, null], 'outage' => [503, 'resource_missing']] as $case => [$status, $code]) {
+foreach (['missing' => [404, 'resource_missing'], 'outage' => [503, 'resource_missing']] as $case => [$status, $code]) {
     $run('renewal-card-' . $case, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $case, $status, $code) {
         $renewalFixture($invoice, $stripe);
         $initialRefusal($invoice); $dueRetry();

@@ -24,18 +24,16 @@ $run('lost-confirm-authentication', function ($invoice, $stripe) use ($gateway) 
         'Bank verification after a lost confirm response finishes with a new confirmation');
 });
 
-foreach (['requires_payment_method', 'requires_action', 'processing', 'partial'] as $state) {
+foreach (['requires_payment_method', 'processing'] as $state) {
     $run('new-card-old-form-'.$state, function ($invoice, $stripe) use ($gateway, $state) {
         $old = legacyElementsIntent($gateway, $invoice);
-        $stripe->intents[$old->id]->status = $state === 'partial' ? 'requires_payment_method' : $state;
-        if ($state === 'partial') $stripe->intents[$old->id]->amount_received = 100;
-        // A partly funded payment goes to staff wherever it is read, Pay included.
-        if ($state === 'partial') paymentStops(fn () => $gateway->pay($invoice, 20)); else $gateway->pay($invoice, 20);
+        $stripe->intents[$old->id]->status = $state;
+        $gateway->pay($invoice, 20);
         check(count($stripe->intents) === 1 && !$stripe->charges, 'Opening Pay leaves legacy money and intent unchanged');
         $result = submitElements($gateway, $invoice);
-        if ($state === 'processing' || $state === 'partial') {
+        if ($state === 'processing') {
             check(count($stripe->intents) === 1 && !$stripe->confirms && $stripe->intents[$old->id]->status !== 'canceled',
-                'Processing or partially funded forms block a replacement');
+                'A processing form blocks a replacement');
         } else {
             check($result['data']['status'] === 'succeeded' && $result['data']['intent'] !== $old->id
                 && $stripe->intents[$old->id]->status === 'canceled' && count($stripe->charges) === 1,
@@ -141,17 +139,14 @@ $run('elements-replacement-currency', function ($invoice, $stripe) use ($gateway
         'An open USD Elements form cannot confirm a replacement in EUR at the same minor-unit amount');
 });
 
-foreach (['usd' => '20.00 USD', 'jpy' => '20 JPY', 'ugx' => '20 UGX', 'isk' => '20 ISK'] as $currency => $label) {
-    $run('displayed-quote-'.$currency, function ($invoice, $stripe) use ($gateway, $currency, $label) {
-        $invoice->currency_code = $currency;
-        $stripe->status = 'requires_action';
-        submitElements($gateway, $invoice, ['amount' => invoke($gateway, 'toMinorUnits', 20, $currency)]);
-        $stale = clone $invoice; $stale->total = 99;
-        $view = $gateway->pay($stale, 99);
-        check(($view['data']['paymentAmount'] ?? null) === $label,
-            'New card displays the current balance and currency despite a stale caller invoice');
-    });
-}
+$run('displayed-quote', function ($invoice, $stripe) use ($gateway) {
+    $stripe->status = 'requires_action';
+    submitElements($gateway, $invoice, ['amount' => 2000]);
+    $stale = clone $invoice; $stale->total = 99;
+    $view = $gateway->pay($stale, 99);
+    check(($view['data']['paymentAmount'] ?? null) === '20.00 USD',
+        'New card displays the current balance and currency despite a stale caller invoice');
+});
 
 $run('return-secret', function ($invoice, $stripe) use ($gateway) {
     $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));

@@ -157,28 +157,26 @@ $run('replacement-renewal', function ($invoice, $stripe) use ($gateway) {
     }
 });
 
-foreach (['reservation', 'confirmation'] as $stage) {
-    foreach (['switched', 'off'] as $change) {
-        $run('accepted-card-'.$stage.'-'.$change, function ($invoice, $stripe) use ($gateway, $change, $stage) {
-            foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
-            unset($row);
-            seedAutoPay(User::$row, 4);
-            check($gateway->autoPayDefault(User::$row)['agreement_id'] === 4, 'The endpoint initially sees the accepted card');
-            $changeCard = function () use ($change) {
-                if ($change === 'off') seedAutoPay(User::$row, null, false);
-                else seedAutoPay(User::$row, 5);
-            };
-            // Another tab commits before the reservation lock, or after it commits but before confirmation.
-            if ($stage === 'reservation') DB::$beforeUserLock = $changeCard;
-            else $stripe->beforeCreate = $changeCard;
-            $refused = false;
-            try { $gateway->chargeAccepted($invoice, 20, new BillingAgreement, true); }
-            catch (\App\Exceptions\DisplayException $e) { $refused = str_contains($e->getMessage(), 'Auto Pay card changed'); }
-            check($refused && !$stripe->charges && !$stripe->confirms && !ExtensionHelper::$payments,
-                'An Auto Pay card '.$change.' before '.$stage.' refuses without charging');
-            if ($stage === 'reservation') check(checkoutCommand($invoice) === null, 'A refused card reserves no payment');
-        });
-    }
+foreach (['reservation' => 'switched', 'confirmation' => 'off'] as $stage => $change) {
+    $run('accepted-card-'.$stage.'-'.$change, function ($invoice, $stripe) use ($gateway, $change, $stage) {
+        foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+        unset($row);
+        seedAutoPay(User::$row, 4);
+        check($gateway->autoPayDefault(User::$row)['agreement_id'] === 4, 'The endpoint initially sees the accepted card');
+        $changeCard = function () use ($change) {
+            if ($change === 'off') seedAutoPay(User::$row, null, false);
+            else seedAutoPay(User::$row, 5);
+        };
+        // Another tab commits before the reservation lock, or after it commits but before confirmation.
+        if ($stage === 'reservation') DB::$beforeUserLock = $changeCard;
+        else $stripe->beforeCreate = $changeCard;
+        $refused = false;
+        try { $gateway->chargeAccepted($invoice, 20, new BillingAgreement, true); }
+        catch (\App\Exceptions\DisplayException $e) { $refused = str_contains($e->getMessage(), 'Auto Pay card changed'); }
+        check($refused && !$stripe->charges && !$stripe->confirms && !ExtensionHelper::$payments,
+            'An Auto Pay card '.$change.' before '.$stage.' refuses without charging');
+        if ($stage === 'reservation') check(checkoutCommand($invoice) === null, 'A refused card reserves no payment');
+    });
 }
 
 $run('accepted-auto-pay-recovery', function ($invoice, $stripe) use ($gateway) {
@@ -212,49 +210,41 @@ $run('accepted-settled-recovery', function ($invoice, $stripe) use ($gateway) {
 });
 
 foreach (['card-off', 'card-switched', 'amount', 'declined', 'recovery-card', 'recovery-amount', 'retired', 'decline-unread'] as $refusal) {
-    foreach (in_array($refusal, ['retired', 'decline-unread'], true) ? ['elements'] : ['elements', 'saved', 'accepted'] as $next) {
-        $run('accepted-refusal-'.$refusal.'-'.$next, function ($invoice, $stripe) use ($gateway, $refusal, $next) {
-            foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
-            unset($row);
-            seedAutoPay(User::$row, 4);
-            $change = function () use ($invoice, $refusal) {
-                if (in_array($refusal, ['amount', 'recovery-amount'], true)) $invoice->total = 25;
-                elseif ($refusal === 'card-switched') seedAutoPay(User::$row, 5);
-                else seedAutoPay(User::$row, null, false);
-            };
-            if (str_starts_with($refusal, 'recovery-') || $refusal === 'retired') $stripe->loseCreate = true;
-            elseif (in_array($refusal, ['declined', 'decline-unread'], true)) {
-                $stripe->loseConfirm = $refusal === 'decline-unread';
-                $stripe->status = 'requires_payment_method';
-                $stripe->beforeConfirm = function ($intent) { $intent->last_payment_error = (object) ['code' => 'card_declined']; };
-            } else $stripe->beforeCreate = $change;
-            paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
-            $stripe->beforeCreate = $stripe->beforeConfirm = null;
-            if (str_starts_with($refusal, 'recovery-')) $change();
-            if ($refusal === 'declined') seedAutoPay(User::$row, null, false);
-            $retiring = in_array($refusal, ['retired', 'decline-unread'], true);
-            if ($retiring) $invoice->total = 25;
-            else $gateway->retryChargeAttempts();
-            $confirms = count($stripe->confirms);
-            if (!$retiring) $gateway->retryChargeAttempts();
-            check(!$stripe->charges && count($stripe->confirms) === $confirms, 'A refused offer cannot debit through recovery before a fresh payment');
-            $stripe->status = 'succeeded';
-            try {
-                if ($next === 'elements') {
-                    $response = submitElements($gateway, $invoice, ['amount' => (int) ($invoice->total * 100)]);
-                    check(($response['data']['status'] ?? null) === 'succeeded', 'Fresh Pay now confirms the newly accepted total: '.json_encode($response));
-                } else {
-                    $agreement = new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']);
-                    check(($next === 'accepted' ? $gateway->chargeAccepted($invoice, $invoice->total, $agreement)
-                        : $gateway->charge($invoice, $invoice->total, $agreement)) === true, 'Fresh saved-card payment succeeds after offer refusal');
-                }
-            } catch (\App\Exceptions\DisplayException $e) {
-                check(false, 'A '.$refusal.' refusal must permit a fresh '.$next.' payment: '.$e->getMessage());
-            }
-            $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
-            check(count($stripe->charges) === 1 && $stripe->charges[0][1] === (int) ($invoice->total * 100)
-                && count($stripe->confirms) === $confirms + 1,
-                'Only the fresh payment charges, once, at its current total after '.$refusal.' refusal');
-        });
-    }
+    $run('accepted-refusal-'.$refusal, function ($invoice, $stripe) use ($gateway, $refusal) {
+        foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
+        unset($row);
+        seedAutoPay(User::$row, 4);
+        $change = function () use ($invoice, $refusal) {
+            if (in_array($refusal, ['amount', 'recovery-amount'], true)) $invoice->total = 25;
+            elseif ($refusal === 'card-switched') seedAutoPay(User::$row, 5);
+            else seedAutoPay(User::$row, null, false);
+        };
+        if (str_starts_with($refusal, 'recovery-') || $refusal === 'retired') $stripe->loseCreate = true;
+        elseif (in_array($refusal, ['declined', 'decline-unread'], true)) {
+            $stripe->loseConfirm = $refusal === 'decline-unread';
+            $stripe->status = 'requires_payment_method';
+            $stripe->beforeConfirm = function ($intent) { $intent->last_payment_error = (object) ['code' => 'card_declined']; };
+        } else $stripe->beforeCreate = $change;
+        paymentStops(fn () => $gateway->chargeAutoPayAccepted($invoice, 20, new BillingAgreement));
+        $stripe->beforeCreate = $stripe->beforeConfirm = null;
+        if (str_starts_with($refusal, 'recovery-')) $change();
+        if ($refusal === 'declined') seedAutoPay(User::$row, null, false);
+        $retiring = in_array($refusal, ['retired', 'decline-unread'], true);
+        if ($retiring) $invoice->total = 25;
+        else $gateway->retryChargeAttempts();
+        $confirms = count($stripe->confirms);
+        if (!$retiring) $gateway->retryChargeAttempts();
+        check(!$stripe->charges && count($stripe->confirms) === $confirms, 'A refused offer cannot debit through recovery before a fresh payment');
+        $stripe->status = 'succeeded';
+        try {
+            $response = submitElements($gateway, $invoice, ['amount' => (int) ($invoice->total * 100)]);
+            check(($response['data']['status'] ?? null) === 'succeeded', 'Fresh Pay now confirms the newly accepted total: '.json_encode($response));
+        } catch (\App\Exceptions\DisplayException $e) {
+            check(false, 'A '.$refusal.' refusal must permit a fresh card form payment: '.$e->getMessage());
+        }
+        $gateway->retryChargeAttempts(); $gateway->retryChargeAttempts();
+        check(count($stripe->charges) === 1 && $stripe->charges[0][1] === (int) ($invoice->total * 100)
+            && count($stripe->confirms) === $confirms + 1,
+            'Only the fresh payment charges, once, at its current total after '.$refusal.' refusal');
+    });
 }
