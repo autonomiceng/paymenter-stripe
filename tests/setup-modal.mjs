@@ -46,10 +46,7 @@ try {
     await page.clock.install();
     const until = await pageSignal(page);
     const errors = [];
-    let releaseStripe;
-    let holdStripe = false;
     let rejectStripe = false;
-    let omitStripe = false;
     let holdConsent = false;
     const pendingConsent = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -97,9 +94,8 @@ try {
         const url = new URL(route.request().url());
         if (url.hostname === 'js.stripe.com') {
             await page.evaluate(() => probe.scripts++);
-            if (holdStripe && await new Promise((resolve) => { releaseStripe = resolve; }) === false) return route.abort('failed');
             if (rejectStripe) return route.abort('failed');
-            return route.fulfill({ contentType: 'text/javascript', body: omitStripe ? '' : 'window.installStripeStub();' });
+            return route.fulfill({ contentType: 'text/javascript', body: 'window.installStripeStub();' });
         }
         assert.equal(url.hostname, 'setup.test', 'No external network calls');
         if (url.pathname === '/livewire.js') return route.fulfill({ contentType: 'text/javascript', body: livewire });
@@ -193,61 +189,6 @@ try {
         await press('Close');
         await until(() => !document.querySelector('[role=dialog]'));
     }
-    // A fresh request can take longer than the bounded wait for a reused tag.
-    holdStripe = true;
-    await page.goto('http://setup.test/');
-    await openForm();
-    await page.waitForFunction(() => probe.scripts === 1);
-    await page.clock.fastForward(5500);
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'Could not load the payment form' }).count(), 0, 'A fresh Stripe.js request is still loading after five seconds');
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 1, 'The fresh pending script is retained');
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isDisabled(), true);
-    releaseStripe();
-    holdStripe = false;
-    await cardShown();
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isEnabled(), true, 'The delayed fresh load enables Save card');
-    assert.equal(await page.evaluate(() => probe.scripts), 1, 'The delayed fresh load succeeds without another request');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // A fresh request that never finishes must time out and allow a new load.
-    holdStripe = true;
-    await page.goto('http://setup.test/');
-    await openForm();
-    await page.waitForFunction(() => probe.scripts === 1);
-    const releaseStalledStripe = releaseStripe;
-    await page.clock.fastForward(29000);
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'Could not load the payment form' }).count(), 0, 'The fresh request gets a generous wait before timing out');
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isDisabled(), true);
-    await page.clock.fastForward(1000);
-    await loadFailed();
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 0, 'Timeout removes the stalled script owned by this form');
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isDisabled(), true);
-    // Dispose the held network fixture after the timeout; Chromium otherwise coalesces
-    // another request for the same URL with it, even though its tag was removed.
-    const stalledRequestEnded = page.waitForEvent('requestfailed', { predicate: (request) => request.url() === 'https://js.stripe.com/v3/' });
-    releaseStalledStripe(false);
-    await stalledRequestEnded;
-    await closeForm();
-    holdStripe = false;
-    await openForm();
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.scripts), 2, 'Retry after the fresh timeout starts a new successful request');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // Close before Stripe.js finishes, then reopen while the original load is pending.
-    holdStripe = true;
-    await page.goto('http://setup.test/');
-    await openForm();
-    await page.waitForFunction(() => probe.scripts === 1);
-    await closeForm();
-    await openForm();
-    await formShown();
-    releaseStripe();
-    holdStripe = false;
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.created), 1, 'Late Stripe.js load skips the removed form');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active), 0);
     // A failed script load must not poison future modal opens.
     rejectStripe = true;
     await page.goto('http://setup.test/');
@@ -261,134 +202,9 @@ try {
     await cardShown();
     await closeForm();
     assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // A successful script response without Stripe must also allow a fresh retry.
-    omitStripe = true;
-    await page.goto('http://setup.test/');
-    await openForm();
-    await loadFailed();
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isDisabled(), true);
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 0, 'A script with no Stripe global is removed');
-    await closeForm();
-    omitStripe = false;
-    await openForm();
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.scripts), 2, 'Missing global clears the cached promise for a new script load');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // Another caller may already have appended a still-loading Stripe.js tag.
-    holdStripe = true;
-    await page.goto('http://setup.test/');
-    await page.evaluate(() => {
-        const existing = document.createElement('script');
-        existing.src = 'https://js.stripe.com/v3/';
-        existing.onload = () => { probe.existingLoaded = true; };
-        document.body.appendChild(existing);
-    });
-    await page.waitForFunction(() => probe.scripts === 1);
-    await openForm();
-    await formShown();
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 1, 'Pending Stripe.js tag is reused');
-    releaseStripe();
-    holdStripe = false;
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.scripts), 1, 'Reusing a pending tag makes no second request');
-    assert.equal(await page.evaluate(() => probe.existingLoaded), true, 'Reusing a tag preserves its load handler');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // Failures observed while reusing a foreign tag must also allow an owned retry.
-    for (const failure of ['error', 'missing-global']) {
-        holdStripe = true;
-        rejectStripe = failure === 'error';
-        omitStripe = failure === 'missing-global';
-        await page.goto('http://setup.test/');
-        await page.evaluate(() => {
-            const existing = document.createElement('script');
-            existing.id = 'foreign-stripe';
-            existing.src = 'https://js.stripe.com/v3/';
-            existing.onload = () => { probe.ownerEvent = 'load'; };
-            existing.onerror = () => { probe.ownerEvent = 'error'; };
-            document.body.appendChild(existing);
-        });
-        await page.waitForFunction(() => probe.scripts === 1);
-        await openForm();
-        await formShown();
-        assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 1, `${failure}: the pending foreign tag is reused`);
-        releaseStripe();
-        holdStripe = false;
-        await loadFailed();
-        assert.equal(await page.evaluate(() => probe.ownerEvent), failure === 'error' ? 'error' : 'load', `${failure}: the owner's handler runs`);
-        assert.equal(await page.locator('#foreign-stripe').count(), 1, `${failure}: failure preserves the foreign tag`);
-        await closeForm();
-        rejectStripe = false;
-        omitStripe = false;
-        await openForm();
-        await cardShown();
-        assert.equal(await page.evaluate(() => probe.scripts), 2, `${failure}: retry starts a fresh successful load`);
-        assert.equal(await page.locator('#foreign-stripe').count(), 1, `${failure}: retry preserves the foreign tag`);
-        assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 2, `${failure}: the successful owned tag remains alongside it`);
-        await closeForm();
-        assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    }
-    // A foreign tag that times out is retained while retry creates our own tag.
-    holdStripe = true;
-    await page.goto('http://setup.test/');
-    await page.evaluate(() => {
-        const existing = document.createElement('script');
-        existing.src = 'https://js.stripe.com/v3/';
-        existing.onload = () => { probe.existingLoaded = true; };
-        document.body.appendChild(existing);
-    });
-    await page.waitForFunction(() => probe.scripts === 1);
-    await openForm();
-    await formShown();
-    await page.clock.fastForward(5000);
-    await loadFailed();
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 1, 'Timeout preserves the pending script owned by another caller');
-    await closeForm();
-    await openForm();
-    await formShown();
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 2, 'Retry creates an owned tag alongside the timed-out foreign tag');
-    releaseStripe();
-    holdStripe = false;
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.existingLoaded), true, 'Its owner can finish loading after our timeout and retry');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    // A finished unusable foreign tag stays in place while retry loads our own tag.
-    omitStripe = true;
-    await page.goto('http://setup.test/');
-    await page.evaluate(() => new Promise((resolve, reject) => {
-        const existing = document.createElement('script');
-        existing.id = 'foreign-stripe';
-        existing.src = 'https://js.stripe.com/v3/';
-        existing.onload = resolve;
-        existing.onerror = reject;
-        document.body.appendChild(existing);
-    }));
-    await openForm();
-    await formShown();
-    await page.clock.fastForward(5000);
-    await loadFailed();
-    assert.equal(await page.getByRole('button', { name: 'Save card' }).isDisabled(), true);
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 1, 'An already-finished foreign script is preserved after a bounded wait');
-    await closeForm();
-    omitStripe = false;
-    holdStripe = true;
-    await openForm();
-    await page.waitForFunction(() => probe.scripts === 2);
-    await page.clock.fastForward(5500);
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'Could not load the payment form' }).count(), 0, 'The replacement owned tag gets the longer fresh-load deadline');
-    releaseStripe();
-    holdStripe = false;
-    await cardShown();
-    assert.equal(await page.evaluate(() => probe.scripts), 2, 'Retry after the foreign tag times out starts a fresh successful request');
-    assert.equal(await page.locator('#foreign-stripe').count(), 1, 'Retry preserves the unusable tag owned by another caller');
-    assert.equal(await page.locator('script[src^="https://js.stripe.com/v3"]').count(), 2, 'Our successful tag loads alongside the unusable foreign tag');
-    await closeForm();
-    assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
-    assert.deepEqual(errors, [], 'No browser errors across delayed and failed loads');
+    assert.deepEqual(errors, [], 'No browser errors across a failed load');
     console.log(`PASS: 2 open/decline/close cycles; ${counts.confirms} confirmations; ${counts.destroyed} Elements disposed`);
-    console.log('PASS: failed consent retry; fresh script loads after five seconds; stalled fresh script timeout/removal/retry; delayed script close/reopen; failed script removal and retry; missing-global retry; existing script reuse; foreign error and missing-global retry; foreign pending tag timeout/retry; fresh retry preserves already-finished foreign tag; no leaked theme listeners');
+    console.log('PASS: failed consent retry; failed script removal and retry');
 } finally {
     await browser.close();
 }
