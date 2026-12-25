@@ -70,13 +70,12 @@ final class Account
         if (self::autoPayDefault($user)) return true;
         $gateway = Settings::gatewayQuery()->first();
         if (!$gateway) return false;
+        $ids = [];
         foreach (self::autoPayServices($user) as $service) {
-            if (!$service->billing_agreement_id || !self::linksService($service)) continue;
-            $agreement = BillingAgreement::where('id', $service->billing_agreement_id)->where('user_id', $user->id)
-                ->where('gateway_id', $gateway->id)->first();
-            if ($agreement && empty($agreement->deleted_at)) return true;
+            if ($service->billing_agreement_id && self::linksService($service)) $ids[] = $service->billing_agreement_id;
         }
-        return false;
+        return $ids !== [] && BillingAgreement::whereIn('id', $ids)->where('user_id', $user->id)
+            ->where('gateway_id', $gateway->id)->exists();
     }
 
     /**
