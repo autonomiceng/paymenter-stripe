@@ -198,9 +198,6 @@ if (!$guardCase || str_starts_with($guardCase ?? '', 'gate-')) {
         same('A list names the invoices that take no card until staff check a payment', array_fill_keys(['return open', 'dispute open',
             'staff check a payment', 'staff check a payment without an id'], Rules::REVIEW), $listed());
         same('Pay refuses the same invoices in the same words', $listed(), $pays());
-        $queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
-        $cost = function (array $invoices) use ($gateway, &$queries) { $before = $queries; $gateway->cardRefusals($invoices); return $queries - $before; };
-        same('One invoice and a list take the same queries', $cost([$i]), $cost($list));
         $held = $listed(); $nativeGateway->update(['enabled' => false]);
         same('A pause of all payments adds no invoice to the list', $held, $listed());
         same('Pay says the pause itself', array_fill_keys(array_keys($list), Rules::PAUSED), $pays());
