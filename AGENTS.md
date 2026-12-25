@@ -96,7 +96,7 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
 ## Small changes
 Each test command runs alone with `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline
 suite, `php -n tests/run.php`, takes seconds. One native matrix case runs with
-`PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=<case> php tests/run.php`. Compare values with `same($label, $expected, $actual)`,
+`PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=<case>[,<case>...] php tests/run.php`. Compare values with `same($label, $expected, $actual)`,
 which prints both on failure.
 
 | Change | Where it goes | Test |

@@ -12,7 +12,7 @@ if ($themeRoot && !is_file($themeRoot . '/views/invoices/show.blade.php')) throw
 $theme = $themeRoot ? 'fixture' : 'default';
 if ($themeRoot) symlink($themeRoot, $root . '/themes/fixture');
 // Each case boots its own application. Invoice payments run as web requests even under the CLI test runner.
-$invoicePayment = in_array(getenv('PAY_CHECKOUT_NATIVE'), ['subscription', 'invoice-success', 'polish-select-invoice'], true);
+$invoicePayment = getenv('PAY_CHECKOUT_NATIVE') === 'subscription';
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'http://stripe-tests.invalid',
     'APP_RUNNING_IN_CONSOLE' => $invoicePayment ? 'false' : 'true',
     'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'CACHE_STORE' => 'array', 'QUEUE_CONNECTION' => 'database',
@@ -29,8 +29,8 @@ config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_d
     'settings.tax_enabled' => false, 'settings.theme' => $theme, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');
 Illuminate\Support\Facades\Http::preventStrayRequests();
-Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
-foreach (glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php') as $migration) (require $migration)->up();
+require_once __DIR__ . '/Support/native-schema.php';
+nativeSchema();
 config(['cache.default' => 'database']);
 foreach (['cache' => false, 'cache_locks' => true] as $table => $locks) Illuminate\Support\Facades\Schema::create($table, function ($schema) use ($locks) {
     $schema->string('key')->primary();

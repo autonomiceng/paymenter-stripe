@@ -56,8 +56,7 @@ final class Reviews
         $id = $attempt->intent_id ?? '';
         if (!$id && $attempt->step !== null
             || self::paymentReview($id, $invoice->id)
-            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'processing')->exists()
-            || InvoiceTransaction::where('transaction_id', $id)->where('status', 'succeeded')->exists()) {
+            || InvoiceTransaction::where('transaction_id', $id)->whereIn('status', ['processing', 'succeeded'])->exists()) {
             throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
         }
     }

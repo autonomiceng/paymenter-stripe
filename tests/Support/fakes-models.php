@@ -48,6 +48,10 @@ namespace App\Models {
                 public function delete() { unset($this->properties->values[$this->key]); }
             };
         }
+        public function whereIn($column, array $keys) { // Several keys in one read, as a settings save makes.
+            $rows = array_values(array_filter(array_map(fn ($key) => $this->where($column, $key)->first(), $keys)));
+            return new class($rows) { public function __construct(private array $rows) {} public function get() { return $this->rows; } };
+        }
         public function updateOrCreate($key, $data) {
             if ($key['key'] === 'stripe_id') $this->customer = $data['value'];
             else { $this->values[$key['key']] = $data['value']; $this->ids[$key['key']] ??= count($this->ids) + 1; }
@@ -218,6 +222,7 @@ namespace App\Models {
         public static $beforeInsert = null;
         public static function withTrashed() { return new AgreementQuery(true); }
         public static function where($key, $value) { return (new AgreementQuery)->where($key, $value); }
+        public static function whereIn($key, array $values) { return (new AgreementQuery)->whereIn($key, $values); }
         public function __construct(private array $attributes = []) {
             $this->external_reference = $attributes['external_reference'] ?? 'pm_test';
             $this->id = $attributes['id'] ?? 4;
@@ -231,10 +236,11 @@ namespace App\Models {
         }
     }
     class AgreementQuery {
-        private array $filters = [];
+        private array $filters = [], $sets = [];
         private bool $current = false;
         public function __construct(private bool $trashed = false) {}
         public function where($key, $value) { $this->filters[$key] = $value; return $this; }
+        public function whereIn($key, array $values) { $this->sets[$key] = $values; return $this; }
         public function lockForUpdate() { $this->current = true; return $this; }
         public function get() {
             $rows = $this->current || !\Illuminate\Support\Facades\DB::$locked
@@ -244,11 +250,13 @@ namespace App\Models {
                 $row += ['external_reference' => $id, 'deleted_at' => null];
                 if (!$this->trashed && $row['deleted_at'] !== null) continue;
                 foreach ($this->filters as $key => $value) if (($row[$key] ?? null) != $value) continue 2;
+                foreach ($this->sets as $key => $values) if (!in_array($row[$key] ?? null, $values)) continue 2;
                 $result[] = new BillingAgreement($row);
             }
             return $result ?? [];
         }
         public function first() { return $this->get()[0] ?? null; }
+        public function exists() { return $this->get() !== []; }
         public function firstOrFail() { return $this->first() ?? throw new \RuntimeException('Missing row'); }
     }
     #[\AllowDynamicProperties]
@@ -323,27 +331,29 @@ namespace App\Models {
         public static function where($key, $value, $pattern = null) { return new class($pattern ?? $value, $pattern !== null) {
             private $status, $currentRead = false;
             public function __construct(private $id, private bool $prefix) {}
+            private function hasStatus(array $row) { return !$this->status || in_array($row['status'], (array) $this->status, true); }
             private function matches($key) { $id = substr($key, strpos($key, ':') + 1); return $this->prefix ? str_starts_with($id, str_replace(['\\_', '\\%'], ['_', '%'], rtrim($this->id, '%'))) : $id === $this->id; }
             public function lockForUpdate() { $this->currentRead = true; \Illuminate\Support\Facades\DB::$modelLocks[] = InvoiceTransaction::class; return $this; }
             public function first() {
                 if ($this->status && !$this->currentRead && \Illuminate\Support\Facades\DB::$locked) throw new \RuntimeException('Settlement guard must use a current read');
                 foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) {
-                if ($this->matches($key) && (!$this->status || $row['status'] === $this->status)) return new InvoiceTransaction([...$row, 'id' => crc32($key), 'fee' => \App\Helpers\ExtensionHelper::$fees[substr($key, strpos($key, ':') + 1)] ?? null, 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway']]]);
+                if ($this->matches($key) && $this->hasStatus($row)) return new InvoiceTransaction([...$row, 'id' => crc32($key), 'fee' => \App\Helpers\ExtensionHelper::$fees[substr($key, strpos($key, ':') + 1)] ?? null, 'invoice' => Invoice::findOrFail(explode(':', $key)[0]), 'gateway' => (object) ['extension' => $row['gateway']]]);
             } return null; }
             public function where($key, $value) { if ($key === 'status') $this->status = $value; return $this; }
+            public function whereIn($key, array $values) { if ($key === 'status') $this->status = $values; return $this; }
             public function pluck($field) {
                 // A plain settlement read sees every payment only under the owner lock that every payment writer holds.
                 if ($this->status && !\Illuminate\Support\Facades\DB::$userLocked) throw new \RuntimeException('Settlement guard needs the owner lock');
                 return new PluckedIds(array_map('crc32', array_keys(array_filter(\App\Helpers\ExtensionHelper::$payments,
-                    fn ($row, $key) => $this->matches($key) && (!$this->status || $row['status'] === $this->status), ARRAY_FILTER_USE_BOTH))));
+                    fn ($row, $key) => $this->matches($key) && $this->hasStatus($row), ARRAY_FILTER_USE_BOTH))));
             }
             public function exists() { foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) {
-                if ($this->matches($key) && (!$this->status || $row['status'] === $this->status)) return true;
+                if ($this->matches($key) && $this->hasStatus($row)) return true;
             } return false; }
             public function update(array $values) {
                 $count = 0;
                 foreach (\App\Helpers\ExtensionHelper::$payments as $key => $row) {
-                    if (!$this->matches($key) || $this->status && $row['status'] !== $this->status) continue;
+                    if (!$this->matches($key) || !$this->hasStatus($row)) continue;
                     unset(\App\Helpers\ExtensionHelper::$payments[$key]);
                     \App\Helpers\ExtensionHelper::$payments[explode(':', $key)[0] . ':' . ($values['transaction_id'] ?? $this->id)] = $row;
                     ++$count;

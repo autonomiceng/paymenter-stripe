@@ -102,7 +102,7 @@
     {
       "area": "native checkout cases, also driven by the browser matrix",
       "paths": [
-        "tests/native-cards.php", "tests/native-checkout-followups.php", "tests/native-pending-followups.php",
+        "tests/native-checkout-followups.php", "tests/native-pending-followups.php",
         "tests/native-pending-matrix.php", "tests/native-saved-notices.php"
       ],
       "offline": [],

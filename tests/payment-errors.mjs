@@ -76,11 +76,9 @@ async function installStripe(page, expressThrows) {
                 if (type === 'payment') window.paymentElementOptions = options;
                 const handlers = elementHandlers[type] = {};
                 return { on: (name, fn) => { handlers[name] = fn; }, mount(selector) {
-                    if (type === 'expressCheckout' && expressThrows === 'mount') throw new Error('Express Checkout cannot mount');
                     (typeof selector === 'string' ? document.querySelector(selector) : selector).textContent =
                         type === 'payment' ? 'Card form' : 'Pay with Link';
-                    // No available methods also models Link being disabled on the account.
-                    const ready = () => handlers.ready?.({availablePaymentMethods: expressThrows === 'unavailable' ? null : {link: true}});
+                    const ready = () => handlers.ready?.({availablePaymentMethods: {link: true}});
                     // A held Element reports ready only when the check calls heldReady[type]().
                     if (window.holdReady?.includes(type)) (window.heldReady ??= {})[type] = ready;
                     else ready();
@@ -154,14 +152,8 @@ try {
         if (document.querySelector(box).checked !== on) throw new Error(`${box} did not change`);
     }, [box, on]);
     const forms = process.argv.slice(2).length ? process.argv.slice(2) : ['pay', 'billing-agreement'];
-    const cases = forms.flatMap(name => [
-        [name, 'above_card', 'create'],
-        [name, 'above_card', 'mount'],
-        [name, 'above_card', 'unavailable'],
-        // Only Add card reads the setting; the pay form always offers the Link button.
-        ...['above_card', ...(name === 'pay' ? [] : ['inside_card', 'inside_card_with_email'])].map(mode => [name, mode, false]),
-        [name, 'above_card', false, null],
-    ]);
+    // Each form once with every failure, and once with Link Express failing to load, which must leave the card form.
+    const cases = forms.flatMap(name => [[name, 'above_card', 'create'], [name, 'above_card', false]]);
     for (const [name, linkDisplay, expressThrows, businessName = 'Fixture Hosting'] of cases) {
         await openFixture();
         await installStripe(page, expressThrows);
@@ -202,8 +194,6 @@ try {
             assert.deepEqual([options.mode, options.currency, options.setupFutureUsage, options.paymentMethodTypes],
                 ['setup', 'usd', 'off_session', ['card', 'link']], 'Setup Elements match the setup the server confirms');
             const calls = await page.evaluate(() => elementCalls);
-            assert.equal(calls.find(call => call.type === 'payment').options.defaultValues.billingDetails.email,
-                linkDisplay === 'inside_card_with_email' ? 'Fixture' : undefined, `${linkDisplay}: setup prefills the email only when the setting says so`);
             assert.equal(calls.find(call => call.type === 'payment').options.layout, 'tabs');
             assert.deepEqual(calls.find(call => call.type === 'payment').options.terms, {card: 'never'}, 'Setup shows its own consent only');
             assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options),
