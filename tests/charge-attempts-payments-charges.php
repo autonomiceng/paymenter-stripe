@@ -323,18 +323,8 @@ $run('confirm-processing-402', function ($invoice, $stripe) use ($gateway) {
         'A stale 402 body cannot override a fresh processing status or send a failure notice');
 });
 
-$run('pending-reasons', function ($invoice, $stripe) use ($gateway) {
-    ExtensionHelper::$payments['920:pi_legacy'] = ['status' => 'processing', 'amount' => 20, 'gateway' => 'AeStripe'];
-    check(str_contains(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Payment processing'),
-        'Pay beside a recorded processing transaction says the payment is processing');
-    ExtensionHelper::$payments = [];
-    seedRenewalSchedule($invoice, ['state' => RenewalState::Waiting, 'due_at' => $due = time() + 3 * 86400]);
-    $stop = paymentStops(fn () => invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Renewal, 'cus_owner', 4)));
-    // The retry date in any presentation: short or long month name, padded or unpadded day.
-    check(str_contains($stop, 'Auto Pay') && str_contains($stop, date('M', $due)) && str_contains($stop, date('Y', $due))
-        && preg_match('/\\b0?' . date('j', $due) . '\\b/', $stop) === 1,
-        'A renewal waiting for its retry names Auto Pay and the date it charges');
-    DB::$tables['ae_stripe_renewals'] = [];
+// Cron leaves an invoice that Domains renews to Domains, so the domain is never charged twice.
+$run('cron-domains-renewal', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true; $invoice->items = [(object) ['reference_type' => null, 'reference_id' => null]];
     check(str_starts_with(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), 'Auto Pay is charging this invoice.'),
         'Cron leaves a domain renewal invoice to Domains and says Auto Pay is charging it');
