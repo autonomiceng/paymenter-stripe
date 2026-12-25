@@ -120,7 +120,10 @@ final class Saving
         if ($save->kept !== null) return $save->message === null ? true : ['message' => $save->message];
 
         $method = $this->client->request('get', '/payment_methods/' . $incomingId);
-        if (!Details::methodCustomerMatches($user, $method)) return false;
+        if (!Customers::owns($user, $method)) {
+            Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
+            return false;
+        }
         $identity = Details::savedMethodIdentity($method);
         [$matches, $kept] = $this->saveCandidates($user, $gateway, $customer, $incomingId, $rows, $method, $identity);
         $targets = $this->saveTargets($user, $gateway, $customer, $incomingId, $rows, $incomingReferences, $matches, $identity);

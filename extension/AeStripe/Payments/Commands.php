@@ -380,7 +380,7 @@ final class Commands
         }
         if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
         if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
-            && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
+            && (empty($intent->payment_method_types) || array_diff($intent->payment_method_types, ['card', 'link']))) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
         return Attempt::claim($user, $current, $step, $elements ? [] : ['payment_method' => $stored->card] + $params);
     }
 }
