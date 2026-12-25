@@ -183,6 +183,35 @@ if ($case === 'final-render-pcre') {
     } else $assert(array_slice($order, 0, 3) === ['user', 'service', 'pending'], 'Transfer invalidation locks user then service then pending work.');
     $service->refresh()->update(['user_id' => $user->id]); invoke($gateway, 'retryAutoPayInheritance');
     $assert($service->fresh()->billing_agreement_id === null && !$pending($service), 'A retry race cannot restore old pending consent after an ownership round trip.');
+} elseif ($case === 'followup-queue-outage-503') {
+    // Stripe answers 503 for two days: a consented save one try from its cap keeps its count and waits, the queue does
+    // not fan out, and the restored provider finishes the original save.
+    [$error, $requests, $clock] = [503, [], Illuminate\Support\Carbon::getTestNow()];
+    Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
+    Http::fake(function ($request) use (&$requests, &$error, $intent, $methods) {
+        $path = parse_url($request->url(), PHP_URL_PATH); $requests[] = $path;
+        if (str_starts_with($path, '/v1/payment_intents/')) {
+            if (str_ends_with($path, '/' . $intent->id)) return Http::response((array) $intent);
+            return $error === 'restored' ? Http::response(array_replace((array) $intent, ['id' => basename($path)]))
+                : Http::response(['error' => ['code' => 'resource_missing']], $error);
+        }
+        foreach ($methods as $id => $copy) if ($path === '/v1/payment_methods/' . $id . '/detach') return Http::response(['customer' => null] + $copy);
+        foreach ($methods as $id => $remote) if ($path === '/v1/payment_methods/' . $id) return Http::response($remote);
+        throw new RuntimeException('Unexpected fixture HTTP: ' . $path);
+    });
+    $first = $notice(str_repeat('a', 32), ['intent_id' => 'pi_missing', 'attempts' => 19]);
+    $key = $notice($token);
+    try {
+        $invoke('retrySavedMethodNotices');
+        $assert(count($requests) === 1 && $stored($key)['state'] === 'pending', 'Global access/outage failure backs off without fanning out across the queue.');
+        for ($i = 0; $i < 22; ++$i) {
+            $state = $stored($first);
+            $assert($state['state'] === 'pending' && $state['attempts'] === 19 && $state['retry_at'] > now()->timestamp, 'Provider outages preserve the near-cap attempt count and pending confirmation.');
+            Illuminate\Support\Carbon::setTestNow(now()->addHours(2)); $invoke('retrySavedMethodNotices');
+        }
+        $error = 'restored'; Illuminate\Support\Carbon::setTestNow(now()->addHours(2)); $invoke('retrySavedMethodNotices');
+        $assert($stored($first)['state'] === 'ready' && $stored($key)['state'] === 'ready', 'Restored provider access completes a near-cap consented save.');
+    } finally { Illuminate\Support\Carbon::setTestNow($clock); }
 } elseif ($case === 'followup-retention') {
     $receipt = seedCardSave($user, $intent->payment_method, ['source' => $intent->id]);
     foreach (['pending', 'ready', 'shown'] as $index => $state) {

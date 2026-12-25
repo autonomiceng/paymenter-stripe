@@ -17,7 +17,7 @@ $cases = ['transaction', 'checkout', 'pending-removing', 'subscription', 'polish
     'polish-owner', 'polish-owner-callback', 'polish-inflight-off', 'polish-select-service', 'polish-select-account', 'polish-select-invoice', 'polish-paused-disabled-off',
     'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-after-commit-state', 'followup-staff-race', 'followup-contention',
     'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled', 'followup-ineligible-plan', 'followup-malformed',
-    'followup-transfer', 'followup-transfer-rollback', 'followup-retention', 'followup-webhook-complete', 'followup-webhook-save-failure', 'restricted-on', 'restricted-started', 'restricted-late', 'restricted-renewal',
+    'followup-transfer', 'followup-transfer-rollback', 'followup-queue-outage-503', 'followup-retention', 'followup-webhook-complete', 'followup-webhook-save-failure', 'restricted-on', 'restricted-started', 'restricted-late', 'restricted-renewal',
     'final-transfer-race', 'final-transfer-order', 'final-render-pcre'];
 // Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence. With OPcache loaded,
 // the children also share one compile cache for the run; without it PHP ignores those settings.
@@ -41,9 +41,10 @@ if ($mode === 'browser') {
     }
     $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
     $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
-    // A subscription invoice pays as a web request, and the PCRE case replaces a function for good: each boots alone.
+    // An invoice payment (subscription, polish-select-invoice) runs as a web request, and the PCRE case replaces a
+    // function for good: each boots alone.
     // The other checkout cases share one boot that resets the fixture before each (tests/native-saved-notices.php).
-    $alone = ['subscription', 'final-render-pcre'];
+    $alone = ['subscription', 'polish-select-invoice', 'final-render-pcre'];
     foreach ($alone as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
     $runs[] = ['checkout-cases', ['PAY_CHECKOUT_NATIVE' => implode(',', array_diff($cases, $alone))], $runner];
 }

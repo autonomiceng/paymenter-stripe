@@ -12,7 +12,7 @@ if ($themeRoot && !is_file($themeRoot . '/views/invoices/show.blade.php')) throw
 $theme = $themeRoot ? 'fixture' : 'default';
 if ($themeRoot) symlink($themeRoot, $root . '/themes/fixture');
 // Each case boots its own application. Invoice payments run as web requests even under the CLI test runner.
-$invoicePayment = getenv('PAY_CHECKOUT_NATIVE') === 'subscription';
+$invoicePayment = in_array(getenv('PAY_CHECKOUT_NATIVE'), ['subscription', 'polish-select-invoice'], true);
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'http://stripe-tests.invalid',
     'APP_RUNNING_IN_CONSOLE' => $invoicePayment ? 'false' : 'true',
     'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'CACHE_STORE' => 'array', 'QUEUE_CONNECTION' => 'database',
@@ -169,6 +169,15 @@ foreach (['first', 'duplicate'] as $case) {
     session()->save(); session()->start(); session()->save(); session()->start();
     $unrelated = Livewire\Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $other->fresh()]);
     $assert(!$delivered($unrelated), 'Another invoice cannot consume the pending save notice.');
+    if ($case === 'first') {
+        // A notice row recorded for another user is never delivered here, and stays for its owner.
+        $row = Illuminate\Support\Facades\DB::table('ae_stripe_card_notices')->where('token', $noticeToken)->first();
+        Illuminate\Support\Facades\DB::table('ae_stripe_card_notices')->where('id', $row->id)->update(['user_id' => 999]);
+        $mismatched = Livewire\Livewire::withQueryParams(['saved_notice' => $noticeToken])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+        $assert(!$delivered($mismatched) && Illuminate\Support\Facades\DB::table('ae_stripe_card_notices')->find($row->id)->state === 'ready',
+            'A mismatched notice user cannot receive confirmation.');
+        Illuminate\Support\Facades\DB::table('ae_stripe_card_notices')->where('id', $row->id)->update(['user_id' => $row->user_id]);
+    }
     $page = Livewire\Livewire::withQueryParams(['saved_notice' => $noticeToken])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
     $assert(($delivered($page)[0]['params'][0] ?? null) == $expected, 'The destination invoice delivers the saved-card notice after intervening requests.');
     $assert(str_contains($page->html(), 'invoice'), 'The actual invoice view renders with notice delivery.');

@@ -98,9 +98,16 @@ if (str_starts_with($case, 'polish-staff')) {
     } elseif ($case === 'polish-select-account') {
         $gateway->saveAutoPayDefault(Illuminate\Http\Request::create('/', 'POST', ['enabled' => true, 'agreement_id' => $selected->id, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
     } else {
-        // The invoice page binds before core pays; the subscription case checks that payment, which needs a web request.
+        // The invoice page binds the recurring service, then core pays: a web request, so this case boots alone.
         $invoice->items()->first()->update(['reference_type' => Service::class, 'reference_id' => $service->id]);
+        $payments = 0;
+        Illuminate\Support\Facades\Http::swap(new Illuminate\Http\Client\Factory); Illuminate\Support\Facades\Http::preventStrayRequests();
+        Illuminate\Support\Facades\Http::fake(function ($request) use (&$payments) {
+            if (str_ends_with($request->url(), '/payment_intents')) { ++$payments; return Illuminate\Support\Facades\Http::response(['error' => ['message' => 'Synthetic continuation']], 503); }
+            throw new RuntimeException('Unexpected native invoice request');
+        });
         Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()])->set('selectedMethod', $selected->ulid)->set('setAsDefault', true)->call('processPayment');
+        $assert($payments === 1, 'Invoice payment continues exactly once after choosing a recurring card.');
     }
     $assert(!$pending($service) && $service->fresh()->billing_agreement_id === $selected->id, 'Explicit selection cancels pending setup synchronously.');
     invoke($gateway, 'retryAutoPayInheritance'); invoke($gateway, 'retryAutoPayInheritance');
