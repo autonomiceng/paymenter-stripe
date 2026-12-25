@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
+// Card dedupe, loaded by tests/card-dedupe.php on the native fixture.
 use App\Models\BillingAgreement;
 use Illuminate\Http\Client\ConnectionException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
@@ -127,7 +127,7 @@ foreach (['row', 'receipt'] as $source) foreach (['missing', 'server', 'connecti
     check($ownerLocks && !in_array(true, $ownerLocks, true), 'Missing-method handling keeps all Stripe HTTP outside the owner lock');
 }
 
-$nativeGateway->settings()->create(['key' => 'stripe_secret_key', 'value' => 'fake-secret']);
+$nativeGateway->settings()->updateOrCreate(['key' => 'stripe_secret_key'], ['value' => 'fake-secret']);
 foreach (['read 404', 'read 503', 'retained read', 'finalize read', 'removed receipt', 'detach'] as $case) {
     foreach ([false, true] as $apply) {
         if (!$apply && in_array($case, ['finalize read', 'detach'])) continue;

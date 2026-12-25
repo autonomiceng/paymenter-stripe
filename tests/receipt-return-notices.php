@@ -1,11 +1,11 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native suite: who is told about a return, and what a refused key or an outage does to it.
+// Receipt returns: who is told about a return, and what a refused key or an outage does to it.
+// Loaded by tests/receipt-return-recovery.php on its fixture.
 use App\Models\Invoice;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
 
-require __DIR__ . '/Support/receipt-return-fixture.php';
 
 $returnAudits = fn () => array_filter(audits(), fn ($audit) => $audit['event'] === 'ae_stripe_receipt_return');
 // Who was told that Stripe refused the key: one entry per delivered gateway notice.
