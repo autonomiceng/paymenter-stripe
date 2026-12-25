@@ -5,7 +5,6 @@ use App\Models\{BillingAgreement, Category, Invoice, Order, Product, Service};
 use Illuminate\Support\Facades\{Cache, DB, Http};
 use Livewire\Livewire;
 
-$case = getenv('PAY_CHECKOUT_NATIVE');
 $category = Category::create(['slug' => 'checkout-fixture', 'name' => 'Fixture']);
 $product = Product::create(['category_id' => $category->id, 'name' => 'Fixture', 'slug' => 'checkout-fixture']);
 $plan = $product->plans()->create(['name' => 'Monthly', 'type' => 'recurring', 'billing_unit' => 'month', 'billing_period' => 1]);

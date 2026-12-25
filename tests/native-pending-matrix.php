@@ -37,12 +37,18 @@ if ($mode === 'browser') {
     }
     $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
     $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
-    foreach ($cases as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    // A subscription invoice pays as a web request, and the PCRE case replaces a function for good: each boots alone.
+    // The other checkout cases share one boot that resets the fixture before each (tests/native-saved-notices.php).
+    $alone = ['subscription', 'final-render-pcre'];
+    foreach ($alone as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    $runs[] = ['checkout-cases', ['PAY_CHECKOUT_NATIVE' => implode(',', array_diff($cases, $alone))], $runner];
 }
-// PAY_PENDING_CASE=<label>[,<label>...] runs those cases of this mode alone.
+// PAY_PENDING_CASE=<label>[,<label>...] runs those cases of this mode alone; a checkout case gets its own boot.
 if (($only = getenv('PAY_PENDING_CASE')) !== false && $only !== '') {
-    if ($unknown = array_diff(explode(',', $only), array_column($runs, 0))) throw new RuntimeException('Unknown PAY_PENDING_CASE "' . implode(',', $unknown) . '"');
-    $runs = array_values(array_filter($runs, fn ($run) => in_array($run[0], explode(',', $only), true)));
+    $only = explode(',', $only);
+    if ($mode !== 'browser') foreach (array_diff(array_intersect($only, $cases), array_column($runs, 0)) as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    if ($unknown = array_diff($only, array_column($runs, 0))) throw new RuntimeException('Unknown PAY_PENDING_CASE "' . implode(',', $unknown) . '"');
+    $runs = array_values(array_filter($runs, fn ($run) => in_array($run[0], $only, true)));
 }
 putenv('PAY_PENDING_MATRIX');
 $base = array_diff_key(getenv(), array_fill_keys(['PAY_CHECKOUT_NATIVE', 'PAY_CLEANUP_CASE', 'PAY_BINDING_CASE', 'PAY_NATIVE_SUITE'], true));

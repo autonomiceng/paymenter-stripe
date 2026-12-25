@@ -85,7 +85,7 @@ $setupId = 'seti_' . str_repeat('s', 24);
 $setup = ['id' => $setupId, 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_new',
     'metadata' => ['user_id' => (string) $user->id, 'is_billing_agreement' => '1', 'ae_stripe_setup_consent' => 'off_session_v3',
         'ae_stripe_setup_consent_user' => (string) $user->id, 'ae_stripe_setup_consent_at' => '1794071700']];
-Illuminate\Support\Facades\Http::fake(function ($request) use (&$methods, $setup, $setupId, $assert) {
+$nativeHttp = function ($request) use (&$methods, $setup, $setupId, $assert) {
     $assert(Illuminate\Support\Facades\DB::transactionLevel() === 0, 'Provider I/O stays outside transactions.');
     $path = parse_url($request->url(), PHP_URL_PATH);
     if ($path === '/v1/setup_intents/' . $setupId) return Illuminate\Support\Facades\Http::response($setup);
@@ -97,9 +97,44 @@ Illuminate\Support\Facades\Http::fake(function ($request) use (&$methods, $setup
         return Illuminate\Support\Facades\Http::response($remote);
     }
     throw new RuntimeException('Unexpected native fixture request.');
-});
-if (getenv('PAY_CHECKOUT_NATIVE')) {
-    require __DIR__ . '/native-checkout-followups.php';
+};
+Illuminate\Support\Facades\Http::fake($nativeHttp);
+if ($checkoutCases = getenv('PAY_CHECKOUT_NATIVE')) {
+    // The listed checkout cases share this boot. Each starts from the fixture as it stands here, in its own scope.
+    $fixture = get_defined_vars();
+    $tables = array_column(Illuminate\Support\Facades\DB::select("SELECT name FROM sqlite_master WHERE type = 'table'"), 'name');
+    $rows = array_map(fn ($table) => Illuminate\Support\Facades\DB::table($table)->get()->map(fn ($row) => (array) $row)->all(), array_combine($tables, $tables));
+    $events = app('events');
+    $listeners = (fn () => [$this->listeners, $this->wildcards])->call($events);
+    // A model first used by a case registers its observers then; forgetting it as booted lets it register them again.
+    $models = (fn () => [static::$booted, static::$bootedCallbacks, static::$globalScopes])->bindTo(null, Illuminate\Database\Eloquent\Model::class);
+    $booted = $models();
+    $panel = Filament\Facades\Filament::getCurrentPanel();
+    $reset = function () use ($rows, $events, $listeners, $booted, $panel, $nativeHttp, $user, $invoice, $other, $native) {
+        Illuminate\Support\Facades\Schema::withoutForeignKeyConstraints(function () use ($rows) {
+            foreach ($rows as $table => $data) {
+                Illuminate\Support\Facades\DB::table($table)->delete();
+                foreach (array_chunk($data, 50) as $chunk) Illuminate\Support\Facades\DB::table($table)->insert($chunk);
+            }
+        });
+        (function () use ($listeners) { [$this->listeners, $this->wildcards] = $listeners; $this->wildcardsCache = []; })->call($events);
+        (function () use ($booted) { [static::$booted, static::$bootedCallbacks, static::$globalScopes] = $booted; })->bindTo(null, Illuminate\Database\Eloquent\Model::class)();
+        app()->forgetInstance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class);
+        Illuminate\Support\Facades\Http::swap(new Illuminate\Http\Client\Factory);
+        Illuminate\Support\Facades\Http::preventStrayRequests();
+        Illuminate\Support\Facades\Http::fake($nativeHttp);
+        foreach ([$user, $invoice, $other, $native] as $model) $model->refresh();
+        session()->flush();
+        auth()->login($user);
+        Filament\Facades\Filament::setCurrentPanel($panel);
+        Illuminate\Support\Once::flush();
+        request()->cookies->remove('cart');
+    };
+    foreach (explode(',', $checkoutCases) as $case) {
+        $reset();
+        try { (static function () use ($fixture, $case, &$checks) { extract($fixture, EXTR_SKIP); require __DIR__ . '/native-checkout-followups.php'; })(); }
+        catch (Throwable $e) { throw new RuntimeException("Checkout case $case: " . $e->getMessage(), 0, $e); }
+    }
     $successful = true;
     return;
 }
