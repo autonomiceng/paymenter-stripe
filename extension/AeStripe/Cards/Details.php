@@ -102,13 +102,4 @@ final class Details
         };
         return $identity === null ? null : hash('sha256', $method->type . ':' . $identity);
     }
-
-    public static function methodCustomerMatches($user, $method): bool
-    {
-        if (!Customers::owns($user, $method)) {
-            \Illuminate\Support\Facades\Log::warning('AeStripe saved method customer mismatch', ['user_id' => $user->id]);
-            return false;
-        }
-        return true;
-    }
 }

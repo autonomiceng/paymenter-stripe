@@ -26,11 +26,10 @@ Cards being removed or reserved for another cleanup cannot be survivors. Unresol
 If the survivor was removed but its original card is still attached to the same customer, apply cancels that unused reservation
 without detaching the original. Already-detached cards without a verified survivor remain reported for reconciliation.
 Stripe supports changing the retained card’s [expiry fields](https://docs.stripe.com/api/payment_methods/update?api-version=2026-12-16.endive&query=card).
-Use a sandbox first. No cleanup has been run against a live installation.
+Run it in a sandbox first.
 
-Invoice payment labels such as `Visa **** 4242` are stored in the extension-owned
-`ae_stripe_transaction_methods` table (see [verification](verification.md#saved-methods)). Native Paymenter 1.5.9
-has no transaction attribute for them, so a theme that wants to show the label or a failed payment's reason calls
+Invoice payment labels such as `Visa **** 4242` are kept by the extension, never card numbers or fingerprints, and
+earlier payments are not backfilled. Native Paymenter has no transaction attribute for them, so a theme that wants to show the label or a failed payment's reason calls
 `Paymenter\Extensions\Gateways\AeStripe\TransactionMethods::recorded($transaction)` rather than reading the table.
 A list of payments calls `recordedFor($transactions)`, which answers by payment ID from one read.
 
@@ -76,16 +75,7 @@ money. Compare the type, never the message.
 The native agreement is the selectable payment method. A bundled Stripe import can be listed and bound
 before it has a verified copy. The gateway cannot mark it missing until a save verifies it.
 
-`ae_stripe_card_saves` holds one acceptance per user, source intent and incoming reference. It records
-the terms and time before the remote refresh, then the retained reference and replay result when the
-agreement commits. A pending save has no retained reference. Its incoming copy is still checked on
-later saves and removal. Receipts survive removal and user deletion.
-
-`ae_stripe_card_methods` holds the current identity, save link, availability and revision per user and
-provider reference. Only the recorded customer and gateway may use that evidence. Removing an old
-missing agreement after a customer change carries no identity or save link into the new scope.
-A new verification or availability change replaces the revision. For saves accepted in the same
-second, the later receipt id wins independently on each copy.
+Each save keeps a receipt of its consent terms and time; receipts survive removal and user deletion.
 
 Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
 Stripe customer and AE Stripe gateway, skipping one that is being removed; a card without a fingerprint matches nothing. Link saves match the full
@@ -97,17 +87,9 @@ subscriptions may still charge. Once a save binds to an older agreement, its own
 agreement names, is detached with a send key frozen by its receipt; older copies are not. A finished save
 answers retries from its receipt before any method read. A lost detach leaves the copy attached, and removal
 detaches it. Card matching uses the provider fingerprint for every brand. Each copy has
-its own newer-consent check. A shared native cache lock
-serializes saves, removal and duplicate cleanup. Save, removal and cleanup HTTP run outside database owner
-transactions. Before reserving a survivor and again after provider writes, cleanup compares the customer,
-live agreement ids and details, scoped method revisions and each relevant reservation's customer, gateway
-and survivor. It checks service and Auto Pay bindings before detach and reconciles owned bindings again
-afterward. A stale plan is retryable. The committed reservation permits recovery after an interrupted detach. Consent source receipts
-retain acceptance time and prevent a retried save from replacing a later expiry. The theme groups verified
-identities for display and keeps the original selected agreement IDs. Offline fakes do not prove distributed
-cache behavior or real database concurrency; check those in the test-mode sandbox before release. All workers must use the same database, Redis, Memcached
-or DynamoDB cache store and lock namespace. Array, file, null, failover and other stores are refused for saved-method
-changes; configure a central store (including its required lock table for database caching).
+its own newer-consent check. Saves, removal and duplicate cleanup share one cache lock, which needs the
+[shared cache store](verification.md#hosting). The theme groups verified identities for display and keeps the
+original selected agreement IDs.
 
 Repeated Add card returns wait up to five seconds for the saved receipt, then reuse its result. A longer wait
 shows a retry notice. Removal verifies and detaches every matching local method and its receipt-linked incoming
@@ -120,21 +102,10 @@ different identity are skipped before Stripe reads; unknown identities are still
 removal so it can finish on retry. Confirmed detached copies are reconciled immediately even if a later copy fails:
 their owned service/account links are cleared, their local entries retired and their receipts prevented from replaying.
 
-Before detach, `ae_stripe_card_removals` records one member per user, clicked reference and copy,
-including the clicked copy. Each member keeps its original customer, gateway and agreement id, if any.
-Different clicks can share a copy. Each confirmed detach commits separately, with the clicked copy last.
-A retry after a customer change can only verify uncertain outcomes by reading Stripe and reconcile confirmed
-ones locally. Reconciliation unlinks and removes only original agreements still owned by the user and gateway.
-It preserves reassigned and replacement rows. Provider failures keep removal pending for retry.
+Each confirmed detach commits on its own, the clicked copy last; a Stripe failure keeps the removal pending for a
+retry, which unlinks and removes only agreements the user and gateway still own.
 
-Checkout first saves and duplicate saves retain the same success notice shape as Add card. Each checkout tab
-sends an opaque token through confirmation, bank authentication and the invoice return URL. The notice is a row of
-`ae_stripe_card_notices`, one per user and token, scoped to that user and invoice. The matching native invoice
-component claims it by moving the row from `ready` to `shown` under the user lock; requests with stale sessions cannot
-deliver it twice. The notice can precede its save. Its user, intent and incoming reference identify
-the exact receipt to mark consumed on delivery or expiry, preventing repeated confirmation from restoring it.
-Requests without the token, other invoices/users and non-invoice components leave it untouched. A failed delivery transaction can retry. Notice state is independent
-of cleanup snapshots and the payment-attempt recovery namespace.
+A checkout save shows the same success notice as Add card, once, in the tab and invoice that made it.
 
 Account card selection, the Auto Pay switch and the native service/invoice
 recurring-default actions use the same shared per-user lock as cleanup. Binding a reserved or removing
@@ -151,29 +122,9 @@ verifies all matching copies, including the newly saved one. Confirmed removed r
 
 ## Checkout save notices
 
-Checkout confirmation records include the payment intent and original tab token before saving starts.
-A successful webhook or the scheduled recovery completes a deferred confirmation, and the original
-invoice can receive it on a later poll. Refused saving produces no success. Reusing a token for another
-intent allocates a distinct stable token. Abandoned pending, ready and shown notices expire after 30 days
-(`SavedNotices::RETENTION`); existing saved method receipts preserve delivery history. Missing intents back off independently, and irrecoverable
-confirmations stop scheduled recovery after 20 attempts. A later successful webhook can still finish
-a retained confirmation. Access errors, rate limits, connection, unreadable responses and local failures only back off;
-they never consume the confirmation attempt budget. A succeeded intent whose notice completion is
-still pending also keeps its budget. Only missing, mismatched or non-succeeded intent outcomes
-consume attempts. A payment-method 404 during saving is ambiguous and keeps the succeeded intent's
-budget; a definite removed-method receipt still refuses replay. A true intent `resource_missing`
-waits a day and uses the intent budget. Exhaustion distinguishes a missing intent from an intent
-that did not succeed or match. Earlier access warnings include a sample invoice/intent and stage,
-aggregated per configured key and reason to at most once an hour, without keys or response bodies.
-401/403, rate limits, server and connection outages stop each recovery pass; per-row 400/402/409
-and saving-stage 404 back off while allowing unrelated rows to proceed. Non-consuming failures
-grow an independent bounded backoff and never create a terminal state.
-Notice-only maintenance failures do not fail settlement or unrelated inheritance.
-The invoice keeps a notice-specific poll until completion/refusal/expiry, including after payment polling stops. Confirmations
-for intents older than the retention period are not recreated.
-The original tab explains delayed saving once and reduces its notice poll to once a minute.
-Failed notices stop polling but can deliver a later webhook success on an explicit refresh.
-Recovery reads up to 200 pending rows whose `retry_at` is due and whose user exists, the longest due first; retention
-reads up to 200 rows older than the retention period, including those of deleted users, while preserving receipts.
-Recovery never reads a row whose `retry_at` is still ahead, and retention never reads a row younger than the retention period. Exact row identity and values are
-rechecked under the owner lock before any change.
+A checkout save can finish after the payment, from the webhook or the scheduled recovery; the original invoice tab
+shows its notice on a later poll, once a minute after it explains the delay. Refused saving shows no success.
+Notices nobody saw expire after 30 days; save receipts keep the history. A confirmation that cannot be recovered
+stops after 20 attempts, though a later successful webhook can still finish it. Only a missing, mismatched or
+unsuccessful payment uses an attempt: access errors, rate limits, outages and local failures only back off, and
+access warnings reach the log at most once an hour per key and reason. Each recovery pass reads up to 200 due notices.

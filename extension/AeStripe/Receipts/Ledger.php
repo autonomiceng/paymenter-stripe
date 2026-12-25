@@ -391,4 +391,10 @@ final class Ledger
         $held = $funding['hold'];
         return Money::toMinorUnits($funding['remaining'], $invoice->currency_code);
     }
+
+    /** An open invoice with a balance still to pay. */
+    public static function owed($invoice): bool
+    {
+        return $invoice->status === 'pending' && self::paymentBalance($invoice) > 0;
+    }
 }

@@ -10,11 +10,6 @@ final class Client
 {
     public function __construct(private Settings $settings, private Refusals $refusals) {}
 
-    public function matchesRequestedMethodTypes(array $returned, array $requested): bool
-    {
-        return $returned !== [] && array_diff($returned, $requested) === [];
-    }
-
     public function request($method, #[\SensitiveParameter] $url, #[\SensitiveParameter] $data = [], #[\SensitiveParameter] ?string $idempotencyKey = null)
     {
         $key = $this->settings->config('stripe_secret_key');

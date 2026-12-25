@@ -44,7 +44,7 @@ final class Cancellation
         if (Attempt::find($user, $invoice)) return true;
         $renewal = $includeScheduledRenewal ? Attempt::schedule($user, $invoice) : null;
         if (isset($renewal->authority[DomainsRenewal::CONTEXT]) && $renewal->state === RenewalState::Waiting
-            && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) return true;
+            && Ledger::owed($invoice)) return true;
         foreach (PaymentLock::lockedTransactions($invoice->transactions(), 'processing') as $transaction) {
             if (($transaction->gateway->extension ?? null) === 'AeStripe') return true;
         }
@@ -106,7 +106,7 @@ final class Cancellation
         if ($outcome !== Outcome::Released) return false;
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact) {
             $stored = Attempt::find($user, $current);
-            if ($stored?->key !== $attempt->key || !Rules::verifiedPaymentCancellation($fact->intent, $user, $current, $stored)) return false;
+            if ($stored?->key !== $attempt->key || !Rules::verifiedPaymentCancellation($fact->intent, $current, $stored)) return false;
             $this->refusals->endCanceledAttempt($user, $current, $stored);
             return !$this->lockedPaymentOpen($user, $current);
         });
@@ -126,12 +126,12 @@ final class Cancellation
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated, $reason) {
             $attempt = Attempt::find($user, $current);
             if ($closing !== null && (!Attempt::same($attempt, $closing)
-                || !Rules::paymentMatchesAttempt($intent, $user, $current, $attempt)
+                || !Rules::paymentMatchesAttempt($intent, $current, $attempt)
                 || $staffRelease && $attempt->state !== AttemptState::Hold)) {
                 Rules::paymentPending('The held payment could not be verified. Check it again.');
             }
             if ($revoked !== null && (!Attempt::same($attempt, $revoked)
-                || !Rules::paymentMatchesAttempt($intent, $user, $current, $attempt))) Rules::paymentPending();
+                || !Rules::paymentMatchesAttempt($intent, $current, $attempt))) Rules::paymentPending();
             if (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)) Rules::paymentPending();
             if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             if ($attempt?->intent_id !== $intent->id) Rules::paymentPending(Rules::CHANGED);
@@ -194,7 +194,7 @@ final class Cancellation
                     && Customers::owns($user, $intent), 409);
                 Attempt::bind($user, $current, $attempt, $intent->id);
             } else {
-                if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $user, $current, $attempt))
+                if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $current, $attempt))
                     throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
                 Reviews::requireNoFundsToRelease($current, $attempt);
                 $this->refusals->endAttempt($user, $current);

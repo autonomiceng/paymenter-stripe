@@ -80,7 +80,7 @@ final class Fees
             abort_unless(($intent->id ?? null) === $paymentId, 409);
             $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
         } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
-            Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + ErrorRead::ofRequest($e)->context());
+            Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + $e->error->context());
         }
         PaymentLock::withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
             $current = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;

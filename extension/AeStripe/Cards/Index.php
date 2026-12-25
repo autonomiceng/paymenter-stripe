@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, SavedMethodRetryException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Models\{BillingAgreement, User};
@@ -16,10 +16,7 @@ final class Index
 
     public static function savedMethodLock(int $userId)
     {
-        $driver = config('cache.stores.' . config('cache.default') . '.driver');
-        if (!in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true)) {
-            throw new SavedMethodRetryException('Payment methods cannot change right now. Open a ticket.');
-        }
+        if (!ExtensionLocks::sharedCache()) throw new SavedMethodRetryException('Payment methods cannot change right now. Open a ticket.');
         return Cache::lock('ae-stripe-save-method-' . $userId, 600);
     }
 

@@ -61,7 +61,7 @@ final class Commands
                 $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
                     : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
             } catch (RequestException $e) {
-                $error = ErrorRead::ofRequest($e);
+                $error = $e->error;
                 if (!$error->unknown && $creating && !$error->accessRefused()) {
                     $reason = Rules::paymentFailureReason($error, $invoice);
                     $notified = $this->refusals->endCommand($invoice, $attempt, notice: $automated ? $reason : null);
@@ -183,7 +183,7 @@ final class Commands
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
             if (!Attempt::same($stored, $command)) return; // Already ended.
-            if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
+            if (!Rules::verifiedPaymentCancellation($answer, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? self::AMOUNT_CHANGED
                     : ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id) ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
@@ -284,7 +284,7 @@ final class Commands
                 $renewal = Attempt::schedule($user, $current);
                 Renewals::requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
                 $step = Attempt::step($stored, $fact, $ownerKey, isset($params['confirmation_token']), $recovering);
-                if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $user, $current, $stored)
+                if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return [$intent, $stored]; // Nothing to send: the read below already decides.
                 $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $check);
@@ -295,7 +295,7 @@ final class Commands
                 try { $result = $this->client->request('post', '/payment_intents/' . $intentId . '/confirm',
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
-                    $refusal = ErrorRead::ofRequest($e);
+                    $refusal = $e->error;
                     if ($refusal->unknown || $refusal->stopsRun()) throw $e; // Nothing about this payment was decided: its claimed send waits.
                     $result = $this->client->request('get', '/payment_intents/' . $intentId);
                 }
@@ -380,7 +380,7 @@ final class Commands
         }
         if (!Customers::owns($user, $intent)) return new DisplayException('The payment account changed. Refresh the invoice before paying.');
         if (($intent->confirmation_method ?? null) !== ($elements ? 'automatic' : 'manual') || $elements
-            && !$this->client->matchesRequestedMethodTypes($intent->payment_method_types ?? [], ['card', 'link'])) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
+            && (empty($intent->payment_method_types) || array_diff($intent->payment_method_types, ['card', 'link']))) return new DisplayException('The payment form changed. Refresh the invoice before paying.');
         return Attempt::claim($user, $current, $step, $elements ? [] : ['payment_method' => $stored->card] + $params);
     }
 }

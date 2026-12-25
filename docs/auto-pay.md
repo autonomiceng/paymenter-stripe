@@ -106,7 +106,7 @@ session, Accept application/json and X-CSRF-TOKEN:
 
 Send the `version` that `autoPayConsent()` returned with the words the customer saw. Every turn-on, here, in
 `turnOnAutoPayAndPay()` and from the pay dialog (`auto_pay_version`), refuses any other with
-"Auto Pay did not turn on. Refresh the page to review the current terms and try again." (`Account::assertConsentShown()`).
+"Auto Pay did not turn on. Refresh the page to review the current terms and try again."
 `agreement_id` is the native numeric ID, not the Stripe reference or ULID. The account
 scope requires fresh authenticated acceptance even for an existing saved card; the older
 new-services-only `auto_pay_new_services_v2` record grants nothing new. Off: `{"enabled":false}`.
@@ -179,31 +179,15 @@ never authorizes an open invoice. Changing or removing the card also stops this 
 pay the open invoice.
 A customer-initiated Pay takes over without the automatic retry policy.
 
-The schedule and count live in `ae_stripe_renewals` for each invoice. A due retry
-first proves the refused intent cancelled, then atomically reserves the next shared
-attempt with the incremented count. Interrupted creation/confirmation resumes the
-same debit; it never consumes another retry or creates a second in-flight payment.
-An expired, proven-unconfirmed creation rotates atomically with its original authority
-and retry count. Automatic native collection without renewal context fails closed.
-A definite refusal and its waiting/stopped transition commit before confirmation locks
-are released; another automatic caller resumes the claimed confirmation identity.
-A database rerun never repeats the Stripe update or confirmation. If a lock conflict rolls
-back the recording after Stripe answered, that answer is recorded again in one transaction
-with the refusal and renewal policy; if every try conflicts, recovery reads it from Stripe.
-Retiring a refused intent before applying partial credit preserves the waiting schedule
-and count while a positive balance remains; the due retry rechecks consent and balance.
-Full payment, cancellation and explicit customer Pay end automatic collection. Native
-cron is told of no failure once the notice is queued or the failed payment is recorded, also when the
-customer turned that mail off; other failures keep the native notification path.
-Processing, authentication and uncertain outcomes use existing recovery and review,
-never the refusal timer. Paid/cancelled invoices, opt-out and the original cutoff
-stop new automatic debits; recovery can still account for money already sent. A claimed send is the
-commitment point: a switch change that commits while its confirmation is already sending can lose that race,
-and normal refunds apply. Recovery cancels a revoked claim that never reached Stripe.
+A due retry first proves the refused payment cancelled, then makes the next one; an interrupted try resumes the same
+payment and never uses another retry. Full payment, cancellation and an explicit customer Pay end automatic
+collection. Processing, authentication and unknown outcomes go to recovery and review, never to the retry timer.
+A claimed send is the point of no return: a switch change that commits while its confirmation is already sending can
+lose that race, and normal refunds apply.
+
 Keep Paymenter's scheduler running: native `app:cron-job` creates/charges renewals;
 `ae-stripe:charge-attempts` is the scheduled five-minute callback that recovers
-outstanding payments and starts eligible bounded retries. It is not a standalone
-Artisan command. Neither path is proved live by offline tests.
+outstanding payments and starts eligible retries. It is not an Artisan command.
 
 ## Retained Domains renewals
 
@@ -231,27 +215,13 @@ The shared Stripe scheduler advances eligible retries.
 
 ## Pending setup for new services
 
-Service Created records the new service in `ae_stripe_auto_pay_pending` with the order, naming the account consent
-by its choice count. The after-commit callback and the minute scheduler each check under the user lock in a fresh
-transaction. They wait while payments are paused or the card is reserved for cleanup or marked for removal.
-Cleanup can move the same consent to a verified replacement copy. A missed or failed callback leaves work for the scheduler.
-The service and its invoice show a warning explaining pending setup, automatic retry and manual invoice payment.
-Every attempt rechecks current account consent, service ownership, subscription state, plan and card eligibility.
-Revocation, removal, reassignment, explicit service opt-out or a newer selection cancels old work; it cannot re-enable Auto Pay.
-Stripe subscriptions retain their own billing method and reject local-only service card changes. Invoice defaults skip
-subscription services while ordinary invoice payment continues.
-
-Explicit account Off, customer clear, staff opt-out, a changed service selection and each ownership transfer cancel
-pending work immediately. The native staff Billing Agreement field offers Turn off Auto Pay because an
-already empty field cannot record a deliberate None selection separately from an unrelated save.
-Pending warnings appear once per page and state, including a pause.
-
-Owner/selection changes revoke old pending setup before the service SQL. An enclosing native
-transaction rolls both changes back together. An autocommit interruption after SQL cannot revive
-old consent on an ownership round trip; an autocommit write that fails after revocation conservatively
-requires fresh setup. Staff opt-out rechecks the current gateway under the owner/service locks.
-Cancellation locks user, service and pending row in that order. A missed conditional
-deletion refuses the ownership write and asks for a refresh instead of retaining old work.
+A new recurring service waits for its Auto Pay card after the order commits; the minute scheduler finishes what the
+after-commit callback missed. It waits while payments are paused or the card is being cleaned up or removed, and the
+service and its invoice say so, with automatic retry and manual payment. Every try rechecks the account consent,
+ownership, subscription, plan and card. Account Off, a cleared or changed selection, staff opt-out and an ownership
+transfer cancel the waiting work at once; nothing it does can turn Auto Pay back on. Stripe subscriptions keep their
+own billing method. The native staff Billing Agreement field offers Turn off Auto Pay, because an empty field cannot
+tell a deliberate None from an unrelated save.
 
 ## Stripe Link
 

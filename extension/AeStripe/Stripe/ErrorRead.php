@@ -27,8 +27,6 @@ final class ErrorRead
         private readonly ?string $cardMessage = null,
     ) {}
 
-    public static function ofRequest(RequestException $e): self { return $e->error; }
-
     public static function ofReply(?ApiErrorException $e): self
     {
         $error = $e?->getError();
@@ -71,7 +69,7 @@ final class ErrorRead
     {
         for ($cause = $e; $cause && !$cause instanceof RequestException; $cause = $cause->getPrevious());
         if (!$cause) report($e);
-        else \Illuminate\Support\Facades\Log::warning('AeStripe ' . $step . ': Stripe request failed', $context + self::ofRequest($cause)->context());
+        else \Illuminate\Support\Facades\Log::warning('AeStripe ' . $step . ': Stripe request failed', $context + $cause->error->context());
     }
 
     /** Stripe says it has no such object. */

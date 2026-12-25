@@ -1,10 +1,17 @@
 # Development guide
 
-Before checkout, webhook, consent or agreement changes, read
-[docs/verification.md](docs/verification.md) for guarantees and sandbox checks.
-Before gateway lifecycle changes, read
-[docs/migrating-from-bundled.md](docs/migrating-from-bundled.md).
-Use [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and archive validation.
+## Docs
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, lint and the build. Read before running checks.
+- [docs/install.md](docs/install.md): upload and first configuration. Read before packaging or install changes.
+- [docs/stripe-setup.md](docs/stripe-setup.md): Dashboard keys and webhook events. Read before adding an event.
+- [docs/settings.md](docs/settings.md): gateway settings and API permissions. Read before adding a setting.
+- [docs/verification.md](docs/verification.md): hosting, native bindings, webhooks, charge recovery, release checks.
+  Read before checkout, webhook, consent or Paymenter upgrade changes.
+- [docs/receipt-returns.md](docs/receipt-returns.md): the refund, return and dispute contract. Read before receipt changes.
+- [docs/auto-pay.md](docs/auto-pay.md): the Auto Pay contract for themes and Domains. Read before Auto Pay changes.
+- [docs/saved-cards.md](docs/saved-cards.md): card copies, removal and their contract. Read before saved-card changes.
+- [docs/migrating-from-bundled.md](docs/migrating-from-bundled.md): the move from bundled Stripe. Read before gateway
+  lifecycle changes.
 
 Keep Paymenter application files and root Composer dependencies upstream.
 The two [native invoice bindings](docs/verification.md#native-invoice-bindings) in `NativeMoneyGuard::boot()`

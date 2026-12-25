@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\{Cache, DB, Log};
 /** The Stripe webhook: checks the signature, the gateway state and the API version, then sends each event to its owner. */
 final class Webhook
 {
-    private const API_VERSION = StripeRequest::API_VERSION;
 
     /**
      * The events `Stripe/Endpoint` subscribes to, each with its case in handleWebhookEvent and whether an event about an
@@ -62,7 +61,7 @@ final class Webhook
         }
         if (!StripeRequest::sameRelease($event->api_version ?? null)) {
             Log::warning('AeStripe webhook deferred: unsupported API version', [
-                'expected_api_version' => self::API_VERSION,
+                'expected_api_version' => StripeRequest::API_VERSION,
             ]);
             return response()->json(['error' => 'Unsupported API version'], 503);
         }
@@ -92,22 +91,16 @@ final class Webhook
 
         switch (self::EVENTS[$event->type][0] ?? null) {
             case 'intentProcessing':
-                $paymentIntent = $event->data->object; // contains a StripePaymentIntent
-                if (!isset($paymentIntent->metadata->invoice_id)) {
-                    break;
-                }
-                $this->intents->recordIntentPayment($paymentIntent, 'processing');
+                if (!isset($object->metadata->invoice_id)) break;
+                $this->intents->recordIntentPayment($object, 'processing');
                 break;
             case 'intentSucceeded':
-                $paymentIntent = $event->data->object; // contains a StripePaymentIntent
-                if (!isset($paymentIntent->metadata->invoice_id)) {
-                    break;
-                }
-                $this->intents->recordIntentPayment($paymentIntent, 'succeeded');
+                if (!isset($object->metadata->invoice_id)) break;
+                $this->intents->recordIntentPayment($object, 'succeeded');
                 try {
-                    $this->afterPayment->savePaidMethod($paymentIntent);
+                    $this->afterPayment->savePaidMethod($object);
                 } catch (DisplayException $e) {
-                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $paymentIntent->metadata->invoice_id ?? null, 'reason' => $e->getMessage()]);
+                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $object->metadata->invoice_id, 'reason' => $e->getMessage()]);
                 }
                 break;
             case 'intentFailed':

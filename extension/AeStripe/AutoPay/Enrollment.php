@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Service, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -30,11 +30,7 @@ final class Enrollment
         ?int $cardSetBy = null): int
     {
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
-        $gateway = Settings::gatewayQuery()->firstOrFail();
-        $agreement = BillingAgreement::where('id', $agreementId)
-            ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-        abort_unless($agreement, 403);
-        Index::assertSavedMethodBindable($user, $agreement);
+        $agreement = self::bindableCard($user, $agreementId);
         Attempt::stopWaiting($user);
         $generation = Account::nextAutoPayGeneration($user);
         $current = Account::autoPayDefault($user);
@@ -49,7 +45,7 @@ final class Enrollment
         }
         $services = 0;
         foreach (Account::autoPayServices($user) as $service) {
-            if (($service->plan?->type ?? null) !== 'recurring' || $service->status === Service::STATUS_CANCELLED) continue;
+            if (!Account::linksService($service)) continue;
             if ($service->billing_agreement_id != $agreement->id) $service->update(['billing_agreement_id' => (int) $agreement->id]);
             Account::clearPendingAutoPay($service);
             $services++;
@@ -127,11 +123,7 @@ final class Enrollment
             $user = User::where('id', Auth::id())->firstOrFail();
             // A picker change alone saves a preference while Auto Pay is off, never enables or disables any service.
             if ($request->input('enabled') === null) {
-                $gateway = Settings::gatewayQuery()->firstOrFail();
-                $agreement = BillingAgreement::where('id', $request->input('agreement_id'))
-                    ->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
-                abort_unless($agreement, 403);
-                Index::assertSavedMethodBindable($user, $agreement);
+                $agreement = self::bindableCard($user, $request->input('agreement_id'));
                 if (!Account::rememberAutoPayCard($user, (int) $agreement->id)) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
                 return response()->json(['ok' => true]);
             }
@@ -162,11 +154,7 @@ final class Enrollment
         return Index::withSavedMethodBindingLock((int) $user->id, fn () => ExtensionLocks::user($user->id,
             function () use ($user, $agreement, $staffId, $customerAgreed) {
                 $user = User::where('id', $user->id)->firstOrFail();
-                $gateway = Settings::gatewayQuery()->firstOrFail();
-                $agreement = BillingAgreement::where('id', $agreement->id)->where('user_id', $user->id)
-                    ->where('gateway_id', $gateway->id)->first();
-                abort_unless($agreement, 403);
-                Index::assertSavedMethodBindable($user, $agreement);
+                $agreement = self::bindableCard($user, $agreement->id);
                 $current = Account::autoPayDefault($user);
                 if (!$current && !$customerAgreed) {
                     // On through services linked one by one: a saved preference would not move their charges, so ask for consent.
@@ -181,6 +169,16 @@ final class Enrollment
                 $services = self::enableAutoPay($user, (int) $agreement->id, cardSetBy: $staffId);
                 return ['enabled' => true, 'turned_on' => false, 'services' => $services];
             }));
+    }
+
+    /** The customer's saved card here, which Auto Pay may bind: 403 for any other card, a retry while it is being removed. */
+    private static function bindableCard(User $user, mixed $agreementId): BillingAgreement
+    {
+        $agreement = BillingAgreement::where('id', $agreementId)->where('user_id', $user->id)
+            ->where('gateway_id', Settings::gatewayQuery()->firstOrFail()->id)->first();
+        abort_unless($agreement, 403);
+        Index::assertSavedMethodBindable($user, $agreement);
+        return $agreement;
     }
 
     /** A removed card turns account Auto Pay off when it was the account card, and unlinks the services it paid. */
