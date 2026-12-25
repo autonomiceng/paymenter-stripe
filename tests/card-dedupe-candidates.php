@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
+// Card dedupe, loaded by tests/card-dedupe.php on the native fixture.
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 
 nativeSharedCache();

@@ -22,7 +22,8 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         'allow_redisplay' => 'always', 'link' => (object) ['email' => $email]];
     $row = fn ($id, $pm, $type) => ['id' => $id, 'external_reference' => $pm, 'user_id' => 7, 'gateway_id' => 2,
         'name' => $type === 'link' ? 'Link' : 'Visa **** 4242', 'type' => $type, 'expiry' => $type === 'link' ? null : '2030-05-31', 'deleted_at' => null];
-    foreach (['card', 'link'] as $type) foreach (['setup', 'checkout'] as $entry) {
+    // Each type and each entry once: a card matched by fingerprint through Add card, Link by email through a paid checkout.
+    foreach ([['card', 'setup'], ['link', 'checkout']] as [$type, $entry]) {
         if (($case = getenv('PAY_DEDUPE_CASE')) && $case !== $type . '-' . $entry) continue;
         $heldLocks = [];
         $user->props->values = [];

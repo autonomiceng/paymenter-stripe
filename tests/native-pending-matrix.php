@@ -13,8 +13,12 @@ putenv('PAY_NATIVE_PINNED_APP=' . $app);
 // Every child builds the same schema; the first to migrate shares it with the rest (tests/Support/native-schema.php).
 require_once __DIR__ . '/temporary-root.php';
 putenv('PAY_NATIVE_SCHEMA=' . TemporaryRoot::create('ae-stripe-schema-') . '/schema.sql');
-$cases = ['transaction', 'checkout', 'subscription', 'polish-staff', 'polish-owner', 'polish-inflight-off', 'polish-select-service', 'polish-paused-disabled-off',
-    'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-retention', 'followup-webhook-complete', 'restricted-on', 'restricted-renewal', 'final-render-pcre'];
+$cases = ['transaction', 'checkout', 'pending-removing', 'subscription', 'polish-staff', 'polish-staff-select', 'polish-staff-delayed', 'polish-staff-subscription',
+    'polish-owner', 'polish-owner-callback', 'polish-inflight-off', 'polish-select-service', 'polish-select-account', 'polish-select-invoice', 'polish-paused-disabled-off',
+    'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-after-commit-state', 'followup-staff-race', 'followup-contention',
+    'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled', 'followup-ineligible-plan', 'followup-malformed',
+    'followup-transfer', 'followup-transfer-rollback', 'followup-queue-outage-503', 'followup-retention', 'followup-webhook-complete', 'followup-webhook-save-failure', 'restricted-on', 'restricted-started', 'restricted-late', 'restricted-renewal',
+    'final-transfer-race', 'final-transfer-order', 'final-render-pcre'];
 // Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence. With OPcache loaded,
 // the children also share one compile cache for the run; without it PHP ignores those settings.
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
@@ -37,12 +41,19 @@ if ($mode === 'browser') {
     }
     $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
     $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
-    foreach ($cases as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    // An invoice payment (subscription, polish-select-invoice) runs as a web request, and the PCRE case replaces a
+    // function for good: each boots alone.
+    // The other checkout cases share one boot that resets the fixture before each (tests/native-saved-notices.php).
+    $alone = ['subscription', 'polish-select-invoice', 'final-render-pcre'];
+    foreach ($alone as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    $runs[] = ['checkout-cases', ['PAY_CHECKOUT_NATIVE' => implode(',', array_diff($cases, $alone))], $runner];
 }
-// PAY_PENDING_CASE=<label>[,<label>...] runs those cases of this mode alone.
+// PAY_PENDING_CASE=<label>[,<label>...] runs those cases of this mode alone; a checkout case gets its own boot.
 if (($only = getenv('PAY_PENDING_CASE')) !== false && $only !== '') {
-    if ($unknown = array_diff(explode(',', $only), array_column($runs, 0))) throw new RuntimeException('Unknown PAY_PENDING_CASE "' . implode(',', $unknown) . '"');
-    $runs = array_values(array_filter($runs, fn ($run) => in_array($run[0], explode(',', $only), true)));
+    $only = explode(',', $only);
+    if ($mode !== 'browser') foreach (array_diff(array_intersect($only, $cases), array_column($runs, 0)) as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
+    if ($unknown = array_diff($only, array_column($runs, 0))) throw new RuntimeException('Unknown PAY_PENDING_CASE "' . implode(',', $unknown) . '"');
+    $runs = array_values(array_filter($runs, fn ($run) => in_array($run[0], $only, true)));
 }
 putenv('PAY_PENDING_MATRIX');
 $base = array_diff_key(getenv(), array_fill_keys(['PAY_CHECKOUT_NATIVE', 'PAY_CLEANUP_CASE', 'PAY_BINDING_CASE', 'PAY_NATIVE_SUITE'], true));

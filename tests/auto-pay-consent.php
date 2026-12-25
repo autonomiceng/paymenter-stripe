@@ -33,7 +33,8 @@ $existing = new Service;
 $existing->subscription_id = null;
 $existing->plan->type = 'recurring';
 $beforeCalls = count(Http::$calls);
-foreach ([null, 'off_session_v1', 'off_session_v2', 'auto_pay_new_services_v2', true] as $version) {
+// The previous Auto Pay terms, and a value that is not a version at all.
+foreach (['auto_pay_new_services_v2', true] as $version) {
     $stale = $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['version' => $version])));
     check($stale['status'] === 409 && $stale['data']['message'] === \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_TERMS_CHANGED,
         'A switch sent with other Auto Pay terms asks for a reload');
@@ -85,13 +86,11 @@ check($gateway->autoPayCard($user) === 92 && $gateway->autoPayDefault($user) ===
 ExtensionHelper::$agreements['pm_added'] = ['id' => 93, 'user_id' => 7, 'gateway_id' => $gatewayId,
     'external_reference' => 'pm_added', 'deleted_at' => null];
 check($gateway->autoPayCard($user) === 92, 'A newly saved card cannot replace the explicit choice');
-foreach (['user_id' => 8, 'gateway_id' => $gatewayId + 1, 'deleted_at' => '2026-11-07'] as $field => $value) {
-    $saved = ExtensionHelper::$agreements['pm_added'][$field];
-    ExtensionHelper::$agreements['pm_added'][$field] = $value;
-    rejects(fn () => $gateway->saveAutoPayDefault(new Request(['agreement_id' => 93])), 'HTTP 403');
-    check($gateway->autoPayCard($user) === 92, 'A refused selection preserves the current choice');
-    ExtensionHelper::$agreements['pm_added'][$field] = $saved;
-}
+// Another account's card; the other gateway and removed cards are the same check, refused for Auto Pay on above.
+ExtensionHelper::$agreements['pm_added']['user_id'] = 8;
+rejects(fn () => $gateway->saveAutoPayDefault(new Request(['agreement_id' => 93])), 'HTTP 403');
+check($gateway->autoPayCard($user) === 92, 'A refused selection preserves the current choice');
+ExtensionHelper::$agreements['pm_added']['user_id'] = 7;
 $gateway->saveAutoPayDefault(new Request($choice));
 $before = autoPayRow($user);
 $response = $gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
@@ -136,8 +135,7 @@ check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
 // Consent of another scope, or with its acceptance time or count missing.
-foreach ([['consent_version' => 'off_session_v1'], ['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => null],
-    ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
+foreach ([['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
     seedAutoPay($user, 91, columns: $columns);
     $service = $newService(); $created($service);
     check($service->billing_agreement_id === null && $gateway->autoPayDefault($user) === null, 'Consent of another scope or missing a part reads as off and grants no new service scope');

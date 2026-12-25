@@ -7,8 +7,8 @@ in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`. They run wi
 Suites listed in `tests/native-suites.php` use the same Paymenter release with in-memory SQLite.
 Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
-The `--receipt-returns` shortcut runs `receipt-return-guards`, `receipt-return-recovery` and
-`receipt-return-notices` in separate processes.
+The `--receipt-returns` shortcut runs `receipt-return-guards` and `receipt-return-recovery` (which also runs the
+return notices) in separate processes.
 
 ```sh
 php -n tests/run.php

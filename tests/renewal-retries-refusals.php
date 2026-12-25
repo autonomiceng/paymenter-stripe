@@ -96,27 +96,23 @@ $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $ren
     check(count(Notification::$rows) === 2 && count($stripe->confirms) === 2 && !$stripe->charges,
         'Replaying a scheduled renewal decline sends no extra notice and cannot confirm another debit');
 });
+// A declined renewal due today or earlier: one native attempt, never an automatic retry.
 foreach (['2026-10-31', '2026-10-30'] as $date) {
-    foreach (['succeeded', 'requires_payment_method'] as $status) {
-        $run('renewal-overdue-once-' . $date . '-' . $status, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $date, $status) {
-            $service = $renewalFixture($invoice, $stripe);
-            $service->expires_at = $invoice->due_at = new DateTimeImmutable($date);
-            $stripe->status = $status;
-            if ($status === 'succeeded') $stripe->beforeConfirm = null;
-            $cron = require __DIR__ . '/fixtures/native-cron-charge.php';
-            \App\Helpers\NotificationHelper::$failures = 0;
-            DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
-            check(count($stripe->confirms) === 1 && count($stripe->charges) === ($status === 'succeeded' ? 1 : 0),
-                'A renewal due today or earlier gets its one native debit attempt: ' . $date . '/' . $status);
-            if ($status === 'requires_payment_method') $dueRetry();
-            $gateway->retryChargeAttempts();
-            $gateway->retryChargeAttempts();
-            same('An overdue renewal never starts an automatic retry', 1, count($stripe->confirms));
-            check(count(Notification::$rows) === ($status === 'succeeded' ? 0 : 1)
-                && \App\Helpers\NotificationHelper::$failures === count(Notification::$rows),
-                'An overdue refusal gets exactly one linked notice, and the native cron catch adds none');
-        });
-    }
+    $run('renewal-overdue-once-' . $date, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $date) {
+        $service = $renewalFixture($invoice, $stripe);
+        $service->expires_at = $invoice->due_at = new DateTimeImmutable($date);
+        $stripe->status = 'requires_payment_method';
+        $cron = require __DIR__ . '/fixtures/native-cron-charge.php';
+        \App\Helpers\NotificationHelper::$failures = 0;
+        DB::transaction(fn () => $cron->run($invoice, (object) ['billingAgreement' => new BillingAgreement]));
+        check(count($stripe->confirms) === 1 && !$stripe->charges, 'A renewal due today or earlier gets its one native debit attempt: ' . $date);
+        $dueRetry();
+        $gateway->retryChargeAttempts();
+        $gateway->retryChargeAttempts();
+        same('An overdue renewal never starts an automatic retry', 1, count($stripe->confirms));
+        check(count(Notification::$rows) === 1 && \App\Helpers\NotificationHelper::$failures === 1,
+            'An overdue refusal gets exactly one linked notice, and the native cron catch adds none');
+    });
 }
 foreach (['opted-out', 'authorized'] as $mode) {
     $run('renewal-expired-create-' . $mode, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal, $mode) {

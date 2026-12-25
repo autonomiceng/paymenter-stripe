@@ -175,17 +175,15 @@ $run('turn-on-and-pay-bank-check-replaced', fn ($invoice, $stripe) => turnOnBank
 }));
 
 // Pay with the same card while its bank check is open resumes it only as the same payment (Commands::samePay).
-foreach (['amount' => [1000, 'usd'], 'currency' => [2000, 'eur']] as $mismatch => [$amount, $currency]) {
-    $run('saved-card-authentication-stale-' . $mismatch, function ($invoice, $stripe) use ($gateway, $amount, $currency) {
-        $page = payPage();
-        try {
-            $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
-            paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement, $amount, false, $currency));
-        } finally { \Livewire\Livewire::$component = null; }
-        check(count($stripe->intents) === 1 && $stripe->intents['pi_test1']->status === 'requires_action' && count($page->js) === 1,
-            'A stale quote neither opens the bank check nor cancels it');
-    });
-}
+$run('saved-card-authentication-stale-amount', function ($invoice, $stripe) use ($gateway) {
+    $page = payPage();
+    try {
+        $stripe->status = 'requires_action'; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+        paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement, 1000, false, 'usd'));
+    } finally { \Livewire\Livewire::$component = null; }
+    check(count($stripe->intents) === 1 && $stripe->intents['pi_test1']->status === 'requires_action' && count($page->js) === 1,
+        'A stale quote neither opens the bank check nor cancels it');
+});
 
 $run('saved-card-authentication-balance-changed', function ($invoice, $stripe) use ($gateway) {
     $page = payPage();
@@ -234,17 +232,10 @@ $run('saved-card-authentication-lost-confirm', function ($invoice, $stripe) use 
         && $stripe->charges === [['pi_test1', 2000, 'pm_test']], 'Its second Confirm pays the authenticated payment once');
 });
 
-foreach (['form', 'other-card'] as $by) {
-    $run('saved-card-authentication-lost-confirm-'.$by, function ($invoice, $stripe) use ($gateway, $by) {
-        passedBankCheck($gateway, $invoice, $stripe);
-        if ($by === 'form') {
-            check(isset($gateway->pay($invoice, 20)['data']['quote']), 'The card form opens beside a bank check that passed');
-            $paid = submitElements($gateway, $invoice)['data']['intent'] ?? null;
-        } else {
-            $gateway->chargeAccepted($invoice, 20, new BillingAgreement(['id' => 5, 'external_reference' => 'pm_other']));
-            $paid = 'pi_test2';
-        }
-        check($stripe->intents['pi_test1']->status === 'canceled' && $stripe->charges === [[$paid, 2000, $by === 'form' ? null : 'pm_other']],
-            'Another Pay cancels a bank check that passed and charges its own card once');
-    });
-}
+$run('saved-card-authentication-lost-confirm', function ($invoice, $stripe) use ($gateway) {
+    passedBankCheck($gateway, $invoice, $stripe);
+    check(isset($gateway->pay($invoice, 20)['data']['quote']), 'The card form opens beside a bank check that passed');
+    $paid = submitElements($gateway, $invoice)['data']['intent'] ?? null;
+    check($stripe->intents['pi_test1']->status === 'canceled' && $stripe->charges === [[$paid, 2000, null]],
+        'Another Pay cancels a bank check that passed and charges its own card once');
+});

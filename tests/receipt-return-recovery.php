@@ -368,3 +368,6 @@ foreach (['succeeded', 'failed'] as $outcome) {
         && $activations === $before, 'Whole closed-invoice receipt returns once without native paid events, activation or Domains late-money funding');
     check($outcome === 'failed' ? credits()['7:usd'] === 20.0 : !credits(), 'Closed receipt fallback credits only a proved failed refund');
 }
+
+// Who is told about a return runs last, on the same fixture.
+require __DIR__ . '/receipt-return-notices.php';

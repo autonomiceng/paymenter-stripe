@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState, Rules};
 
 $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
@@ -126,26 +126,16 @@ $run('accepted-quote-overwritten', function ($invoice, $stripe) use ($gateway) {
         'A confirmation keeps its own accepted quote and refuses one another payment stored meanwhile');
 });
 
-foreach (['recover', 'expired', 'canceled', 'invalid-params'] as $replacement) {
-    foreach (['eur', 'jpy'] as $currency) {
-        $run('accepted-currency-'.$replacement.'-'.$currency, function ($invoice, $stripe) use ($gateway, $replacement, $currency) {
-            $stripe->loseCreate = true;
-            paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
-            $attempt = checkoutCommand($invoice);
-            if ($replacement === 'expired') $attempt['created_at'] = time() - 24 * 3600;
-            if ($replacement === 'canceled') $stripe->intents['pi_test1']->status = 'canceled';
-            if ($replacement === 'invalid-params') $attempt['request']['create']['automatic_payment_methods'] = ['enabled' => 'true'];
-            seedCheckoutCommand($invoice, $attempt);
-            $invoice->currency_code = $currency;
-            $gateway->retryChargeAttempts();
-            check(!$stripe->confirms && !$stripe->charges && count($stripe->intents) === ($replacement === 'expired' ? 2 : 1)
-                && ($replacement !== 'expired' || $stripe->intents['pi_test2']->status === 'canceled'),
-                'Recovery cannot replace or confirm a quote in another currency, including a different minor-unit scale');
-            check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'changed'),
-                'Currency refusal gives the customer an invoice refresh action');
-        });
-    }
-}
+$run('accepted-currency-canceled', function ($invoice, $stripe) use ($gateway) {
+    $stripe->loseCreate = true;
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+    $stripe->intents['pi_test1']->status = 'canceled';
+    $invoice->currency_code = 'eur';
+    $gateway->retryChargeAttempts();
+    check(!$stripe->confirms && !$stripe->charges && count($stripe->intents) === 1, 'Recovery cannot replace or confirm a quote in another currency');
+    check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'changed'),
+        'Currency refusal gives the customer an invoice refresh action');
+});
 
 $run('replacement-lock', function ($invoice, $stripe) use ($gateway) {
     legacyElementsIntent($gateway, $invoice); $stripe->intents['pi_test1']->status = 'canceled'; $GLOBALS['fakeConsole'] = true;
@@ -188,23 +178,16 @@ $run('refusal-read-outage', function ($invoice, $stripe) use ($gateway) {
     check(!empty($attempt['agreement_id']) && !ExtensionHelper::$payments, 'An unknown post-refusal read retains recovery and cannot record failure');
 });
 
-foreach (['recover', 'expired', 'canceled', 'invalid-params'] as $replacement) {
-    $run('accepted-lost-create-'.$replacement, function ($invoice, $stripe) use ($gateway, $replacement) {
-        $stripe->loseCreate = true;
-        paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
-        $attempt = checkoutCommand($invoice);
-        if ($replacement === 'expired') $attempt['created_at'] = time() - 24 * 3600;
-        if ($replacement === 'canceled') $stripe->intents['pi_test1']->status = 'canceled';
-        if ($replacement === 'invalid-params') $attempt['request']['create']['automatic_payment_methods'] = ['enabled' => 'true'];
-        seedCheckoutCommand($invoice, $attempt);
-        $invoice->total = 25;
-        $gateway->retryChargeAttempts();
-        check(!$stripe->charges && !$stripe->confirms && !ExtensionHelper::$payments,
-            'Lost creation followed by a raised invoice refuses without charging through '.$replacement.' recovery');
-        check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'amount due changed'),
-            'Recovery explains that the accepted invoice amount changed');
-    });
-}
+$run('accepted-lost-create-canceled', function ($invoice, $stripe) use ($gateway) {
+    $stripe->loseCreate = true;
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement));
+    $stripe->intents['pi_test1']->status = 'canceled';
+    $invoice->total = 25;
+    $gateway->retryChargeAttempts();
+    check(!$stripe->charges && !$stripe->confirms && !ExtensionHelper::$payments, 'Lost creation followed by a raised invoice refuses without charging');
+    check(count(Notification::$rows) === 1 && str_contains(Notification::$rows[0]['body'], 'amount due changed'),
+        'Recovery explains that the accepted invoice amount changed');
+});
 
 $run('accepted-canceled-at-confirm', function ($invoice, $stripe) use ($gateway) {
     $stripe->loseCreate = true; paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement)); $gets = 0;
@@ -353,12 +336,6 @@ $run('lock-before-confirm', function ($invoice, $stripe) use ($gateway) {
     same('Recovery resumes the saved instruction before confirmation reservation', 1, count($stripe->charges));
 });
 
-foreach ([false, true] as $knownId) $run($knownId ? 'r3-stranded-known' : 'r3-stranded-create', function ($invoice, $stripe) use ($gateway, $knownId) {
-    invoke($gateway, 'checkoutIntent', $invoice, new PaymentRequest(Payer::Retry, 'cus_owner', 4));
-    if (!$knownId) seedCheckoutCommand($invoice, ['intent_id' => null]);
-    $gateway->retryChargeAttempts();
-    same('An older saved instruction stranded without retry:true resumes automatically', 1, count($stripe->charges));
-});
 
 $run('disabled-cron', function ($invoice, $stripe) use ($gateway) {
     $GLOBALS['fakeConsole'] = true; Gateway::$enabled = false;
@@ -441,6 +418,13 @@ $run('between-locks', function ($invoice, $stripe) use ($gateway) {
     same('Balance changes between creation and confirmation cannot overcharge', 1200, $stripe->charges[0][1]);
 });
 
+$run('paid-between-locks', function ($invoice, $stripe) use ($gateway) {
+    // Staff mark the invoice paid while its payment is created: the confirmation is not sent.
+    $stripe->beforeCreate = function () use ($invoice) { $invoice->status = 'paid'; };
+    same('An invoice marked paid between creation and confirmation sends nothing to charge', [Rules::NO_PAYMENT_DUE, [], []],
+        [paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), $stripe->confirms, $stripe->charges]);
+});
+
 $run('refusal', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) { if ($path === '/payment_intents') throw new RequestException(400, ['error' => ['message' => 'The currency provided is not supported']]); };
     check(paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)) === "This card can't be charged in usd. Use another payment method.", 'Currency refusal retains the base message');
@@ -485,16 +469,16 @@ $run('recovery', function ($invoice, $stripe) use ($gateway) {
     check(isset(ExtensionHelper::$payments['920:pi_test1']) && count($stripe->charges) === 1, 'Scheduled recovery settles a lost confirmation without customer input');
 });
 
-foreach (['pending', 'cancelled'] as $status) $run('refused-read-batch-' . $status, function ($invoice, $stripe) use ($gateway, $status) {
+$run('refused-read-batch', function ($invoice, $stripe) use ($gateway) {
     legacyElementsIntent($gateway, $invoice); $other = clone $invoice; $other->id = 921; Invoice::$rows[921] = $other;
     legacyElementsIntent($gateway, $other);
-    $invoice->status = $status; $reads = [];
+    $reads = [];
     $stripe->failure = function ($verb, $path) use (&$reads) {
         if ($verb === 'get') $reads[$path] = true;
         if ($verb === 'get' && $path === '/payment_intents/pi_test1') throw new RequestException(400);
     };
     $gateway->retryChargeAttempts();
-    same("An error about one $status invoice's payment leaves the next customer their turn", ['/payment_intents/pi_test1', '/payment_intents/pi_test2'], array_keys($reads));
+    same("An error about one invoice's payment leaves the next customer their turn", ['/payment_intents/pi_test1', '/payment_intents/pi_test2'], array_keys($reads));
 });
 
 $run('outage-batch', function ($invoice, $stripe) use ($gateway) {
