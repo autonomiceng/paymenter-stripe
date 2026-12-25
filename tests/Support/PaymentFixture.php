@@ -69,7 +69,7 @@ final class PaymentFixture
             && $charge->request['confirm']['payment_method'] === 'pm_fixture', 'Pending confirm');
         $notice = DB::table('ae_stripe_outbox')->sole();
         check($notice->state === 'pending' && !$notice->sent_at && !$notice->attempts
-            && str_contains(DB::table('jobs')->sole()->payload, 'DeliverReturnMail'), 'Queued notice');
+            && str_contains(DB::table('jobs')->sole()->payload, 'DeliverNoticeMail'), 'Queued notice');
         return $pending;
     }
 

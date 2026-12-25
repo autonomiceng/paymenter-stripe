@@ -86,7 +86,7 @@ final class Outbox
     }
 
     // The queued job contains only the durable recipient entry's id, never mail content or credentials.
-    public static function deliverReturnMail(int $id): void
+    public static function deliverNoticeMail(int $id): void
     {
         self::deliverPaymentNotices($id, true);
     }
@@ -103,7 +103,7 @@ final class Outbox
                 $isMail = self::isMail($row);
                 if ($isMail && !$sendMail) {
                     // Acceptance by the queue does not complete delivery. A lost enqueue keeps this entry pending.
-                    DB::afterCommit(fn () => Queue::push(new DeliverReturnMail($id)));
+                    DB::afterCommit(fn () => Queue::push(new DeliverNoticeMail($id)));
                     return;
                 }
                 if ($sendMail && !$isMail) return;
