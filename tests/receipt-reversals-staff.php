@@ -14,7 +14,9 @@ $warn = fn (array $values = []) => $gateway->webhook(eventRequest((object) ($val
     type: 'radar.early_fraud_warning.created'));
 $warn(); $warn();
 $sent = array_slice(notices(), $shown);
-check(count($sent) === 1 && $sent[0]['user_id'] === 99, 'A redelivered fraud warning is one staff notice');
+check(count($sent) === 1 && $sent[0]['user_id'] === 99 && $sent[0]['url'] === url('/admin/invoice/invoices/' . $i->id . '/edit')
+    && str_contains($sent[0]['body'], 'INV-12') && str_contains($sent[0]['body'], '$120.00'),
+    'A redelivered fraud warning is one staff notice that names the payment and opens its invoice');
 same('A fraud warning changes nothing about the payment', $settled, $recorded());
 
 // A staff role without access to the destination must not receive invoice details.
