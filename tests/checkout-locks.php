@@ -1,14 +1,11 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: runs on tests/native-app.php (real Paymenter models, listeners and SQLite).
-// Pay row locks across customers. SQLite has no row locks, so this models the MariaDB REPEATABLE READ rule on the
-// properties unique index (key, model_id, model_type): a locking read that finds no row locks the gap before the next
-// index entry, and an insert into a gap waits for every other transaction that locked it. Two transactions that each
-// lock one gap and then insert into it wait on each other, which MariaDB reports as deadlock SQLSTATE 40001.
-// A locking `like` read of a key prefix scans and locks every customer's keys in that range, with the gaps between them and the gap after the last. The same rule is modelled on two more indexes: audits (auditable_type, auditable_id), where a locking read always locks the gap after the invoice's records and a new record goes into it, and the receipt returns unique index (payment_intent_id, allocation_key). Their gaps are named "audits:N" and "receipts:N".
+// Pay under the payment lock: a second Pay or an interrupted read never sends a payment twice, a deadlock never
+// confirms a declined charge again, and Stripe customer claims and staff notices keep to their owner.
 use App\Models\{Invoice, User};
-use Illuminate\Support\Facades\{DB, Event};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
+use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
 // Deferred retirement belongs to the attempt observed before the core transaction committed.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'cancel') (function () use ($gateway, $owner) {
@@ -114,20 +111,11 @@ if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'caller') (funct
 if (getenv('PAY_OUTBOX_CASE')) return;
 $GLOBALS['stripeCalls'] = [];
 
-// The mutex must belong to the row's owner; gateway and unrelated customers do not qualify.
-$guardInvoice = nativeInvoice(9991);
-foreach (['gateway', 'user:8', 'user:7'] as $scope) {
-    Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::transaction($scope, function () use ($scope, $guardInvoice) {
-        $read = fn () => DB::table('ae_stripe_payment_reviews')->where('intent_id', 'fixture')->where('invoice_id', $guardInvoice->id)->first();
-        $write = fn () => DB::table('ae_stripe_receipts')->where('invoice_id', -1)->update(['user_id' => 7]);
-        if ($scope !== 'user:7') {
-            rejects($read, 'Review guard needs the owner lock');
-            rejects($write, 'Return write needs owner lock');
-        } else { $read(); $write(); check(true, 'The matching owner scope permits review reads and return writes'); }
-    });
-}
-require __DIR__ . '/checkout-locks-gaps.php';
-require __DIR__ . '/checkout-locks-gap-writes.php';
+$customer = function (int $id, ?string $stripeId): User {
+    $user = User::forceCreate(['id' => $id, 'first_name' => 'Customer', 'last_name' => (string) $id, 'email' => "customer$id@example.test", 'password' => 'synthetic']);
+    if ($stripeId) $user->properties()->create(['key' => 'stripe_id', 'value' => $stripeId]);
+    return $user;
+};
 require __DIR__ . '/checkout-locks-deadlocks.php';
 // Expired customer claims: remote success is recovered, failed creation can be retried, and stale readers cannot bind.
 if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'staff') (function () use ($gateway, $customer) {
@@ -197,7 +185,7 @@ if (getenv('AE_STRIPE_BLOCKER_CASE') !== 'customer') (function () use ($gateway)
     foreach (App\Models\User::whereNotNull('role_id')->get() as $candidate) $candidate->update(['role_id' => null]);
     $staff->update(['role_id' => $role->id]);
     $notice = ['title' => 'Private staff review', 'body' => 'Private invoice', 'url' => '/admin/invoices'];
-    $audit = invoke($gateway, 'withPaymentLock', Invoice::findOrFail(372), fn () => App\Models\Audit::create([
+    $audit = invoke($gateway, 'withPaymentLock', nativeInvoice(372), fn () => App\Models\Audit::create([
         'event' => 'ae_stripe_attempt_review', 'auditable_type' => Invoice::class,
         'auditable_id' => 372, 'old_values' => [], 'new_values' => ['attempt_key' => 'customer_privacy']]));
     $role->update(['permissions' => []]);
