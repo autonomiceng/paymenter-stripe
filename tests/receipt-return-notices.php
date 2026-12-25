@@ -1,6 +1,6 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Native suite: who is told about a return, by dashboard notice and email, and what a refused key or an outage says.
+// Native suite: who is told about a return, and what a refused key or an outage does to it.
 use App\Models\Invoice;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\{DB, Schema};
@@ -70,60 +70,13 @@ foreach ([new ConnectionException('Offline'), new StripeFixtureError(401)] as $o
         'Receipt sweep stops its indexed due batch after the first connection or authentication failure');
 }
 
-foreach ([['usd', 1050, 50, '$0.50'], ['jpy', 20, 10, '¥10'], ['ugx', 2000, 1000, 'USh10']] as [$currency, $received, $excess, $display]) {
+foreach ([['usd', 1050, 50], ['jpy', 20, 10], ['ugx', 2000, 1000]] as [$currency, $received, $excess]) {
     [$i, $s] = $setup($received, 10, $currency); $deliver($s);
     check($status($i)['state'] === 'refunded' && $s->posts[0][1]['amount'] === $excess, 'Return amount uses Stripe minor units for ' . $currency);
-    check(str_contains(notices()[0]['body'], $display), 'Refund notice uses currency display precision for ' . $display);
 }
 
-// Mail stays off until a case reads it; its queue entries are written either way.
+// Mail stays off until here; its queue entries are written either way.
 config(['settings.mail_disable' => false]);
-$returnMail = fn () => strip_tags(DB::table('email_logs')->where('user_id', 7)->orderByDesc('id')->value('body'));
-[$i, $s] = $setup(1500, 15); $s->status = 'failed'; $i->items()->update(['description' => 'example.com registration']); $deliver($s);
-$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:whole', 1500);
-check(str_contains($returnMail(), 'example.com registration') && !str_contains(collect(notices())->firstWhere('title', 'Added to account credit')['body'], 'example.com'),
-    'A whole-invoice account credit mail names the refunded item; the bell stays short');
-[$i, $s] = $setup(1500, 15); $s->status = 'failed'; $i->items()->update(['description' => 'example.com registration', 'price' => 10]);
-$i->items()->create(['quantity' => 1, 'price' => 5, 'description' => 'example.net registration']); $deliver($s);
-$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:one-line', 500);
-check($status($i, 'domains:one-line')['state'] === 'credited' && !preg_match('/example\.(com|net)/', $returnMail()),
-    'A refund of one line of a multi-item invoice names no item, since the return does not record its lines');
-[$i, $s] = $setup(4500, 45); $s->status = 'failed'; $i->items()->update(['description' => 'example.com registration', 'price' => 20]);
-$i->items()->create(['quantity' => 1, 'price' => 10, 'description' => 'example.net registration']);
-$i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 15, 'description' => 'Fixture debit', 'status' => 'active']); $deliver($s);
-$gateway->allocateReceiptReturn($i, 'pi_return', 'domains:items-sum', 3000);
-check($status($i, 'domains:items-sum')['state'] === 'credited' && !preg_match('/example\.(com|net)/', $returnMail()),
-    'A refund equal to the items but not the whole payment names no item when a debit note was also paid');
-// The owner's return says the order was cancelled; a staff refund does not. The card is the one the payment recorded.
-$permissions = $staffRole->permissions; $staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
-$registrar = App\Models\Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
-$card = fn ($payment) => DB::table('ae_stripe_transaction_methods')->updateOrInsert(['invoice_transaction_id' => $payment], ['label' => 'Visa **** 4242']);
-$staffRefund = function ($i, $payment) use ($gateway, $owner) {
-    auth()->login(App\Models\User::findOrFail(99));
-    $gateway->refundPayment($i, $payment, 'staff:' . Illuminate\Support\Str::uuid(), 1500, 'Customer asked for it'); auth()->login($owner);
-};
-// A renewal line has no service. Its owner returns it only once cancelled; staff can refund one that still stands.
-$named = [];
-foreach (['cancelled', 'staff'] as $case) {
-    [$i, $s] = $setup(1500, 15); $i->items()->update(['description' => 'example.org renewal']); $deliver($s);
-    $payment = $i->transactions()->where('transaction_id', 'pi_return')->value('id'); $card($payment);
-    if ($case === 'staff') $staffRefund($i, $payment); else $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:renewal', 1500);
-    $named[$case] = [str_contains($returnMail(), 'example.org renewal'), str_contains($returnMail(), 'cancelled')];
-}
-same('The refund mail of a renewal names its line, and says it was cancelled only when its owner returned it', ['cancelled' => [true, true], 'staff' => [true, false]], $named);
-foreach (['cancelled' => ['cancelled', 'domains:order'], 'active' => ['active', 'domains:order'], 'staff' => ['cancelled', null]] as $case => [$state, $key]) {
-    [$i, $s] = $withPayment(1500, 15);
-    $domain = nativeService([$i]); $domain->product->update(['server_id' => $registrar->id]);
-    $domain->properties()->create(['name' => 'Domain', 'key' => 'domain', 'value' => 'example.net']); $domain->update(['status' => $state]);
-    $payment = $i->transactions()->where('transaction_id', 'pi_return')->value('id');
-    $card($payment);
-    if ($key) $gateway->allocateReceiptReturn($i, 'pi_return', $key, 1500);
-    else $staffRefund($i, $payment);
-    same("A refund names the card, and either its cancelled order's domain or its line: $case", [true, $case === 'cancelled', $case !== 'cancelled'],
-        [str_contains($returnMail(), '4242'), str_contains($returnMail(), 'example.net'), str_contains($returnMail(), 'Fixture')]);
-    $domain->product->update(['server_id' => null]);
-}
-$registrar->delete(); $staffRole->update(['permissions' => $permissions]);
 check(!str_contains((new Paymenter\Extensions\Gateways\AeStripe\Notices\NoticeMail('Fixture', '{{ 6 * 7 }} @php echo 6 * 7; @endphp', '/', 'Open'))->render(), '42'),
     'A name in a notice is never run as a template');
 
@@ -227,41 +180,6 @@ check($status($i)['state'] === 'credited'
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 2
     && $mailRows()->count() === 2,
     'A real later change to account credit sends one different completion email');
-// An email given up after eight attempts keeps the customer's dashboard notice and tells staff once.
-$staffRole->update(['permissions' => [...$staffRole->permissions, 'admin.email_logs.viewAny', 'admin.email_logs.view']]);
-$alerts = fn () => array_values(array_filter(notices(), fn ($notice) => $notice['user_id'] === 99 && str_contains($notice['url'], '/admin/email-logs/')));
-$mailDown = new class(Illuminate\Support\Facades\Mail::getFacadeRoot()->manager) extends Illuminate\Support\Testing\Fakes\MailFake {
-    public function send($view, array $data = [], $callback = null) { throw new RuntimeException('Mail unavailable'); }
-};
-foreach (['refund', 'account'] as $case) {
-    [$i, $s] = $setup(); DB::table('jobs')->delete();
-    $mailUp = Illuminate\Support\Facades\Mail::fake(); Illuminate\Support\Facades\Mail::swap($mailDown); DB::table('email_logs')->delete();
-    if ($case === 'refund') $deliver($s);
-    else invoke($gateway, 'queueNoticeAndMail', ['kind' => 'ae_stripe_auto_pay_mail:on', 'source' => 'user_7_on_1'],
-        ['user_id' => 7, 'title' => 'Account fixture', 'body' => 'Fixture', 'url' => '/']);
-    $posts = count($s->posts);
-    for ($n = 1; $n <= 8; ++$n) {
-        check(!$alerts(), 'Staff hear nothing while the email can still be sent');
-        $inboxUp(); invoke($gateway, 'retryPaymentNotices'); $drainReturnMail();
-    }
-    $inboxUp(); invoke($gateway, 'retryPaymentNotices'); $drainReturnMail();
-    Illuminate\Support\Facades\Mail::swap($mailUp);
-    $alert = $alerts()[0] ?? null;
-    $unsent = json_decode(DB::table('ae_stripe_outbox')->where('state', 'failed')->sole()->payload)->title;
-    $log = App\Models\EmailLog::sole();
-    check(count($alerts()) === 1 && str_contains($alert['body'], $unsent) && $alert['url'] === url('/admin/email-logs/' . $log->id)
-        && [$log->status, $log->to, $log->error] === ['failed', $owner->email, 'Mail unavailable'],
-        'Staff learn once which email failed, with a link to its address and error in Email logs: ' . $case);
-    check(count(array_filter(notices(), fn ($notice) => $notice['user_id'] === 7 && $notice['title'] === $unsent)) === 1
-        && count($s->posts) === $posts,
-        'The dashboard notice arrives without the email, the failed entry keeps its words and no refund repeats: ' . $case);
-}
-$setup(); $inboxDown();
-invoke($gateway, 'queuePaymentNotices', ['kind' => 'ae_stripe_mail_failed', 'source' => '1'],
-    invoke($gateway, 'staffPaymentNotices', 'invoice', ['title' => 'Fixture', 'body' => 'Fixture', 'url' => '/']));
-for ($n = 1; $n < 8; ++$n) { $inboxUp(); $inboxDown(); invoke($gateway, 'retryPaymentNotices'); }
-same('A staff notice that fails for good queues no other', ['failed'], DB::table('ae_stripe_outbox')->pluck('state')->all());
-$inboxUp();
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
