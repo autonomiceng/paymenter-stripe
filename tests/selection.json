@@ -60,13 +60,15 @@
         "tests/auto-pay-consent.php", "tests/card-expiry.php", "tests/charge-attempts.php",
         "tests/charge-attempts-cards.php", "tests/charge-attempts-auto-pay.php", "tests/charge-attempts-notices.php",
         "tests/charge-attempts-receipts.php", "tests/charge-attempts-stripe.php", "tests/charge-attempts-payments-cancellation.php",
-        "tests/charge-attempts-payments-checkout.php", "tests/charge-attempts-payments-settlement.php", "tests/charge-attempts-payments-charges.php",
+        "tests/charge-attempts-payments-checkout.php", "tests/charge-attempts-payments-accepted.php",
+        "tests/charge-attempts-payments-bank-check.php", "tests/charge-attempts-payments-returns.php", "tests/charge-attempts-payments-settlement.php", "tests/charge-attempts-payments-charges.php",
         "tests/checkout-followups.php", "tests/checkout-owner.php", "tests/ci-coverage.php",
         "tests/cleanup-bindings.php", "tests/cleanup-http.php", "tests/domains-boundary.php", "tests/failures.php",
         "tests/fee-recovery-review.php", "tests/fee-recovery.php", "tests/handlers.php", "tests/intent-read.php",
         "tests/method-consent.php", "tests/native-ci-selection.php", "tests/native-fixture-lifetime.php", "tests/native-upgrade.php",
         "tests/native-upload-probe.php", "tests/ownership.php", "tests/payment-regressions.php", "tests/receipt-claim.php",
-        "tests/renewal-retries.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
+        "tests/renewal-retries.php", "tests/renewal-retries-domains-authority.php", "tests/renewal-retries-domains-sends.php",
+        "tests/renewal-retries-refusals.php", "tests/renewal-retries-schedule.php", "tests/retries.php", "tests/reversal-history.php", "tests/saved-method-dedupe.php",
         "tests/saved-method-followups.php", "tests/schema-scheduler.php", "tests/settings.php", "tests/setup-consent.php", "tests/setup-intents.php",
         "tests/staff-auto-pay.php", "tests/transaction-method.php",
         "tests/views.php", "tests/webhook-continuity.php"
@@ -79,11 +81,14 @@
       "paths": [
         "tests/bundled-move.php", "tests/card-throttle.php", "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php",
         "tests/card-dedupe.php",
-        "tests/checkout-locks.php", "tests/dispute-hosting.php", "tests/gateway-settings.php", "tests/native-app.php", "tests/native-auto-pay-consent.php",
+        "tests/checkout-locks.php", "tests/checkout-locks-deadlocks.php", "tests/checkout-locks-gap-writes.php", "tests/checkout-locks-gaps.php",
+        "tests/dispute-hosting.php", "tests/gateway-settings.php", "tests/native-app.php", "tests/native-auto-pay-consent.php",
         "tests/native-cleanup-bindings.php", "tests/native-pending-polish.php", "tests/native-receipt-returns.php",
         "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-return-guards.php",
-        "tests/receipt-return-notices.php", "tests/receipt-return-recovery.php",
-        "tests/receipt-reversals.php", "tests/reversal-review.php", "tests/settlement-regressions.php"
+        "tests/receipt-return-guards-messages.php", "tests/receipt-return-guards-writes.php", "tests/receipt-return-notices.php",
+        "tests/receipt-return-recovery.php", "tests/receipt-return-recovery-allocations.php", "tests/receipt-return-recovery-outside.php",
+        "tests/receipt-reversals.php", "tests/receipt-reversals-disputes.php", "tests/receipt-reversals-events.php",
+        "tests/receipt-reversals-lists.php", "tests/receipt-reversals-losses.php", "tests/receipt-reversals-staff.php", "tests/reversal-review.php", "tests/settlement-regressions.php"
       ],
       "offline": [],
       "jobs": ["native"]
@@ -105,13 +110,13 @@
     },
     {
       "area": "browser checks",
-      "paths": ["tests/*.mjs"],
+      "paths": ["tests/*.mjs", "tests/payment-errors/*.mjs"],
       "offline": [],
       "jobs": ["browser"]
     },
     {
       "area": "MariaDB locks",
-      "paths": ["tests/mariadb-app.php", "tests/mariadb-locks.php"],
+      "paths": ["tests/mariadb-app.php", "tests/mariadb-locks.php", "tests/mariadb-locks-*.php"],
       "offline": [],
       "jobs": ["mariadb"]
     },

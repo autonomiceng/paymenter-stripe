@@ -1,0 +1,124 @@
+<?php
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
+// Receipt reversals: invoice and account lists read what each reads alone, in a fixed number of queries.
+// Loaded by tests/receipt-reversals.php.
+use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
+use Illuminate\Support\Facades\DB;
+
+// An invoice's money and reviews read the same alone, in an unsorted list and under the locks that settle them, and a
+// list of twenty takes as many queries as one invoice.
+[, $s] = $setup();
+$template = (array) $s->intent;
+$pay = function (int $invoice, int $minor, string $payment, string $currency = 'usd') use ($s, $deliver, $template) {
+    $s->intent = (object) (['id' => $payment, 'amount' => $minor, 'amount_received' => $minor, 'currency' => $currency,
+        'metadata' => (object) ['invoice_id' => (string) $invoice, 'ae_stripe_gateway' => '1']] + $template);
+    $deliver($s);
+};
+$refund = function (int $minor, string $state = 'succeeded') use ($s, $gateway) {
+    $s->refunds['outside'] = (object) ['id' => 're_' . $s->intent->id, 'payment_intent' => $s->intent->id, 'currency' => $s->intent->currency,
+        'amount' => $minor, 'created' => 1793400000, 'status' => $state, 'metadata' => (object) []];
+    $gateway->webhook(eventRequest($s->refunds['outside'], type: 'refund.updated'));
+};
+$dispute = function (string $payment, int $minor, string $state) use ($s, $gateway) {
+    $s->dispute = (object) ['id' => 'du_' . $payment, 'payment_intent' => $payment, 'currency' => 'usd', 'amount' => $minor, 'status' => $state];
+    $gateway->webhook(eventRequest($s->dispute, type: $state === 'needs_response' ? 'charge.dispute.created' : 'charge.dispute.closed'));
+};
+$shapes = [
+    'paid' => [20, fn ($id, $pi) => $pay($id, 2000, $pi)],
+    'split' => [20, function ($id, $pi) use ($pay) { $pay($id, 1200, $pi); $pay($id, 800, $pi . 'b'); }],
+    'refunded' => [20, function ($id, $pi) use ($pay, $refund) { $pay($id, 2000, $pi); $refund(2000); }],
+    'partly refunded' => [20, function ($id, $pi) use ($pay, $refund) { $pay($id, 2000, $pi); $refund(500); }],
+    'failed refund' => [20, function ($id, $pi) use ($pay, $refund, $gateway) {
+        $pay($id, 2000, $pi); $refund(500, 'failed');
+        $gateway->allocateReceiptReturn(Invoice::find($id), $pi, 'domains:late', 500);
+    }],
+    'disputed' => [20, function ($id, $pi) use ($pay, $dispute) { $pay($id, 2000, $pi); $dispute($pi, 2000, 'needs_response'); }],
+    'lost' => [20, function ($id, $pi) use ($pay, $dispute) { $pay($id, 2000, $pi); $dispute($pi, 2000, 'lost'); }],
+    'won' => [20, function ($id, $pi) use ($pay, $dispute, $s) {
+        $pay($id, 2000, $pi); $dispute($pi, 2000, 'lost');
+        $disputed = $s->intent;
+        $pay((int) DB::table('ae_stripe_receipt_entries')->where('dispute_id', 'du_' . $pi)->value('bill_invoice_id'), 2000, $pi . 'bill');
+        $s->intent = $disputed; $dispute($pi, 2000, 'won');
+    }],
+    'won on its own bill' => [100, function ($id, $pi) use ($pay, $dispute) {
+        $pay($id, 6000, $pi); $dispute($pi, 6000, 'lost');
+        App\Helpers\ExtensionHelper::addPayment(Invoice::find($id), null, 75);
+        $dispute($pi, 6000, 'won');
+    }],
+    'credited' => [2, function ($id, $pi) use ($pay, $s) { $s->status = 'failed'; $pay($id, 1200, $pi); $s->status = 'succeeded'; }],
+    'yen' => [20, function ($id, $pi) use ($pay, $refund) { $pay($id, 20, $pi, 'jpy'); $refund(5); }],
+    // Another listed invoice keeps a failed try under this payment's id.
+    'failed copy elsewhere' => [20, function ($id, $pi) use ($pay, &$ids) {
+        $pay($id, 2000, $pi);
+        $copy = InvoiceTransaction::where('transaction_id', $pi)->sole()->replicate()->fill(['invoice_id' => $ids['paid'][$id < 920 ? 0 : 1], 'status' => 'failed']);
+        $copy->saveQuietly();
+    }],
+    // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks-ledger.php.
+    'id in another case' => [20, fn ($id) => $pay($id, 2000, $id < 920 ? 'pi_case' : 'PI_CASE')],
+];
+$queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
+$cost = function (callable $read) use (&$queries) { $before = $queries; $read(); return $queries - $before; };
+$sidebar = $ids = [];
+foreach ([900, 920] as $copy => $first) {
+    // Every invoice first: a lost dispute's new bill takes the next free id.
+    foreach (array_keys($shapes) as $n => $shape) $ids[$shape][] = nativeInvoice($first + $n, $shapes[$shape][0], $shape === 'yen' ? 'JPY' : 'USD')->id;
+    foreach ($shapes as $shape => [, $make]) { $s->refunds = []; $make($ids[$shape][$copy], 'pi_' . $ids[$shape][$copy]); }
+    $sidebar[] = $cost($gateway::refundReviews(...));
+}
+$order = [...array_reverse(array_column($ids, 1)), ...array_column($ids, 0)];
+$list = array_map(fn ($id) => Invoice::find($id), $order);
+$reads = ['facts' => $gateway->receiptPostingFactsFor(...), 'ledger' => $gateway->receiptLedgerProjectionFor(...),
+    'reviews' => fn ($invoices) => invoke($gateway, 'invoiceReversalReviewsFor', $invoices)];
+$listed = array_map(fn ($read) => $read($list), $reads);
+$single = $locked = [];
+foreach ($list as $invoice) {
+    $single['facts'][$invoice->id] = $gateway->receiptPostingFacts($invoice);
+    $single['ledger'][$invoice->id] = $gateway->receiptLedgerProjection($invoice);
+    $single['reviews'][$invoice->id] = $gateway->invoiceReversalReviews($invoice);
+    invoke($gateway, 'withPaymentLock', $invoice, function ($user, $current) use ($gateway, &$locked) {
+        $locked['facts'][$current->id] = ['authoritative' => false] + $gateway->receiptPostingFacts($current, locked: true);
+        $locked['ledger'][$current->id] = $gateway->receiptLedger($current);
+        $locked['reviews'][$current->id] = [];
+        foreach ($locked['ledger'][$current->id] as $row) if ($row['kind'] !== 'allocation') {
+            $locked['reviews'][$current->id][$row['kind'] . ':' . ($row['refund_id'] ?? $row['dispute_id'])] = invoke($gateway, 'reversalReview', $current, (object) $row, $row);
+        }
+    });
+}
+foreach ($reads as $answer => $read) {
+    same("A list gives each invoice the $answer it has alone, in the list's order", $single[$answer], $listed[$answer]);
+    same("The $answer read without a lock match the locked reads", $locked[$answer], $listed[$answer]);
+    $won = array_search($ids['won'][0], $order, true);
+    same("The $answer of one invoice and of twenty take the same queries", $cost(fn () => $read([$list[$won]])), $cost(fn () => $read(array_slice($list, -20))));
+}
+same('Asking for refund reviews takes the same queries, however many invoices were refunded', $sidebar[0], $sidebar[1]);
+$money = fn ($shape) => array_map(fn ($field) => array_sum(array_column($listed['facts'][$ids[$shape][0]]['receipts'], $field)), ['gross', 'refunded', 'credit', 'loss', 'reservation']);
+same('The list holds each kind of invoice', ['paid' => [2000, 0, 0, 0, 0], 'split' => [2000, 0, 0, 0, 0], 'refunded' => [2000, 2000, 0, 0, 0],
+    'partly refunded' => [2000, 500, 0, 0, 0], 'failed refund' => [2000, 0, 0, 0, 0], 'disputed' => [2000, 0, 0, 0, 2000], 'lost' => [2000, 0, 0, 2000, 0],
+    'won' => [2000, 0, 0, 0, 0], 'won on its own bill' => [6000, 0, 0, 0, 0], 'credited' => [1200, 0, 1000, 0, 0], 'yen' => [20, 5, 0, 0, 0],
+    'failed copy elsewhere' => [2000, 0, 0, 0, 0], 'id in another case' => [2000, 0, 0, 0, 0]],
+    array_combine(array_keys($shapes), array_map($money, array_keys($shapes))));
+$asks = array_keys(array_filter($listed['reviews'], fn ($reviews) => array_filter(array_column($reviews, 'needs_review'))));
+$expected = array_merge($ids['failed refund'], $ids['disputed'], $ids['won'], $ids['won on its own bill']);
+sort($asks); sort($expected);
+same('Staff review only the failed refund, the open dispute and what was paid twice', $expected, $asks);
+// The second copy's payments go to another customer. Each account's disputes read the same alone and beside the others.
+$gateway->withReceiptScope($staff->id, function () use ($ids, $staff) {
+    DB::statement('PRAGMA defer_foreign_keys = ON'); // A receipt and its invoice name the same customer.
+    foreach (['ae_stripe_receipts' => 'invoice_id', 'invoices' => 'id'] as $table => $key) DB::table($table)->whereIn($key, array_column($ids, 1))->update(['user_id' => $staff->id]);
+});
+$accounts = [$staff, $restricted[0], $owner];
+$alone = [];
+foreach ($accounts as $account) $alone[$account->id] = $gateway->accountDisputes($account);
+same("A list gives each account the disputes it has alone, in the list's order", $alone, $gateway->accountDisputesFor($accounts));
+$disputed = fn (int $copy) => [[$ids['disputed'][$copy], 'open'], [$ids['lost'][$copy], 'lost'], [$ids['won'][$copy], 'won'], [$ids['won on its own bill'][$copy], 'won']];
+same('Each account has only its own disputes, and one without any has none', [$disputed(1), [], $disputed(0)],
+    array_values(array_map(fn ($rows) => array_map(fn ($row) => [$row['invoice_id'], $row['state']], $rows), $alone)));
+same('The disputes of one account and of three take one query', [1, 1], [$cost(fn () => $gateway->accountDisputes($owner)), $cost(fn () => $gateway->accountDisputesFor($accounts))]);
+same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
+nativeInvoice(960, 20, 'USD');
+$pay(960, 800, 'pi_960b'); $refund(100, 'pending');
+$pay(960, 1200, 'pi_960'); $refund(500, 'pending');
+DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_960b')->update(['kind' => 'damaged']);
+same('A damaged entry on another payment does not hide a refund staff must review', [...$ids['failed refund'], 960], $gateway::refundReviews());
+
+require __DIR__ . '/reversal-review.php';
