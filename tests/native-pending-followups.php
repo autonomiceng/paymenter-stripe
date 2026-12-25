@@ -92,5 +92,12 @@ if ($case === 'final-render-pcre') {
     $invoke('pruneSavedMethodNotices');
     $assert((bool) DB::table('ae_stripe_card_saves')->where('id', $receipt)->value('notice_consumed'), 'Pruning preserves payment/consent receipts and prevents replay revival.');
     $assert(DB::table('ae_stripe_card_notices')->count() === 1 && $stored($live) !== null, 'Retention removes abandoned pending and ready notices while preserving recoverable work.');
+} elseif ($case === 'followup-ineligible') {
+    // A subscription that pays the service retires its pending Auto Pay request before a card is bound.
+    $setDefault(); $service = $createWaiting();
+    $assert($pending($service), 'Fixture has pending work.');
+    $service->update(['subscription_id' => 'sub_existing']);
+    $invoke('retryAutoPayInheritance');
+    $assert(!$pending($service) && $service->fresh()->billing_agreement_id === null, 'A service a subscription pays gets no Auto Pay card.');
 } else throw new RuntimeException('Unknown follow-up case');
 echo "PASS: $checks pending follow-up checks ($case, $theme)\n";

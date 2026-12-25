@@ -66,5 +66,9 @@ if ($case === 'polish-staff') {
     });
     invoke($gateway, 'retryAutoPayInheritance');
     $assert($fired && !$pending($service) && $service->fresh()->billing_agreement_id === null, 'An in-flight worker cannot restore an explicit opt-out.');
+} elseif ($case === 'polish-generation') {
+    seedAutoPay($user, $old->id, columns: ['consent_generation' => 1]);
+    invoke($gateway, 'retryAutoPayInheritance');
+    $assert(!$pending($service) && !$service->fresh()->billing_agreement_id, 'New consent for the same card cannot revive an older request.');
 } else throw new RuntimeException('Unknown polish case');
 echo "PASS: $checks pending polish checks ($case, $theme)\n";
