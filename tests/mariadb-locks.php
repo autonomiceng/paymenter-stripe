@@ -280,6 +280,8 @@ $cases = [
         'b' => fn ($gateway) => DB::transaction(function () use ($gateway) {
             return $gateway->cancelInvoicePayments(Invoice::whereKey(901)->lockForUpdate()->firstOrFail());
         }), 'check' => fn ($results) => $results['a']['ok'] === 'checked' && $results['b']['ok'] === false && Invoice::find(901)->status === 'pending'],
+];
+$cases += [
     'notice-retry-scope' => ['seed' => function () {
         customerInvoice(7, 591); customerInvoice(8, 592);
         foreach (['ae_stripe_attempt_review', 'ae_stripe_payment_refused', 'ae_stripe_access_refused', 'ae_stripe_payment_review',
@@ -406,6 +408,8 @@ $cases = [
     'b' => fn ($gateway) => invoke($gateway, 'sendAttemptReview', Invoice::find(572)) ?? 'reviewed',
     'check' => fn () => DB::table('audits')->where('event', 'ae_stripe_attempt_review')->count() === 2
         && DB::table('notifications')->where('title', 'Stripe payment needs review')->count() === 4],
+];
+$cases += [
     // Both public Pay returns finish preparation before overlapping final card saves.
     'pay-return-card-save' => ['prepared_b' => true, 'seed' => function () {
             foreach (['cache' => false, 'cache_locks' => true] as $table => $locks) {
