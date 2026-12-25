@@ -91,22 +91,16 @@ final class Webhook
 
         switch (self::EVENTS[$event->type][0] ?? null) {
             case 'intentProcessing':
-                $paymentIntent = $event->data->object; // contains a StripePaymentIntent
-                if (!isset($paymentIntent->metadata->invoice_id)) {
-                    break;
-                }
-                $this->intents->recordIntentPayment($paymentIntent, 'processing');
+                if (!isset($object->metadata->invoice_id)) break;
+                $this->intents->recordIntentPayment($object, 'processing');
                 break;
             case 'intentSucceeded':
-                $paymentIntent = $event->data->object; // contains a StripePaymentIntent
-                if (!isset($paymentIntent->metadata->invoice_id)) {
-                    break;
-                }
-                $this->intents->recordIntentPayment($paymentIntent, 'succeeded');
+                if (!isset($object->metadata->invoice_id)) break;
+                $this->intents->recordIntentPayment($object, 'succeeded');
                 try {
-                    $this->afterPayment->savePaidMethod($paymentIntent);
+                    $this->afterPayment->savePaidMethod($object);
                 } catch (DisplayException $e) {
-                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $paymentIntent->metadata->invoice_id ?? null, 'reason' => $e->getMessage()]);
+                    $this->savedNotices->noticeWarning('AeStripe saved method refused', ['invoice_id' => $object->metadata->invoice_id, 'reason' => $e->getMessage()]);
                 }
                 break;
             case 'intentFailed':
