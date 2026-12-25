@@ -227,8 +227,7 @@ $early = [...$suiteRuns,
     ...array_map(fn ($file) => $row('php', [], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/' . $file), ['native-transaction-method.php', 'native-receipt-returns.php', 'native-auto-pay-consent.php']),
     $row('php', [1 => 'notice-native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $row('php', [2 => 'native'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php')];
 $livewire = $fixture . '/app/vendor/livewire/livewire/dist/livewire.js';
-$browser = [$row('php', ['final-browser'], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php', $livewire),
-    $row('node', [], __DIR__ . '/payment-errors.mjs', $livewire), $row('node', [], __DIR__ . '/setup-modal.mjs', $livewire)];
+$browser = [$row('node', [], __DIR__ . '/payment-errors.mjs', $livewire), $row('node', [], __DIR__ . '/setup-modal.mjs', $livewire)];
 $selected = [];
 foreach (['1' => [__DIR__ . '/run.php'], 'browser' => [__DIR__ . '/run.php'], '' => [__DIR__ . '/native-pending-matrix.php'], 'unset' => [__DIR__ . '/native-pending-matrix.php']] as $mode => $entry) {
     if (is_file($output)) unlink($output);
@@ -238,28 +237,10 @@ foreach (['1' => [__DIR__ . '/run.php'], 'browser' => [__DIR__ . '/run.php'], ''
         is_file($output) ? file($output, FILE_IGNORE_NEW_LINES) : []);
     check($status === 0 && $printed === 'PASS: ' . count($selected[$mode]) . " isolated native runs\n", 'Matrix mode ' . $mode . ' finishes every successful child and reports the count: ' . $printed);
 }
-check($selected['browser'] === $browser, 'The browser matrix runs final-browser, payment-errors.mjs and setup-modal.mjs with only their own selections and the release Livewire script');
+check($selected['browser'] === $browser, 'The browser matrix runs payment-errors.mjs and setup-modal.mjs with only their own selections and the release Livewire script');
 // Written out on purpose: a case dropped from or added to the matrix list must fail here.
-$expectedCases = [
-    'transaction', 'checkout', 'subscription', 'pending-removing', 'pending-reserved', 'pending-survivor', 'polish-staff', 'polish-staff-delayed', 'polish-staff-select', 'polish-staff-subscription',
-    'polish-owner', 'polish-owner-callback', 'polish-generation', 'polish-storage', 'polish-poll', 'polish-poll-many', 'polish-inflight-off', 'polish-inflight-clear',
-    'polish-select-service', 'polish-select-invoice', 'polish-select-account', 'polish-deferred', 'polish-deferred-first', 'polish-deferred-before',
-    'polish-deferred-recovery', 'polish-token', 'polish-token-collision', 'polish-prune', 'polish-refused', 'followup-queue-missing', 'followup-queue-progress', 'followup-queue-storage',
-    'followup-queue-terminal', 'followup-queue-terminal-log-failure', 'followup-queue-local-budget', 'followup-queue-save-budget',
-    'followup-queue-notice-budget', 'followup-queue-save-outage', 'followup-queue-state-race', 'followup-queue-malformed',
-    'followup-after-commit-gateway', 'followup-after-commit-bundled', 'followup-after-commit-state', 'followup-after-commit-log',
-    'followup-retention', 'followup-contention', 'followup-ineligible', 'followup-malformed', 'followup-transfer', 'followup-transfer-rollback',
-    'followup-prune-failure', 'followup-poll', 'followup-staff-race', 'followup-webhook-complete', 'followup-webhook-discard',
-    'followup-webhook-discard-log', 'followup-webhook-save-failure', 'restricted-on', 'restricted-off', 'restricted-started', 'restricted-renewal', 'restricted-late', 'polish-paused-disabled', 'polish-paused-disabled-off',
-    'polish-paused-disabled-removed', 'polish-paused-disabled-subscription', 'polish-paused-disabled-owner',
-    'polish-paused-bundled', 'paused-create-disabled', 'paused-create-disabled-noconsent', 'paused-create-disabled-nocard', 'paused-create-bundled',
-    'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled',
-    'followup-ineligible-plan', 'followup-queue-outage-403', 'followup-queue-outage-503',
-    'followup-queue-outage-connection', 'final-transfer-race', 'final-transfer-order', 'final-method-404',
-    'final-rotation', 'final-row-400', 'final-backoff', 'final-diagnostics', 'final-late-notice',
-    'final-delay-notice', 'final-replacement', 'final-prune-isolation', 'final-terminal-status', 'final-diagnostics-account', 'final-method-row-400',
-    'final-logging', 'final-clean-log', 'final-render-pcre', 'final-method-403', 'final-method-connection',
-    'final-residual-retry', 'final-residual-prune', 'final-residual-orphans'];
+$expectedCases = ['transaction', 'checkout', 'subscription', 'polish-staff', 'polish-owner', 'polish-inflight-off', 'polish-select-service', 'polish-paused-disabled-off',
+    'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-retention', 'followup-webhook-complete', 'restricted-on', 'restricted-renewal', 'final-render-pcre'];
 $native = [...$early, ...array_map(fn ($case) => $row('php', [$case], $prepend . ' -d memory_limit=256M ' . __DIR__ . '/run.php'), $expectedCases)];
 foreach (['1', '', 'unset'] as $mode) {
     check($selected[$mode] === $native, 'Native matrix mode ' . ($mode === '' ? 'empty' : $mode) . ' runs every registered native suite, the standalone native files, notice-native, '

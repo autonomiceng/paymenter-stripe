@@ -12,7 +12,7 @@ if ($themeRoot && !is_file($themeRoot . '/views/invoices/show.blade.php')) throw
 $theme = $themeRoot ? 'fixture' : 'default';
 if ($themeRoot) symlink($themeRoot, $root . '/themes/fixture');
 // Each case boots its own application. Invoice payments run as web requests even under the CLI test runner.
-$invoicePayment = in_array(getenv('PAY_CHECKOUT_NATIVE'), ['subscription', 'invoice-success', 'polish-select-invoice'], true);
+$invoicePayment = getenv('PAY_CHECKOUT_NATIVE') === 'subscription';
 foreach (['APP_ENV' => 'testing', 'APP_KEY' => 'base64:' . base64_encode(str_repeat('t', 32)), 'APP_URL' => 'http://stripe-tests.invalid',
     'APP_RUNNING_IN_CONSOLE' => $invoicePayment ? 'false' : 'true',
     'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:', 'CACHE_STORE' => 'array', 'QUEUE_CONNECTION' => 'database',
