@@ -201,6 +201,32 @@ $sentences = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->
 $told = array_map(fn ($sentence) => str_contains($sentence, 'returned.example'), $sentences);
 same('Only the refund of exactly the cancelled domain\'s share names the domain', [false, true], $told);
 check(str_contains($sentences[0], e($i->number)), 'A refund that names no order names its invoice in the sentence');
+check(!array_filter(['$12.41', 'returned.example', e($i->number)], fn ($fact) => !str_contains($sentences[1], $fact)),
+    'The refund of a cancelled order names its amount, domain and invoice in the sentence');
+// A staff refund of the whole invoice in every state it can reach: each notice says the amount and the invoice.
+Illuminate\Support\Facades\Mail::fake();
+[$i, $s] = $withPayment(2000, 20);
+DB::table('ae_stripe_transaction_methods')->updateOrInsert(['invoice_transaction_id' => $i->transactions()->sole()->id], ['label' => 'Visa **** 4242']);
+$s->status = 'pending';
+$permissions = $staffRole->permissions;
+$staffRole->update(['permissions' => [...$permissions, 'admin.invoice_transactions.update']]);
+auth()->login($staff);
+$gateway->refundPayment($i, $i->transactions()->sole()->id, 'staff:' . Illuminate\Support\Str::uuid(), 2000, 'Duplicate service');
+auth()->logout();
+$staffRole->update(['permissions' => $permissions]);
+foreach (['requires_action', 'succeeded', 'failed'] as $stripeSays) {
+    current($s->refunds)->status = $stripeSays;
+    $gateway->webhook(eventRequest(clone current($s->refunds), type: $stripeSays === 'failed' ? 'refund.failed' : 'refund.updated'));
+}
+$drainReturnMail();
+$told = $noticesTo($owner->id);
+$mailed = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
+same('Pending, review, sent and credited are each told once, and the last two by email', [4, 2], [count($told), count($mailed)]);
+foreach ([...array_column($told, 'body'), ...$mailed] as $sentence) check(str_contains($sentence, '$20.00') && str_contains($sentence, $i->number),
+    'Every refund notice names its amount and invoice: ' . $sentence);
+$item = rtrim($i->items()->first()->description, '.');
+check(str_contains($mailed[0], '4242') && str_contains($mailed[0], e($item)) && str_contains($mailed[1], e($item)),
+    'A refund of the whole invoice names the card it went to, and what was billed');
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
