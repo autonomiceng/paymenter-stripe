@@ -26,7 +26,7 @@ sandbox checks are pending. Complete them before accepting live payments.
 - [Settings and consent](docs/settings.md), including legacy redisplay limits.
 - [Move from Stripe Gateway](docs/migrating-from-bundled.md): one action hands the bundled gateway's saved cards
   to AE Stripe, removes it and turns off its webhook, with Undo while AE Stripe holds no payment and no card of its own.
-- [Offline tests and sandbox verification](docs/verification.md).
+- [Verification](docs/verification.md): hosting needs, upgrade and release checks.
 
 Follow [Contributing](CONTRIBUTING.md) to run the offline tests with the pinned Domains checkout and Paymenter’s
 Brick Math. Build with `python3 tools/build_release.py --output dist/AeStripe.zip`.

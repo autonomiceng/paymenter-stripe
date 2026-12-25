@@ -197,10 +197,7 @@ A void means AE Stripe never sent the return key and a recorded reversal blocked
 It does not prove Stripe has no other reversal; the caller is responsible for recovery
 when later reversals are recorded. For a void, a disputed charge needs any recorded dispute
 on that receipt (the flag stays set after closure). Without one, the allocation stays in review
-and due for retry. A complete refund list records each foreign refund it shows, through the
-same writer and terminal-failure rule as its webhook, and commits it in its own pass before the
-retry decides or skips the allocation. A skipped decision or a rolled back settlement keeps it.
-When a return or reversal frees funding, the native Paid transition runs in its own
+and due for retry. When a return or reversal frees funding, the native Paid transition runs in its own
 locked transaction after the observation commits, including when a new signed loss or credit
 row fires a native settlement event. Lock conflicts retry in that transaction.
 If settlement fails before the Paid write commits, the error is reported and the invoice remains
@@ -211,24 +208,12 @@ the invoice stays Paid. Changing its status does not rerun that processing, so l
 check each invoice item and finish what is missing (renew the service, complete the upgrade or add
 the credit). In either case, do not record another payment.
 
-An allocation that cannot void and covers the whole receipt completes without a send
-when Stripe shows exactly one refund outside this ledger, on the same charge and currency,
-for the whole receipt, with the charge fully refunded and every recorded dispute won or
-closed (the disputed flag then needs a recorded dispute). The ledger must record that
-refund, and no other foreign refund, as succeeded. Our own refund must be absent or have
-failed; a known own refund ID is replaced only when the list shows that refund failed.
-That refund becomes `refund_id`, the state becomes `refunded` and the refund contributes
-once to the original receipt. A recorded failure of that refund refuses the match; a failure
-recorded after the match returns the allocation to review and due in the same commit,
-withdrawing that refund's cash contribution. Both run under the payment lock, so either order ends in review and due. A
-recorded outside refund bars our send, even after it fails. Any other refund
-outside this ledger, a partial one included, keeps the allocation in review and due; its
-reason lists the Stripe refunds and disputes found. Nothing more is sent or credited, and later Stripe evidence is matched automatically.
+A refund made outside this ledger bars our send, even after it fails. When it is the only one, refunds the whole
+receipt and every recorded dispute is won or closed, the allocation completes as `refunded` with that refund and
+sends nothing. Any other outside refund, a partial one included, keeps the allocation in review with a reason listing
+what Stripe shows; later Stripe evidence is matched automatically.
 
-The extension's install/upgrade hook creates `ae_stripe_receipts` and
-`ae_stripe_receipt_entries`. Each intent has one verified receipt. Typed entries
-are unique within the receipt and indexed by due time for workers. The shared lock order serializes reservations and completion. Keep
-completed rows permanently. Nothing is stored in the native profile properties.
+Each PaymentIntent has one verified receipt in the extension's own tables; keep completed rows permanently.
 A confirmed card refund changes the original positive transaction's native
 `refunded_amount`, once per distinct confirmed refund ID. Allocation workflow
 state is independent of the last confirmed cash outcome. A failed owned refund
@@ -258,13 +243,10 @@ Native transaction and receipt binding restrictions, including staff recovery,
 are described in the [README](../README.md). While AE Stripe boots, transaction
 restrictions also recognize its soft-deleted gateway row. Unrelated invoices and users retain native permissions.
 
-At each Paymenter upgrade, compare core's refund recorder and note model with this
-projection, then run the receipt return suites against the new release (see
-[verification](verification.md#offline-checks)). Rerun the Domains paid-refunds test,
-`tests/native-paid-refunds-test.php`, with its `AE_COMMIT` (Domains `scripts/native.py`)
-set to this candidate: the Domains harness loads only its pinned AE Stripe revision, so
-an unpaired run checks an older projection. In both, a confirmed refund and its replay
-leave one credit note and a zero invoice balance.
+At each Paymenter upgrade, compare core's refund recorder and credit note model with this projection, then run the
+receipt return suites (`php tests/run.php --receipt-returns`) against the new release. Run Domains' paid-refund test
+with its AE Stripe pin set to this candidate: its harness loads only the pinned revision, so an unpaired run checks
+an older projection. In both, a confirmed refund and its replay leave one credit note and a zero invoice balance.
 
 A successful checkout payment on a closed invoice
 reserves its whole receipt as `excess` and records the original gross receipt
@@ -273,10 +255,6 @@ refund or credit without reopening the invoice. Only pending invoices may enter
 native settlement on an AE transaction write; fee-only changes never settle an
 invoice. Domains must not use funds
 reserved for this return or independently credit or refund the receipt.
-
-Checkout-attempt retirement clears only the invoice's debit in `ae_stripe_attempts` after
-settlement/review. The extension allocation, first-send marker and later recovery
-remain intact; retiring the form cannot discard a pending closed-invoice return.
 
 Owned `refund.created`, `refund.failed` and `refund.updated` events run the sweep's step
 at once: read Stripe, then record the result under the same locks. A completed return
@@ -303,9 +281,8 @@ Never clear a reservation to retry.
 A successful checkout payment on an already paid invoice is
 recorded in full. Each validated excess reserves an entry in the settlement
 transaction. After
-commit, AE Stripe returns the excess to the original method. The five-minute
-`ae-stripe:receipt-returns` task selects up to 100 indexed due allocations and stops
-while Stripe cannot answer or refuses the key. Refund read/write access is required.
+commit, AE Stripe returns the excess to the original method through the five-minute sweep above. Refund read and
+write access is required.
 
 Each immutable allocation has a payment/allocation/amount-bound idempotency key.
 Recovery verifies customer, currency, dispute status and complete refund history
@@ -327,20 +304,6 @@ with its notices in the outbox, which retries failed deliveries. After eight fai
 attempts at a customer email, staff who can view Email logs get one notice that opens its failed entry there,
 with the address and the error. Check whether it
 arrived before contacting the customer: a failure can come after the mail server accepted it.
-Exercise both pending-to-refunded and pending-to-credit
-with notice insertion interrupted after settlement, then recover by the sweep alone.
-
-A successful checkout payment on a closed invoice
-returns the whole receipt automatically.
-The gross receipt is recorded immediately, suppressing transaction events on
-the closed invoice and preventing activation. Verify with native observers and the
-combined stale-form authentication/cancellation flow. The pending return and closed
-invoice state veto funding decisions independently of the native balance; AE Stripe's
-`excess` allocation owns the receipt. Check both Domains scans before and after the
-return, with duplicate webhook, return-page and scheduler deliveries.
-Interrupt the first recovery, then run only the receipt sweep: it must return the
-whole receipt once. Ending the payment attempt must preserve the return allocation
-and its recovery markers.
 
 Unmatched external refunds, disputes, incomplete history and expired unknown sends surface
 an invoice-linked problem and resolution path. Access problems keep retrying;
@@ -351,10 +314,6 @@ Dashboard are not coordinated with this flow; Dashboard actions are not serializ
 with API reads.
 
 ## Refund and dispute observations
-
-`Receipts/Observations.php` records what Stripe reports on a receipt;
-`Receipts/Returns.php` sends returns and keeps their state;
-`Receipts/ReturnNotices.php` words their audit, notices and mail.
 
 Dashboard refunds (`refund.created`, `refund.updated`, `refund.failed`) and disputes
 (`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
