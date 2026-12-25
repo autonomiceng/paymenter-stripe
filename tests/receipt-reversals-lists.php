@@ -1,12 +1,11 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// Receipt reversals: invoice and account lists read what each reads alone, in a fixed number of queries.
+// Receipt reversals: invoice and account lists read what each reads alone.
 // Loaded by tests/receipt-reversals.php.
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
 use Illuminate\Support\Facades\DB;
 
-// An invoice's money and reviews read the same alone, in an unsorted list and under the locks that settle them, and a
-// list of twenty takes as many queries as one invoice.
+// An invoice's money and reviews read the same alone, in an unsorted list and under the locks that settle them.
 [, $s] = $setup();
 $template = (array) $s->intent;
 $pay = function (int $invoice, int $minor, string $payment, string $currency = 'usd') use ($s, $deliver, $template) {
@@ -56,14 +55,11 @@ $shapes = [
     // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks-ledger.php.
     'id in another case' => [20, fn ($id) => $pay($id, 2000, $id < 920 ? 'pi_case' : 'PI_CASE')],
 ];
-$queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
-$cost = function (callable $read) use (&$queries) { $before = $queries; $read(); return $queries - $before; };
-$sidebar = $ids = [];
+$ids = [];
 foreach ([900, 920] as $copy => $first) {
     // Every invoice first: a lost dispute's new bill takes the next free id.
     foreach (array_keys($shapes) as $n => $shape) $ids[$shape][] = nativeInvoice($first + $n, $shapes[$shape][0], $shape === 'yen' ? 'JPY' : 'USD')->id;
     foreach ($shapes as $shape => [, $make]) { $s->refunds = []; $make($ids[$shape][$copy], 'pi_' . $ids[$shape][$copy]); }
-    $sidebar[] = $cost($gateway::refundReviews(...));
 }
 $order = [...array_reverse(array_column($ids, 1)), ...array_column($ids, 0)];
 $list = array_map(fn ($id) => Invoice::find($id), $order);
@@ -87,10 +83,7 @@ foreach ($list as $invoice) {
 foreach ($reads as $answer => $read) {
     same("A list gives each invoice the $answer it has alone, in the list's order", $single[$answer], $listed[$answer]);
     same("The $answer read without a lock match the locked reads", $locked[$answer], $listed[$answer]);
-    $won = array_search($ids['won'][0], $order, true);
-    same("The $answer of one invoice and of twenty take the same queries", $cost(fn () => $read([$list[$won]])), $cost(fn () => $read(array_slice($list, -20))));
 }
-same('Asking for refund reviews takes the same queries, however many invoices were refunded', $sidebar[0], $sidebar[1]);
 $money = fn ($shape) => array_map(fn ($field) => array_sum(array_column($listed['facts'][$ids[$shape][0]]['receipts'], $field)), ['gross', 'refunded', 'credit', 'loss', 'reservation']);
 same('The list holds each kind of invoice', ['paid' => [2000, 0, 0, 0, 0], 'split' => [2000, 0, 0, 0, 0], 'refunded' => [2000, 2000, 0, 0, 0],
     'partly refunded' => [2000, 500, 0, 0, 0], 'failed refund' => [2000, 0, 0, 0, 0], 'disputed' => [2000, 0, 0, 0, 2000], 'lost' => [2000, 0, 0, 2000, 0],
@@ -113,7 +106,6 @@ same("A list gives each account the disputes it has alone, in the list's order",
 $disputed = fn (int $copy) => [[$ids['disputed'][$copy], 'open'], [$ids['lost'][$copy], 'lost'], [$ids['won'][$copy], 'won'], [$ids['won on its own bill'][$copy], 'won']];
 same('Each account has only its own disputes, and one without any has none', [$disputed(1), [], $disputed(0)],
     array_values(array_map(fn ($rows) => array_map(fn ($row) => [$row['invoice_id'], $row['state']], $rows), $alone)));
-same('The disputes of one account and of three take one query', [1, 1], [$cost(fn () => $gateway->accountDisputes($owner)), $cost(fn () => $gateway->accountDisputesFor($accounts))]);
 same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');

@@ -63,9 +63,6 @@ final class Observations
         if (!$owned = $this->ownedPayment($warning)) return;
         [, $invoice, $payment] = $owned;
         abort_unless($payment && is_string($warning->id ?? null), 409);
-        // Stripe redelivers the event as it first was, so read whether the payment has been refunded or disputed since.
-        $charge = $this->client->request('get', '/charges/' . $warning->charge);
-        if (($charge->refunded ?? false) || ($charge->disputed ?? false)) return;
         // The whole payment, even after a partial refund: a bank can still dispute the full amount.
         $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
         Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
