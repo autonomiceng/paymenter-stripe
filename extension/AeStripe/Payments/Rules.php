@@ -123,17 +123,17 @@ final class Rules
         return $fact->received === 0 && in_array(Attempt::rule($fact), [Outcome::Action, Outcome::Pending, Outcome::Declined], true);
     }
 
-    public static function paymentMatchesAttempt($intent, $user, $invoice, ?object $attempt): bool
+    public static function paymentMatchesAttempt($intent, $invoice, ?object $attempt): bool
     {
         return $attempt?->intent_id !== null && ($intent->id ?? null) === $attempt->intent_id
             && in_array($intent->metadata->invoice_id ?? null, [$invoice->id, (string) $invoice->id], true)
             && ($intent->customer ?? null) === $attempt->customer;
     }
 
-    public static function verifiedPaymentCancellation($intent, $user, $invoice, ?object $attempt): bool
+    public static function verifiedPaymentCancellation($intent, $invoice, ?object $attempt): bool
     {
         return IntentRead::classify($intent) === IntentRead::Canceled && ($intent->amount_received ?? null) === 0
-            && self::paymentMatchesAttempt($intent, $user, $invoice, $attempt);
+            && self::paymentMatchesAttempt($intent, $invoice, $attempt);
     }
 
     /**

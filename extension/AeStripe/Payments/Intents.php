@@ -33,7 +33,7 @@ final class Intents
             $attempt = Attempt::find($user, $current);
             // A refusal or release closes only a row this intent is bound to.
             return in_array($outcome, [Outcome::Declined, Outcome::Released], true) && $attempt && $attempt->intent_id === $fact->id
-                && !Rules::paymentMatchesAttempt($fact->intent, $user, $current, $attempt) ? Outcome::Pending : $outcome;
+                && !Rules::paymentMatchesAttempt($fact->intent, $current, $attempt) ? Outcome::Pending : $outcome;
         });
         if ($outcome === Outcome::Declined) $this->recordIntentPayment($fact->intent, 'failed', directDecline: true);
         if ($outcome !== Outcome::Paid) return $outcome;
@@ -78,7 +78,7 @@ final class Intents
             if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
                 $this->refusals->renewalRefused($user, $current, $intent);
                 $this->refusals->endAttempt($user, $current);
-            } elseif ($outcome === Outcome::Released && Rules::paymentMatchesAttempt($intent, $user, $current, $attempt)) {
+            } elseif ($outcome === Outcome::Released && Rules::paymentMatchesAttempt($intent, $current, $attempt)) {
                 $this->refusals->endAttempt($user, $current, unfunded: true);
             }
         });

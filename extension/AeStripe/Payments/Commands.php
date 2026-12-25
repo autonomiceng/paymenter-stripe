@@ -183,7 +183,7 @@ final class Commands
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
             if (!Attempt::same($stored, $command)) return; // Already ended.
-            if (!Rules::verifiedPaymentCancellation($answer, $user, $current, $stored)) Rules::paymentPending();
+            if (!Rules::verifiedPaymentCancellation($answer, $current, $stored)) Rules::paymentPending();
             if ($recovered && $stored->by_customer && $stored->agreement_id !== null && $stored->step === null) {
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? self::AMOUNT_CHANGED
                     : ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id) ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
@@ -284,7 +284,7 @@ final class Commands
                 $renewal = Attempt::schedule($user, $current);
                 Renewals::requireDomainsRenewalAttempt($stored, $renewal, $expectedRenewalKey);
                 $step = Attempt::step($stored, $fact, $ownerKey, isset($params['confirmation_token']), $recovering);
-                if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $user, $current, $stored)
+                if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return [$intent, $stored]; // Nothing to send: the read below already decides.
                 $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $check);

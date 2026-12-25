@@ -84,7 +84,7 @@ final class Checkout
             \Illuminate\Support\Facades\Log::warning('AeStripe Pay lock conflict', ['invoice_id' => $invoice->id]);
             throw new DisplayException(self::NOT_PREPARED);
         }
-        if ($intent && !Rules::paymentMatchesAttempt($intent, $invoice->user, $invoice, $attempt)) Rules::paymentPending();
+        if ($intent && !Rules::paymentMatchesAttempt($intent, $invoice, $attempt)) Rules::paymentPending();
         $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : null;
         $outcome = $fact ? $this->intents->observeIntent($invoice, $fact) : null;
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
