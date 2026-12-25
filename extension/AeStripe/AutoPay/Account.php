@@ -248,9 +248,7 @@ final class Account
     public static function autoPayServices(User $user): array
     {
         $services = [];
-        foreach (Service::where('user_id', $user->id)->get() as $service) {
-            if ($service->user_id == $user->id && !$service->subscription_id) $services[] = $service;
-        }
+        foreach (Service::where('user_id', $user->id)->get() as $service) if (!$service->subscription_id) $services[] = $service;
         return $services;
     }
 
