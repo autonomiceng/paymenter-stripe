@@ -4,7 +4,7 @@ use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, BillingAgreement, Gateway, Invoice, Notification, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest, RenewalState, Rules};
 
 $run('sending-currency-changed', function ($invoice, $stripe) use ($gateway) {
     $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm never reached Stripe');
@@ -416,6 +416,13 @@ $run('between-locks', function ($invoice, $stripe) use ($gateway) {
         'A balance change between creation and confirmation stops the frozen send');
     $stripe->beforeCreate = null; $gateway->charge($invoice, 20, new BillingAgreement);
     same('Balance changes between creation and confirmation cannot overcharge', 1200, $stripe->charges[0][1]);
+});
+
+$run('paid-between-locks', function ($invoice, $stripe) use ($gateway) {
+    // Staff mark the invoice paid while its payment is created: the confirmation is not sent.
+    $stripe->beforeCreate = function () use ($invoice) { $invoice->status = 'paid'; };
+    same('An invoice marked paid between creation and confirmation sends nothing to charge', [Rules::NO_PAYMENT_DUE, [], []],
+        [paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement)), $stripe->confirms, $stripe->charges]);
 });
 
 $run('refusal', function ($invoice, $stripe) use ($gateway) {

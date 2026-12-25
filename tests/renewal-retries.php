@@ -55,7 +55,7 @@ $interruptedRenewal = function ($invoice, $stripe) use ($gateway, $renewalFixtur
     same('The native reservation has an interrupted send', 'sent', (checkoutCommand($invoice)['state'] ?? null));
     return $service;
 };
-foreach (['off-on', 'unchanged'] as $mode) {
+foreach (['off-on', 'unchanged', 'on-again'] as $mode) {
     $run('renewal-sending-consent-' . $mode, function ($invoice, $stripe) use ($gateway, $interruptedRenewal, $choice, $mode) {
         $service = $interruptedRenewal($invoice, $stripe);
         if ($mode === 'off-on') $gateway->saveAutoPayDefault(new \Illuminate\Http\Request(['enabled' => false]));
