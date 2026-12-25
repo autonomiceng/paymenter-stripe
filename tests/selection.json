@@ -86,7 +86,7 @@
         "tests/native-cleanup-bindings.php", "tests/native-pending-polish.php", "tests/native-receipt-returns.php",
         "tests/native-render-failure.php", "tests/native-suite.php", "tests/native-transaction-method.php", "tests/receipt-return-guards.php",
         "tests/receipt-return-guards-messages.php", "tests/receipt-return-guards-writes.php", "tests/receipt-return-notices.php",
-        "tests/receipt-return-recovery.php",
+        "tests/receipt-return-recovery.php", "tests/receipt-return-recovery-allocations.php", "tests/receipt-return-recovery-outside.php",
         "tests/receipt-reversals.php", "tests/receipt-reversals-disputes.php", "tests/receipt-reversals-events.php",
         "tests/receipt-reversals-lists.php", "tests/receipt-reversals-losses.php", "tests/receipt-reversals-staff.php", "tests/reversal-review.php", "tests/settlement-regressions.php"
       ],
