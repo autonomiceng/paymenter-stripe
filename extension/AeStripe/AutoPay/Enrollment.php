@@ -10,7 +10,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, Index};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Service, User};
+use App\Models\{BillingAgreement, User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -45,7 +45,7 @@ final class Enrollment
         }
         $services = 0;
         foreach (Account::autoPayServices($user) as $service) {
-            if (($service->plan?->type ?? null) !== 'recurring' || $service->status === Service::STATUS_CANCELLED) continue;
+            if (!Account::linksService($service)) continue;
             if ($service->billing_agreement_id != $agreement->id) $service->update(['billing_agreement_id' => (int) $agreement->id]);
             Account::clearPendingAutoPay($service);
             $services++;

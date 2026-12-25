@@ -38,8 +38,7 @@ final class Inheritance
     // A pause or active bundled Stripe still records the work; binding waits until AE Stripe takes card payments again.
     public function applyNewServiceAutoPay(Service $service): void
     {
-        if ($service->billing_agreement_id || $service->subscription_id
-            || ($service->plan?->type ?? null) !== 'recurring' || $service->status === Service::STATUS_CANCELLED) return;
+        if ($service->billing_agreement_id || $service->subscription_id || !Account::linksService($service)) return;
         $owner = User::where('id', $service->user_id)->firstOrFail();
         if (!$consent = Account::consented($owner)) return;
         $pending = new PendingRow((int) $service->id, (int) $owner->id, $consent->consentGeneration);
@@ -71,8 +70,7 @@ final class Inheritance
                 // Cleanup can move this consent to a verified same-card survivor without renewing it.
                 $consent = $user ? Account::consented($user) : null;
                 if ($consent?->consentGeneration !== $pending->consentGeneration || $pending->userId != $ownerId
-                    || $service->billing_agreement_id || $service->subscription_id || ($service->plan?->type ?? null) !== 'recurring'
-                    || $service->status === Service::STATUS_CANCELLED) {
+                    || $service->billing_agreement_id || $service->subscription_id || !Account::linksService($service)) {
                     Account::clearPendingAutoPay($service);
                     return;
                 }
@@ -103,7 +101,7 @@ final class Inheritance
         foreach ($services as $service) {
             $pending = Account::pendingAutoPay($service);
             if ($service->user_id != Auth::id() || $service->billing_agreement_id || $pending?->userId != Auth::id()
-                || $service->subscription_id || $service->status === Service::STATUS_CANCELLED || ($service->plan?->type ?? null) !== 'recurring') continue;
+                || $service->subscription_id || !Account::linksService($service)) continue;
             $state = BundledGateway::takesPayments() ? 'pending' : 'paused';
             $states[$service->id] = [$state, $pending->consentGeneration];
         }

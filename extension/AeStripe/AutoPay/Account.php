@@ -71,8 +71,7 @@ final class Account
         $gateway = Settings::gatewayQuery()->first();
         if (!$gateway) return false;
         foreach (self::autoPayServices($user) as $service) {
-            if (!$service->billing_agreement_id || ($service->plan?->type ?? null) !== 'recurring'
-                || $service->status === Service::STATUS_CANCELLED) continue;
+            if (!$service->billing_agreement_id || !self::linksService($service)) continue;
             $agreement = BillingAgreement::where('id', $service->billing_agreement_id)->where('user_id', $user->id)
                 ->where('gateway_id', $gateway->id)->first();
             if ($agreement && empty($agreement->deleted_at)) return true;
@@ -237,6 +236,12 @@ final class Account
     {
         if ($agreement->type === 'link') return __('your Link wallet');
         return preg_match('/^(.*?)\\s*\\*{4} ?([0-9]{4})$/', (string) $agreement->name, $card) ? ltrim($card[1] . ' •••• ' . $card[2]) : (string) $agreement->name;
+    }
+
+    /** Whether Auto Pay links this service to its card: a recurring service that is not cancelled. */
+    public static function linksService(Service $service): bool
+    {
+        return $service->status !== Service::STATUS_CANCELLED && ($service->plan?->type ?? null) === 'recurring';
     }
 
     /** The user's services under lock, without Stripe subscriptions. Callers hold the user row lock. */
