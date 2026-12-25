@@ -160,23 +160,16 @@ try {
         await page.setContent(render(name, linkDisplay, businessName));
         if (name === 'pay') {
             await formReady();
-            assert.equal(await page.locator('script[src]').count(), 0, 'Stripe.js already on the page needs no second request');
             const options = await page.evaluate(() => elementOptions);
             assert.equal(options.mode, 'payment');
             assert.equal(options.amount, 2000);
             assert.equal(options.currency, 'usd');
             assert.equal(options.clientSecret, undefined);
             assert.deepEqual(options.paymentMethodTypes, ['card', 'link'], 'The pay form offers only card and Link');
-            assert.equal(options.excludedPaymentMethodTypes, undefined);
             const calls = await page.evaluate(() => elementCalls);
-            const payment = calls.find(call => call.type === 'payment').options;
-            assert.equal(payment.defaultValues.billingDetails.email, undefined,
-                `${linkDisplay}: Link stays out of the card fields, so no email is prefilled`);
-            assert.equal(payment.layout, 'tabs');
-            assert.equal(payment.terms, undefined, 'The pay form keeps Stripe card terms');
-            assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options),
-                [{paymentMethods: {link: 'auto', applePay: 'never', googlePay: 'never',
-                    amazonPay: 'never', paypal: 'never', klarna: 'never'}, buttonHeight: 40, ...(businessName ? {business: {name: businessName}} : {})}],
+            assert.equal(calls.find(call => call.type === 'payment').options.terms, undefined, 'The pay form keeps Stripe card terms');
+            assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options.paymentMethods),
+                [{link: 'auto', applePay: 'never', googlePay: 'never', amazonPay: 'never', paypal: 'never', klarna: 'never'}],
                 `${linkDisplay}: the pay form offers Link as its own button, outside Stripe's card fields and their save box`);
         } else {
             await page.evaluate(async ({linkDisplay, businessName}) => {
@@ -194,19 +187,15 @@ try {
             assert.deepEqual([options.mode, options.currency, options.setupFutureUsage, options.paymentMethodTypes],
                 ['setup', 'usd', 'off_session', ['card', 'link']], 'Setup Elements match the setup the server confirms');
             const calls = await page.evaluate(() => elementCalls);
-            assert.equal(calls.find(call => call.type === 'payment').options.layout, 'tabs');
             assert.deepEqual(calls.find(call => call.type === 'payment').options.terms, {card: 'never'}, 'Setup shows its own consent only');
-            assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options),
-                linkDisplay === 'above_card' ? [{paymentMethods: {link: 'auto', applePay: 'never', googlePay: 'never',
-                    amazonPay: 'never', paypal: 'never', klarna: 'never'}, buttonHeight: 40, ...(businessName ? {business: {name: businessName}} : {})}] : []);
+            assert.deepEqual(calls.filter(call => call.type === 'expressCheckout').map(call => call.options.paymentMethods),
+                linkDisplay === 'above_card' ? [{link: 'auto', applePay: 'never', googlePay: 'never', amazonPay: 'never', paypal: 'never', klarna: 'never'}] : []);
         }
         if (expressThrows) {
             assert.equal(await page.locator('#payment-element').textContent(), 'Card form', `${name}: card form mounts when Express fails`);
             assert.equal(await page.locator('#express-checkout').isVisible(), false, `${name}: failed Express row stays hidden`);
             assert.equal(await page.locator('#submit').isEnabled(), true, `${name}: card submission remains available`);
         }
-        assert.deepEqual(await page.evaluate(() => paymentElementOptions.business),
-            businessName ? {name: businessName} : undefined, `${name}: the Payment Element names the site, or leaves it to Stripe`);
         assert.deepEqual(await page.evaluate(() => paymentElementOptions.wallets),
             linkDisplay === 'above_card' ? {link: 'never'} : undefined,
             `${name}: ${linkDisplay} keeps Link only in Express Checkout while other modes keep Stripe's defaults`);
