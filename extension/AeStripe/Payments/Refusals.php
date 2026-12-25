@@ -25,9 +25,10 @@ final class Refusals
     {
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $unfunded, $notice) {
             if (!Attempt::same(Attempt::find($user, $current), $command)) return false;
-            $notified = $notice !== null && $current->status === 'pending' && Ledger::paymentBalance($current) > 0;
+            $owed = Ledger::owed($current);
+            $notified = $notice !== null && $owed;
             if ($notified) $this->queueRefusalNotice($current, $notice, $command->key);
-            $this->endAttempt($user, $current, $unfunded);
+            Attempt::end($user, $current, $owed, $unfunded);
             return $notified;
         });
     }
@@ -35,15 +36,16 @@ final class Refusals
     /** Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. */
     public function endAttempt($user, $invoice, bool $unfunded = false): void
     {
-        Attempt::end($user, $invoice, $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0, $unfunded);
+        Attempt::end($user, $invoice, Ledger::owed($invoice), $unfunded);
     }
 
     /** Ends a row whose cancel Stripe confirmed with no funds. A send retired for lost authority tells the customer why. */
     public function endCanceledAttempt($user, $invoice, object $attempt, ?string $notice = null): void
     {
         $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
-        if ($notice !== null && $invoice->status === 'pending' && Ledger::paymentBalance($invoice) > 0) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
-        $this->endAttempt($user, $invoice, unfunded: $notice === null);
+        $owed = Ledger::owed($invoice);
+        if ($notice !== null && $owed) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
+        Attempt::end($user, $invoice, $owed, unfunded: $notice === null);
     }
 
     public function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void
@@ -52,7 +54,7 @@ final class Refusals
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($reason, $eventKey) {
                 $stored = Attempt::find($user, $current);
                 if ($stored && $stored->key !== $eventKey) return; // A successor owns the balance.
-                if ($current->status === 'pending' && Ledger::paymentBalance($current) > 0) $this->queueRefusalNotice($current, $reason, $eventKey);
+                if (Ledger::owed($current)) $this->queueRefusalNotice($current, $reason, $eventKey);
             });
         } catch (\Throwable $e) { report($e); }
     }
