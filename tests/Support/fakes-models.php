@@ -48,6 +48,10 @@ namespace App\Models {
                 public function delete() { unset($this->properties->values[$this->key]); }
             };
         }
+        public function whereIn($column, array $keys) { // Several keys in one read, as a settings save makes.
+            $rows = array_values(array_filter(array_map(fn ($key) => $this->where($column, $key)->first(), $keys)));
+            return new class($rows) { public function __construct(private array $rows) {} public function get() { return $this->rows; } };
+        }
         public function updateOrCreate($key, $data) {
             if ($key['key'] === 'stripe_id') $this->customer = $data['value'];
             else { $this->values[$key['key']] = $data['value']; $this->ids[$key['key']] ??= count($this->ids) + 1; }

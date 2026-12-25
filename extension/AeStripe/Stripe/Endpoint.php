@@ -208,10 +208,14 @@ final class Endpoint
             Settings::gatewayQuery()->where('id', $gateway->id)->firstOrFail();
             $state = $this->settings->storedContinuityState($gateway) ?? [];
             $names = ['stripe_secret_key', 'stripe_publishable_key', 'stripe_webhook_secret'];
+            $stored = [];
+            foreach ($gateway->settings()->whereIn('key', [self::WEBHOOK_CLAIM, 'stripe_revoke_previous_secrets', ...$names])->get() as $setting) {
+                $stored[$setting->key] = $setting->value;
+            }
             $credentials = [];
-            foreach ($names as $name) $credentials[$name] = (string) ($gateway->settings()->where('key', $name)->first()?->value ?? '');
-            $revokePrevious = (bool) $gateway->settings()->where('key', 'stripe_revoke_previous_secrets')->first()?->value;
-            $pending = $gateway->settings()->where('key', self::WEBHOOK_CLAIM)->exists();
+            foreach ($names as $name) $credentials[$name] = (string) ($stored[$name] ?? '');
+            $revokePrevious = (bool) ($stored['stripe_revoke_previous_secrets'] ?? null);
+            $pending = array_key_exists(self::WEBHOOK_CLAIM, $stored);
             $submitted = $credentials;
             // Compare persisted fields under the same scope, rather than the form snapshot. An update can add events to subscribe to.
             if (!$pending && $state && !$revokePrevious && !array_diff_assoc($credentials, $state['credentials'] ?? [])
