@@ -1,0 +1,101 @@
+<?php
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
+// Receipt reversals: a dispute from its opening and evidence to a lost bill and its payment. Loaded by tests/receipt-reversals.php.
+use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+
+// Captured invoice 53: a du_ dispute for 1200 USD cents, closed lost. Reuse spent-credit coverage.
+[$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
+Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
+// Use a non-midnight expiry to catch loss of paid hours during a suspension.
+Carbon::setTestNow(now()->startOfSecond()); $paidThrough = now()->addDays(10)->setTime(8, 11, 33);
+$lostHosting = nativeService([$i]); $lostHosting->update(['expires_at' => $paidThrough]);
+$noExpiry = nativeService(); $i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $noExpiry->id]);
+config(['settings.cronjob_invoice' => 5]);
+$s->dispute = (object) ['id' => 'du_123456789012345678901234', 'object' => 'dispute', 'livemode' => false,
+    'charge' => 'ch_return', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1200,
+    'status' => 'needs_response', 'created' => 1793400001, 'evidence_details' => (object) ['due_by' => 1794182399], 'metadata' => (object) []];
+unset($s->dispute->payment_intent); // Stripe can identify a dispute through its charge alone.
+$event = eventRequest($s->dispute, type: 'charge.dispute.created');
+$before = [count(audits()), count($noticesTo(99)), count($s->posts), payments(), $i->refresh()->status, moneyRows()];
+$callCount = count($GLOBALS['stripeCalls']); $shown = count($noticesTo(7));
+$gateway->webhook($event); $gateway->webhook($event);
+check(!array_filter(array_slice($GLOBALS['stripeCalls'], $callCount), fn ($call) => $call[0] !== 'get'),
+    'Dispute observation makes no provider money writes');
+$work = $gateway->receiptReversalProjection($i, 'pi_return')[0];
+check($work['status'] === 'open' && $work['needs_review'] && $work['credited_minor'] === 1000
+    && $work['credit_balance_minor'] === 0 && $work['user_id'] === 7 && $work['customer'] === 'cus_owner'
+    && $work['amount_minor'] === 1200 && count(audits()) === $before[0] + 1
+    && count($noticesTo(99)) === $before[1] + 1,
+    'A duplicate dispute after spent credit identifies the customer, reversal, credited amount and current balance once');
+same('The summary gives staff the evidence deadline', 1794182399, $gateway->invoiceReversalSummary($i)['evidence_due']);
+$rowFees = fn ($invoice) => array_column($gateway->invoiceReversalHistory($invoice), 'fee_minor', 'id');
+same('A replayed dispute shows the customer one dashboard notice', $shown + 1, count($noticesTo(7)));
+// A dispute open before deadlines were stored gets one on its next event; the replay audits, notifies and emails nothing.
+$disputeRow = fn () => DB::table('ae_stripe_receipt_entries')->where('kind', 'dispute')->where('dispute_id', $s->dispute->id);
+// What Stripe says of each dispute itself, by its ID.
+$disputeFacts = fn ($invoice) => array_map(fn ($row) => array_intersect_key($row, ['dispute_reason' => 0, 'reply_sent_at' => 0, 'evidence_due' => 0]),
+    array_column(array_filter($gateway->invoiceReversalSummary($invoice)['rows'], fn ($row) => $row['kind'] === 'dispute'), null, 'id'));
+same('A dispute Stripe gave no reason has none, and its own due date',
+    [$s->dispute->id => ['dispute_reason' => null, 'reply_sent_at' => null, 'evidence_due' => 1794182399]], $disputeFacts($i));
+$s->dispute->reason = 'a_reason_stripe_adds_later';
+$disputeRow()->update(['evidence_due_at' => null]); $outbox = DB::table('ae_stripe_outbox')->count(); $gateway->webhook($event);
+same('A later event fills in the missing reason, in whatever word Stripe sends', 'a_reason_stripe_adds_later', $disputeFacts($i)[$s->dispute->id]['dispute_reason']);
+check($gateway->invoiceReversalSummary($i)['evidence_due'] === 1794182399 && $gateway::evidenceDue()[$i->id] === 1794182399 && count(audits()) === $before[0] + 1
+    && count($noticesTo(99)) === $before[1] + 1 && DB::table('ae_stripe_outbox')->count() === $outbox, 'An open dispute replay stores a missing evidence deadline and nothing else');
+$audits = audits(); $audit = end($audits)['new_values']; $notices = $noticesTo(99);
+check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id', $audit) && $work['id'] === $s->dispute->id,
+    'Invoice reversal audits retain the full Stripe ID without the native integer ID cast, while receipt readers keep id');
+check(!str_contains(end($notices)['body'], 'cus_owner')
+    && $audit['credited_minor'] === 1000,
+    'Staff reconciliation details stay in the invoice audit rather than the bell');
+// Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue.
+$firstSeen = now();
+$s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
+    && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
+Carbon::setTestNow($firstSeen->copy()->addMinute()); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+Carbon::setTestNow($firstSeen);
+same('Submitted evidence has the time it was first seen sent, which the next event keeps',
+    ['dispute_reason' => 'a_reason_stripe_adds_later', 'reply_sent_at' => $firstSeen->getTimestamp(), 'evidence_due' => null], $disputeFacts($i)[$s->dispute->id]);
+same('An open dispute lists its invoice', [$i->id], $gateway::openDisputes());
+$s->dispute->status = 'lost';
+$s->dispute->created = 1793489520;
+$s->dispute->balance_transactions = [disputeEntry(-1200, 1500)];
+foreach (['charge.dispute.updated', 'charge.dispute.closed'] as $type) {
+    $closed = eventRequest($s->dispute, type: $type);
+    $gateway->webhook($closed); $gateway->webhook($closed);
+}
+same('A lost dispute moves its invoice from the open list to the lost one', [[], [$i->id]], [$gateway::openDisputes(), $gateway::lostDisputeInvoices()]);
+check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'lost' && credits()['7:usd'] === 0.0 && $gateway->receiptPostingFacts($i)['receipts']['pi_return']['final']
+    && count(audits()) === $before[0] + 2 && count($noticesTo(99)) === $before[1] + 2
+    && count($s->posts) === $before[2] && count(payments()) === 3 && $net() === -10.0 && $i->refresh()->status === $before[4],
+    'Losing a chargeback retains finance work without debiting spent credit, refunding again or changing invoice status, and no refund applies');
+same('Dispute provider creation date survives a later loss', 1793400001, $returns()['pi_return:stripe:dispute:'.$s->dispute->id]['provider_created_at']);
+$s->dispute->balance_transactions[0]->fee = 2000; $gateway->webhook($closed);
+check((float) DB::table('invoice_transactions')->where('transaction_id', 'ae-loss-' . hash('sha256', 'pi_return:stripe:dispute:' . $s->dispute->id))->value('fee') === 15.0
+    && $gateway->invoiceReversalSummary($i)['dispute_fees'] === 15.0, 'A lost dispute records the dispute fee once, on its loss row and in the summary');
+$bill = Invoice::where('id', '!=', $i->id)->sole();
+$told = $noticesTo(99);
+check(str_contains(end($told)['body'], Paymenter\Extensions\Gateways\AeStripe\Notices\Staff::invoiceLabel($bill)), 'The loss names the invoice that bills it again');
+check($bill->status === 'pending' && $bill->total === 12.0 && $bill->items()->whereNotNull('reference_type')->doesntExist()
+    && $bill->due_at->toDateString() === now()->addDays(5)->toDateString() && $lostHosting->fresh()->status === 'suspended'
+    && $lostHosting->fresh()->expires_at->toDateString() === $bill->due_at->toDateString(),
+    'Lost bills the lost amount once, on a plain invoice due after the configured notice, and the held service expires on that date');
+check($gateway->accountDisputes($owner) === [['invoice_id' => $i->id, 'dispute' => 'stripe:dispute:' . $s->dispute->id,
+    'amount_minor' => 1200, 'state' => 'lost', 'bill_invoice_id' => $bill->id]], 'The account read reports the loss with its unpaid bill');
+// A loss whose bill staff deleted asks for nothing more: nothing is left to review and the dispute is closed.
+$disputeRow()->update(['bill_invoice_id' => 0]);
+same('A loss whose bill is gone has nothing left to review', 'cleared', $gateway->receiptReversalProjection($i, 'pi_return')[0]['review_status']);
+same('A loss whose bill is gone is closed on the account', 'closed', $gateway->accountDisputes($owner)[0]['state']);
+$disputeRow()->update(['bill_invoice_id' => $bill->id]);
+Carbon::setTestNow(now()->addSeconds(209)); App\Helpers\ExtensionHelper::addPayment($bill, null, 12);
+same('Payment restores the original expiry to the second', $paidThrough->copy()->addSeconds(209)->format('Y-m-d H:i:s'),
+    $lostHosting->fresh()->getRawOriginal('expires_at'));
+check($bill->fresh()->status === 'paid' && $lostHosting->fresh()->status === 'active' && !$marked($lostHosting)
+    && $gateway->accountDisputes($owner)[0]['state'] === 'closed',
+    'Payment restores the service and closes the dispute');
+Carbon::setTestNow();
+check($noExpiry->fresh()->status === 'active' && $noExpiry->fresh()->expires_at === null, 'A held service with no expiry before the dispute has none after its bill is paid');
+auth()->login($owner);
