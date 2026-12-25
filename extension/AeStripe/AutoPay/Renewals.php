@@ -123,9 +123,7 @@ final class Renewals
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal->agreement_id) return false;
                 if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
-                $agreement = self::agreement($renewal, $lock);
-                if (!$agreement || $agreement->user_id != $invoice->user_id
-                    || ($agreement->gateway->extension ?? null) !== 'AeStripe') return false;
+                if (!self::cardHolds($renewal, $invoice, $lock)) return false;
                 // Revocation during an in-flight confirm may lose that race; normal refunds apply.
                 return DomainsRenewal::stillAllowed((int) $invoice->id, $domains);
             } catch (\PDOException | \Illuminate\Database\QueryException $e) { throw $e; }
@@ -145,8 +143,7 @@ final class Renewals
                 || $service->expires_at?->format('Y-m-d') !== $renewal->cutoff
                 || DomainsRenewal::isService($service)) return false;
         }
-        $agreement = self::agreement($renewal, $lock);
-        return $agreement && $agreement->user_id == $invoice->user_id && ($agreement->gateway->extension ?? null) === 'AeStripe';
+        return self::cardHolds($renewal, $invoice, $lock);
     }
 
     private static function services(array $ids, bool $lock): array
@@ -157,9 +154,11 @@ final class Renewals
         return $services;
     }
 
-    private static function agreement(object $renewal, bool $lock): ?BillingAgreement
+    /** Whether the renewal's card still belongs to the invoice's owner, on this gateway. */
+    private static function cardHolds(object $renewal, $invoice, bool $lock): bool
     {
         $query = BillingAgreement::where('id', $renewal->agreement_id);
-        return ($lock ? $query->lockForUpdate() : $query)->first();
+        $agreement = ($lock ? $query->lockForUpdate() : $query)->first();
+        return $agreement && $agreement->user_id == $invoice->user_id && ($agreement->gateway->extension ?? null) === 'AeStripe';
     }
 }
