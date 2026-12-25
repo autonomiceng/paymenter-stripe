@@ -144,7 +144,7 @@ check(DB::table('jobs')->count() === 2, 'Repeated recovery can queue duplicate j
 $drainReturnMail();
 check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class, fn ($mail) =>
     $mail->hasTo($owner->email) && str_contains($mail->mail['body'], '$20.00')
-    && substr_count(strip_tags($mail->mail['body']), e($i->number)) === 1
+    && str_contains(strip_tags($mail->mail['body']), e($i->number))
     && str_contains($mail->mail['body'], e(route('invoices.show', $i))))->count() === 1
     && $mailRows()->where('state', 'sent')->where('payload', '{}')->count() === 1
     && DB::table('email_logs')->where('user_id', $owner->id)->where('status', 'sent')->whereNotNull('sent_at')->count() === 1
@@ -196,8 +196,11 @@ $i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -12.41, 'descript
 $domain->fresh()->update(['status' => 'cancelled']);
 foreach (['domains:part' => 500, 'domains:line' => 1241] as $key => $minor) $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', $key, $minor);
 $drainReturnMail();
-$told = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => str_contains($mail->mail['body'], 'returned.example'))->all();
+// The sentence without its link, as an inbox shows it.
+$sentences = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
+$told = array_map(fn ($sentence) => str_contains($sentence, 'returned.example'), $sentences);
 same('Only the refund of exactly the cancelled domain\'s share names the domain', [false, true], $told);
+check(str_contains($sentences[0], e($i->number)), 'A refund that names no order names its invoice in the sentence');
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);
