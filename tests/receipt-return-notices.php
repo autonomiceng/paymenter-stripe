@@ -180,6 +180,22 @@ check($status($i)['state'] === 'credited'
     && Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 2
     && $mailRows()->count() === 2,
     'A real later change to account credit sends one different completion email');
+// Hosting and a domain on one invoice, and the domain's order is cancelled: the email of the refund of its line names the
+// domain. A refund of any other amount does not.
+Illuminate\Support\Facades\Mail::fake();
+[$i, $s] = $setup(3099, 20);
+$domain = nativeService();
+$registrar = App\Models\Server::create(['name' => 'Domains', 'extension' => 'Domains', 'type' => 'server', 'enabled' => true]);
+$domain->update(['product_id' => App\Models\Product::create(['category_id' => $domain->product->category_id,
+    'name' => 'Domain', 'slug' => 'returned-domain', 'server_id' => $registrar->id])->id]);
+$domain->properties()->create(['key' => 'domain', 'value' => 'returned.example']);
+$i->items()->create(['quantity' => 1, 'price' => 10.99, 'description' => 'Registration', 'reference_type' => App\Models\Service::class, 'reference_id' => $domain->id]);
+$deliver($s);
+$domain->fresh()->update(['status' => 'cancelled']);
+foreach (['domains:part' => 500, 'domains:line' => 1099] as $key => $minor) $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', $key, $minor);
+$drainReturnMail();
+$told = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => str_contains($mail->mail['body'], 'returned.example'))->all();
+same('Only the refund of exactly the cancelled domain\'s line names the domain', [false, true], $told);
 // New staff instructions within one state are delivered once without repeating customer notices or mail.
 if (!getenv('PAY_OUTBOX_CASE') || getenv('PAY_OUTBOX_CASE') === 'reason') {
     [$i, $s] = $setup(); $s->status = 'pending'; $deliver($s);

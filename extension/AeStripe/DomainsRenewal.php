@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use App\Models\Service;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
 final class DomainsRenewal
@@ -45,12 +46,19 @@ final class DomainsRenewal
         return trim((string) $service->properties()->where('key', 'domain')->value('value')) ?: null;
     }
 
-    /** The domain whose cancelled order is all this invoice charged for. Null when it charged for anything else. */
-    public static function cancelledOrder($invoice): ?string
+    /**
+     * The domain whose cancelled order a return of $minor gave back: the invoice's only cancelled domain, when it was all the
+     * invoice charged for or the return is exactly its line. Null otherwise. Why it was cancelled is not known here: Domains
+     * cancels a refused registration, a refused transfer and an order staff closed the same way.
+     */
+    public static function cancelledOrder($invoice, int $minor, string $currency): ?string
     {
-        $services = self::domainServices($invoice);
-        return count($services) === 1 && $services[0]->status === Service::STATUS_CANCELLED
-            && $invoice->items->filter(fn ($item) => $item->price > 0)->count() === 1 ? self::domain($services[0]) : null;
+        $cancelled = array_values(array_filter(self::domainServices($invoice), fn ($service) => $service->status === Service::STATUS_CANCELLED));
+        if (count($cancelled) !== 1) return null;
+        $priced = $invoice->items->filter(fn ($item) => $item->price > 0);
+        $line = $priced->first(fn ($item) => $item->reference_type === (new Service)->getMorphClass() && $item->reference_id == $cancelled[0]->id);
+        return $line && ($priced->count() === 1 || Money::toMinorUnits($line->price, $currency) * (int) $line->quantity === $minor)
+            ? self::domain($cancelled[0]) : null;
     }
 
     /** @return list<Service> the Domains services the invoice has a line for */

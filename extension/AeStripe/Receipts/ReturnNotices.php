@@ -102,7 +102,8 @@ final class ReturnNotices
             $whole = self::wholeInvoice($current, $receipt, $key);
             // The invoice's owner returns money only for an order it closed (docs/receipt-returns.md), so its return means the
             // order was cancelled. Excess and staff refunds have other reasons. A renewal line has no service to name it.
-            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null : DomainsRenewal::cancelledOrder($current) ?? $whole;
+            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null
+                : DomainsRenewal::cancelledOrder($current, $a['amount_minor'], $receipt['currency']) ?? $whole;
             $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order)
                 : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
                 'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund.'],
