@@ -110,7 +110,7 @@
     },
     {
       "area": "browser checks",
-      "paths": ["tests/*.mjs"],
+      "paths": ["tests/*.mjs", "tests/payment-errors/*.mjs"],
       "offline": [],
       "jobs": ["browser"]
     },
