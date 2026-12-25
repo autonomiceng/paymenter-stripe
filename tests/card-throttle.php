@@ -72,3 +72,15 @@ $payReport = fn () => $gateway->webhook(eventRequest($checkFailed, type: 'paymen
 same('Stripe\'s report of the failed Pay bank check, and its redelivery, are acknowledged', [200, 200], [$payReport(), $payReport()]);
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Pay bank check is answered");
 same('The failed Pay bank check counted toward the limit', 429, $addCard()->getStatusCode());
+
+// A failed bank check on Add card also happens in Stripe.js. Stripe reports it by setup_failed webhook, and it counts
+// once, however often delivered.
+Cache::store('array')->flush();
+$setupCheck = clone $setup;
+[$setupCheck->status, $setupCheck->last_setup_error] = ['requires_payment_method',
+    (object) ['code' => 'setup_intent_authentication_failure', 'type' => 'invalid_request_error']];
+$setupReport = fn () => $gateway->webhook(eventRequest($setupCheck, type: 'setup_intent.setup_failed', id: 'evt_setup_check'))->getStatusCode();
+same('Stripe\'s report of the failed Add card bank check, and its redelivery, are acknowledged', [200, 200], [$setupReport(), $setupReport()]);
+[$setup->status, $declines] = ['requires_payment_method', true];
+for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Add card bank check is answered");
+same('The failed Add card bank check counted toward the limit', 429, $addCard()->getStatusCode());
