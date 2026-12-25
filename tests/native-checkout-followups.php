@@ -22,7 +22,7 @@ $whilePaused = function (callable $work) use ($native) {
 $createWaiting = fn ($extra = []) => $whilePaused(fn () => $create($extra));
 if (str_starts_with($case, 'followup-') || str_starts_with($case, 'final-')) { require __DIR__ . '/native-pending-followups.php'; return; }
 if (str_starts_with($case, 'polish-')) { require __DIR__ . '/native-pending-polish.php'; return; }
-if (in_array($case, ['transaction', 'checkout'], true)) {
+if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $setDefault();
     if ($case === 'transaction') {
         $service = DB::transaction(function () use ($create, $assert, $pending) {
@@ -45,14 +45,26 @@ if (in_array($case, ['transaction', 'checkout'], true)) {
     } else {
         $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
         try {
-            $cart = App\Models\Cart::create(['user_id' => $user->id, 'currency_code' => 'USD']);
-            $cart->items()->create(['product_id' => $product->id, 'plan_id' => $plan->id, 'quantity' => 1, 'checkout_config' => [], 'config_options' => []]);
-            request()->cookies->set('cart', $cart->ulid); Illuminate\Support\Once::flush();
-            $page = Livewire::withCookies(['cart' => $cart->ulid])->test(App\Livewire\Cart::class)->set('tos', true)->call('checkout');
-            $assert(Order::count() === 1 && Service::count() === 1, 'The real checkout commits the order while the saved-card lock is busy: ' . json_encode($delivered($page)));
-            $service = Service::firstOrFail();
-            $assert($service->billing_agreement_id === $old->id && !$pending($service), 'Checkout links the account card despite the busy cache lock.');
+            if ($case === 'checkout') {
+                $cart = App\Models\Cart::create(['user_id' => $user->id, 'currency_code' => 'USD']);
+                $cart->items()->create(['product_id' => $product->id, 'plan_id' => $plan->id, 'quantity' => 1, 'checkout_config' => [], 'config_options' => []]);
+                request()->cookies->set('cart', $cart->ulid); Illuminate\Support\Once::flush();
+                $page = Livewire::withCookies(['cart' => $cart->ulid])->test(App\Livewire\Cart::class)->set('tos', true)->call('checkout');
+                $assert(Order::count() === 1 && Service::count() === 1, 'The real checkout commits the order while the saved-card lock is busy: ' . json_encode($delivered($page)));
+                $service = Service::firstOrFail();
+                $assert($service->billing_agreement_id === $old->id && !$pending($service), 'Checkout links the account card despite the busy cache lock.');
+            } else {
+                seedCardMethod($user, $old->external_reference, $methods[$old->external_reference]['customer'], $native->id,
+                    ['removing' => $old->external_reference]);
+                $service = DB::transaction(fn () => $create());
+                $assert($pending($service) && !$service->fresh()->billing_agreement_id, 'An order commits while the account card is being removed.');
+            }
         } finally { $lock->release(); }
+        if ($case === 'pending-removing') {
+            invoke($gateway, 'autoPayCardRemoved', $user, $old->id);
+            invoke($gateway, 'retryAutoPayInheritance');
+            $assert(!$pending($service) && !$service->fresh()->billing_agreement_id, 'Confirmed removal retires the request.');
+        }
     }
 } elseif ($case === 'paused-create-disabled-noconsent') {
     // A service ordered during a pause without Auto Pay consent: nothing is recorded or linked, even after the resume.
@@ -85,9 +97,12 @@ if (in_array($case, ['transaction', 'checkout'], true)) {
     $page->assertSet('setAsDefault', false);
 } elseif (str_starts_with($case, 'restricted-')) {
     // A host's AccountPolicy limits the account to one-time payments: each fresh save, setup, Auto Pay on and saved-card charge
-    // is refused with its words before any Stripe request, and an automatic renewal sends Stripe nothing.
-    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
-        public function oneTimeOnly(App\Models\User $user): bool { return true; }
+    // is refused with its words before any Stripe request, and an automatic renewal sends Stripe nothing. restricted-late
+    // closes the account mid-save in the user row, which a host policy may read.
+    $on = $case !== 'restricted-late';
+    app()->instance(Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy::class, new class(fn ($user) => $on || $user->last_name === 'Closed') implements Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy {
+        public function __construct(private Closure $on) {}
+        public function oneTimeOnly(App\Models\User $user): bool { return ($this->on)($user); }
     });
     $rules = Paymenter\Extensions\Gateways\AeStripe\Payments\Rules::class;
     $post = fn ($input) => Illuminate\Http\Request::create('/', 'POST', $input, server: ['HTTP_ACCEPT' => 'application/json']);
@@ -116,6 +131,45 @@ if (in_array($case, ['transaction', 'checkout'], true)) {
         $assert(!DB::table('ae_stripe_card_saves')->whereNotNull('kept')->exists() && session('notification.type') === 'danger',
             'An Add card return saves no card.');
         $assert($gateway->autoPayDefault($user) === null, 'Auto Pay stays off.');
+    } elseif ($case !== 'restricted-renewal') {
+        // A bank check and an Add card form started before the policy finish after it: the payment settles, and neither keeps a card.
+        // restricted-late: the policy takes effect while Stripe checks the new card, so the locked agreement write refuses it.
+        $intent = json_decode(json_encode(['id' => 'pi_restricted', 'status' => 'succeeded', 'created' => now()->timestamp, 'customer' => 'cus_fixture',
+            'payment_method' => 'pm_pay', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
+            'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3',
+                'ae_stripe_consent_at' => '1794071700'] + invoke($gateway, 'autoPayIntentConsent', $user, true)]));
+        $methods['pm_pay'] = ['id' => 'pm_pay'] + $methods['pm_new'];
+        $detachDown = true;
+        Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
+        Http::fake(function ($request) use (&$methods, &$detachDown, $user, $intent, $setup, $setupId) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if ($path === '/v1/payment_methods/pm_new' && $request->method() === 'GET') DB::table('users')->where('id', $user->id)->update(['last_name' => 'Closed']);
+            if ($path === '/v1/payment_intents/pi_restricted') return Http::response((array) $intent);
+            if ($path === '/v1/setup_intents/' . $setupId) return Http::response($setup);
+            if (preg_match('#\A/v1/payment_methods/(pm_\w+)(/detach)?\z#', $path, $match) && isset($methods[$match[1]])) {
+                if (isset($match[2]) && $detachDown) return Http::response(['error' => ['code' => 'api_error']], 503);
+                if (isset($match[2])) $methods[$match[1]]['customer'] = null;
+                return Http::response($methods[$match[1]]);
+            }
+            throw new RuntimeException('Unexpected restricted fixture request: ' . $path);
+        });
+        $gateway = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
+        $body = json_encode(['api_version' => Paymenter\Extensions\Gateways\AeStripe\StripeRequest::API_VERSION, 'type' => 'payment_intent.succeeded', 'data' => ['object' => $intent]]);
+        $webhook = function () use ($gateway, $body) {
+            $at = time();
+            return $gateway->webhook(Illuminate\Http\Request::create('/', 'POST', [], [], [], ['HTTP_STRIPE_SIGNATURE' => 't=' . $at . ',v1=' . hash_hmac('sha256', $at . '.' . $body, 'whsec_fixture')], $body));
+        };
+        $settled = fn () => App\Models\InvoiceTransaction::where('transaction_id', 'pi_restricted')->where('status', 'succeeded')->count() === 1;
+        $kept = function ($reference) use (&$methods) { return BillingAgreement::withTrashed()->where('external_reference', $reference)->exists() || $methods[$reference]['customer'] !== null; };
+        if ($case === 'restricted-started') {
+            $first = $refusal($webhook);
+            $assert($first === $rules::ONE_TIME_ONLY && $settled() && $kept('pm_pay'), 'With Stripe unable to detach, the payment settles and the webhook asks to be sent again: ' . $first);
+            $detachDown = false;
+            $assert($webhook()->getStatusCode() === 200 && $settled() && !$kept('pm_pay'), 'The resent webhook settles nothing twice and detaches the card without saving it.');
+        } else $detachDown = false;
+        $gateway->setupAgreement(Illuminate\Http\Request::create('/', 'GET', ['setup_intent' => $setupId]));
+        $assert(session('notification.message') === $rules::ONE_TIME_ONLY && !$kept('pm_new'), 'The Add card return keeps no card and says why.');
+        $assert($gateway->autoPayDefault($user) === null && DB::table('ae_stripe_card_saves')->where('retired', false)->doesntExist(), 'Neither turns on Auto Pay or leaves a card to remove.');
     } else {
         // A waiting renewal retry is automatic, so the policy stops it before Stripe; a customer's saved-card payment sent
         // earlier on another invoice still posts once through recovery.

@@ -13,8 +13,12 @@ putenv('PAY_NATIVE_PINNED_APP=' . $app);
 // Every child builds the same schema; the first to migrate shares it with the rest (tests/Support/native-schema.php).
 require_once __DIR__ . '/temporary-root.php';
 putenv('PAY_NATIVE_SCHEMA=' . TemporaryRoot::create('ae-stripe-schema-') . '/schema.sql');
-$cases = ['transaction', 'checkout', 'subscription', 'polish-staff', 'polish-owner', 'polish-inflight-off', 'polish-select-service', 'polish-paused-disabled-off',
-    'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-retention', 'followup-webhook-complete', 'restricted-on', 'restricted-renewal', 'final-render-pcre'];
+$cases = ['transaction', 'checkout', 'pending-removing', 'subscription', 'polish-staff', 'polish-staff-select', 'polish-staff-delayed', 'polish-staff-subscription',
+    'polish-owner', 'polish-owner-callback', 'polish-inflight-off', 'polish-select-service', 'polish-select-account', 'polish-select-invoice', 'polish-paused-disabled-off',
+    'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-after-commit-state', 'followup-staff-race', 'followup-contention',
+    'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled', 'followup-ineligible-plan', 'followup-malformed',
+    'followup-transfer', 'followup-transfer-rollback', 'followup-retention', 'followup-webhook-complete', 'followup-webhook-save-failure', 'restricted-on', 'restricted-started', 'restricted-late', 'restricted-renewal',
+    'final-transfer-race', 'final-transfer-order', 'final-render-pcre'];
 // Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence. With OPcache loaded,
 // the children also share one compile cache for the run; without it PHP ignores those settings.
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
