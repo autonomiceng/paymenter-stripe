@@ -48,8 +48,9 @@ final class DomainsRenewal
 
     /**
      * The domain whose cancelled order a return of $minor gave back: the invoice's only cancelled domain, when it was all the
-     * invoice charged for or the return is exactly its line. Null otherwise. Why it was cancelled is not known here: Domains
-     * cancels a refused registration, a refused transfer and an order staff closed the same way.
+     * invoice charged for or the return is exactly the line's share. The share is the credit note Domains puts on the invoice
+     * for the line, after any earlier notes, before it returns the money. Null otherwise. Why it was cancelled is not known
+     * here: Domains cancels a refused registration, a refused transfer and an order staff closed the same way.
      */
     public static function cancelledOrder($invoice, int $minor, string $currency): ?string
     {
@@ -57,8 +58,9 @@ final class DomainsRenewal
         if (count($cancelled) !== 1) return null;
         $priced = $invoice->items->filter(fn ($item) => $item->price > 0);
         $line = $priced->first(fn ($item) => $item->reference_type === (new Service)->getMorphClass() && $item->reference_id == $cancelled[0]->id);
-        return $line && ($priced->count() === 1 || Money::toMinorUnits($line->price, $currency) * (int) $line->quantity === $minor)
-            ? self::domain($cancelled[0]) : null;
+        if (!$line) return null;
+        $share = $invoice->adjustmentNotes()->where('type', 'credit')->where('status', 'active')->where('description', 'Waived domain line #' . $line->id)->value('amount');
+        return $priced->count() === 1 || Money::toMinorUnits($share ?? 0, $currency) === -$minor ? self::domain($cancelled[0]) : null;
     }
 
     /** @return list<Service> the Domains services the invoice has a line for */
