@@ -1,6 +1,7 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
-// MariaDB lock cases: a settlement beside an invoice close, and payment ids MariaDB compares without case.
+// MariaDB lock cases: a settlement beside an invoice close, payment ids MariaDB compares without case, a ledger read
+// that sees a dispute another session commits, and a return allocation that counts one already committed.
 // Loaded by tests/mariadb-locks.php, which runs every case.
 use App\Models\{Invoice, User};
 use Illuminate\Support\Facades\DB;
@@ -56,3 +57,50 @@ $cases['ledger-id-copies'] = ['seed' => function () use ($gateway) {
     }
     return array_keys(array_filter($list, fn ($facts) => $facts['invalid']));
 }, 'b' => fn () => true, 'check' => fn ($r) => $r['a']['ok'] === [943, 944]];
+// A repeatable-read snapshot taken before another session commits a lost dispute: the authoritative ledger read still
+// sees the dispute.
+$ledgerSeed = function () use ($ledgerRow) {
+    customerInvoice(7, 943, 100); customerInvoice(8, 944, 100);
+    $ledgerRow(943, 'pi_ledger', 'allocation', 'reserved', time() - 600);
+    $ledgerRow(944, 'pi_other', 'allocation', 'reserved', time() - 600);
+};
+$cases['ledger-current-snapshot'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger-snapshot$/',
+    'a' => fn ($gateway) => DB::transaction(function () use ($gateway, $domainsLocks) {
+        check(DB::selectOne('select @@tx_isolation as isolation_level')->isolation_level === 'REPEATABLE-READ', 'Ledger snapshot uses repeatable read');
+        $snapshot = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_ledger')->count();
+        pausePoint('ledger-snapshot');
+        $stillOld = DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_ledger')->count() === $snapshot;
+        $ledger = $gateway->receiptLedger($domainsLocks());
+        return $stillOld && count($ledger) === 2 && count(array_filter($ledger, fn ($r) => $r['state'] === 'lost')) === 1
+            && DB::table('ae_stripe_locks')->count() === 0 && !$GLOBALS['stripeCalls'];
+    }), 'b' => function () use ($ledgerRow) {
+        DB::transaction(function () use ($ledgerRow) {
+            Invoice::whereKey(943)->lockForUpdate()->firstOrFail();
+            $ledgerRow(943, 'pi_ledger', 'stripe:dispute:lost', 'lost', time());
+        });
+        return true;
+    }, 'check' => fn ($r) => $r['a']['ok'] === true && $r['b']['ok'] === true];
+// A return another session already committed counts against a second allocation of the same payment.
+$cases['receipt-current-enclosing'] = [
+    'seed' => function () use ($gateway) {
+        customerInvoice(7, 943, 100);
+        $intent = intentOf(943, 'succeeded', 10000);
+        invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
+        App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => false]);
+        $handler = $GLOBALS['stripeHandler'];
+        $GLOBALS['stripeHandler'] = fn () => $intent;
+        try { $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'first', 1000); }
+        finally { $GLOBALS['stripeHandler'] = $handler; }
+    }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_entries`/',
+    'a' => fn ($gateway) => $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'second', 5000)['state'],
+    'b' => fn ($gateway) => $gateway->withReceiptScope(7, function () use ($gateway) {
+        User::whereKey(7)->lockForUpdate()->firstOrFail();
+        $invoice = Invoice::whereKey(943)->lockForUpdate()->firstOrFail();
+        $invoice->items()->orderBy('id')->lockForUpdate()->get();
+        try { $gateway->allocateReceiptReturn($invoice, 'pi_943', 'third', 5000); }
+        catch (Symfony\Component\HttpKernel\Exception\HttpException $e) { return $e->getStatusCode(); }
+        return 'overallocated';
+    }),
+    'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 409
+        && (int) DB::table('ae_stripe_receipt_entries')->sum('amount_minor') === 6000,
+];
