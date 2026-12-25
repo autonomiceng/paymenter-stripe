@@ -214,11 +214,13 @@ A refund made outside this ledger bars our send, even after it fails. An allocat
 - the allocation covers the whole receipt;
 - the ledger records that refund as succeeded, for the whole receipt on the same charge and currency, and records no
   other outside refund;
+- Stripe's current list shows no other outside refund, and the charge as fully refunded;
 - our own refund is absent or failed;
-- every recorded dispute is won or closed.
+- every recorded dispute is won or closed, and a charge Stripe still flags as disputed has a recorded one.
 
 In every other case it stays in review with a reason listing what Stripe shows, and later Stripe evidence is matched
-automatically.
+automatically. If the matched refund fails later, the allocation goes back to review and no longer counts as paid out.
+Nothing is sent or credited for it: staff settle it in Stripe.
 
 Each PaymentIntent has one verified receipt in the extension's own tables; keep completed rows permanently.
 A confirmed card refund changes the original positive transaction's native
