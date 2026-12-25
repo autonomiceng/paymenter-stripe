@@ -136,6 +136,59 @@ final class Observations
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
             && strtolower($latest->currency ?? '') === $receipt['currency'] && is_int($latest->amount ?? null)
             && $latest->amount > 0 && ($kind === EntryKind::Dispute || $latest->amount <= $receipt['received_minor']), 409);
+        [$state, $minor] = self::reversalOutcome($current, $receipt, $latest, $kind);
+        $key = 'stripe:' . $kind->value . ':' . $id;
+        $entry = Ledger::receiptEntry($paymentId, $kind, $key);
+        $previous = ExtensionLocks::currentRead($entry)->first();
+        $billId = $state === 'won' ? (int) ($previous->bill_invoice_id ?? 0) : 0;
+        $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
+        $returned = self::reversalMove($previous, $entry, $current, $latest, $kind, $state, $minor, $created, $billId, $key);
+        if ($returned === false) return false;
+        $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind->value,
+            'amount_minor' => $minor, 'state' => $state, 'updated_at' => time(),
+            'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null];
+        [$bill, $plan] = [[], null];
+        if ($billId) {
+            $values['bill_invoice_id'] = $billId;
+            $values['notice_key'] = hash('sha256', 'won_bill:' . $billId);
+            [$bill, $plan] = self::reconcileWonBill($user, $current, $credit, $receipt, $entry, $state, $key, $billId);
+        }
+        $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
+        $label = Staff::invoiceLabel($current);
+        [$event, $auditStep, $bellText, $failedReview] = self::reversalWords($current, $receipt, $latest, $kind, $state, $minor, $details, $label, $billId, $bill, $returned, $previous);
+        $values['reason'] = $auditStep;
+        Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
+        $plan ??= Settlement::project($current, $receipt, $key);
+        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
+        // The original invoice can carry its own loss; only another invoice bills it again.
+        if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
+        if (isset($facts['kept_because'])) $bellText .= ' Still suspended: ' . $facts['kept_suspended'] . '. The payment was returned in full.';
+        if ($kind === EntryKind::Refund && $state === 'refunded') ReturnNotices::queueOutsideRefundMail($user, $current, $receipt, $id, $minor);
+        // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
+        foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
+            $returns->holdReceiptReturn($user, $current, $receipt, $return, ReturnNotices::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
+        }
+        Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
+            'old_values' => $previous ? ['status' => $previous->state, 'amount_minor' => (int) $previous->amount_minor] : [],
+            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $bill + $facts]);
+        $notice = $billId ? 'won_bill' : ($failedReview ? 'failed_review' : ($returned ? 'returned' : $state));
+        $identity = ['kind' => 'ae_stripe_receipt_reversal:' . $notice, 'source' => $id . ($returned ? ':' . $minor : '')];
+        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
+            'title' => match (true) {
+                $failedReview => Reversals::REFUND_FAILED,
+                $kind === EntryKind::Refund && $details['needs_review'] => 'Refund needs review',
+                // The audit keeps "Dispute lost". Stripe can also keep nothing of a lost dispute.
+                $event === 'Dispute lost' && $minor > 0 => 'Bank reversed payment',
+                default => $event,
+            },
+            'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
+        // The same state gets this far only with a lower or corrected amount, which can free reserved money.
+        return $previous !== null && ($previous->state === $state || in_array($state, ['won', 'cleared', 'failed'], true));
+    }
+
+    /** What Stripe's object says now: the state to store and the amount it counts. */
+    private static function reversalOutcome($current, array $receipt, object $latest, EntryKind $kind): array
+    {
         $read = RefundRead::classify($latest);
         $state = match (true) {
             $kind === EntryKind::Dispute => DisputeRead::classify($latest)->value,
@@ -147,12 +200,13 @@ final class Observations
             Log::warning('AeStripe lost dispute has no usable balance entry; Stripe will retry', ['invoice_id' => $current->id]);
             abort(409);
         }
+        return [$state, $minor];
+    }
+
+    /** False when the stored outcome stays as it is (it may still gain facts), otherwise what Stripe gave back since an earlier loss. */
+    private static function reversalMove(?object $previous, $entry, $current, object $latest, EntryKind $kind, string $state, int $minor, $created, int $billId, string $key): int|false
+    {
         $returned = 0;
-        $key = 'stripe:' . $kind->value . ':' . $id;
-        $entry = Ledger::receiptEntry($paymentId, $kind, $key);
-        $previous = ExtensionLocks::currentRead($entry)->first();
-        $billId = $state === 'won' ? (int) ($previous->bill_invoice_id ?? 0) : 0;
-        $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
         if ($previous) {
             abort_unless($kind === EntryKind::Dispute || (int) $previous->amount_minor === $minor, 409);
             if (empty($previous->provider_created_at) && $created) $entry->update(['provider_created_at' => $created]);
@@ -171,22 +225,23 @@ final class Observations
                 return false;
             }
         }
-        $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind->value,
-            'amount_minor' => $minor, 'state' => $state, 'updated_at' => time(),
-            'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null];
-        $bill = [];
-        if ($billId) {
-            $values['bill_invoice_id'] = $billId;
-            $values['notice_key'] = hash('sha256', 'won_bill:' . $billId);
-            if ($billId === (int) $current->id) {
-                // The original invoice can still have a balance. Reverse its loss before measuring any surplus.
-                $entry->update(['state' => $state]);
-                $plan = Settlement::project($current, $receipt, $key);
-            } else {
-                $bill = Disputes::retireBill($user, $billId, $receipt, $credit);
-            }
+        return $returned;
+    }
+
+    /** A won dispute whose loss was billed: the original invoice reverses its own loss, another bill is retired. [bill facts, plan] */
+    private static function reconcileWonBill($user, $current, ?Credit $credit, array $receipt, $entry, string $state, string $key, int $billId): array
+    {
+        if ($billId === (int) $current->id) {
+            // The original invoice can still have a balance. Reverse its loss before measuring any surplus.
+            $entry->update(['state' => $state]);
+            return [[], Settlement::project($current, $receipt, $key)];
         }
-        $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
+        return [Disputes::retireBill($user, $billId, $receipt, $credit), null];
+    }
+
+    /** The staff wording of this outcome: [event, audit step, bell text, whether a failed refund needs review]. */
+    private static function reversalWords($current, array $receipt, object $latest, EntryKind $kind, string $state, int $minor, array $details, string $label, int $billId, array $bill, int $returned, ?object $previous): array
+    {
         $amount = Money::display($minor, $receipt['currency'], $current);
         // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
         $cleared = $kind === EntryKind::Dispute && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Bank inquiry closed';
@@ -196,7 +251,6 @@ final class Observations
             'won' => 'Dispute won', 'cleared' => $cleared, 'lost' => 'Dispute lost', 'inquiry' => 'Bank inquiry',
             default => 'Payment disputed',
         };
-        $label = Staff::invoiceLabel($current);
         // No date: a saved line would outlive a moved deadline. evidence_due carries the current one.
         $before = DisputeRead::due($latest) === null ? null : ' before the deadline.';
         // A pooled balance cannot prove which credit was spent or what can be debited.
@@ -235,33 +289,6 @@ final class Observations
                 default => ' Check invoice ' . Staff::invoiceLabel($billed) . ": credit what is still unpaid and return what was overpaid, $amount in all.",
             };
         }
-        $values['reason'] = $auditStep;
-        Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
-        $plan ??= Settlement::project($current, $receipt, $key);
-        $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
-        // The original invoice can carry its own loss; only another invoice bills it again.
-        if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
-        if (isset($facts['kept_because'])) $bellText .= ' Still suspended: ' . $facts['kept_suspended'] . '. The payment was returned in full.';
-        if ($kind === EntryKind::Refund && $state === 'refunded') ReturnNotices::queueOutsideRefundMail($user, $current, $receipt, $id, $minor);
-        // The failure of the refund a return matched, or another refund beside a completed return, withdraws that completion.
-        foreach ($receipt['allocations'] as $return => $a) if ($kind === EntryKind::Refund && ($a['refund_id'] === $id ? $state === 'failed' : $a['state'] === 'refunded')) {
-            $returns->holdReceiptReturn($user, $current, $receipt, $return, ReturnNotices::heldReturnReason($receipt, Ledger::receiptObservations($paymentId), []));
-        }
-        Audit::create(['event' => 'ae_stripe_receipt_reversal', 'auditable_type' => $current->getMorphClass(), 'auditable_id' => $current->id,
-            'old_values' => $previous ? ['status' => $previous->state, 'amount_minor' => (int) $previous->amount_minor] : [],
-            'new_values' => array_diff_key($details, ['id' => true]) + ['stripe_id' => $id, 'next_step' => $auditStep] + $bill + $facts]);
-        $notice = $billId ? 'won_bill' : ($failedReview ? 'failed_review' : ($returned ? 'returned' : $state));
-        $identity = ['kind' => 'ae_stripe_receipt_reversal:' . $notice, 'source' => $id . ($returned ? ':' . $minor : '')];
-        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
-            'title' => match (true) {
-                $failedReview => Reversals::REFUND_FAILED,
-                $kind === EntryKind::Refund && $details['needs_review'] => 'Refund needs review',
-                // The audit keeps "Dispute lost". Stripe can also keep nothing of a lost dispute.
-                $event === 'Dispute lost' && $minor > 0 => 'Bank reversed payment',
-                default => $event,
-            },
-            'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
-        // The same state gets this far only with a lower or corrected amount, which can free reserved money.
-        return $previous !== null && ($previous->state === $state || in_array($state, ['won', 'cleared', 'failed'], true));
+        return [$event, $auditStep, $bellText, $failedReview];
     }
 }
