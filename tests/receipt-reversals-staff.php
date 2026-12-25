@@ -29,6 +29,19 @@ $gateway->webhook($request);
 check(array_column(notices(), 'user_id') === [99], 'Only staff who can open the invoice edit destination receive a reversal notice');
 foreach ($restricted as $limited) { $role = $limited->role; $limited->delete(); $role->delete(); }
 
+// A reversal queued while the inbox is down goes out later, to whoever can still open the invoice then: staff whose
+// access was revoked meanwhile get nothing, and staff who kept it are told in the same retry.
+[$i, $s] = $withPayment(2000, 20);
+$kept = User::forceCreate(['id' => 96, 'first_name' => 'Kept', 'last_name' => 'Staff', 'email' => 'staff96@example.test', 'password' => 'synthetic', 'role_id' => $staffRole->id]);
+$s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
+$inboxDown(); $gateway->webhook($request); $inboxUp();
+$revoked = Role::create(['name' => 'Revoked', 'permissions' => ['admin.invoices.viewAny']]);
+$staff->update(['role_id' => $revoked->id]);
+try {
+    invoke($gateway, 'retryPaymentNotices');
+    check(array_column(notices(), 'user_id') === [96], 'A queued reversal reaches only staff who can still open the invoice when it is sent');
+} finally { $staff->update(['role_id' => $staffRole->id]); $kept->delete(); $revoked->delete(); }
+
 // A Stripe refund on a payment the bundled gateway took before the move: claimed once when it matches, else one staff notice.
 $bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
 $bundled->delete();
