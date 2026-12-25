@@ -475,7 +475,7 @@ never proof that no reversal exists in Stripe. Each result has:
 | --- | --- |
 | `kind`, `id` | `refund`/`dispute` and its Stripe ID; deduplicate consumers on receipt/kind/ID. |
 | `status` | Refund: `open`, `refunded`, `failed`. Dispute: `open`, `won`, `lost`, `cleared` (closed warning), `inquiry` (`warning_needs_response` / `warning_under_review`, no money taken). |
-| `needs_review` | False for proved clean completed refunds, failed/canceled refunds, won disputes with no payment left to check, closed warnings and a current audited staff resolution. |
+| `needs_review` | False for proved clean completed refunds even while the payment is disputed, failed/canceled refunds, won disputes with no payment left to check, closed warnings and a current audited staff resolution. |
 | `invoice_id`, `user_id`, `customer`, `payment_intent_id`, `currency` | Verified local and Stripe receipt identity. |
 | `amount_minor` | Refund/dispute amount, not an amount to debit. |
 | `bill_paid_minor` | On a late win, the remaining payment on a separate replacement or the overpayment on the original invoice. Omitted when zero. |

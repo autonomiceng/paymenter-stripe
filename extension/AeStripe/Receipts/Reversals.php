@@ -289,11 +289,9 @@ final class Reversals
             // A held staff request that sent nothing ends by itself once the recorded reversals allow it. That is not new evidence either.
             if (Ledger::isStaffReturn($key) && $sibling->state === 'review' && $sibling->sent_at === null && $sibling->refund_id === null) $evidence[$key]['state'] = 'void';
             ksort($evidence[$key]);
-            if (str_starts_with($key, 'stripe:' . EntryKind::Dispute->value . ':')) {
-                // A loss explains itself once it is billed, or when Stripe kept nothing.
-                $billed = $sibling->state === 'lost' && (isset($sibling->bill_invoice_id) || !$sibling->amount_minor);
-                if (!$billed && !in_array($sibling->state, ['won', 'cleared'], true)) $safe = false;
-            } elseif (Ledger::isReceiptObservation($key)) {
+            // A dispute on a refunded payment is answered as a dispute. It asks nothing more about the refund.
+            if (str_starts_with($key, 'stripe:' . EntryKind::Dispute->value . ':')) continue;
+            if (Ledger::isReceiptObservation($key)) {
                 if (isset($refunds[$sibling->refund_id]) && ($sibling->state !== 'refunded'
                     || $refunds[$sibling->refund_id] !== (int) $sibling->amount_minor)) $safe = false;
                 if ($sibling->state === 'refunded') $refunds[$sibling->refund_id] = (int) $sibling->amount_minor;

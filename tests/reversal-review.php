@@ -58,13 +58,14 @@ $setReturn('pi_return:excess', ['amount_minor' => 999]);
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'New allocation evidence reopens a manually resolved case');
 rejects($resolve, 'HTTP 409');
 
-// An unsettled sibling is not proof of a clean final refund.
+// A dispute on a refunded payment asks for a reply, not for a second look at the refund.
 [$i, $s] = $withPayment(1099, 10.99);
 $s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
 $gateway->webhook($request);
 $s->dispute = (object) ['id' => 'du_review', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 100, 'status' => 'needs_response'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-check($gateway->receiptReversalProjection($i, 'pi_return')[0]['needs_review'], 'An unresolved dispute keeps the refund under review');
+same('An open dispute leaves a clean refund off the review list and asks only for its own reply', [['dispute' => true, 'refund' => false], []],
+    [array_column($gateway->receiptReversalProjection($i, 'pi_return'), 'needs_review', 'kind'), $gateway::refundReviews()]);
 $s->dispute->status = 'won';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 check(!array_filter($gateway->receiptReversalProjection($i, 'pi_return'), fn ($item) => $item['needs_review']),
