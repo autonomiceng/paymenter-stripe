@@ -208,10 +208,17 @@ the invoice stays Paid. Changing its status does not rerun that processing, so l
 check each invoice item and finish what is missing (renew the service, complete the upgrade or add
 the credit). In either case, do not record another payment.
 
-A refund made outside this ledger bars our send, even after it fails. When it is the only one, refunds the whole
-receipt and every recorded dispute is won or closed, the allocation completes as `refunded` with that refund and
-sends nothing. Any other outside refund, a partial one included, keeps the allocation in review with a reason listing
-what Stripe shows; later Stripe evidence is matched automatically.
+A refund made outside this ledger bars our send, even after it fails. An allocation that can still be voided becomes
+`void`. Otherwise it completes as `refunded` with that refund, and sends nothing, only when all of this holds:
+
+- the allocation covers the whole receipt;
+- the ledger records that refund as succeeded, for the whole receipt on the same charge and currency, and records no
+  other outside refund;
+- our own refund is absent or failed;
+- every recorded dispute is won or closed.
+
+In every other case it stays in review with a reason listing what Stripe shows, and later Stripe evidence is matched
+automatically.
 
 Each PaymentIntent has one verified receipt in the extension's own tables; keep completed rows permanently.
 A confirmed card refund changes the original positive transaction's native

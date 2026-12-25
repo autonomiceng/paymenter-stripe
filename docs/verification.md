@@ -9,7 +9,8 @@ What to check before a release and at each Paymenter upgrade, and what the hosti
 - Keep Paymenter's scheduler running every minute. AE Stripe schedules Auto Pay setup for new services every minute,
   payment recovery and renewal retries every five minutes, receipt returns every five minutes and fee recovery hourly.
 - Every worker must use the same cache store and namespace: database, Redis, Memcached or DynamoDB. Saved-card changes
-  and webhook settings take a shared lock there and are refused on any other store.
+  and webhook settings take a shared lock there and are refused on any other store. A database store needs its lock
+  table too (`cache_locks` by default).
 - Paymenter's `getExtensionType()` loads the extension's root PHP files during discovery, so keep those files to class
   declarations. Check [upload compatibility](install.md#upload-compatibility) before using the native uploader.
 
