@@ -31,11 +31,16 @@ final class ExtensionLocks
         return self::holds('user:' . $userId);
     }
 
+    /** Whether Paymenter's cache is shared by every process, so a cache lock holds across them. */
+    public static function sharedCache(): bool
+    {
+        return in_array(config('cache.stores.' . config('cache.default') . '.driver'), ['database', 'redis', 'memcached', 'dynamodb'], true);
+    }
+
     /** Serialize remote writes through finalization without holding database row locks over HTTP. */
     public static function provider(string $scope, callable $callback): mixed
     {
-        $driver = config('cache.stores.' . config('cache.default') . '.driver');
-        if (!in_array($driver, ['database', 'redis', 'memcached', 'dynamodb'], true)) {
+        if (!self::sharedCache()) {
             throw new \App\Exceptions\DisplayException(str_starts_with($scope, 'gateway:')
                 ? 'Stripe needs a shared cache. Set Paymenter to use the database cache, then save again.'
                 : 'Stripe changes cannot run right now. Open a ticket.');
