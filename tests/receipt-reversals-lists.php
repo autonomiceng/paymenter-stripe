@@ -53,7 +53,7 @@ $shapes = [
         $copy = InvoiceTransaction::where('transaction_id', $pi)->sole()->replicate()->fill(['invoice_id' => $ids['paid'][$id < 920 ? 0 : 1], 'status' => 'failed']);
         $copy->saveQuietly();
     }],
-    // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks.php.
+    // SQLite keeps ids that differ only in case apart. MariaDB does not: ledger-id-copies in mariadb-locks-ledger.php.
     'id in another case' => [20, fn ($id) => $pay($id, 2000, $id < 920 ? 'pi_case' : 'PI_CASE')],
 ];
 $queries = 0; DB::listen(function () use (&$queries) { ++$queries; });
