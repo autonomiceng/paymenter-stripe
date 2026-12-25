@@ -116,7 +116,7 @@
     },
     {
       "area": "MariaDB locks",
-      "paths": ["tests/mariadb-app.php", "tests/mariadb-locks.php"],
+      "paths": ["tests/mariadb-app.php", "tests/mariadb-locks.php", "tests/mariadb-locks-*.php"],
       "offline": [],
       "jobs": ["mariadb"]
     },
