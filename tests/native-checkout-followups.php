@@ -35,6 +35,14 @@ if (in_array($case, ['transaction', 'checkout'], true)) {
         $assert($service->fresh()->billing_agreement_id === $old->id && !$pending($service), 'The after-commit attempt binds and clears pending work.');
         try { DB::transaction(function () use ($create) { $create(); throw new RuntimeException('Rollback fixture'); }); } catch (RuntimeException $e) {}
         $assert(Service::count() === 1, 'Rolled-back checkout leaves neither service nor pending binding.');
+        // A card that cleanup has reserved is not bound until the reservation resolves.
+        seedReservation($user, 'pm_old', 'cus_fixture', $native->id, 'pm_other');
+        $reserved = DB::transaction(fn () => $create());
+        invoke($gateway, 'retryAutoPayInheritance');
+        $assert($pending($reserved) && $reserved->fresh()->billing_agreement_id === null, 'A reserved card leaves inheritance pending even after the cache lock is free.');
+        DB::table('ae_stripe_card_reservations')->where('user_id', $user->id)->where('reference', 'pm_old')->delete();
+        invoke($gateway, 'retryAutoPayInheritance');
+        $assert(!$pending($reserved) && $reserved->fresh()->billing_agreement_id === $old->id, 'Resolved reservation lets pending inheritance finish.');
     } else {
         $lock = Cache::lock('ae-stripe-save-method-' . $user->id, 600); $lock->get();
         try {
