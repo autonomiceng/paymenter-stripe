@@ -2,6 +2,7 @@
 
 Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. See [paymenter.version](../paymenter.version)
 for the release used in native tests. The upload includes its own Stripe SDK and CA bundle.
+For a new site, follow [Paymenter's installation guide](https://paymenter.org/docs/installation/install) to set up the database and create an administrator account before uploading AE Stripe.
 Complete [test-mode verification](verification.md) before accepting live payments.
 
 ## Upload compatibility

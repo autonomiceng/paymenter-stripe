@@ -33,7 +33,11 @@ case $phase in
         ;;
     native) PAY_PENDING_MATRIX=1 exec php -d memory_limit=256M tests/run.php ;;
     browser) PAY_PENDING_MATRIX=browser exec php -d memory_limit=256M tests/run.php ;;
-    mariadb) exec php -d memory_limit=256M -d auto_prepend_file=tests/entered.php tests/mariadb-locks.php ;;
+    mariadb)
+        # The selector's PHP must run both the driver and the worker sessions it starts.
+        export PAYMENTER_TEST_PHP="${PHP:-${PAYMENTER_TEST_PHP:-php}}"
+        exec "$PAYMENTER_TEST_PHP" -d memory_limit=256M -d auto_prepend_file=tests/entered.php tests/mariadb-locks.php
+        ;;
     # One argument per selected job.
     # shellcheck disable=SC2086
     coverage) exec php -n tests/ci-coverage.php "$PAY_CI_ENTERED" ${PAY_CI_JOBS:-} ;;
