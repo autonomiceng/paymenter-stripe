@@ -30,7 +30,10 @@ final class Disputes
     /** A row per service the account's disputes hold; only this class reads or writes it. */
     private const HOLDS = 'ae_stripe_service_holds';
     /** Ledger states the bank has not closed: a dispute or an inquiry, which may still need a reply. */
-    public const UNDECIDED = ['open', 'inquiry'];
+    public const UNDECIDED = [DisputeRead::Open->value, DisputeRead::Inquiry->value];
+    /** Prevention can include a refund, but the refund has its own row and the dispute counts no loss. */
+    public const CLOSED_WITHOUT_LOSS = [DisputeRead::Won->value, DisputeRead::Cleared->value];
+    public const CLOSED = [...self::CLOSED_WITHOUT_LOSS, DisputeRead::Lost->value];
     /** True only while settle() sets the expiry of held services. */
     private static bool $settling = false;
 

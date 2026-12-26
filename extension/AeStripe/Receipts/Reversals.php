@@ -115,7 +115,7 @@ final class Reversals
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
             } else {
                 if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
-                if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
+                if (!in_array($row['status'], Disputes::CLOSED_WITHOUT_LOSS, true)) $payment['has_dispute'] = true;
             }
         }
         unset($payment);
@@ -340,7 +340,7 @@ final class Reversals
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
         if ($billId = self::billOf($row)) $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
-        $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        $cleared = in_array($row->state, Disputes::CLOSED, true) || $safe || $row->state === 'failed' && !$failedReview;
         if ($billPaid > 0) $cleared = false;
         $resolution = ($row->resolved_key ?? null) === $reviewKey;
         return ($billPaid > 0 ? ['bill_paid_minor' => $billPaid] : []) + ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,

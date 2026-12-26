@@ -255,8 +255,9 @@ final class Returns
         foreach ($reversals as $row) {
             $kind = EntryKind::from($row->kind);
             $hasDispute = $hasDispute || $kind === EntryKind::Dispute;
-            $hold = $hold || $kind === EntryKind::Refund || !in_array($row->state, ['won', 'cleared'], true);
-            $openDispute = $openDispute || $kind === EntryKind::Dispute && !in_array($row->state, ['won', 'cleared'], true);
+            $blocked = !in_array($row->state, Disputes::CLOSED_WITHOUT_LOSS, true);
+            $hold = $hold || $kind === EntryKind::Refund || $blocked;
+            $openDispute = $openDispute || $kind === EntryKind::Dispute && $blocked;
         }
         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
         $charge = $checked['intent']->latest_charge ?? null;
