@@ -134,7 +134,7 @@ final class Settlement
         $stored = $failed ? $table->first() : null;
         // Settlement holds the invoice lock that every writer here holds, so a plain read finds the row. A delete of a
         // missing row would lock the index gap that this payment and a neighbouring one then insert into: a deadlock.
-        $exists = $stored || $table->exists();
+        $exists = $failed ? $stored !== null : $table->exists();
         // The locked success guard permits only the first successful settlement here.
         if ($succeeded || $failed) { if ($exists) $table->delete(); }
         elseif ($exists) return;

@@ -104,7 +104,8 @@ final class Returns
     {
         if (!BundledGateway::recordsPayments()) return;
         $this->receiptStripeUnavailable = false;
-        foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)->get() as $row) {
+        foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)
+            ->get(['invoice_id', 'user_id', 'payment_intent_id', 'allocation_key', 'state']) as $row) {
             try {
                 $invoice = Invoice::findOrFail($row->invoice_id);
                 abort_unless((int) $row->user_id === (int) $invoice->user_id, 409);
@@ -254,8 +255,9 @@ final class Returns
         foreach ($reversals as $row) {
             $kind = EntryKind::from($row->kind);
             $hasDispute = $hasDispute || $kind === EntryKind::Dispute;
-            $hold = $hold || $kind === EntryKind::Refund || !in_array($row->state, ['won', 'cleared'], true);
-            $openDispute = $openDispute || $kind === EntryKind::Dispute && !in_array($row->state, ['won', 'cleared'], true);
+            $blocked = !in_array($row->state, Disputes::CLOSED_WITHOUT_LOSS, true);
+            $hold = $hold || $kind === EntryKind::Refund || $blocked;
+            $openDispute = $openDispute || $kind === EntryKind::Dispute && $blocked;
         }
         $canVoid = $key !== 'excess' && $a['sent_at'] === null && $a['refund_id'] === null && !$refund;
         $charge = $checked['intent']->latest_charge ?? null;

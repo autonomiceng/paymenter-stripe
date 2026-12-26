@@ -68,7 +68,7 @@ final class Observations
         $dispute = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
         abort_unless(($dispute->id ?? null) === $id, 409);
         $state = DisputeRead::classify($dispute);
-        if ($state === DisputeRead::Won || $state === DisputeRead::Cleared) return;
+        if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
 
         $identity = ['kind' => 'ae_stripe_other_dispute:' . $state->value, 'source' => $id];
         if (Outbox::queued($identity)) return;
@@ -219,7 +219,7 @@ final class Observations
             },
             'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
         // The same state gets this far only with a lower or corrected amount, which can free reserved money.
-        return $previous !== null && ($previous->state === $state || in_array($state, ['won', 'cleared', 'failed'], true));
+        return $previous !== null && ($previous->state === $state || $state === 'failed' || in_array($state, Disputes::CLOSED_WITHOUT_LOSS, true));
     }
 
     /** What Stripe's object says now: the state to store and the amount it counts. */
@@ -249,7 +249,7 @@ final class Observations
             if ($kind === EntryKind::Dispute && $previous->state === 'open' && $state === 'inquiry') return false;
             // A delayed read of the loss must not undo the bank's subsequent win.
             if ($previous->state === 'won' && $state === 'lost') return false;
-            if ($kind === EntryKind::Dispute && in_array($previous->state, ['won', 'lost', 'cleared'], true) && in_array($state, ['open', 'inquiry'], true)) return false;
+            if ($kind === EntryKind::Dispute && in_array($previous->state, Disputes::CLOSED, true) && in_array($state, Disputes::UNDECIDED, true)) return false;
             // A succeeded refund can later fail; neither outcome can become pending again.
             if ($kind === EntryKind::Refund && ($previous->state === 'failed'
                 || $previous->state === 'refunded' && $state === 'open')) return false;

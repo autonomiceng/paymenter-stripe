@@ -82,7 +82,7 @@ final class Attempt
         foreach ([DB::table(self::TABLE)->orderByRaw('state in (?, ?)', [AttemptState::Action->value, AttemptState::Hold->value])
                 ->orderBy('created_at'),
             DB::table(self::RENEWALS)->orderByDesc('state')->orderBy('due_at')] as $rows) {
-            foreach ($rows->limit($limit)->get() as $row) $ids[] = (int) $row->invoice_id;
+            foreach ($rows->limit($limit)->pluck('invoice_id')->all() as $id) $ids[] = (int) $id;
         }
         return array_values(array_unique($ids));
     }
@@ -237,7 +237,7 @@ final class Attempt
      */
     public static function stopWaiting($user): void
     {
-        foreach (DB::table(self::RENEWALS)->where('user_id', $user->id)->where('state', RenewalState::Waiting->value)->get() as $row) {
+        foreach (DB::table(self::RENEWALS)->where('user_id', $user->id)->where('state', RenewalState::Waiting->value)->get(['invoice_id']) as $row) {
             DB::table(self::RENEWALS)->where('invoice_id', $row->invoice_id)->where('state', RenewalState::Waiting->value)
                 ->update(['state' => RenewalState::Stopped->value]);
         }
@@ -246,7 +246,7 @@ final class Attempt
     /** Whether a Confirm still waiting for its answer uses one of the customer's saved-card copies ($copies: card => agreement id). */
     public static function sending($user, array $copies): bool
     {
-        foreach (DB::table(self::TABLE)->where('user_id', $user->id)->where('state', AttemptState::Sent->value)->get() as $row) {
+        foreach (DB::table(self::TABLE)->where('user_id', $user->id)->where('state', AttemptState::Sent->value)->get(['card', 'agreement_id']) as $row) {
             if ($row->card !== null && array_key_exists($row->card, $copies) || $row->agreement_id && in_array($row->agreement_id, $copies)) return true;
         }
         return false;

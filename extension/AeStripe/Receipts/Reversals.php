@@ -115,7 +115,7 @@ final class Reversals
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
             } else {
                 if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
-                if (!in_array($row['status'], ['won', 'cleared'], true)) $payment['has_dispute'] = true;
+                if (!in_array($row['status'], Disputes::CLOSED_WITHOUT_LOSS, true)) $payment['has_dispute'] = true;
             }
         }
         unset($payment);
@@ -204,10 +204,13 @@ final class Reversals
     public static function invoiceReversalReviewsFor(iterable $invoices, array $kinds = [EntryKind::Refund, EntryKind::Dispute]): array
     {
         $invoices = collect($invoices)->keyBy('id');
-        $rows = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $invoices->keys())->whereIn('kind', array_column($kinds, 'value'))
-            ->orderBy('allocation_key')->get()->map(Ledger::receiptRow(...))->groupBy('invoice_id');
-        $siblings = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $rows->keys())->get()->groupBy('intent_id'); // As stored: a damaged one is evidence.
-        $credits = InvoiceTransaction::whereIntegerInRaw('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')->get()->groupBy('invoice_id');
+        $entries = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $invoices->keys())->orderBy('allocation_key')->get();
+        // Decode only the requested reversals. Even a damaged sibling is evidence for the review.
+        $rows = $entries->whereIn('kind', array_column($kinds, 'value'))->map(Ledger::receiptRow(...))->groupBy('invoice_id');
+        if ($rows->isEmpty()) return $invoices->map(fn () => [])->all();
+        $siblings = $entries->groupBy('intent_id');
+        $credits = InvoiceTransaction::whereIntegerInRaw('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')
+            ->get(['invoice_id', 'id', 'transaction_id', 'is_credit_transaction', 'amount', 'status'])->groupBy('invoice_id');
         $wins = $rows->flatten(1)->filter(self::billOf(...))->sortByDesc('updated_at');
         $bills = Invoice::with(['items', 'adjustmentNotes', 'transactions'])->findMany($wins->pluck('bill_invoice_id')->unique())->keyBy('id');
         $billPaid = fn ($invoice, $row) => match ($billId = self::billOf($row)) {
@@ -228,7 +231,8 @@ final class Reversals
     /** Read-only: the invoices with a refund that needs review: ours in review, or pending on a step staff owe at Stripe, until it settles; an outside one until staff mark it resolved. @return list<int> */
     public static function refundReviews(): array
     {
-        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
+        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))
+            ->get(['id', 'user_id', 'currency_code']);
         $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
         $own = Ledger::receiptRows()->where('kind', EntryKind::Allocation->value)->whereIn('state', ['pending', 'review'])
             ->where(fn ($rows) => $rows->where('state', 'review')->orWhere('reason', ReturnNotices::ACTION))->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
@@ -336,7 +340,7 @@ final class Reversals
         $scope = $failedReview ? [$evidence[$row->allocation_key]] : [$evidence, $creditEvidence];
         if ($billId = self::billOf($row)) $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
-        $cleared = in_array($row->state, ['won', 'cleared', 'lost'], true) || $safe || $row->state === 'failed' && !$failedReview;
+        $cleared = in_array($row->state, Disputes::CLOSED, true) || $safe || $row->state === 'failed' && !$failedReview;
         if ($billPaid > 0) $cleared = false;
         $resolution = ($row->resolved_key ?? null) === $reviewKey;
         return ($billPaid > 0 ? ['bill_paid_minor' => $billPaid] : []) + ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,

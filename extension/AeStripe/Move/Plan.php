@@ -26,17 +26,28 @@ final class Plan
     /** Null when no source is left. */
     public static function read(): ?self
     {
-        $sources = self::sources()->get();
-        $cards = BillingAgreement::whereIn('gateway_id', $sources->pluck('id'));
-        return $sources->isEmpty() ? null
-            : new self($cards->count(), $cards->distinct()->count('user_id'), $sources->contains(fn ($row) => !$row->trashed()));
+        $gateways = self::bundled()->get(['id', 'deleted_at']);
+        if ($gateways->isEmpty()) return null;
+        $installed = $gateways->contains(fn ($row) => !$row->trashed());
+        $counts = BillingAgreement::whereIn('gateway_id', $gateways->modelKeys())
+            ->selectRaw('count(*) as cards, count(distinct user_id) as customers')->first();
+        return $installed || $counts->cards ? new self($counts->cards, $counts->customers, $installed) : null;
     }
 
-    /** The bundled Stripe gateway rows a move takes from: each installed one, and each removed one that still holds a saved card. */
+    /** Read the few gateway IDs first. MariaDB can otherwise materialize all saved cards even for a correlated EXISTS. */
+    private static function bundled()
+    {
+        return Gateway::withTrashed()->where('extension', 'Stripe')->orderBy('id');
+    }
+
+    /** The move takes each installed gateway and each removed one that still holds a saved card. */
     public static function sources()
     {
-        return Gateway::withTrashed()->where('extension', 'Stripe')
-            ->where(fn ($query) => $query->whereNull('deleted_at')->orWhereIn('id', BillingAgreement::select('gateway_id')))->orderBy('id');
+        $gateways = self::bundled()->get();
+        $removed = $gateways->filter->trashed()->modelKeys();
+        if (!$removed) return $gateways;
+        $withCards = BillingAgreement::whereIn('gateway_id', $removed)->distinct()->pluck('gateway_id');
+        return $gateways->filter(fn ($row) => !$row->trashed() || $withCards->contains($row->id));
     }
 
     /** The confirm screen, one sentence each; the command prints the same. */

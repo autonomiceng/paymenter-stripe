@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
 use App\Models\{BillingAgreement, Invoice, Service, User};
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\{Auth, DB, Session};
 
 /**
@@ -68,14 +69,7 @@ final class Account
     public static function autoPayOn(User $user): bool
     {
         if (self::autoPayDefault($user)) return true;
-        $gateway = Settings::gatewayQuery()->first();
-        if (!$gateway) return false;
-        $ids = [];
-        foreach (self::autoPayServices($user) as $service) {
-            if ($service->billing_agreement_id && self::linksService($service)) $ids[] = $service->billing_agreement_id;
-        }
-        return $ids !== [] && BillingAgreement::whereIn('id', $ids)->where('user_id', $user->id)
-            ->where('gateway_id', $gateway->id)->exists();
+        return self::ownsAnyCard($user, array_column(self::recurringServices($user, linkedOnly: true), 'billing_agreement_id'));
     }
 
     /**
@@ -149,14 +143,14 @@ final class Account
     public static function consented(User $user): ?AccountRow
     {
         $row = self::row($user);
-        return str_starts_with((string) $row?->consentVersion, self::SCOPE) && self::ownCard($user, $row->cardId) ? $row : null;
+        return str_starts_with((string) $row?->consentVersion, self::SCOPE) && self::ownsAnyCard($user, [$row->cardId]) ? $row : null;
     }
 
     /** The customer's saved choice, independent of charging consent; while Auto Pay is on, the card it charges. */
     public static function autoPayCard(User $user): ?int
     {
         $card = self::row($user)?->cardId;
-        return self::ownCard($user, $card) ? $card : null;
+        return self::ownsAnyCard($user, [$card]) ? $card : null;
     }
 
     public static function row(User $user): ?AccountRow
@@ -167,10 +161,12 @@ final class Account
 
     private static function save(User $user, array $values): void { DB::table(self::TABLE)->updateOrInsert(['user_id' => $user->id], $values); }
 
-    private static function ownCard(User $user, ?int $id): bool
+    private static function ownsAnyCard(User $user, array $ids): bool
     {
+        $ids = array_filter($ids);
+        if (!$ids) return false;
         $gateway = Settings::gatewayQuery()->first();
-        return $id && $gateway && BillingAgreement::where('id', $id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
+        return $gateway && BillingAgreement::whereIn('id', $ids)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->exists();
     }
 
     /**
@@ -267,6 +263,15 @@ final class Account
     public static function linksService(Service $service): bool
     {
         return $service->status !== Service::STATUS_CANCELLED && ($service->plan?->type ?? null) === 'recurring';
+    }
+
+    /** Services Auto Pay can link, or just those already linked when checking whether it is on. */
+    public static function recurringServices(User $user, bool $linkedOnly = false): array
+    {
+        $services = self::autoPayServices($user);
+        if ($linkedOnly) $services = array_filter($services, fn ($service) => $service->billing_agreement_id);
+        if (count($services) > 1) (new Collection($services))->load('plan');
+        return array_filter($services, self::linksService(...));
     }
 
     /** The user's services under lock, without Stripe subscriptions. Callers hold the user row lock. */

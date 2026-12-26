@@ -46,9 +46,9 @@ final class Settings
         return $value ? json_decode($value, true, flags: JSON_THROW_ON_ERROR) : [];
     }
 
-    public function savedContinuityState(): array
+    public function savedContinuityState(?\App\Models\Extension $gateway = null): array
     {
-        return $this->storedContinuityState(self::gatewayQuery()->first()) ?? $this->continuityState();
+        return $this->storedContinuityState($gateway ?? self::gatewayQuery()->first()) ?? $this->continuityState();
     }
 
     /** The continuity record saved on this gateway's row, or null while it has none. */
@@ -102,9 +102,11 @@ final class Settings
     public function getConfig($values = [])
     {
         // Paymenter's config reader requires a saved gateway. Create builds its fields before that row exists.
-        $state = self::gatewayQuery()->exists() ? $this->savedContinuityState() : [];
-        $savedKey = $this->savedSecretSetting('stripe_secret_key');
-        $savedWebhookSecret = $this->savedSecretSetting('stripe_webhook_secret');
+        $gateway = self::gatewayQuery()->first();
+        $state = $gateway ? $this->savedContinuityState($gateway) : [];
+        $secrets = collect($gateway?->settings()->whereIn('key', self::SECRET_SETTINGS)->get())->pluck('value', 'key');
+        $savedKey = (string) ($secrets['stripe_secret_key'] ?? '');
+        $savedWebhookSecret = (string) ($secrets['stripe_webhook_secret'] ?? '');
         $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
             ? 'Webhooks: Stripe CLI forwarding (test mode)' : ($savedWebhookSecret === '' ? 'Created automatically for a new webhook.' : '');
         return [
@@ -214,11 +216,6 @@ final class Settings
     }
 
     private const SECRET_SETTINGS = ['stripe_secret_key', 'stripe_webhook_secret'];
-
-    private function savedSecretSetting(string $name): string
-    {
-        return (string) (self::gatewayQuery()->first()?->settings()->where('key', $name)->first()?->value ?? '');
-    }
 
     private function savedSecretPlaceholder(string $value): string
     {

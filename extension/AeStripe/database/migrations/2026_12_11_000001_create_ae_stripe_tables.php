@@ -205,7 +205,7 @@ return new class extends Migration
             $table->unsignedTinyInteger('attempts')->default(0);
             $table->unsignedTinyInteger('backoff')->default(0);
             $table->unsignedBigInteger('retry_at')->default(0);
-            $table->unsignedBigInteger('created_at');
+            $table->unsignedBigInteger('created_at')->index();
             $table->unique(['user_id', 'token']);
             $table->index(['state', 'retry_at']);
         });

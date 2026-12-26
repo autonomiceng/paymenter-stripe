@@ -8,6 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
 /** Whether a renewal may still charge the Auto Pay card: native and Domains authority, and its retries. */
@@ -135,6 +136,7 @@ final class Renewals
         if (self::nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;
         $services ??= self::services($renewal->authority['services'], $lock);
         if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
+        if (count($services) > 1) (new Collection($services))->load(['plan', 'cancellation', 'product.server']);
         foreach ($renewal->authority['services'] as $id) {
             $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'
@@ -148,10 +150,7 @@ final class Renewals
 
     private static function services(array $ids, bool $lock): array
     {
-        if ($lock) return PaymentLock::lockPaymentServices($ids);
-        $services = [];
-        foreach ($ids as $id) $services[$id] = Service::where('id', $id)->first();
-        return $services;
+        return $lock ? PaymentLock::lockPaymentServices($ids) : Service::findMany($ids)->keyBy('id')->all();
     }
 
     /** Whether the renewal's card still belongs to the invoice's owner, on this gateway. */

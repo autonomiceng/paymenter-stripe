@@ -165,7 +165,8 @@ $switched = App\Models\Gateway::create(['name' => 'Existing gateway', 'extension
 $GLOBALS['stripeHandler'] = $refuseWebhook;
 $edit = Livewire::test(EditGateway::class, ['record' => $switched->id])->set('data.extension', 'AeStripe');
 foreach ($credentials as $key => $value) $edit->set('data.settings.' . $key, $value);
-$edit->call('save')->assertHasNoFormErrors();
+$edit->call('save');
+check(!$edit->instance()->getErrorBag()->any(), 'Switching the gateway type passes form validation');
 same('Changing the gateway type cannot bypass first verification', ['AeStripe', true, [[], []]],
     [$switched->refresh()->extension, AeStripe::firstVerificationPending($switched), $listed()]);
 $switched->delete();
