@@ -380,12 +380,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** By invoice ID, unanswered payments, forms to cancel before another payment and staff review reasons. */
     public function cardPaymentBlocks(iterable $invoices): array
     {
-        $invoices = collect($invoices)->keyBy('id');
-        $attempts = Payments\Attempt::statesFor($invoices);
-        $waiting = $attempts->map(Payments\Attempt::paymentBlock(...))->filter()->all();
-        $cancel = $attempts->whereNotNull('sent_at')->except(array_keys($waiting))->map(fn () => true)->all();
-        $refused = collect(Ledger::receiptPostingFactsFor($invoices))->filter(fn ($facts, $id) => Payments\Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Payments\Rules::REVIEW)->all();
-        return compact('waiting', 'cancel', 'refused');
+        return Payments\Attempt::cardPaymentBlocks($invoices);
     }
 
     public function receiptLedger(Invoice $invoice): array
