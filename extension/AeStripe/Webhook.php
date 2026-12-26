@@ -129,13 +129,11 @@ final class Webhook
                 if (!$this->fees->recordChargeFee($object)) return response()->json(['ignored' => true]);
                 break;
             case 'setupSucceeded':
-                $setupIntent = $event->data->object; // contains a StripeSetupIntent
-                // If it's a billing agreement, call setupBillingAgreement
-                if (($setupIntent->metadata->is_billing_agreement ?? null) === '1') {
+                if (($object->metadata->is_billing_agreement ?? null) === '1') {
                     try {
-                        $this->saving->setupBillingAgreement($setupIntent);
+                        $this->saving->setupBillingAgreement($object->id, fromRedirect: false);
                     } catch (DisplayException $e) {
-                        Log::warning('AeStripe saved method refused', ['user_id' => $setupIntent->metadata->user_id ?? null, 'reason' => $e->getMessage()]);
+                        Log::warning('AeStripe saved method refused', ['user_id' => $object->metadata->user_id ?? null, 'reason' => $e->getMessage()]);
                     }
                 }
                 break;

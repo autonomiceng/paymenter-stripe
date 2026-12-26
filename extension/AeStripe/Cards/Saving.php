@@ -15,7 +15,7 @@ use App\Models\{BillingAgreement, User};
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
-use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Support\Facades\{Auth, DB, Log};
 
 /** Saving a card or Link account the customer agreed to keep: one saved copy each, with its consent receipt. */
 final class Saving
@@ -340,15 +340,17 @@ final class Saving
             sprintf('ae_stripe_saved_%s_detach', hash('sha256', $source . ':' . $incoming)));
     }
 
-    public function setupBillingAgreement($setupIntent)
+    /** Use one current setup for both consent and ownership, whether the redirect or the webhook arrives first. */
+    public function setupBillingAgreement(string $id, bool $fromRedirect)
     {
-        $setupIntent = $this->client->request('get', '/setup_intents/' . $setupIntent->id);
+        $setupIntent = $this->client->request('get', '/setup_intents/' . $id);
+        if ($setupIntent->status !== 'succeeded') return false;
+        if ($fromRedirect) abort_if(Auth::id() != $setupIntent->metadata->user_id, 403);
 
         if (($setupIntent->metadata->is_billing_agreement ?? null) !== '1'
             || ($setupIntent->metadata->ae_stripe_setup_consent ?? null) !== self::SAVE_CONSENT
             || empty($setupIntent->metadata->ae_stripe_setup_consent_at)
-            || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)
-            || $setupIntent->status !== 'succeeded') return false;
+            || ($setupIntent->metadata->ae_stripe_setup_consent_user ?? null) != ($setupIntent->metadata->user_id ?? null)) return false;
         $user = User::findOrFail($setupIntent->metadata->user_id);
         if (!Customers::owns($user, $setupIntent)) return false;
         // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
