@@ -264,7 +264,8 @@ $kept = nativeService([$i]); $kept->update(['expires_at' => now()->addDays(10)])
 $s->dispute = (object) ['id' => 'du_moved', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'lost'];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 $bill = Invoice::latest('id')->first(); $kept->fresh()->update(['status' => 'active']);
-$stranger = App\Models\User::factory()->create(); $stranger->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_stranger']);
+$stranger = User::forceCreate(['first_name' => 'New', 'last_name' => 'Owner', 'email' => 'new-owner@example.test', 'password' => 'synthetic']);
+$stranger->properties()->create(['key' => 'stripe_id', 'value' => 'cus_stranger']);
 $bill->update(['user_id' => $stranger->id]);
 $s->intent = (object) (['id' => 'pi_stranger', 'customer' => 'cus_stranger', 'metadata' => (object) ['invoice_id' => (string) $bill->id, 'ae_stripe_gateway' => '1']] + (array) $original);
 $deliver($s);
