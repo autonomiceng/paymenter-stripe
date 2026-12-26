@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
-use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
+use Paymenter\Extensions\Gateways\AeStripe\{DisplayBatch, DomainsRenewal};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, RenewalState, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
@@ -231,10 +231,9 @@ final class Account
     /** Display only. Each binding or cancellation reads its own service again under lock. */
     public static function pendingAutoPayFor(iterable $services): array
     {
-        $ids = collect($services)->pluck('id');
-        if ($ids->isEmpty()) return [];
-        return DB::table(self::PENDING)->whereIntegerInRaw('service_id', $ids)->get()
-            ->map(self::pendingRow(...))->keyBy('serviceId')->all();
+        return DisplayBatch::read($services, fn ($batch) =>
+            DB::table(self::PENDING)->whereIntegerInRaw('service_id', $batch->keys())->get()
+                ->map(self::pendingRow(...))->keyBy('serviceId')->all());
     }
 
     private static function pendingRow(object $row): PendingRow

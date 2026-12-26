@@ -112,6 +112,8 @@ same('The sidebar counts only the failed refunds', $ids['failed refund'], $gatew
 nativeInvoice(940); $pay(940, 2000, 'pi_940'); $refund(500); $dispute('pi_940', 2000, 'needs_response');
 nativeInvoice(941);
 $invoices = Invoice::orderByDesc('id')->limit(30)->get();
+// Put the batch boundary within the paid invoices so each group needs the gateway read.
+$extended = collect(range(1001, 1025))->map(fn ($id) => nativeInvoice($id))->concat($invoices);
 $measure = function ($read, $invoices) {
     DB::flushQueryLog(); DB::enableQueryLog();
     try { return [$read($invoices), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
@@ -120,11 +122,14 @@ foreach ([
     'history' => [$gateway->invoiceReversalHistory(...), $gateway->invoiceReversalHistoryFor(...), 1],
     'summary' => [$gateway->invoiceReversalSummary(...), $gateway->invoiceReversalSummaryFor(...), 3],
 ] as $name => [$one, $many, $queries]) {
-    $alone = $invoices->mapWithKeys(fn ($invoice) => [$invoice->id => $one($invoice)])->all();
+    $alone = $extended->mapWithKeys(fn ($invoice) => [$invoice->id => $one($invoice)])->all();
     [, $small] = $measure($many, $invoices->take(3));
-    [$batch, $large] = $measure($many, $invoices);
-    same("Each invoice keeps its reversal $name in the order listed", $alone, $batch);
-    same("Three and thirty invoices take the same reads for reversal $name", [30, $queries, $queries], [count($batch), $small, $large]);
+    [, $large] = $measure($many, $invoices);
+    [$batch, $reads] = $measure($many, $extended);
+    same("Each invoice keeps its reversal $name in input order across batches", $alone, $batch);
+    same("Three and thirty invoices take the same reads for reversal $name", [$queries, $queries], [$small, $large]);
+    same("Reversal $name reads each group of up to 50 invoices separately",
+        [55, (int) ceil(count($extended) / 50) * $queries], [count($batch), $reads]);
 }
 
 nativeInvoice(960, 20, 'USD');

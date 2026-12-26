@@ -52,9 +52,9 @@ discovery and the independent receipt presence read remain separate checks.
 | `lostDisputeInvoices()` | The invoices with a lost dispute, paid again or not, for the same lists. |
 | `pendingRefundInvoices()` | The invoices with a refund still on its way, ours or one started in Stripe, for the same lists. Ours in `review` counts until Stripe says how it ended. |
 | `paymentReturned($service)` | Whether everything paid for the service's current term went back to the customer. If so, only its own new invoice restarts it. |
-| `invoiceReversalHistory($invoice)`, `invoiceReversalHistoryFor($invoices)` | Display history for authorized invoices. The list reads once and returns the same history keyed by invoice ID in input order, with an empty list for each invoice without reversals. |
+| `invoiceReversalHistory($invoice)`, `invoiceReversalHistoryFor($invoices)` | Display history for authorized invoices. One query per group of up to 50 invoices. Results are keyed by invoice ID in input order, with an empty list for each invoice without reversals. |
 | `invoiceReversalSummary($invoice)` | The invoice's reversal history as `rows`, gross `totals`, an `overlap` flag, `dispute_fees`, `evidence_due` and `evidence_case` (below). For display only. |
-| `invoiceReversalSummaryFor($invoices)` | The same display summaries for authorized invoices, keyed by invoice ID in input order. At most three queries cover the history, native payments and gateways for the whole list. |
+| `invoiceReversalSummaryFor($invoices)` | The same display summaries for authorized invoices, keyed by invoice ID in input order. At most three queries cover the history, native payments and gateways per group of up to 50 invoices. |
 | `cancelInvoicePayments($invoice)` | Retire payable attempts before opening a close or replacement transaction; false means clearance is unproved. |
 | `invoicePaymentOpen($invoice)` | Current attempt/processing check. Required inside the `withReceiptScope` callback before a close or replacement decision; standalone calls are reads only. |
 | `chargeDomainsRenewal($invoice)` | First retained renewal debit after invoice issuance commits, requiring published Domains authority. Returns whether payment work remains open. The legacy console dispatch is refused. |

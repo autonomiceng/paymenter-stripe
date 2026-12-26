@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{DisplayBatch, ExtensionLocks};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -19,8 +19,8 @@ final class Reversals
     /** Display history for already authorized invoices, by invoice ID in the order given. */
     public static function invoiceReversalHistoryFor(iterable $invoices): array
     {
-        $entries = self::historyEntriesFor(collect($invoices)->keyBy('id'));
-        return array_map(fn ($rows) => self::reversalHistory($rows)[0], $entries);
+        return DisplayBatch::read($invoices, fn ($batch) =>
+            array_map(fn ($rows) => self::reversalHistory($rows)[0], self::historyEntriesFor($batch)));
     }
 
     /** Each authorized invoice and its entries share the invoice ID as their key. Check the binding before interpreting any entry. */
@@ -86,12 +86,12 @@ final class Reversals
     /** Summaries also count native payments that have no reversal entries. */
     public static function invoiceReversalSummaryFor(iterable $invoices): array
     {
-        $invoices = collect($invoices)->keyBy('id');
-        if ($invoices->isEmpty()) return [];
-        $entries = self::historyEntriesFor($invoices);
-        $transactions = InvoiceTransaction::with('gateway')->whereIntegerInRaw('invoice_id', $invoices->keys())
-            ->where('status', 'succeeded')->where('amount', '>', 0)->where('is_credit_transaction', false)->get()->groupBy('invoice_id');
-        return $invoices->map(fn ($invoice, $id) => self::reversalSummary($invoice, $entries[$id], $transactions->get($id, [])))->all();
+        return DisplayBatch::read($invoices, function ($batch) {
+            $entries = self::historyEntriesFor($batch);
+            $transactions = InvoiceTransaction::with('gateway')->whereIntegerInRaw('invoice_id', $batch->keys())
+                ->where('status', 'succeeded')->where('amount', '>', 0)->where('is_credit_transaction', false)->get()->groupBy('invoice_id');
+            return $batch->map(fn ($invoice, $id) => self::reversalSummary($invoice, $entries[$id], $transactions->get($id, [])))->all();
+        });
     }
 
     /**

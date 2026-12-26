@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 
-use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, SavedMethodRetryException};
+use Paymenter\Extensions\Gateways\AeStripe\{DisplayBatch, ExtensionLocks, SavedMethodRetryException};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
@@ -95,7 +95,9 @@ final class Inheritance
         $services = [];
         if ($component instanceof \App\Livewire\Services\Show) $services = [$component->service];
         elseif ($component instanceof \App\Livewire\Invoices\Show && $component->invoice->user_id == Auth::id()) {
-            $services = $component->recurringServices()->with('reference.plan')->get()->pluck('reference')->filter()->all();
+            $lines = $component->recurringServices()->get();
+            foreach ($lines->chunk(DisplayBatch::SIZE) as $batch) $batch->load('reference.plan');
+            $services = $lines->pluck('reference')->filter()->all();
         }
         $waiting = Account::pendingAutoPayFor($services);
         $states = [];
