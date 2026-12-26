@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{DisplayBatch, ExtensionLocks};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -15,22 +15,33 @@ use Illuminate\Support\{Collection, Facades\Auth};
 final class Reversals
 {
     public const REFUND_FAILED = 'Refund failed';
-    /** Display-only history for an already authorized invoice. No provider calls, migrations or locks. */
-    public static function invoiceReversalHistory(Invoice $invoice): array
+
+    /** Display history for already authorized invoices, by invoice ID in the order given. */
+    public static function invoiceReversalHistoryFor(iterable $invoices): array
     {
-        return self::reversalHistory($invoice)[0];
+        return DisplayBatch::read($invoices, fn ($batch) =>
+            array_map(fn ($rows) => self::reversalHistory($rows)[0], self::historyEntriesFor($batch)));
     }
 
-    /** History rows, each payment's posting plan and the ledger rows both come from, in one read. */
-    private static function reversalHistory(Invoice $invoice): array
+    /** Each authorized invoice and its entries share the invoice ID as their key. Check the binding before interpreting any entry. */
+    private static function historyEntriesFor(Collection $invoices): array
     {
-        if (!$invoice->exists) return [[], [], []];
-        $entries = $groups = $plans = $result = [];
-        foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('user_id', $invoice->user_id)
-            ->where('currency_code', $invoice->currency_code)->orderBy('updated_at')->get() as $row) {
-            $entries[] = $row = Ledger::receiptRow($row);
-            $groups[$row->payment_intent_id][] = $row;
+        $entries = $invoices->map(fn () => [])->all();
+        $ids = $invoices->filter(fn ($invoice) => $invoice->exists)->keys();
+        if ($ids->isEmpty()) return $entries;
+        foreach (Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $ids)->orderBy('updated_at')->get() as $row) {
+            $invoice = $invoices[$row->invoice_id];
+            if ((int) $row->user_id !== (int) $invoice->user_id || $row->currency_code !== $invoice->currency_code) continue;
+            $entries[$row->invoice_id][] = Ledger::receiptRow($row);
         }
+        return $entries;
+    }
+
+    /** One invoice's history and the posting plan for each payment. */
+    private static function reversalHistory(array $entries): array
+    {
+        $groups = $plans = $result = [];
+        foreach ($entries as $row) $groups[$row->payment_intent_id][] = $row;
         foreach ($groups as $id => $rows) $plans[$id] = Ledger::receiptPostingPlan($id, (int) $rows[0]->received_minor, $rows);
         foreach ($entries as $row) {
             $kind = EntryKind::from($row->kind);
@@ -69,7 +80,18 @@ final class Reversals
         }
         uasort($result, fn ($a, $b) => [$a['provider_created_at'] ?? $a['recorded_at'], $a['entry_key']]
             <=> [$b['provider_created_at'] ?? $b['recorded_at'], $b['entry_key']]);
-        return [array_values($result), $plans, $entries];
+        return [array_values($result), $plans];
+    }
+
+    /** Summaries also count native payments that have no reversal entries. */
+    public static function invoiceReversalSummaryFor(iterable $invoices): array
+    {
+        return DisplayBatch::read($invoices, function ($batch) {
+            $entries = self::historyEntriesFor($batch);
+            $transactions = InvoiceTransaction::with('gateway')->whereIntegerInRaw('invoice_id', $batch->keys())
+                ->where('status', 'succeeded')->where('amount', '>', 0)->where('is_credit_transaction', false)->get()->groupBy('invoice_id');
+            return $batch->map(fn ($invoice, $id) => self::reversalSummary($invoice, $entries[$id], $transactions->get($id, [])))->all();
+        });
     }
 
     /**
@@ -77,12 +99,11 @@ final class Reversals
      * payment twice, so net_received can be negative. evidence_due: the earliest date a dispute or inquiry needs a
      * reply, in epoch seconds, and evidence_case, the Stripe ID of that one; or null.
      */
-    public static function invoiceReversalSummary(Invoice $invoice): array
+    private static function reversalSummary(Invoice $invoice, array $entries, iterable $transactions): array
     {
-        [$rows, $plans, $entries] = self::reversalHistory($invoice);
+        [$rows, $plans] = self::reversalHistory($entries);
         $payments = [];
-        foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
-            ->where('is_credit_transaction', false)->get() as $payment) {
+        foreach ($transactions as $payment) {
             if ($payment->gateway?->extension !== 'AeStripe' || !str_starts_with($payment->transaction_id ?? '', 'pi_')) continue;
             $payments[$payment->transaction_id] = ['received_minor' => Money::toMinorUnits($payment->amount, $invoice->currency_code)];
         }

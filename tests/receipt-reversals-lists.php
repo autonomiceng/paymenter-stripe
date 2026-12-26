@@ -107,6 +107,31 @@ $disputed = fn (int $copy) => [[$ids['disputed'][$copy], 'open'], [$ids['lost'][
 same('Each account has only its own disputes, and one without any has none', [$disputed(1), [], $disputed(0)],
     array_values(array_map(fn ($rows) => array_map(fn ($row) => [$row['invoice_id'], $row['state']], $rows), $alone)));
 same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
+
+// Read both owners' invoices after the move, including a refund and dispute on one payment and an invoice without receipts.
+nativeInvoice(940); $pay(940, 2000, 'pi_940'); $refund(500); $dispute('pi_940', 2000, 'needs_response');
+nativeInvoice(941);
+$invoices = Invoice::orderByDesc('id')->limit(30)->get();
+// Put the batch boundary within the paid invoices so each group needs the gateway read.
+$extended = collect(range(1001, 1025))->map(fn ($id) => nativeInvoice($id))->concat($invoices);
+$measure = function ($read, $invoices) {
+    DB::flushQueryLog(); DB::enableQueryLog();
+    try { return [$read($invoices), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
+};
+foreach ([
+    'history' => [$gateway->invoiceReversalHistory(...), $gateway->invoiceReversalHistoryFor(...), 1],
+    'summary' => [$gateway->invoiceReversalSummary(...), $gateway->invoiceReversalSummaryFor(...), 3],
+] as $name => [$one, $many, $queries]) {
+    $alone = $extended->mapWithKeys(fn ($invoice) => [$invoice->id => $one($invoice)])->all();
+    [, $small] = $measure($many, $invoices->take(3));
+    [, $large] = $measure($many, $invoices);
+    [$batch, $reads] = $measure($many, $extended);
+    same("Each invoice keeps its reversal $name in input order across batches", $alone, $batch);
+    same("Three and thirty invoices take the same reads for reversal $name", [$queries, $queries], [$small, $large]);
+    same("Reversal $name reads each group of up to 50 invoices separately",
+        [55, (int) ceil(count($extended) / 50) * $queries], [count($batch), $reads]);
+}
+
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');
 $pay(960, 1200, 'pi_960'); $refund(500, 'pending');
