@@ -98,7 +98,7 @@ foreach (['a fee set' => ['25.00', 1500, [120.0, 25.0]], 'no fee set' => ['', 15
     same("With $case, a replayed loss bills these lines once", [$lines, array_sum($lines)], [$bill->items()->orderBy('id')->pluck('price')->map(fn ($price) => (float) $price)->all(), $bill->total]);
     $amount = fn (string $fact): ?float => isset(end($audits)['new_values'][$fact]) ? (float) preg_replace('/[^0-9.]/', '', end($audits)['new_values'][$fact]) : null;
     same("With $case, the audit keeps the customer's fee apart from Stripe's", [$lines[1] ?? null, (float) ($charged * 2 / 100)], [$amount('dispute_fee'), $amount('stripe_fee')]);
-    check(DomainsRenewal::paysForDomain($bill), "With $case, the bill stays out of automatic refunds");
+    check(DomainsRenewal::paymentFacts($bill)['paysForDomain'], "With $case, the bill stays out of automatic refunds");
     App\Helpers\ExtensionHelper::addPayment($bill, null, 120);
     same("With $case, paying the loss alone restarts the hosting only when that is the whole bill", count($lines) > 1 ? 'suspended' : 'active', $hosting->fresh()->status);
     if (count($lines) > 1) App\Helpers\ExtensionHelper::addPayment($bill, null, 25);

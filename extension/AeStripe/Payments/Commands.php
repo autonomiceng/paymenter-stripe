@@ -225,13 +225,13 @@ final class Commands
      * The one answer to whether a payment asks for 3D Secure: only one the invoice's customer makes now (ownerPays), for
      * the payments the setting names. Create carries the answer, and Confirm reads it from the frozen Create.
      */
-    private function asksThreeDSecure($invoice, int $amount, PaymentRequest $request): bool
+    private function asksThreeDSecure($invoice, int $amount, PaymentRequest $request, bool $buysDomain): bool
     {
         if (!self::ownerPays($invoice, $request)) return false;
         return match ($this->settings->config('stripe_3ds_when')) {
             'every_payment' => true,
             'bank_decides' => false,
-            default => DomainsRenewal::buysDomain($invoice) // domain_and_large_payments, also when never saved.
+            default => $buysDomain // domain_and_large_payments, also when never saved.
                 || $amount > Money::toMinorUnits($this->settings->threeDSecureOver(), $invoice->currency_code),
         };
     }
@@ -246,9 +246,10 @@ final class Commands
         if ($request->payer !== Payer::Form && Rules::oneTimeOnly($invoice->user)) throw new DisplayException(Rules::ONE_TIME_PAYMENT);
         $key = Claim::key('checkout');
         $params = Rules::checkoutPaymentData($invoice, $amount, $customer);
+        $domain = DomainsRenewal::paymentFacts($invoice);
         // Stripe adds it to the card statement descriptor, so a Stripe rule can leave out domains, whose registrar is already paid.
-        if (DomainsRenewal::paysForDomain($invoice)) $params['statement_descriptor_suffix'] = 'DOMAIN';
-        if ($this->asksThreeDSecure($invoice, $amount, $request)) {
+        if ($domain['paysForDomain']) $params['statement_descriptor_suffix'] = 'DOMAIN';
+        if ($this->asksThreeDSecure($invoice, $amount, $request, $domain['buysDomain'])) {
             $params['payment_method_options']['card']['request_three_d_secure'] = 'any';
         }
         $params['metadata']['ae_stripe_attempt'] = $key;
