@@ -19,13 +19,13 @@ final class Reversals
     /** Display history for already authorized invoices, by invoice ID in the order given. */
     public static function invoiceReversalHistoryFor(iterable $invoices): array
     {
-        return array_map(fn ($entries) => self::reversalHistory($entries)[0], self::historyEntriesFor($invoices));
+        $entries = self::historyEntriesFor(collect($invoices)->keyBy('id'));
+        return array_map(fn ($rows) => self::reversalHistory($rows)[0], $entries);
     }
 
-    /** One local read for both history and summary. Check each receipt against its own invoice before reading its entries. */
-    private static function historyEntriesFor(iterable $invoices): array
+    /** Each authorized invoice and its entries share the invoice ID as their key. Check the binding before interpreting any entry. */
+    private static function historyEntriesFor(Collection $invoices): array
     {
-        $invoices = collect($invoices)->keyBy('id');
         $entries = $invoices->map(fn () => [])->all();
         $ids = $invoices->filter(fn ($invoice) => $invoice->exists)->keys();
         if ($ids->isEmpty()) return $entries;
@@ -83,18 +83,27 @@ final class Reversals
         return [array_values($result), $plans];
     }
 
+    /** Summaries also count native payments that have no reversal entries. */
+    public static function invoiceReversalSummaryFor(iterable $invoices): array
+    {
+        $invoices = collect($invoices)->keyBy('id');
+        if ($invoices->isEmpty()) return [];
+        $entries = self::historyEntriesFor($invoices);
+        $transactions = InvoiceTransaction::with('gateway')->whereIntegerInRaw('invoice_id', $invoices->keys())
+            ->where('status', 'succeeded')->where('amount', '>', 0)->where('is_credit_transaction', false)->get()->groupBy('invoice_id');
+        return $invoices->map(fn ($invoice, $id) => self::reversalSummary($invoice, $entries[$id], $transactions->get($id, [])))->all();
+    }
+
     /**
      * Gross Stripe cash position, before fees, and the dispute fees Stripe took. A refund and a dispute can take a
      * payment twice, so net_received can be negative. evidence_due: the earliest date a dispute or inquiry needs a
      * reply, in epoch seconds, and evidence_case, the Stripe ID of that one; or null.
      */
-    public static function invoiceReversalSummary(Invoice $invoice): array
+    private static function reversalSummary(Invoice $invoice, array $entries, iterable $transactions): array
     {
-        $entries = self::historyEntriesFor([$invoice])[$invoice->id];
         [$rows, $plans] = self::reversalHistory($entries);
         $payments = [];
-        foreach ($invoice->transactions()->with('gateway')->where('status', 'succeeded')->where('amount', '>', 0)
-            ->where('is_credit_transaction', false)->get() as $payment) {
+        foreach ($transactions as $payment) {
             if ($payment->gateway?->extension !== 'AeStripe' || !str_starts_with($payment->transaction_id ?? '', 'pi_')) continue;
             $payments[$payment->transaction_id] = ['received_minor' => Money::toMinorUnits($payment->amount, $invoice->currency_code)];
         }

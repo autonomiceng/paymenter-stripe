@@ -112,15 +112,20 @@ same('The sidebar counts only the failed refunds', $ids['failed refund'], $gatew
 nativeInvoice(940); $pay(940, 2000, 'pi_940'); $refund(500); $dispute('pi_940', 2000, 'needs_response');
 nativeInvoice(941);
 $invoices = Invoice::orderByDesc('id')->limit(30)->get();
-$histories = $invoices->mapWithKeys(fn ($invoice) => [$invoice->id => $gateway->invoiceReversalHistory($invoice)])->all();
-$historyRead = function ($invoices) use ($gateway) {
+$measure = function ($read, $invoices) {
     DB::flushQueryLog(); DB::enableQueryLog();
-    try { return [$gateway->invoiceReversalHistoryFor($invoices), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
+    try { return [$read($invoices), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
 };
-[, $small] = $historyRead($invoices->take(3));
-[$batch, $large] = $historyRead($invoices);
-same('Batched histories keep every invoice and its ordered returns and disputes', $histories, $batch);
-same('Three and thirty invoice histories each take one read', [30, 1, 1], [count($batch), $small, $large]);
+foreach ([
+    'history' => [$gateway->invoiceReversalHistory(...), $gateway->invoiceReversalHistoryFor(...), 1],
+    'summary' => [$gateway->invoiceReversalSummary(...), $gateway->invoiceReversalSummaryFor(...), 3],
+] as $name => [$one, $many, $queries]) {
+    $alone = $invoices->mapWithKeys(fn ($invoice) => [$invoice->id => $one($invoice)])->all();
+    [, $small] = $measure($many, $invoices->take(3));
+    [$batch, $large] = $measure($many, $invoices);
+    same("Each invoice keeps its reversal $name in the order listed", $alone, $batch);
+    same("Three and thirty invoices take the same reads for reversal $name", [30, $queries, $queries], [count($batch), $small, $large]);
+}
 
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');
