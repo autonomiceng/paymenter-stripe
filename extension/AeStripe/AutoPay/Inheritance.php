@@ -50,7 +50,7 @@ final class Inheritance
     public function retryAutoPayInheritance(): void
     {
         try { $this->savedNotices->pruneSavedMethodNotices(); } catch (\Throwable $e) { $this->savedNotices->noticeWarning('AeStripe notice cleanup will retry'); }
-        Account::servicesPendingAutoPay()
+        Account::servicesPendingAutoPay()->select(['id', 'user_id'])
             ->chunkById(100, function ($services) {
                 foreach ($services as $service) {
                     $this->finishAutoPayInheritance((int) $service->user_id, (int) $service->id);

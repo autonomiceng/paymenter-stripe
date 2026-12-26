@@ -104,7 +104,8 @@ final class Returns
     {
         if (!BundledGateway::recordsPayments()) return;
         $this->receiptStripeUnavailable = false;
-        foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)->get() as $row) {
+        foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)
+            ->get(['invoice_id', 'user_id', 'payment_intent_id', 'allocation_key', 'state']) as $row) {
             try {
                 $invoice = Invoice::findOrFail($row->invoice_id);
                 abort_unless((int) $row->user_id === (int) $invoice->user_id, 409);
