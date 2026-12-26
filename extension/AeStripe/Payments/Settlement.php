@@ -303,11 +303,9 @@ final class Settlement
     public static function restoreBillCredit($user, Invoice $bill, array $receipt, ?Credit $credit): int
     {
         $currency = $bill->currency_code;
-        $used = 0;
-        foreach ($bill->transactions as $payment) {
-            if (!$payment->is_credit_transaction || $payment->gateway_id || $payment->status->value !== 'succeeded') continue;
-            $used += Money::toMinorUnits($payment->amount, $currency) - Money::toMinorUnits($payment->refunded_amount ?? 0, $currency);
-        }
+        $credits = $bill->transactions->filter(fn ($payment) => $payment->is_credit_transaction
+            && !$payment->gateway_id && $payment->status->value === 'succeeded');
+        $used = Ledger::netPaid($credits, $currency);
         if ($used <= 0 || !self::postReceiptMovement($bill, $receipt, 'ae-win-' . $bill->id, -$used, true)) return 0;
         $amount = Money::fromMinorUnits($used, $currency);
         self::credit($user, $receipt, $used, $credit);
