@@ -3,14 +3,7 @@
 // Real sessions with normal model and console auditing. A pauses before a statement while B finishes or waits.
 // Check the declared wait, deadlock count, both results and exact final rows, including deliberate victim retries.
 // Usage: PAY_MARIADB_PORT=... PAY_MARIADB_PASSWORD=... php tests/mariadb-locks.php
-/* Fail-first cases: deleted-notice-recipients, refusal-events, notice-retry-scope, notice-retry-fairness,
- * staff-reversals, staff-attempt-review, staff-reversal-notice-retry,
- * pay-return-card-save, access-staff-settlement,
- * gateway-access, pay-pay, pay-settlement, settlement-settlement, settlement-card-label,
- * fee-fee, receipt-returns, rollback-retry.
- * Continuity cases, with no separate red claim: access-notice-retry, gateway-signature, saved-cards,
- * saved-cards-duplicate, same-payment-duplicate, same-payment-return, reversal-duplicate.
- */
+// PAY_MARIADB_CASE selects one or more comma-separated names from tests/mariadb-locks-*.php.
 use App\Models\{Invoice, User};
 use Illuminate\Support\Facades\{DB, Schema};
 $install = !in_array($argv[1] ?? null, ['worker', 'case'], true);
@@ -93,6 +86,11 @@ require __DIR__ . '/mariadb-locks-payments.php';
 require __DIR__ . '/mariadb-locks-core-payments.php';
 require __DIR__ . '/mariadb-locks-victims.php';
 require __DIR__ . '/mariadb-locks-ledger.php';
+if (($selected = getenv('PAY_MARIADB_CASE')) !== false && $selected !== '') {
+    $only = explode(',', $selected);
+    if ($unknown = array_diff($only, array_keys($cases))) throw new RuntimeException('Unknown PAY_MARIADB_CASE: ' . implode(', ', $unknown));
+    $cases = array_intersect_key($cases, array_flip($only));
+}
 // Verify native nullability changes with AE's populated key, and AE rollback/reinstall.
 if ($install) {
     // Tripwire: AE's receipt key depends on these native columns. A Paymenter pin that changes one fails here.
@@ -133,7 +131,6 @@ if ($install) {
 // case sees the rows, locks or identities of a case that runs beside it.
 if ($install && getenv('PAY_TEST_CGROUP')) {
     require_once __DIR__ . '/Support/case-pool.php';
-    $only = getenv('PAY_MARIADB_CASE') ? explode(',', getenv('PAY_MARIADB_CASE')) : array_keys($cases);
     $command = [getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY, '-d', 'auto_prepend_file=' . __DIR__ . '/entered.php', '-d', 'memory_limit=256M', __FILE__, 'case'];
     // The first worker uses the installed database itself. The copies are made at once, because each waits on the disk.
     $installed = DB::getDatabaseName();
@@ -147,7 +144,7 @@ if ($install && getenv('PAY_TEST_CGROUP')) {
     foreach ($copies as $pid) {
         if (pcntl_waitpid($pid, $status) !== $pid || !pcntl_wifexited($status) || pcntl_wexitstatus($status) !== 0) throw new RuntimeException('A database copy for a worker failed.');
     }
-    $failed = runCases('mariadb', array_map(fn ($name) => ['mariadb-' . $name, [], [...$command, $name]], array_intersect(array_keys($cases), $only)), getenv(),
+    $failed = runCases('mariadb', array_map(fn ($name) => ['mariadb-' . $name, [], [...$command, $name]], array_keys($cases)), getenv(),
         fn ($worker) => ['PAY_MARIADB_DATABASE' => $database($worker)], function (string $output) use (&$count) {
             $passed = preg_match('/PASS: ([0-9]+) MariaDB lock assertions\s*$/', $output, $match) ? (int) $match[1] : 0;
             $count += $passed;
@@ -241,7 +238,6 @@ function resetFixtureTables(): void
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
 foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
-    if (getenv('PAY_MARIADB_CASE') && !in_array($name, explode(',', getenv('PAY_MARIADB_CASE')), true)) continue;
     $roles = !empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'];
     $workers = ($argv[1] ?? null) === 'case' && function_exists('pcntl_fork') ? forkCaseWorkers($roles, $case, $release) : [];
     resetFixtureTables();
