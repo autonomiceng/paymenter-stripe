@@ -1,9 +1,56 @@
 # Contributing
 
-Use PHP 8.3+ and a pristine copy of the Paymenter release pinned in [`paymenter.version`](paymenter.version)
-with its Composer dependencies installed. Set `PAYMENTER_TEST_APP` to that copy. The offline tests load its
-Brick Math and collections alongside local fakes, including a two-method Domains renewal interface.
-They run without network access. The optional **Domains renewal contract** workflow runs the same charge
+## From a fresh clone
+
+Use a Linux Git checkout with Bash, Python 3.10+, tar, gzip, sha256sum and PHP 8.3+ CLI with
+bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, tokenizer and zip.
+The browser tests need Node.js 24, npm and the system libraries for headless Chromium.
+Use a local Docker daemon for MariaDB. Run these commands from the repository root.
+
+```sh
+python3 tools/suite.py prepare
+python3 tools/suite.py test
+python3 tools/build_release.py
+```
+
+Preparation downloads the official [pinned Paymenter release](paymenter.version) including its dependencies,
+checks the archive and Composer lock hashes, and installs the pinned Playwright and Chromium headless shell.
+It reuses or pulls the pinned MariaDB image. Rerun after a pin changes. Keep the application under
+`.test/` pristine, without `.env` or cached configuration. No Stripe account or other extension is needed.
+
+The test command runs the offline tests, lint, native SQLite cases, browser checks, MariaDB locks and both
+coverage checks in [CI order](tools/ci-jobs.json). It starts a disposable database on a random loopback
+port and removes it on exit. The lock tests recreate their database. Never point them at an existing store.
+Each phase runs through `tools/ci.sh`. The hosted jobs install the same locked dependencies from verified
+Paymenter source with Composer.
+
+The build needs only Git and Python. It writes `dist/AeStripe.zip` and its checksum. Before release, run
+`python3 tools/build_release.py --output dist/second.zip` and `cmp dist/AeStripe.zip dist/second.zip`.
+Follow [install and upgrade](docs/install.md) and record offline checks separately from sandbox checks.
+
+## Focused checks
+
+After preparation, set the paths for individual commands in this shell.
+
+```sh
+. ./paymenter.version
+export PAYMENTER_TEST_APP="$PWD/.test/$PAYMENTER_COMMIT"
+export PLAYWRIGHT_MODULE="$PWD/.test/browser/node_modules/playwright"
+php -n tests/run.php
+tools/ci.sh lint
+PAY_NATIVE_SUITE=settlement-regressions php tests/run.php
+PAY_PENDING_MATRIX=1 php tests/run.php
+PAY_PENDING_MATRIX=browser php tests/run.php
+PAY_MARIADB_CASE=same-payment-duplicate python3 tools/suite.py mariadb
+```
+
+The offline tests load Paymenter's Brick Math and collections with local fakes. Pick one native suite
+from `tests/native-suites.php`. The `--receipt-returns` shortcut runs `receipt-return-guards` and
+`receipt-return-recovery` in separate processes. The native matrix also runs the standalone files,
+notice poll and command registration. The browser matrix runs both payment forms and the teleported
+setup modal with local Stripe.js and Livewire fixtures. `LIVEWIRE_SCRIPT` defaults to the release's copy.
+
+The optional **Domains renewal contract** workflow runs the same charge
 cases with the interface from the commit in `tests/fixtures/domains.pin`. To run it locally with that commit
 in a paymenter-domains checkout, use
 
@@ -13,20 +60,7 @@ git -C /path/to/paymenter-domains show "$(cat tests/fixtures/domains.pin):Domain
 PAY_DOMAINS_CONTRACT="$PWD/dist/RenewalAuthority.php" tools/ci.sh domains
 ```
 
-
-Suites listed in `tests/native-suites.php` use the same Paymenter release with in-memory SQLite.
-Run one by name, for example
-`PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`
-The `--receipt-returns` shortcut runs `receipt-return-guards` and `receipt-return-recovery` (which also runs the
-return notices) in separate processes.
-
-```sh
-php -n tests/run.php
-tools/ci.sh lint
-```
-
-CI runs every test command through `tools/ci.sh PHASE`; `tools/ci-jobs.json` lists each CI job's
-phases, the inputs each phase reads and the pins its setup provides.
+## Changes and coverage
 
 For checkout, webhook, consent or agreement changes, read [verification](docs/verification.md)
 and add regression coverage for failure paths and customer isolation. Read
@@ -34,30 +68,9 @@ and add regression coverage for failure paths and customer isolation. Read
 Keep Paymenter application files, native schema and Composer dependencies upstream.
 Use synthetic fixtures and placeholder credentials; keep operational data private.
 
-Build native archives with `python3 tools/build_release.py --output dist/first.zip`.
-Build again as `dist/second.zip` and compare with `cmp dist/first.zip dist/second.zip`.
-Record offline checks separately from the pending Paymenter/Stripe sandbox checks.
-
 Use Conventional Commits and preserve contributor attribution; no generated-by trailers.
 Describe changed behavior, validation and remaining limits in each pull request.
 Contributions use the project's [MIT license](LICENSE).
-
-CI also runs two matrices against the pinned public Paymenter release (see
-[`paymenter.version`](paymenter.version); a pristine release with `vendor` installed and no `.env`). Run them locally the same way:
-
-```sh
-PAYMENTER_TEST_APP=/path/to/paymenter PAY_PENDING_MATRIX=1 php tests/run.php
-PAYMENTER_TEST_APP=/path/to/paymenter PAY_PENDING_MATRIX=browser PLAYWRIGHT_MODULE=/path/to/playwright php tests/run.php
-```
-
-The native matrix boots each case in its own process on in-memory SQLite. It also runs
-the standalone native files and the command-registration check, which never boots the
-application or connects to its database. The browser matrix runs `tests/payment-errors.mjs`
-(both production forms with offline Stripe and network failures), `tests/setup-modal.mjs`
-(the setup view inside a teleported Livewire modal) and the native notice poll. Stripe.js,
-consent requests and Livewire responses are local fixtures; no server or Stripe account is
-needed. `LIVEWIRE_SCRIPT` defaults to the release's Livewire script. `PAY_PENDING_MATRIX`
-accepts only `1` and `browser`; any other nonempty value stops before a child starts.
 
 Every test file must run in CI. `tools/ci.sh` sets `PAY_TEST_ENTERED` for each phase, and every PHP process
 (`tests/entered.php`) and Node check (`tests/entered.mjs`) appends the test files it loaded.
