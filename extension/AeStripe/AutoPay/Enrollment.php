@@ -44,8 +44,7 @@ final class Enrollment
             }
         }
         $services = 0;
-        foreach (Account::autoPayServices($user) as $service) {
-            if (!Account::linksService($service)) continue;
+        foreach (Account::recurringServices($user) as $service) {
             if ($service->billing_agreement_id != $agreement->id) $service->update(['billing_agreement_id' => (int) $agreement->id]);
             Account::clearPendingAutoPay($service);
             $services++;
