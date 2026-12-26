@@ -14,6 +14,11 @@ final class Staff
         return url('/admin/invoice/invoices/' . $invoice->id . '/edit');
     }
 
+    public static function disputeUrl(object $dispute): string
+    {
+        return 'https://dashboard.stripe.com/' . ($dispute->livemode ? '' : 'test/') . 'disputes/' . $dispute->id;
+    }
+
     public static function invoiceLabel(Invoice $invoice): string
     {
         return $invoice->number ? (string) $invoice->number : __('invoices.proforma_invoice', ['id' => $invoice->id]);

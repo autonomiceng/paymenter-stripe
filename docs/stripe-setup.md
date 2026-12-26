@@ -27,6 +27,11 @@ mode: set them up in test mode first, then again in live mode.
 | `payment_method.automatically_updated` | Stores the new expiry and last four digits of a saved card after its bank reissues it |
 | `radar.early_fraud_warning.created` | Tells staff about an [early fraud warning](#early-fraud-warnings) on a payment |
 
+For payments with no receipt or linked gateway, staff get one notice each for an inquiry, an open dispute and a loss,
+or just the loss notice if the first check shows a loss. The notice links to Stripe and names an imported invoice only
+when one transaction matches the PaymentIntent or charge ID, full payment amount and currency. AE Stripe leaves invoices and
+hosting unchanged, creates no bill and sends no refund notices for these payments.
+
 If you edit the endpoint, keep these events. If an update of AE Stripe adds one, save the gateway once and it is added to
 your endpoint. You can keep an existing endpoint while its API version has the same release
 name (`endive`), which Stripe [keeps compatible](https://docs.stripe.com/webhooks/versioning). One on another release is

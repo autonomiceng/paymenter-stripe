@@ -5,6 +5,64 @@ use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, Use
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
+// A bundled payment can reach this webhook both before and after the move.
+[$i, $s] = $setup(2000, 20);
+$bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
+$s->intent->metadata = (object) ['invoice_id' => '810'];
+$s->dispute = (object) ['id' => 'du_move', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'livemode' => false,
+    'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+$opening = eventRequest($s->dispute, type: 'charge.dispute.created');
+$gateway->webhook($opening);
+same('A bundled payment gets no unknown payment notice before the move', [], notices());
+$bundled->delete();
+$gateway->webhook($opening);
+same('After the move the receipt reports the dispute once', [1, 'AeStripe'], [count($noticesTo(99)), payments()['810:pi_return']['gateway']]);
+$bundled->forceDelete();
+
+// An imported charge without a PaymentIntent. The bank disputes only part of it.
+[$i, $s] = $setup(2000, 20);
+$i->transactions()->create(['amount' => 20, 'transaction_id' => 'ch_return', 'status' => 'succeeded']);
+$hosting = nativeService([$i]); $paid = payments();
+$charge = (object) ['id' => 'ch_return', 'payment_intent' => null, 'amount' => 2000, 'currency' => 'usd'];
+$s->dispute = (object) ['id' => 'du_import', 'charge' => $charge->id, 'livemode' => false, 'amount' => 500, 'currency' => 'usd',
+    'status' => 'warning_needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($s, $charge) {
+    if ($path === '/charges/ch_return') return $charge;
+    $reply = $s->request($verb, $path, $data, $request);
+    if (in_array('charge', $data['expand'] ?? [], true)) $reply->charge = $charge;
+    return $reply;
+};
+$opening = eventRequest($s->dispute, type: 'charge.dispute.created');
+$gateway->webhook($opening); $gateway->webhook($opening);
+same('An inquiry on an imported charge reaches invoice staff once', [99], array_column(notices(), 'user_id'));
+$notice = notices()[0];
+check(str_contains($notice['url'], $s->dispute->id), 'Staff can open the inquiry in Stripe');
+check(str_contains($notice['body'], $i->number) && str_contains($notice['body'], '5.00'),
+    'Staff see the imported invoice and the disputed part of the payment');
+$s->dispute->status = 'needs_response';
+$s->dispute->evidence_details->due_by = 1794268799;
+$escalation = eventRequest($s->dispute, type: 'charge.dispute.updated');
+$gateway->webhook($escalation); $gateway->webhook($escalation);
+same('An inquiry that becomes a dispute alerts staff once for the new evidence deadline', [99, 99], array_column(notices(), 'user_id'));
+$s->dispute->status = 'lost';
+$closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
+$gateway->webhook($closed); $gateway->webhook($closed); $gateway->webhook($opening);
+same('The loss alerts staff once more, without billing or suspending the imported account',
+    [[99, 99, 99], $paid, 1, 'active', []], [array_column(notices(), 'user_id'), payments(), Invoice::count(), $hosting->fresh()->status, $returns()]);
+
+// A different site on the same Stripe account. A late opening must not ask for evidence after the loss.
+$s->intent->metadata = (object) [];
+$charge->id = 'ch_elsewhere'; $charge->payment_intent = $s->intent->id;
+$s->dispute = (object) ['id' => 'du_elsewhere', 'charge' => $charge->id, 'payment_intent' => $charge->payment_intent,
+    'livemode' => true, 'amount' => 2000, 'currency' => 'usd', 'status' => 'needs_response'];
+$late = eventRequest($s->dispute, type: 'charge.dispute.created');
+$s->dispute->status = 'lost';
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+$gateway->webhook($late);
+same('A loss seen first on an unknown payment reaches staff just once', [99, 99, 99, 99], array_column(notices(), 'user_id'));
+check(str_contains(notices()[3]['url'], $s->dispute->id), 'Staff can open the other dispute in Stripe');
+
 // Captured invoice 53: a du_ dispute for 1200 USD cents, closed lost. Reuse spent-credit coverage.
 [$i, $s] = $setup(1200, 2); $s->status = 'failed'; $deliver($s);
 Credit::where('user_id', 7)->update(['amount' => 0]); // The customer has already spent all fallback credit.
