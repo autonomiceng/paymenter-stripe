@@ -74,15 +74,13 @@ namespace App\Models {
         public function getMorphClass() { return self::class; }
         public function __get($key) { return $this->props; }
         public static function where($key, $id) { return new Query(self::$row && self::$row->$key == $id ? self::$row : null, User::class); }
-        public static function whereIn($key, $ids) { return new class($key, $ids) {
-            public function __construct(private $key, private $ids) {}
-            public function get() {
-                return array_filter(array_merge(User::$row ? [User::$row] : [], User::whereNotNull('role_id')->get()),
-                    fn ($user) => in_array($user->{$this->key}, $this->ids));
-            }
-        }; }
+        public static function find($id) {
+            if (self::$row?->id == $id) return self::$row;
+            foreach (self::whereNotNull('role_id')->get() as $staff) if ($staff->id == $id) return $staff;
+            return null;
+        }
         public static function findOrFail($id) { return self::$row; }
-        public static function whereNotNull($key) { return new class { public function get() {
+        public static function whereNotNull($key) { return new class { public function with($relation) { return $this; } public function get() {
             if (User::$noticeStaff !== null) return User::$noticeStaff;
             $staff = new User(new Properties('')); $staff->id = 99; $staff->role_id = 1;
             $staff->permissions = ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update', 'admin.gateways.viewAny', 'admin.gateways.update', 'admin.audit.viewAny'];

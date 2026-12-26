@@ -28,7 +28,7 @@ final class Outbox
         if (!$notices) return;
         self::storePaymentNotices($identity, $notices);
         DB::afterCommit(function () use ($identity) {
-            foreach (self::entries($identity)->get() as $row) self::deliverPaymentNotices($row->id);
+            foreach (self::entries($identity)->get(['id']) as $row) self::deliverPaymentNotices($row->id);
         });
     }
 
@@ -107,12 +107,10 @@ final class Outbox
                     return;
                 }
                 if ($sendMail && !$isMail) return;
-                $live = false;
-                foreach (User::whereIn('id', [$row->recipient_id])->get() as $recipient) $live = true;
-                if ($isMail && config('settings.mail_disable')) $live = false;
+                $recipient = User::find($row->recipient_id);
+                $live = $recipient && !($isMail && config('settings.mail_disable'));
                 if (isset($notice['staff_scope'])) {
-                    $audience = array_map(fn ($staff) => (int) $staff->id, Staff::noticeStaff($notice['staff_scope']));
-                    $live = $live && in_array((int) $row->recipient_id, $audience, true);
+                    $live = $live && Staff::canOpen($recipient, $notice['staff_scope']);
                 } elseif (!$isAccount) $live = $live && isset($notice['invoice_id']) && Invoice::where('id', $notice['invoice_id'])
                     ->where('user_id', $row->recipient_id)->exists();
                 if ($live) {
@@ -150,6 +148,6 @@ final class Outbox
     public static function retryPaymentNotices(): void
     {
         foreach (DB::table('ae_stripe_outbox')->where('state', OutboxState::Pending->value)->where('next_at', '<=', time())
-            ->orderBy('next_at')->orderBy('id')->limit(100)->get() as $row) self::deliverPaymentNotices($row->id);
+            ->orderBy('next_at')->orderBy('id')->limit(100)->get(['id']) as $row) self::deliverPaymentNotices($row->id);
     }
 }
