@@ -11,7 +11,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
 use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction};
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\{DB, Log};
 
 /** Records the refunds and disputes Stripe reports on a receipt; a refund that withdraws a return's completion holds it in `Returns`. */
 final class Observations
@@ -33,11 +33,12 @@ final class Observations
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
         // The signed event locates the receipt; only canonical state is recorded below.
-        if (!$owned = $this->ownedPayment($object)) {
-            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id);
+        $paymentId = $this->paymentIntentOf($object);
+        if (!$owned = $this->ownedPayment($paymentId)) {
+            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id, array_filter([$paymentId, $object->charge ?? null]));
             return;
         }
-        [$paymentId, $invoice, , $bundled] = $owned;
+        [$invoice, , $bundled] = $owned;
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
         $latestPayment = $this->paymentIntentOf($latest);
@@ -60,27 +61,27 @@ final class Observations
     }
 
     /** A shared Stripe account can take payments elsewhere. Tell staff without claiming the payment. */
-    private function noticeOtherDispute(string $id): void
+    private function noticeOtherDispute(string $id, array $refs): void
     {
+        // A bundled payment is already known even while the move prevents us from claiming it.
+        if (InvoiceTransaction::whereIn('transaction_id', $refs)->whereNotNull('gateway_id')->exists()) return;
         $dispute = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
         abort_unless(($dispute->id ?? null) === $id, 409);
         $state = DisputeRead::classify($dispute);
         if ($state === DisputeRead::Won || $state === DisputeRead::Cleared) return;
 
-        $lost = $state === DisputeRead::Lost;
-        $identity = ['kind' => 'ae_stripe_other_dispute' . ($lost ? ':lost' : ''), 'source' => $id];
+        $identity = ['kind' => 'ae_stripe_other_dispute:' . $state->value, 'source' => $id];
         if (Outbox::queued($identity)) return;
         $invoice = is_object($dispute->charge ?? null) ? self::importedInvoice($dispute->charge) : null;
-        $title = match ($state) {
-            DisputeRead::Lost => 'Dispute lost', DisputeRead::Inquiry => 'Bank inquiry', default => 'Payment disputed',
-        };
+        $title = self::disputeTitle($state->value, $dispute);
         $amount = Money::display($dispute->amount, $dispute->currency, $invoice);
-        $body = $amount . ($invoice ? ' on ' . Staff::invoiceLabel($invoice) : '') . '.';
-        if (!$lost && ($due = DisputeRead::due($dispute))) {
-            $body .= ($state === DisputeRead::Inquiry ? ' Reply' : ' Submit evidence') . ' in Stripe by ' . gmdate('M j, Y, H:i', $due) . ' UTC.';
-        }
+        // Without a receipt, staff have no live evidence deadline on the invoice.
+        $due = DisputeRead::due($dispute);
+        $body = self::disputeBody($state->value, $amount, $invoice ? Staff::invoiceLabel($invoice) : null,
+            $due ? ' by ' . gmdate('M j, Y, H:i', $due) . ' UTC.' : null);
         $url = Staff::disputeUrl($dispute);
-        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url')));
+        $notices = Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url'));
+        DB::transaction(fn () => Outbox::queuePaymentNotices($identity, $notices));
     }
 
     /** A partial dispute still identifies the original payment by the full charge. A match only names the invoice. */
@@ -99,8 +100,8 @@ final class Observations
     public function noticeFraudWarning(object $warning): void
     {
         if (($warning->actionable ?? null) !== true) return;
-        if (!$owned = $this->ownedPayment($warning)) return;
-        [, $invoice, $payment] = $owned;
+        if (!$owned = $this->ownedPayment($this->paymentIntentOf($warning))) return;
+        [$invoice, $payment] = $owned;
         abort_unless($payment && is_string($warning->id ?? null), 409);
         // The whole payment, even after a partial refund: a bank can still dispute the full amount.
         $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
@@ -122,11 +123,10 @@ final class Observations
 
     /**
      * Our payment behind a Stripe refund, dispute or fraud warning, or null when it is not ours.
-     * @return ?array{string, Invoice, ?InvoiceTransaction, bool} PaymentIntent id, invoice, native payment, taken by the bundled gateway before the move
+     * @return ?array{Invoice, ?InvoiceTransaction, bool} Invoice, native payment, taken by the bundled gateway before the move
      */
-    private function ownedPayment(object $object): ?array
+    private function ownedPayment(?string $paymentId): ?array
     {
-        $paymentId = $this->paymentIntentOf($object);
         if (!$paymentId) return null; // Not a PaymentIntent receipt.
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
         $payment = InvoiceTransaction::where('transaction_id', $paymentId)->first();
@@ -140,7 +140,7 @@ final class Observations
             if ($this->fees->feeSettlementExpected($paymentId)) abort(409);
             return null;
         }
-        return [$paymentId, $payment?->invoice ?? Invoice::findOrFail($row->invoice_id), $payment, $bundled];
+        return [$payment?->invoice ?? Invoice::findOrFail($row->invoice_id), $payment, $bundled];
     }
 
     /**
@@ -275,18 +275,28 @@ final class Observations
         return [Disputes::retireBill($user, $billId, $receipt, $credit), null];
     }
 
+    private static function disputeTitle(string $state, object $dispute): string
+    {
+        return match ($state) {
+            'cleared' => ($dispute->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Bank inquiry closed',
+            'won' => 'Dispute won', 'lost' => 'Dispute lost', 'inquiry' => 'Bank inquiry', default => 'Payment disputed',
+        };
+    }
+
+    private static function disputeBody(string $state, string $amount, ?string $label, ?string $before): string
+    {
+        $body = $label === null ? "$amount. No matching payment." : "$amount on $label.";
+        if (!$before || $state === 'lost') return $body;
+        return $body . ($state === 'inquiry' ? " Reply in Stripe$before" : " Submit evidence in Stripe$before");
+    }
+
     /** The staff wording of this outcome: [event, audit step, bell text, whether a failed refund needs review]. */
     private static function reversalWords($current, array $receipt, object $latest, EntryKind $kind, string $state, int $minor, array $details, string $label, int $billId, array $bill, int $returned, ?object $previous): array
     {
         $amount = Money::display($minor, $receipt['currency'], $current);
-        // Dispute prevention closes a dispute by refunding it. It reads as cleared, but it was never an inquiry.
-        $cleared = $kind === EntryKind::Dispute && ($latest->status ?? null) === 'prevented' ? 'Dispute prevented' : 'Bank inquiry closed';
         $event = $kind === EntryKind::Refund ? match ($state) {
             'refunded' => 'Refund sent', 'failed' => 'Refund failed', default => 'Refund pending',
-        } : match ($state) {
-            'won' => 'Dispute won', 'cleared' => $cleared, 'lost' => 'Dispute lost', 'inquiry' => 'Bank inquiry',
-            default => 'Payment disputed',
-        };
+        } : self::disputeTitle($state, $latest);
         // No date: a saved line would outlive a moved deadline. evidence_due carries the current one.
         $before = DisputeRead::due($latest) === null ? null : ' before the deadline.';
         // A pooled balance cannot prove which credit was spent or what can be debited.
@@ -300,9 +310,8 @@ final class Observations
             'refunded' => "$amount refunded on invoice $label.", 'failed' => "$amount refund failed on invoice $label.",
             default => "$amount refund pending on invoice $label.",
         } : match ($state) {
-            'won' => "Dispute won on invoice $label.", 'cleared' => $label, 'lost' => "$amount on $label.",
-            'inquiry' => "$amount on $label." . ($before ? " Reply in Stripe$before" : ''),
-            default => "$amount on $label." . ($before ? " Submit evidence in Stripe$before" : ''),
+            'won' => "Dispute won on invoice $label.", 'cleared' => $label,
+            default => self::disputeBody($state, $amount, $label, $before),
         };
         $failedReview = $state === 'failed' && $details['needs_review'];
         if ($failedReview) [$auditStep, $bellText] = Reversals::failedRefundWords($current, $receipt, $minor);
