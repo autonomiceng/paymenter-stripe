@@ -204,10 +204,13 @@ final class Reversals
     public static function invoiceReversalReviewsFor(iterable $invoices, array $kinds = [EntryKind::Refund, EntryKind::Dispute]): array
     {
         $invoices = collect($invoices)->keyBy('id');
-        $rows = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $invoices->keys())->whereIn('kind', array_column($kinds, 'value'))
-            ->orderBy('allocation_key')->get()->map(Ledger::receiptRow(...))->groupBy('invoice_id');
-        $siblings = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $rows->keys())->get()->groupBy('intent_id'); // As stored: a damaged one is evidence.
-        $credits = InvoiceTransaction::whereIntegerInRaw('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')->get()->groupBy('invoice_id');
+        $entries = Ledger::receiptRows()->whereIntegerInRaw('invoice_id', $invoices->keys())->orderBy('allocation_key')->get();
+        // Decode only the requested reversals. Even a damaged sibling is evidence for the review.
+        $rows = $entries->whereIn('kind', array_column($kinds, 'value'))->map(Ledger::receiptRow(...))->groupBy('invoice_id');
+        if ($rows->isEmpty()) return $invoices->map(fn () => [])->all();
+        $siblings = $entries->groupBy('intent_id');
+        $credits = InvoiceTransaction::whereIntegerInRaw('invoice_id', $rows->keys())->where('is_credit_transaction', true)->orderBy('id')
+            ->get(['invoice_id', 'id', 'transaction_id', 'is_credit_transaction', 'amount', 'status'])->groupBy('invoice_id');
         $wins = $rows->flatten(1)->filter(self::billOf(...))->sortByDesc('updated_at');
         $bills = Invoice::with(['items', 'adjustmentNotes', 'transactions'])->findMany($wins->pluck('bill_invoice_id')->unique())->keyBy('id');
         $billPaid = fn ($invoice, $row) => match ($billId = self::billOf($row)) {
@@ -228,7 +231,8 @@ final class Reversals
     /** Read-only: the invoices with a refund that needs review: ours in review, or pending on a step staff owe at Stripe, until it settles; an outside one until staff mark it resolved. @return list<int> */
     public static function refundReviews(): array
     {
-        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))->get();
+        $refunded = Invoice::whereIn('id', Ledger::receiptRows()->where('kind', EntryKind::Refund->value)->select('ae_stripe_receipts.invoice_id'))
+            ->get(['id', 'user_id', 'currency_code']);
         $outside = array_filter(self::invoiceReversalReviewsFor($refunded, [EntryKind::Refund]), fn (array $reviews): bool => in_array(true, array_column($reviews, 'needs_review'), true));
         $own = Ledger::receiptRows()->where('kind', EntryKind::Allocation->value)->whereIn('state', ['pending', 'review'])
             ->where(fn ($rows) => $rows->where('state', 'review')->orWhere('reason', ReturnNotices::ACTION))->pluck('ae_stripe_receipts.invoice_id')->map(intval(...))->all();
