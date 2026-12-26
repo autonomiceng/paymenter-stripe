@@ -33,7 +33,7 @@ final class Fees
                     $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->delete();
                     continue;
                 }
-                $this->recordChargeFee((object) ['payment_intent' => $row->payment_intent_id, 'paid' => true, 'status' => 'succeeded']);
+                $this->recordPaymentFee($row->payment_intent_id, $transaction);
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'payment fee retry', ['invoice_id' => ($transaction ?? null)?->invoice?->id]);
                 if (time() - $row->created_at < 72 * 3600) continue;
@@ -69,10 +69,16 @@ final class Fees
             return false;
         }
         if (($transaction->gateway->extension ?? null) !== 'AeStripe') return false;
+        $this->recordPaymentFee($paymentId, $transaction);
+        return true;
+    }
+
+    private function recordPaymentFee(string $paymentId, InvoiceTransaction $transaction): void
+    {
         // A recorded native fee, zero included, is final; a pending row is the only other fee state.
         if ($transaction->fee !== null) {
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
-            return true;
+            return;
         }
         $balance = null;
         try {
@@ -111,7 +117,6 @@ final class Fees
             Settlement::fee($invoice, $paymentId, $fee);
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
         });
-        return true;
     }
 
     /** A balance transaction's fee in the invoice currency. Throws on a fee or rate Stripe should never send. */
