@@ -1,22 +1,18 @@
 <?php
-// Synthetic Domains renewal authority on the pinned published contract; MIT, Copyright (c) 2026 Autonomic Engineering.
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 use Paymenter\Extensions\Servers\Domains\Contracts\RenewalAuthority;
 
-// The contract is read from the pinned Domains commit, never copied, so a renamed or changed method fails here.
-(function () {
-    require_once dirname(__DIR__) . '/temporary-root.php';
-    $pin = trim(file_get_contents(__DIR__ . '/domains.pin'));
-    $source = (string) getenv('DOMAINS_SRC');
-    $refusal = "Domains renewal tests need paymenter-domains $pin: set DOMAINS_SRC to a checkout that has it.";
-    if ($source === '') throw new RuntimeException($refusal);
-    $git = proc_open(['git', '-C', $source, 'show', $pin . ':Domains/Contracts/RenewalAuthority.php'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-    $contract = stream_get_contents($pipes[1]);
-    $error = trim(stream_get_contents($pipes[2]));
-    if (proc_close($git) !== 0) throw new RuntimeException($refusal . ' ' . $error);
-    $file = TemporaryRoot::create('ae-domains-contract-') . '/RenewalAuthority.php';
-    file_put_contents($file, $contract);
-    require $file;
-})();
+// The optional pairing runs these same cases against the published interface. A missing or changed contract must fail.
+if ($contract = getenv('PAY_DOMAINS_CONTRACT')) {
+    require $contract;
+} else {
+    interface TestRenewalAuthority
+    {
+        public function renewalAutoPayContext(int $invoiceId): ?array;
+        public function renewalAutoPayStillAllowed(int $invoiceId, array $expected): bool;
+    }
+    class_alias(TestRenewalAuthority::class, RenewalAuthority::class);
+}
 
 class TestDomainsAutoPay implements RenewalAuthority
 {

@@ -2,8 +2,18 @@
 
 Use PHP 8.3+ and a pristine copy of the Paymenter release pinned in [`paymenter.version`](paymenter.version)
 with its Composer dependencies installed. Set `PAYMENTER_TEST_APP` to that copy. The offline tests load its
-Brick Math alongside local fakes and use the published renewal contract from a paymenter-domains checkout
-in `DOMAINS_SRC` holding the commit in `tests/fixtures/domains.pin`. They run without network access.
+Brick Math and collections alongside local fakes, including a two-method Domains renewal interface.
+They run without network access. The optional **Domains renewal contract** workflow runs the same charge
+cases with the interface from the commit in `tests/fixtures/domains.pin`. To run it locally with that commit
+in a paymenter-domains checkout, use
+
+```sh
+mkdir -p dist
+git -C /path/to/paymenter-domains show "$(cat tests/fixtures/domains.pin):Domains/Contracts/RenewalAuthority.php" > dist/RenewalAuthority.php
+PAY_DOMAINS_CONTRACT="$PWD/dist/RenewalAuthority.php" tools/ci.sh domains
+```
+
+
 Suites listed in `tests/native-suites.php` use the same Paymenter release with in-memory SQLite.
 Run one by name, for example
 `PAYMENTER_TEST_APP=/path/to/pristine-release PAY_NATIVE_SUITE=settlement-regressions php tests/run.php`

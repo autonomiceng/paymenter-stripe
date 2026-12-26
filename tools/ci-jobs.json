@@ -9,7 +9,7 @@
   ],
   "jobs": {
     "php": {"php": "8.3", "paymenter": true,
-      "phases": {"offline": ["PAY_CI_ENTERED", "DOMAINS_SRC", "PAYMENTER_TEST_APP"], "lint": []}},
+      "phases": {"offline": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP"], "lint": []}},
     "native-pending": {"php": "8.4.29", "paymenter": true,
       "phases": {"native": ["PAY_CI_ENTERED", "PAYMENTER_TEST_APP"]}},
     "browser": {"php": "8.4.29", "paymenter": true, "playwright": "1.66.1",

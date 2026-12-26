@@ -1,0 +1,32 @@
+name: Domains renewal contract
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  renewal-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: bcmath, curl, dom, fileinfo, gd, intl, mbstring, pdo_mysql, pdo_sqlite, sqlite3, zip
+          tools: composer:v2
+          coverage: none
+      - name: Provision the pinned public Paymenter release
+        uses: ./.github/actions/paymenter
+      - name: Fetch the pinned Domains commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/domains"
+          git -C "$RUNNER_TEMP/domains" fetch -q --depth 1 https://github.com/autonomiceng/paymenter-domains "$(cat tests/fixtures/domains.pin)"
+          git -C "$RUNNER_TEMP/domains" show FETCH_HEAD:Domains/Contracts/RenewalAuthority.php > "$RUNNER_TEMP/RenewalAuthority.php"
+      - name: Run the same charge cases with the published interface
+        env:
+          PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
+          PAY_DOMAINS_CONTRACT: ${{ runner.temp }}/RenewalAuthority.php
+        run: tools/ci.sh domains
