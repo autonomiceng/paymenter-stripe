@@ -86,6 +86,8 @@ final class Intents
 
     private function prepareTransactionMethod($invoice, $intent, string $status)
     {
+        // Confirmation already holds the locks. The embedded method is enough for a failure there.
+        if ($status === 'failed' && DB::transactionLevel() > 0) return $intent;
         $charge = $intent->latest_charge ?? null;
         // This read only avoids optional I/O. Settlement repeats its checks under locks.
         if (!is_string($charge) || !in_array($status, ['succeeded', 'processing', 'failed'], true)
@@ -93,16 +95,18 @@ final class Intents
             || strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')
             || ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true))
             || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) return $intent;
-        $existing = InvoiceTransaction::where('transaction_id', $intent->id)->first();
-        // Failure can be recorded from confirmation while its locks are already held.
-        // The error's embedded method is enough there; optional reads must not extend the lock.
-        if ($status === 'failed') {
-            $stored = $existing ? DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id)->first() : null;
-            if (DB::transactionLevel() > 0 || !empty($stored->failure_reason) && !empty($stored->label)) return $intent;
+        // A failed attempt may replace a label before success acquires its locks, so success always asks for its own.
+        $existing = $status === 'succeeded' ? null : InvoiceTransaction::where('transaction_id', $intent->id)->first(['id']);
+        if ($existing) {
+            $method = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id);
+            if ($status === 'processing') {
+                if ($method->exists()) return $intent;
+            } else {
+                $stored = $method->first();
+                if (!empty($stored->failure_reason) && !empty($stored->label)) return $intent;
+            }
         }
-        // A failed attempt may replace this label before success acquires its locks.
-        if ($status === 'processing' && $existing && DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id)->exists()) return $intent;
-        if (is_string($charge) && preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
+        if (preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
             try {
                 $charge = $this->client->request('get', '/charges/' . $charge);
             } catch (RequestException $e) {
