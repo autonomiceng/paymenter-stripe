@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 from urllib.request import urlopen
 
@@ -105,6 +107,8 @@ if __name__ == '__main__':
     parser.add_argument('command', choices=['prepare', 'test', 'mariadb'])
     command = parser.parse_args().command
     os.chdir(ROOT)
+    # Exit through finally blocks so a terminated run removes its database container.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if command == 'prepare':
             prepare()
