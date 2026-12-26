@@ -431,7 +431,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function invoiceReversalHistory(Invoice $invoice): array
     {
-        return Reversals::invoiceReversalHistory($invoice);
+        return $this->invoiceReversalHistoryFor([$invoice])[$invoice->id];
+    }
+
+    public function invoiceReversalHistoryFor(iterable $invoices): array
+    {
+        return Reversals::invoiceReversalHistoryFor($invoices);
     }
 
     public function invoiceReversalSummary(Invoice $invoice): array

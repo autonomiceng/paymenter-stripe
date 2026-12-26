@@ -107,6 +107,21 @@ $disputed = fn (int $copy) => [[$ids['disputed'][$copy], 'open'], [$ids['lost'][
 same('Each account has only its own disputes, and one without any has none', [$disputed(1), [], $disputed(0)],
     array_values(array_map(fn ($rows) => array_map(fn ($row) => [$row['invoice_id'], $row['state']], $rows), $alone)));
 same('The sidebar counts only the failed refunds', $ids['failed refund'], $gateway::refundReviews());
+
+// Read both owners' invoices after the move, including a refund and dispute on one payment and an invoice without receipts.
+nativeInvoice(940); $pay(940, 2000, 'pi_940'); $refund(500); $dispute('pi_940', 2000, 'needs_response');
+nativeInvoice(941);
+$invoices = Invoice::orderByDesc('id')->limit(30)->get();
+$histories = $invoices->mapWithKeys(fn ($invoice) => [$invoice->id => $gateway->invoiceReversalHistory($invoice)])->all();
+$historyRead = function ($invoices) use ($gateway) {
+    DB::flushQueryLog(); DB::enableQueryLog();
+    try { return [$gateway->invoiceReversalHistoryFor($invoices), count(DB::getQueryLog())]; } finally { DB::disableQueryLog(); }
+};
+[, $small] = $historyRead($invoices->take(3));
+[$batch, $large] = $historyRead($invoices);
+same('Batched histories keep every invoice and its ordered returns and disputes', $histories, $batch);
+same('Three and thirty invoice histories each take one read', [30, 1, 1], [count($batch), $small, $large]);
+
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');
 $pay(960, 1200, 'pi_960'); $refund(500, 'pending');
