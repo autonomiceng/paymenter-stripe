@@ -57,12 +57,10 @@ final class PaymentLock
     /** Lock referenced orders before services and recheck a service if its order changed during discovery. */
     public static function lockPaymentServices(array $ids): array
     {
+        if (!$ids) return [];
         sort($ids, SORT_NUMERIC);
         $orderIds = [];
-        foreach ($ids as $id) {
-            $orderId = Service::where('id', $id)->first()?->order_id ?? null;
-            if ($orderId !== null) $orderIds[$orderId] = $orderId;
-        }
+        foreach (Service::whereIn('id', $ids)->whereNotNull('order_id')->pluck('order_id') as $id) $orderIds[$id] = $id;
         sort($orderIds, SORT_NUMERIC);
         $lock = in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true) ? 'for update' . self::LOCK_WITHOUT_WAIT : true;
         foreach ($orderIds as $id) {
