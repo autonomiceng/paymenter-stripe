@@ -146,12 +146,17 @@ final class Ledger
     public static function receiptPostingFactsFor(iterable $invoices): array
     {
         $invoices = collect($invoices)->keyBy('id');
+        if ($invoices->isEmpty()) return [];
         $receipts = self::receiptHeaders()->leftJoin('ae_stripe_receipt_entries', 'payment_intent_id', '=', 'intent_id')
             ->whereIntegerInRaw('invoice_id', $invoices->keys())->orderBy('intent_id')->orderBy('allocation_key')->get()->groupBy(['invoice_id', 'intent_id']);
-        $ids = $receipts->keys();
-        $notes = AdjustmentNote::whereIntegerInRaw('invoice_id', $ids)->where('type', 'credit')->where('status', 'active')->get()->groupBy('invoice_id');
-        $rows = InvoiceTransaction::with('gateway')->join('invoice_transactions as own', 'own.transaction_id', '=', 'invoice_transactions.transaction_id')
-            ->whereIntegerInRaw('own.invoice_id', $ids)->get(['invoice_transactions.*', 'own.transaction_id as asked']);
+        $notes = $rows = collect();
+        if ($receipts->isNotEmpty()) {
+            $ids = $receipts->keys();
+            $notes = AdjustmentNote::whereIntegerInRaw('invoice_id', $ids)->where('type', 'credit')->where('status', 'active')
+                ->get(['invoice_id', 'id', 'amount'])->groupBy('invoice_id');
+            $rows = InvoiceTransaction::with('gateway')->join('invoice_transactions as own', 'own.transaction_id', '=', 'invoice_transactions.transaction_id')
+                ->whereIntegerInRaw('own.invoice_id', $ids)->get(['invoice_transactions.*', 'own.transaction_id as asked']);
+        }
         $payments = $rows->where('status.value', 'succeeded')->groupBy('invoice_id');
         $matches = $rows->groupBy('asked')->map->unique('id'); // Two listed rows under one id each match the same payment.
         return $invoices->map(fn ($invoice, $id) => self::postingFacts($invoice, $notes->get($id, collect())->pluck('amount', 'id'), $payments->get($id, collect())->all(),

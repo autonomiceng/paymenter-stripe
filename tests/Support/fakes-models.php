@@ -310,18 +310,9 @@ namespace App\Models {
         public static function create($row) { $credit = new self(...$row); $credit->id = count(self::$rows) + 1; return self::$rows[$row['user_id'] . ':' . $row['currency_code']] = $credit; }
         public function update($row) { $this->amount = $row['amount']; }
     }
-    /** The unlocked facts of an invoice without a receipt find no rows. The native suites read those of a receipt. */
-    class AdjustmentNote {
-        public static function whereIntegerInRaw($key, $ids) {
-            if (count($ids)) throw new \RuntimeException('Read the unlocked facts of a receipt in a native suite');
-            return new class { public function __call($name, $args) { return $name === 'get' ? collect() : $this; } };
-        }
-    }
     #[\AllowDynamicProperties]
     class InvoiceTransaction {
         public static $eventsSuppressed = false;
-        public static function with($relation) { return self::whereIntegerInRaw('invoice_id', []); }
-        public static function whereIntegerInRaw($key, $ids) { return AdjustmentNote::whereIntegerInRaw($key, $ids); }
         public $exists = false; // No recorded payment method.
         public function __construct(array $values = []) { foreach ($values as $key => $value) $this->$key = $value; }
         public static function withoutEvents($callback) {
