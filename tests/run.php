@@ -59,7 +59,10 @@ $loader->addPsr4('Brick\\Math\\', $app . '/vendor/brick/math/src');
 $laravel = $app . '/vendor/laravel/framework/src/Illuminate/';
 $loader->addPsr4('Illuminate\\Support\\', [$laravel . 'Collections', $laravel . 'Macroable', $laravel . 'Conditionable']);
 $loader->addPsr4('Illuminate\\Contracts\\Support\\', $laravel . 'Contracts/Support');
+// Collections call PHP 8.4 functions. Composer loads this polyfill for them in the application on PHP 8.3.
+$loader->addPsr4('Symfony\\Polyfill\\Php84\\', $app . '/vendor/symfony/polyfill-php84');
 $loader->register();
+require_once $app . '/vendor/symfony/polyfill-php84/bootstrap.php';
 require_once $laravel . 'Collections/functions.php';
 require_once $laravel . 'Collections/helpers.php';
 
