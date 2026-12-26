@@ -86,7 +86,7 @@ final class Move
     public function move(?int $staffId): Result
     {
         $fork = Settings::gatewayQuery()->where('enabled', true)->first() ?? throw new DisplayException(self::NOT_ENABLED);
-        $sources = Plan::sources()->get();
+        $sources = Plan::sources();
         if ($sources->isEmpty()) {
             $last = self::last();
             if (!$last || $last->undone_at !== null || $last->finished_at !== null) throw new DisplayException(self::NOTHING);
