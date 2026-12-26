@@ -19,6 +19,16 @@ final class Ledger
     private const OUTSIDE_REFUND = 'A refund of this payment was started in Stripe, so it cannot be refunded here. Subtract any account credit under Transactions, then refund what is still owed in Stripe.';
     private const NEEDS_LOCK = 'Receipt facts need an invoice transaction. Lock the invoice before reading current payment records.';
 
+    /** Minor units kept from the payments the caller selected. */
+    public static function netPaid(iterable $payments, string $currency): int
+    {
+        $paid = 0;
+        foreach ($payments as $payment) {
+            $paid += Money::toMinorUnits($payment->amount, $currency) - Money::toMinorUnits($payment->refunded_amount ?? 0, $currency);
+        }
+        return $paid;
+    }
+
     public static function receiptHeaders()
     {
         return DB::table('ae_stripe_receipts');

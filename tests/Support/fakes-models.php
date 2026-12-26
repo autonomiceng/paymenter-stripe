@@ -196,6 +196,9 @@ namespace App\Models {
         public static function updating($callback) { self::$updatedCallbacks[] = $callback; }
         public const STATUS_CANCELLED = 'cancelled';
         public const STATUS_PENDING = 'pending';
+        public static function with($relation) { return new class {
+            public function findMany($ids) { return collect([Service::$row])->filter()->whereIn('id', $ids); }
+        }; }
         public static function whereIn($key, $values) { return NativeModelQuery::table('services')->whereIn($key, $values); }
         public $user_id = 7, $status = 'active';
         public $billing_agreement_id = null, $auto_pay = false;

@@ -172,9 +172,8 @@ final class Disputes
      */
     private static function returnedInFull(Invoice $invoice): bool
     {
-        $minor = fn ($amount) => Money::toMinorUnits($amount ?? 0, $invoice->currency_code);
         $rows = $invoice->transactions()->where('status', 'succeeded')->get()->reject(fn ($row) => str_starts_with($row->transaction_id ?? '', Ledger::LOSS));
-        $kept = $rows->sum(fn ($row) => $minor($row->amount) - $minor($row->refunded_amount));
+        $kept = Ledger::netPaid($rows, $invoice->currency_code);
         // A bill is always newer than the invoice it replaces, so this ends.
         foreach (Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('state', 'lost')->where('bill_invoice_id', '>', $invoice->id)->get(['bill_invoice_id', 'amount_minor']) as $loss) {
             $bill = Invoice::where('status', Invoice::STATUS_PAID)->where('user_id', $invoice->user_id)->find($loss->bill_invoice_id);

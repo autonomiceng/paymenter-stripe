@@ -2,7 +2,8 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Illuminate\Support\{Collection, Facades\DB};
+use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentFact, IntentRead};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
@@ -30,11 +31,19 @@ final class Attempt
         return $row;
     }
 
-    /** The state and intent of many invoices' debits, by invoice id, for the owners find() reads them for. */
-    public static function statesFor(Collection $invoices): Collection
+    /** A payment awaiting its outcome takes precedence over a form the caller can cancel. */
+    public static function cardPaymentBlocks(iterable $invoices): array
     {
-        return DB::table(self::TABLE)->whereIntegerInRaw('invoice_id', $invoices->keys())->get(['invoice_id', 'user_id', 'intent_id', 'state', 'sent_at'])->keyBy('invoice_id')
-            ->filter(fn ($row, $id) => (int) $row->user_id === (int) $invoices[$id]->user_id)->each(fn ($row) => $row->state = AttemptState::from($row->state));
+        $invoices = collect($invoices)->keyBy('id');
+        $attempts = DB::table(self::TABLE)->whereIntegerInRaw('invoice_id', $invoices->keys())
+            ->get(['invoice_id', 'user_id', 'intent_id', 'state', 'sent_at'])->keyBy('invoice_id')
+            ->filter(fn ($row, $id) => (int) $row->user_id === (int) $invoices[$id]->user_id)
+            ->each(fn ($row) => $row->state = AttemptState::from($row->state));
+        $waiting = $attempts->map(self::paymentBlock(...))->filter()->all();
+        $cancel = $attempts->whereNotNull('sent_at')->except(array_keys($waiting))->map(fn () => true)->all();
+        $refused = collect(Ledger::receiptPostingFactsFor($invoices))
+            ->filter(fn ($facts, $id) => Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Rules::REVIEW)->all();
+        return compact('waiting', 'cancel', 'refused');
     }
 
     /** Only a bank check or confirmed decline answers a live Confirm without taking funds. Settlement and verified cancellation end the row. */

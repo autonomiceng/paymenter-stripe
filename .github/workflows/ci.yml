@@ -47,15 +47,8 @@ jobs:
           coverage: none
       - name: Provision the pinned public Paymenter release
         uses: ./.github/actions/paymenter
-      - name: Fetch the pinned Domains commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          git init -q "$RUNNER_TEMP/domains"
-          git -C "$RUNNER_TEMP/domains" fetch -q --depth 1 https://github.com/autonomiceng/paymenter-domains "$(cat tests/fixtures/domains.pin)"
       - name: Run offline behavior tests
         env:
-          DOMAINS_SRC: ${{ runner.temp }}/domains
           PAYMENTER_TEST_APP: ${{ runner.temp }}/paymenter
           PAY_CI_ENTERED: ${{ runner.temp }}/entered
         run: tools/ci.sh offline

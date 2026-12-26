@@ -192,7 +192,7 @@ final class Reversals
         $billPaid = fn ($invoice, $row) => match ($billId = self::billOf($row)) {
             0 => 0,
             (int) $invoice->id => self::surplus($bills[$billId], $row, $wins->where('invoice_id', $billId)->where('bill_invoice_id', $billId)),
-            default => self::netPaid($bills->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->get($billId)?->transactions->where('status.value', 'succeeded') ?? [], $row->currency),
+            default => Ledger::netPaid($bills->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->get($billId)?->transactions->where('status.value', 'succeeded') ?? [], $row->currency),
         };
         return $invoices->map(fn ($invoice, $id) => $rows->get($id, collect())->mapWithKeys(fn ($row) => [$row->kind . ':' . Ledger::stripeId($row) =>
             self::judge($row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
@@ -252,11 +252,6 @@ final class Reversals
         return max(0, min($wins->sum('amount_minor'), -Money::toMinorUnits($bill->remaining, $bill->currency_code)));
     }
 
-    private static function netPaid(iterable $payments, string $currency): int
-    {
-        return collect($payments)->sum(fn ($payment) => Money::toMinorUnits($payment->amount, $currency) - Money::toMinorUnits($payment->refunded_amount ?? 0, $currency));
-    }
-
     /** One reversal's review from current reads, under the payment lock. */
     private static function reversalReview(Invoice $invoice, object $row, array $receipt, bool $recording = false): array
     {
@@ -268,7 +263,7 @@ final class Reversals
             0 => 0,
             (int) $invoice->id => self::surplus((clone $invoice)->setRelation('transactions', collect($payments)), $row,
                 ExtensionLocks::currentRead($wins)->get(['allocation_key', 'amount_minor']), $recording),
-            default => self::netPaid(PaymentLock::lockedTransactions(InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
+            default => Ledger::netPaid(PaymentLock::lockedTransactions(InvoiceTransaction::where('invoice_id', $billId)->where('status', 'succeeded')
                 ->whereHas('invoice', fn ($q) => $q->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)), current: true), $receipt['currency']),
         });
     }

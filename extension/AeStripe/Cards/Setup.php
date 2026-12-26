@@ -62,10 +62,7 @@ final class Setup
         ]);
 
         try {
-            $setupIntent = $this->client->request('get', '/setup_intents/' . $request->input('setup_intent'));
-            $succeeded = $setupIntent->status === 'succeeded';
-            abort_if($succeeded && Auth::id() != $setupIntent->metadata->user_id, 403);
-            $saved = $succeeded ? $this->saving->setupBillingAgreement($setupIntent) : false;
+            $saved = $this->saving->setupBillingAgreement($request->input('setup_intent'), fromRedirect: true);
         } catch (DisplayException | SavedMethodRetryException $e) {
             return $back($e->getMessage());
         } catch (RequestException $e) {

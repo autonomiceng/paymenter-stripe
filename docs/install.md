@@ -2,6 +2,7 @@
 
 Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. See [paymenter.version](../paymenter.version)
 for the release used in native tests. The upload includes its own Stripe SDK and CA bundle.
+For a new site, follow [Paymenter's installation guide](https://paymenter.org/docs/installation/install) to set up the database and create an administrator account before uploading AE Stripe.
 Complete [test-mode verification](verification.md) before accepting live payments.
 
 ## Upload compatibility
@@ -30,10 +31,14 @@ restore cannot reverse a payment. Verify held events and payment history before 
 
 ## Upload and configure
 
-1. Build the ZIP with `python3 tools/build_release.py --output dist/AeStripe.zip`.
+1. From the root of a Git clone, run `python3 tools/build_release.py` with Python 3.10+. The build works offline.
 2. Verify it with `(cd dist && sha256sum -c AeStripe.zip.sha256)`.
 3. Upload through Paymenter's native extension uploader. The archive has one
-   `AeStripe/` directory, installed at `extensions/Gateways/AeStripe/`.
+   `AeStripe/` directory, installed at `extensions/Gateways/AeStripe/`. For a compatible upgrade, upload over the
+   existing directory. Paymenter replaces the files and runs the upgrade hook. Keep the gateway and its settings.
+   On either path, compare the two filenames in that directory's `database/migrations/` with
+   `SELECT migration FROM migrations WHERE migration LIKE '%ae_stripe%' ORDER BY migration;`
+   and verify the tables, columns and keys before resuming work.
 4. On first install, create one **AE Stripe** gateway, configure keys, then enable it.
    Paymenter reads the first matching gateway row. Follow [webhook setup](stripe-setup.md#webhook)
    to create an endpoint or use an existing one.

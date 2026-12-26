@@ -1,7 +1,10 @@
 # Development guide
 
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites. From a clone, run `python3 tools/suite.py prepare`,
+then `python3 tools/suite.py test` for all checks including disposable MariaDB. Build with `python3 tools/build_release.py`.
+For one case, [export the test paths](CONTRIBUTING.md#focused-checks) and use the table below.
+
 ## Docs
-- [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, lint and the build. Read before running checks.
 - [docs/install.md](docs/install.md): upload and first configuration. Read before packaging or install changes.
 - [docs/stripe-setup.md](docs/stripe-setup.md): Dashboard keys and webhook events. Read before adding an event.
 - [docs/settings.md](docs/settings.md): gateway settings and API permissions. Read before adding a setting.

@@ -24,7 +24,7 @@ JOBS = ('native', 'browser', 'mariadb')
 COMMANDS = {
     'native': ['env', 'PAY_PENDING_MATRIX=1', 'php', '-d', 'memory_limit=256M', 'tests/run.php'],
     'browser': ['env', 'PAY_PENDING_MATRIX=browser', 'php', '-d', 'memory_limit=256M', 'tests/run.php'],
-    'mariadb': ['php', '-d', 'memory_limit=256M', '-d', 'auto_prepend_file=tests/entered.php', 'tests/mariadb-locks.php'],
+    'mariadb': ['python3', 'tools/suite.py', 'mariadb'],
 }
 
 

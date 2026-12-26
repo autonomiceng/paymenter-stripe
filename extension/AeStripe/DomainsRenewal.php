@@ -19,25 +19,16 @@ final class DomainsRenewal
     }
 
     /**
-     * Whether paying the invoice pays for a domain: a line for a Domains service, or no line with a reference, as Domains
-     * issues for a renewal or paid privacy. A staff invoice or dispute bill of plain lines reads as one too, on purpose: a
-     * wrong yes only leaves a payment out of automatic refunds; a wrong no would refund a paid registration.
+     * Classify the locked lines once. A pending domain service is a purchase (registration or transfer).
+     * A renewal or paid privacy can have only plain lines. Treat a plain staff invoice or dispute bill the
+     * same way to keep a paid registration out of automatic refunds.
+     * @return array{paysForDomain: bool, buysDomain: bool}
      */
-    public static function paysForDomain($invoice): bool
+    public static function paymentFacts($invoice): array
     {
-        $lines = iterator_to_array($invoice->items()->get());
-        $named = array_filter($lines, fn ($line) => $line->reference_type !== null || $line->reference_id !== null);
-        return $lines && !$named || self::domainServices($invoice) !== [];
-    }
-
-    /**
-     * Whether the invoice buys a domain: a line for a Domains service still pending, a registration or transfer. Domains
-     * renews through its own unreferenced line, and keeps its services' expiry empty, so core never bills a renewal line.
-     */
-    public static function buysDomain($invoice): bool
-    {
-        foreach (self::domainServices($invoice) as $service) if ($service->status === Service::STATUS_PENDING) return true;
-        return false;
+        $services = self::domainServices($invoice);
+        $plain = count($invoice->items) && collect($invoice->items)->every(fn ($line) => $line->reference_type === null && $line->reference_id === null);
+        return ['paysForDomain' => $plain || $services->isNotEmpty(), 'buysDomain' => $services->containsStrict('status', Service::STATUS_PENDING)];
     }
 
     /** The domain a service was ordered for, from its checkout. */
@@ -54,7 +45,7 @@ final class DomainsRenewal
      */
     public static function cancelledOrder($invoice, int $minor, string $currency): ?string
     {
-        $cancelled = array_values(array_filter(self::domainServices($invoice), fn ($service) => $service->status === Service::STATUS_CANCELLED));
+        $cancelled = self::domainServices($invoice)->whereStrict('status', Service::STATUS_CANCELLED)->values();
         if (count($cancelled) !== 1) return null;
         $priced = $invoice->items->filter(fn ($item) => $item->price > 0);
         $line = $priced->first(fn ($item) => $item->reference_type === (new Service)->getMorphClass() && $item->reference_id == $cancelled[0]->id);
@@ -63,15 +54,12 @@ final class DomainsRenewal
         return $priced->count() === 1 || Money::toMinorUnits($share ?? 0, $currency) === -$minor ? self::domain($cancelled[0]) : null;
     }
 
-    /** @return list<Service> the Domains services the invoice has a line for */
-    private static function domainServices($invoice): array
+    /** Keep line order and repeated references. Two cancelled lines cannot identify a single cancelled order. */
+    private static function domainServices($invoice): \Illuminate\Support\Collection
     {
-        $services = [];
-        foreach ($invoice->items as $item) {
-            if ($item->reference_type === (new Service)->getMorphClass()
-                && ($service = Service::where('id', $item->reference_id)->first()) && self::isService($service)) $services[] = $service;
-        }
-        return $services;
+        $ids = collect($invoice->items)->whereStrict('reference_type', (new Service)->getMorphClass())->pluck('reference_id');
+        $services = Service::with('product.server')->findMany($ids)->filter(self::isService(...))->keyBy('id');
+        return $ids->map(fn ($id) => $services->get($id))->filter();
     }
 
     /** Retry scans ask on every scheduler run, each a new process, so a shared cache key reports it once an hour. */

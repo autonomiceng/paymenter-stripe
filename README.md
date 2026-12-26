@@ -28,8 +28,8 @@ sandbox checks are pending. Complete them before accepting live payments.
   to AE Stripe, removes it and turns off its webhook, with Undo while AE Stripe holds no payment and no card of its own.
 - [Verification](docs/verification.md): hosting needs, upgrade and release checks.
 
-Follow [Contributing](CONTRIBUTING.md) to run the offline tests with the pinned Domains checkout and Paymenter’s
-Brick Math. Build with `python3 tools/build_release.py --output dist/AeStripe.zip`.
+Follow [Contributing](CONTRIBUTING.md) for prerequisites. Run `python3 tools/suite.py prepare` once,
+then `python3 tools/suite.py test`. Build the native ZIP with `python3 tools/build_release.py`.
 
 Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. Build the native ZIP above, then upload it
 through Paymenter's extension uploader; follow [installation](docs/install.md)

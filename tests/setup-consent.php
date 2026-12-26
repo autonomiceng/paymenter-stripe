@@ -77,12 +77,12 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
     $target = $key === 'customer' ? $agreementIntent : $agreementIntent->metadata;
     $saved = $target->$key;
     $target->$key = $invalid;
-    check(invoke($gateway, 'setupBillingAgreement', $agreementIntent) === false
+    check(invoke($gateway, 'setupBillingAgreement', $agreementIntent->id, false) === false
         && !isset(ExtensionHelper::$agreements['pm_consent']), 'Setup persistence refuses ' . $key . ' without an agreement');
     $target->$key = $saved;
 }
 $agreementIntent->metadata->ae_stripe_setup_consent_user = '99';
-check(invoke($gateway, 'setupBillingAgreement', $agreementIntent) === false, 'Consent recorded for another user cannot persist');
+check(invoke($gateway, 'setupBillingAgreement', $agreementIntent->id, false) === false, 'Consent recorded for another user cannot persist');
 rejects(fn () => $confirm(), 'HTTP 409');
 Gateway::$enabled = false;
 check($confirm()['status'] === 409, 'Add card is refused while the gateway is off');
