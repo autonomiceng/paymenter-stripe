@@ -69,11 +69,7 @@ final class Account
     public static function autoPayOn(User $user): bool
     {
         if (self::autoPayDefault($user)) return true;
-        $gateway = Settings::gatewayQuery()->first();
-        if (!$gateway) return false;
-        $ids = array_column(self::recurringServices($user, linkedOnly: true), 'billing_agreement_id');
-        return $ids !== [] && BillingAgreement::whereIn('id', $ids)->where('user_id', $user->id)
-            ->where('gateway_id', $gateway->id)->exists();
+        return self::ownsAnyCard($user, array_column(self::recurringServices($user, linkedOnly: true), 'billing_agreement_id'));
     }
 
     /**
@@ -147,14 +143,14 @@ final class Account
     public static function consented(User $user): ?AccountRow
     {
         $row = self::row($user);
-        return str_starts_with((string) $row?->consentVersion, self::SCOPE) && self::ownCard($user, $row->cardId) ? $row : null;
+        return str_starts_with((string) $row?->consentVersion, self::SCOPE) && self::ownsAnyCard($user, [$row->cardId]) ? $row : null;
     }
 
     /** The customer's saved choice, independent of charging consent; while Auto Pay is on, the card it charges. */
     public static function autoPayCard(User $user): ?int
     {
         $card = self::row($user)?->cardId;
-        return self::ownCard($user, $card) ? $card : null;
+        return self::ownsAnyCard($user, [$card]) ? $card : null;
     }
 
     public static function row(User $user): ?AccountRow
@@ -165,10 +161,12 @@ final class Account
 
     private static function save(User $user, array $values): void { DB::table(self::TABLE)->updateOrInsert(['user_id' => $user->id], $values); }
 
-    private static function ownCard(User $user, ?int $id): bool
+    private static function ownsAnyCard(User $user, array $ids): bool
     {
+        $ids = array_filter($ids);
+        if (!$ids) return false;
         $gateway = Settings::gatewayQuery()->first();
-        return $id && $gateway && BillingAgreement::where('id', $id)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
+        return $gateway && BillingAgreement::whereIn('id', $ids)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->exists();
     }
 
     /**
