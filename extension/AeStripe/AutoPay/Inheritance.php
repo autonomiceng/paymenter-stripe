@@ -95,14 +95,15 @@ final class Inheritance
         $services = [];
         if ($component instanceof \App\Livewire\Services\Show) $services = [$component->service];
         elseif ($component instanceof \App\Livewire\Invoices\Show && $component->invoice->user_id == Auth::id()) {
-            foreach ($component->recurringServices()->get() as $item) if ($item->reference) $services[] = $item->reference;
+            $services = $component->recurringServices()->with('reference.plan')->get()->pluck('reference')->filter()->all();
         }
+        $waiting = Account::pendingAutoPayFor($services);
         $states = [];
         foreach ($services as $service) {
-            $pending = Account::pendingAutoPay($service);
+            $pending = $waiting[$service->id] ?? null;
             if ($service->user_id != Auth::id() || $service->billing_agreement_id || $pending?->userId != Auth::id()
                 || $service->subscription_id || !Account::linksService($service)) continue;
-            $state = BundledGateway::takesPayments() ? 'pending' : 'paused';
+            $state ??= BundledGateway::takesPayments() ? 'pending' : 'paused';
             $states[$service->id] = [$state, $pending->consentGeneration];
         }
         ksort($states);
@@ -110,8 +111,7 @@ final class Inheritance
         $previous = function_exists('Livewire\\store') ? \Livewire\store($component)->get('aeStripePendingState') : null;
         $context?->addMemo('aeStripePendingState', $hash);
         if (!$states || $previous === $hash) return;
-        $kinds = array_column(array_values($states), 0);
-        $message = in_array('paused', $kinds, true)
+        $message = $state === 'paused'
             ? 'Auto Pay setup is paused. We will retry when card payments resume. You can still pay invoices manually.'
             : 'Auto Pay setup is pending. We will retry automatically. You can still pay invoices manually.';
         $component->notify($message, 'warning');

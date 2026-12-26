@@ -144,7 +144,21 @@ if ($case === 'final-render-pcre') {
         try { $page = Livewire::test(App\Livewire\Services\Show::class, ['service' => $service->fresh()]); }
         catch (Throwable $e) { $assert(false, 'Invalid pending work must not break customer pages.'); }
         $assert(!$delivered($page), 'Invalid pending work produces no misleading pending instruction.');
-        $assert(count($delivered(Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]))) === 1, 'Invalid pending work cannot hide a healthy invoice service.');
+        $page = Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+        $assert(count($delivered($page)) === 1, 'Invalid pending work cannot hide a healthy invoice service.');
+        // Measure just the notice hook on the same invoice with three and then thirty recurring services.
+        $reads = [];
+        for ($n = 3; $n <= 30; ++$n) {
+            $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Waiting service',
+                'reference_type' => Service::class, 'reference_id' => $createWaiting()->id]);
+            if ($n !== 3 && $n !== 30) continue;
+            DB::flushQueryLog(); DB::enableQueryLog();
+            try {
+                $invoke('deliverAutoPayPendingNotice', $page->instance());
+                $reads[$n] = count(DB::getQueryLog());
+            } finally { DB::disableQueryLog(); }
+        }
+        $assert($reads[3] === $reads[30], 'Pending notice reads stay constant as services grow: ' . json_encode($reads));
         invoke($gateway, 'retryAutoPayInheritance');
         $assert($service->fresh()->billing_agreement_id === null && $healthy->fresh()->billing_agreement_id === $old->id, 'Invalid pending work never authorizes binding; healthy work still completes.');
     } else {

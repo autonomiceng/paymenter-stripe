@@ -225,7 +225,21 @@ final class Account
     public static function pendingAutoPay(Service $service): ?PendingRow
     {
         $row = DB::table(self::PENDING)->where('service_id', $service->id)->first();
-        return $row ? new PendingRow((int) $row->service_id, (int) $row->user_id, (int) $row->consent_generation) : null;
+        return $row ? self::pendingRow($row) : null;
+    }
+
+    /** Display only. Each binding or cancellation reads its own service again under lock. */
+    public static function pendingAutoPayFor(iterable $services): array
+    {
+        $ids = collect($services)->pluck('id');
+        if ($ids->isEmpty()) return [];
+        return DB::table(self::PENDING)->whereIntegerInRaw('service_id', $ids)->get()
+            ->map(self::pendingRow(...))->keyBy('serviceId')->all();
+    }
+
+    private static function pendingRow(object $row): PendingRow
+    {
+        return new PendingRow((int) $row->service_id, (int) $row->user_id, (int) $row->consent_generation);
     }
 
     public static function setPendingAutoPay(PendingRow $pending): void
