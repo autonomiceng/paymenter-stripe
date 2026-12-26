@@ -33,7 +33,10 @@ final class Observations
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
         // The signed event locates the receipt; only canonical state is recorded below.
-        if (!$owned = $this->ownedPayment($object)) return;
+        if (!$owned = $this->ownedPayment($object)) {
+            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id);
+            return;
+        }
         [$paymentId, $invoice, , $bundled] = $owned;
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
@@ -54,6 +57,42 @@ final class Observations
                 Settlement::release($current);
             }
         }, withCredit: true);
+    }
+
+    /** A shared Stripe account can take payments elsewhere. Tell staff without claiming the payment. */
+    private function noticeOtherDispute(string $id): void
+    {
+        $dispute = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
+        abort_unless(($dispute->id ?? null) === $id, 409);
+        $state = DisputeRead::classify($dispute);
+        if ($state === DisputeRead::Won || $state === DisputeRead::Cleared) return;
+
+        $lost = $state === DisputeRead::Lost;
+        $identity = ['kind' => 'ae_stripe_other_dispute' . ($lost ? ':lost' : ''), 'source' => $id];
+        if (Outbox::queued($identity)) return;
+        $invoice = is_object($dispute->charge ?? null) ? self::importedInvoice($dispute->charge) : null;
+        $title = match ($state) {
+            DisputeRead::Lost => 'Dispute lost', DisputeRead::Inquiry => 'Bank inquiry', default => 'Payment disputed',
+        };
+        $amount = Money::display($dispute->amount, $dispute->currency, $invoice);
+        $body = $amount . ($invoice ? ' on ' . Staff::invoiceLabel($invoice) : '') . '.';
+        if (!$lost && ($due = DisputeRead::due($dispute))) {
+            $body .= ($state === DisputeRead::Inquiry ? ' Reply' : ' Submit evidence') . ' in Stripe by ' . gmdate('M j, Y, H:i', $due) . ' UTC.';
+        }
+        $url = Staff::disputeUrl($dispute);
+        Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url')));
+    }
+
+    /** A partial dispute still identifies the original payment by the full charge. A match only names the invoice. */
+    private static function importedInvoice(object $charge): ?Invoice
+    {
+        $refs = array_filter([$charge->id, $charge->payment_intent ?? null]);
+        $payments = InvoiceTransaction::whereNull('gateway_id')->where('status', 'succeeded')->where('is_credit_transaction', false)
+            ->whereIn('transaction_id', $refs)->with('invoice')->get();
+        $matches = $payments->filter(fn ($payment) => in_array($payment->transaction_id, $refs, true)
+            && strtolower($payment->invoice->currency_code) === strtolower($charge->currency)
+            && Money::toMinorUnits($payment->amount, $charge->currency) === ($charge->amount_captured ?? $charge->amount));
+        return $matches->count() === 1 ? $matches->first()->invoice : null;
     }
 
     /** Tells staff once that the card issuer reported a payment as likely fraud. They refund it or keep it; nothing else changes. */
