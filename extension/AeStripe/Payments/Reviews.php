@@ -43,9 +43,7 @@ final class Reviews
                 ]]);
             Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe payment needs review',
-                'body' => Staff::invoiceNoticeBody('payment',
-                    'Payment on invoice ' . Staff::invoiceLabel($current) . '.',
-                    'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason),
+                'body' => 'Invoice ' . Staff::invoiceLabel($current) . ': ' . $attempt->reason,
                 'url' => Staff::adminInvoiceUrl($current),
             ]));
         });
@@ -113,8 +111,7 @@ final class Reviews
         ]);
         Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
             'title' => 'Stripe payment needs review', 'url' => Staff::adminInvoiceUrl($invoice),
-            'body' => Staff::invoiceNoticeBody('payment', 'Payment on invoice ' . Staff::invoiceLabel($invoice) . '.', 'Invoice '
-                . Staff::invoiceLabel($invoice) . ': ' . $reason . '. ' . $resolution),
+            'body' => 'Invoice ' . Staff::invoiceLabel($invoice) . ': ' . $reason . '. ' . $resolution,
         ]));
     }
 }

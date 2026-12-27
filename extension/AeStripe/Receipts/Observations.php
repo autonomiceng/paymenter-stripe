@@ -302,7 +302,7 @@ final class Observations
                 $event === 'Dispute lost' && $minor > 0 => 'Bank reversed payment',
                 default => $event,
             },
-            'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $auditStep)]));
+            'url' => Staff::adminInvoiceUrl($current), 'body' => $bellText]));
         // The same state gets this far only with a lower or corrected amount, which can free reserved money.
         return $previous !== null && ($previous->state === $state || $state === 'failed' || in_array($state, Disputes::CLOSED_WITHOUT_LOSS, true));
     }
