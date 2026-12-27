@@ -6,6 +6,7 @@ use App\Admin\Resources\GatewayResource\Pages\{CreateGateway, EditGateway};
 use Livewire\Livewire;
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 nativeSharedCache();
@@ -39,11 +40,16 @@ $credentials = ['stripe_secret_key' => 'rk_test_savedkey', 'stripe_publishable_k
 foreach ($credentials as $key => $value) $nativeGateway->settings()->create(['key' => $key, 'value' => $value, 'encrypted' => $key !== 'stripe_publishable_key']);
 $listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
     [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
+// Stripe's answer to the requests that try a new key's rights, when the key has them all.
+$rights = array_column(Endpoint::KEY_RIGHTS, 2);
+$rightsHeld = fn ($verb, $path) => !in_array($path, $rights, true) ? throw new RuntimeException('Unexpected Stripe request: ' . $path)
+    : ($verb === 'get' ? ['data' => [], 'has_more' => false] : throw new StripeFixtureError(404));
 // A restricted key can take payments but lack permission to read webhooks.
 $verifyEndpoint = fn ($verb, $path) => match ([$verb, $path]) {
     ['get', '/account'] => ['id' => 'acct_fixture'],
     ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => 'https://paymenter.example.com/extensions/ae-stripe/webhook',
         'status' => 'enabled', 'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION, 'metadata' => (object) []]], 'has_more' => false],
+    default => $rightsHeld($verb, $path),
 };
 $GLOBALS['stripeHandler'] = $refuseWebhook = fn ($verb, $path) => $path === '/webhook_endpoints' ? throw new StripeFixtureError(403) : $verifyEndpoint($verb, $path);
 Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
@@ -145,7 +151,7 @@ $retry = Livewire::test(EditGateway::class, ['record' => $draft->id]);
 check(!array_diff(array_keys($retry->get('data.settings')), array_column($gateway->getConfig(), 'name')),
     'The editor sends only form settings during setup');
 $retry->call('save');
-same('Retry reaches the webhook check after fixing the cache', ['/account', '/webhook_endpoints'],
+same('Retry reaches the webhook check after fixing the cache', [...$rights, '/account', '/webhook_endpoints'],
     array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
 same('Failed first verification blocks checkout and card setup', [[], []], $listed());
 check(AeStripe::firstVerificationPending($draft), 'The gateway tells hosts that the first verification failed');
@@ -200,11 +206,12 @@ $GLOBALS['stripeHandler'] = fn ($verb, $path) => match ([$verb, $path]) {
     ['get', '/account'] => ['id' => 'acct_fixture'],
     ['get', '/webhook_endpoints'] => ['data' => [['id' => 'we_fixture', 'url' => $endpointUrl,
         'status' => 'enabled', 'enabled_events' => ['*'], 'api_version' => StripeRequest::API_VERSION]], 'has_more' => false],
+    default => $rightsHeld($verb, $path),
 };
 $calls = count($GLOBALS['stripeCalls']);
 $gateway->enabled($nativeGateway);
 check(json_decode($saved('ae_stripe_webhook_continuity'), true)['endpoint'] === 'we_fixture'
-    && count($GLOBALS['stripeCalls']) === $calls + 2,
+    && array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1) === [...$rights, '/account', '/webhook_endpoints'],
     'First enable matches the encoded named-route endpoint without a provider write');
 
 // Core still boots and lists a disabled gateway, so AE Stripe stays out of checkout and card setup until the bundled row is deleted.

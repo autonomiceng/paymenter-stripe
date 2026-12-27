@@ -4,6 +4,7 @@ use App\Models\{Extension, Gateway, Properties};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{DB, Http, Route};
 use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
 (function () {
@@ -22,9 +23,19 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
         'enabled_events' => $events, 'api_version' => '2026-12-16.endive', 'status' => 'enabled'];
     $endpoints = [$endpoint]; $failure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
-    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$secondPage, &$creationCache, &$loseCreation) {
+    // The rights the key lacks, Stripe's status and code when it refuses them, and the request that tries each right.
+    $lacksRight = [403, 'more_permissions_required'];
+    $denied = []; $refusal = $lacksRight;
+    $probes = array_map(fn ($right) => $right[1] . ' ' . $right[2], Endpoint::KEY_RIGHTS);
+    Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$secondPage, &$creationCache, &$loseCreation, &$denied, &$refusal, $probes) {
         check(DB::transactionLevel() === 0, 'Webhook verification HTTP runs outside every transaction');
         if ($failure === $verb) throw new RuntimeException('Synthetic provider detail must not be shown');
+        $right = array_search("$verb $path", $probes, true);
+        if (in_array($right, $denied, true)) throw new \Illuminate\Http\Client\RequestException($refusal[0], ['error' => ['type' => 'invalid_request_error', 'code' => $refusal[1]]]);
+        if ($right && $path !== '/account') {
+            if ($verb === 'get') return (object) ['data' => [], 'has_more' => false];
+            throw new \Illuminate\Http\Client\RequestException(404, ['error' => ['type' => 'invalid_request_error']]);
+        }
         if ($path === '/account') {
             $key = end(Http::$calls)[3]['Authorization'];
             return (object) ['id' => str_contains($key, 'otheraccount') ? 'acct_other' : 'acct_original'];
@@ -202,10 +213,29 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             $extension->settingValues->values[$name] = $value; $before = count(Http::$calls);
             $gateway->updated($extension);
             $requests = array_slice(Http::$calls, $before);
-            check(array_column($requests, 1) === ['/account', '/webhook_endpoints'] && $gateway->config($name) === $value,
-                'Changing one Stripe credential still checks the account and full endpoint list: ' . $name);
+            $rights = $name === 'stripe_secret_key' ? array_column(Endpoint::KEY_RIGHTS, 2) : [];
+            check(array_column($requests, 1) === [...$rights, '/account', '/webhook_endpoints'] && $gateway->config($name) === $value,
+                'Changing one Stripe credential checks the account and full endpoint list, and a new restricted key\'s rights: ' . $name);
             $extension->settingValues->values[$name] = $original; $gateway->updated($extension);
         }
+        // Only Stripe's code for a missing right counts. After any other 403, a rate limit or a server error the save can't tell.
+        $kept = $gateway->config('stripe_secret_key');
+        foreach ([[array_keys($probes), $lacksRight], [['Customer Sessions', 'Payment Disputes'], $lacksRight],
+            [array_keys($probes), [403, null]], [['Customer Sessions'], [429, null]], [['Customer Sessions'], [500, null]]] as [$denied, $refusal]) {
+            $extension->settingValues->values['stripe_secret_key'] = 'rk_test_limited'; $before = count(Http::$calls);
+            $message = paymentStops(fn () => $gateway->updated($extension));
+            same("A save names every missing right with its level, and none when Stripe answers $refusal[0] $refusal[1]", $refusal === $lacksRight ? $denied : [],
+                array_keys(array_filter(Endpoint::KEY_RIGHTS, fn ($level, $right) => str_contains($message, "$right ($level[0])"), ARRAY_FILTER_USE_BOTH)));
+            check($extension->settingValues->values['stripe_secret_key'] === $kept
+                && !in_array('/webhook_endpoints', array_column(array_slice(Http::$calls, $before), 1), true),
+                'A key whose rights are missing or unknown is refused before the webhook is read or created, and the saved key stays');
+        }
+        [$denied, $refusal] = [['Customer Sessions'], $lacksRight];
+        $extension->settingValues->values['stripe_secret_key'] = 'sk_test_full'; $before = count(Http::$calls);
+        $gateway->updated($extension);
+        check(array_column(array_slice(Http::$calls, $before), 1) === ['/account', '/webhook_endpoints'], 'A secret key has every right, so none is tried');
+        $denied = [];
+        $extension->settingValues->values['stripe_secret_key'] = $kept; $gateway->updated($extension);
         $endpoint->url = 'https://old.example.invalid/extensions/ae-stripe/webhook';
         foreach ([['api_version', '2019-10-08'], ['api_version', null], ['status', 'disabled']] as [$field, $value]) {
             [$endpoint->api_version, $endpoint->status, $endpoint->$field] = [StripeRequest::API_VERSION, 'enabled', $value];
@@ -219,7 +249,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                 $refused = true;
             }
             check($refused && $extension->settingValues->values['stripe_secret_key'] === $previousKey
-                && array_column(array_slice(Http::$calls, $before), 0) === ['get', 'get'],
+                && array_column(array_slice(Http::$calls, $before + count($probes)), 0) === ['get', 'get'],
                 "A credential save refuses an endpoint before writing to Stripe when its $field is " . ($value ?? 'null'));
         }
         $endpoint->status = 'enabled';
@@ -233,7 +263,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         $extension->settingValues->values['stripe_webhook_secret'] = 'whsec_rotated';
         $gateway->updated($extension);
         check($gateway->config('stripe_secret_key') === 'rk_test_replacement', 'A replacement key on the same account takes effect after verification');
-        check(!array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] !== 'get'), 'A settings edit reuses a matching endpoint found on a later page without deleting it');
+        check(!array_filter(array_slice(Http::$calls, $before + count($probes)), fn ($call) => $call[0] !== 'get'), 'A settings edit reuses a matching endpoint found on a later page without deleting it');
         $oldRequest = eventRequest((object) ['id' => 'pi_paid_inflight', 'metadata' => (object) ['ae_stripe_gateway' => '1']], type: 'payment_intent.succeeded');
         check($gateway->webhook($oldRequest)['status'] === 200, 'A delivery signed before rotation remains verifiable');
         $pending = json_decode($extension->settingValues->values[$stateKey], true);
@@ -374,7 +404,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(count($endpoints) === 1 && !array_diff($reversalEvents, $endpoints[0]->enabled_events),
             'A fresh endpoint subscribes to refunds and disputes and is preserved when its secret is pasted');
         check($extension->settingValues->values['stripe_webhook_secret'] === $endpoints[0]->secret, 'The fresh gateway saves the pasted endpoint signing secret');
-        $creates = array_values(array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] === 'post'));
+        $creates = array_values(array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] === 'post' && !in_array("post $call[1]", $probes, true)));
         check(count($creates) === 1 && !empty($creates[0][3]['Idempotency-Key']), 'Pasting the secret after a lost reply requires no further Stripe write');
         check(!array_filter(Http::$calls, fn ($call) => $call[0] === 'delete'), 'No credential edit deletes a Stripe endpoint');
 
@@ -387,7 +417,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             && $cliState['endpoint'] === null && $cliState['delivery'] === 'stripe_cli'
             && $cliState['credentials'] === $config && $cliState['previous'] === [],
             'TEST mode with a saved secret and no endpoint saves verified CLI forwarding state');
-        check(array_column(array_slice(Http::$calls, $before), 1) === ['/account', '/webhook_endpoints'],
+        check(array_column(array_slice(Http::$calls, $before), 1) === [...array_column(Endpoint::KEY_RIGHTS, 2), '/account', '/webhook_endpoints'],
             'CLI forwarding verifies the account and endpoint list without creating an endpoint');
         $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
         check(str_contains($configFields['stripe_webhook_secret']['description'], 'Webhooks: Stripe CLI forwarding (test mode)'),
@@ -437,7 +467,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         rejects(fn () => $gateway->updated($extension), 'The saved Stripe webhook is missing. Restore its endpoint or verify its delivery history before changing setup.');
         check(!isset($extension->settingValues->values[$stateKey])
             && array_intersect_key($extension->settingValues->values, $liveConfig) === $liveConfig
-            && array_column(array_slice(Http::$calls, $before), 1) === ['/account', '/webhook_endpoints'],
+            && array_column(array_slice(Http::$calls, $before), 1) === [...array_column(Endpoint::KEY_RIGHTS, 2), '/account', '/webhook_endpoints'],
             'Live mode keeps the missing-endpoint refusal and credentials without creating CLI state or an endpoint');
         $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
         check(!str_contains($configFields['stripe_webhook_secret']['description'], 'Stripe CLI forwarding'),
