@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -41,34 +41,49 @@ final class Observations
             $scan = ['scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true, 'waiting' => []];
         }
 
-        if ($scan['more']) {
+        // Leave one of the ten slots for discovery even if every earlier case still has to wait.
+        $first = array_slice(array_keys($scan['waiting']), 0, $scan['more'] ? 9 : 10);
+        if ($this->checkDisputeIds($scan['waiting'], $first) && $scan['more']) {
             try {
-                $params = ['limit' => 10, 'created' => ['gte' => $scan['since']]];
+                $params = ['limit' => 10 - count($first), 'created' => ['gte' => $scan['since']]];
                 if ($scan['after']) $params['starting_after'] = $scan['after'];
                 $page = $this->client->request('get', '/disputes', $params);
                 abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
                 $last = end($page->data)->id ?? null;
                 abort_unless(!$page->has_more || ($last && $last !== $scan['after']), 409);
+                $open = [];
                 foreach ($page->data as $case) {
                     abort_unless(is_string($case->status ?? null) && is_string($case->id ?? null), 409);
-                    if (DisputeRead::pending($case)) $scan['waiting'][$case->id] = true;
+                    if (DisputeRead::pending($case)) $open[] = $case->id;
                 }
                 $scan['after'] = $last;
                 $scan['more'] = $page->has_more;
+                $scan['waiting'] += array_fill_keys($open, true);
+                $this->checkDisputeIds($scan['waiting'], $open);
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'open dispute list');
             }
         }
-        foreach (array_keys($scan['waiting']) as $id) {
-            try {
-                $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute);
-                unset($scan['waiting'][$id]);
-            } catch (\Throwable $e) {
-                ErrorRead::report($e, 'open dispute check');
-            }
-        }
         if (!$scan['more'] && !$scan['waiting']) $scan = ['done' => $scope];
         $gateway->settings()->updateOrCreate($key, ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
+    }
+
+    /** False stops this run on an account-wide failure. Only the individual cases that must wait go to the back. */
+    private function checkDisputeIds(array &$waiting, array $ids): bool
+    {
+        foreach ($ids as $id) {
+            try {
+                $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute);
+                unset($waiting[$id]);
+            } catch (\Throwable $e) {
+                ErrorRead::report($e, 'open dispute check');
+                $error = $e instanceof RequestException ? $e->error : null;
+                if ($error?->stopsRun()) return false;
+                unset($waiting[$id]);
+                if (!$error?->missing()) $waiting[$id] = true;
+            }
+        }
+        return true;
     }
 
     public function recordReceiptReversalEvent($object, EntryKind $kind): void

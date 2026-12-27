@@ -51,10 +51,36 @@ same('Only the waiting case returns and reaches the settled payment once', [['du
 $calls = count($GLOBALS['stripeCalls']);
 $run();
 same('A completed check makes no further requests', $calls, count($GLOBALS['stripeCalls']));
+
+// A key refusal leaves the whole page queued. Even ten unsettled cases must leave room for discovery.
 $continuity->update(['value' => json_encode(['account' => 'acct_fixture', 'mode' => 'live'])]);
-$GLOBALS['stripeHandler'] = fn () => ['has_more' => false, 'data' => []];
+$batch = array_map(fn ($n) => ['id' => 'du_' . $n, 'status' => 'under_review'], range(1, 10));
+$firstNine = array_column(array_slice($batch, 0, 9), 'id');
+$work = []; $refused = false;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($batch, &$work, &$refused) {
+    if ($path === '/disputes') {
+        $work[] = $data['limit'];
+        return isset($data['starting_after']) ? ['has_more' => false, 'data' => [['id' => 'du_gone', 'status' => 'needs_response']]]
+            : ['has_more' => true, 'data' => $batch];
+    }
+    if ($path === '/payment_intents/pi_pending') return ['id' => 'pi_pending', 'metadata' => ['invoice_id' => '812', 'ae_stripe_gateway' => '1']];
+    $work[] = basename($path);
+    if (!$refused) { $refused = true; throw new StripeFixtureError(403); }
+    if ($path === '/disputes/du_gone') throw new StripeFixtureError(404, ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']]);
+    return ['id' => basename($path), 'payment_intent' => 'pi_pending', 'status' => 'under_review'];
+};
 $run();
-same('The test check does not cover live mode', ['/disputes'], array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
+same('Live mode gets its own check and the first permission refusal stops it', [10, 'du_1'], $work);
+$work = [];
+$run();
+same('Nine waiting cases precede one new case', [...$firstNine, 1, 'du_gone'], $work);
+$work = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
+    $work[] = basename($path);
+    return ['id' => basename($path), 'status' => 'won'];
+};
+$run(); $run();
+same('Waiting cases rotate behind the untried case and the missing one is gone', ['du_10', ...$firstNine], $work);
 $continuity->delete();
 Carbon::setTestNow();
 

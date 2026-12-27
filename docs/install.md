@@ -49,8 +49,9 @@ restore cannot reverse a payment. Verify held events and payment history before 
 
 After setup, upgrade or [Move](migrating-from-bundled.md), AE Stripe checks once for open disputes and bank
 inquiries created in the past 12 months. The check starts when AE Stripe can take payments and has verified
-the account and mode. Every five minutes, the scheduler reads up to one page and retries unfinished cases.
-A failed read is logged and retried automatically.
+the account and mode. Every five minutes, the scheduler checks up to ten cases, starting with unfinished ones.
+If Stripe is unavailable or refuses access, the check stops and resumes automatically on the next run.
+If Stripe says a case no longer exists, the check skips it.
 
 The usual [dispute rules](receipt-returns.md#refund-and-dispute-observations) apply. A dispute on a verified
 payment can suspend hosting and turn off Auto Pay. An inquiry does neither. For an unknown payment, invoice
