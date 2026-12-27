@@ -91,11 +91,16 @@ Alpine.data('aeStripeSetup', (config) => {
                                     consent: true, version: config.consentVersion}),
                             });
                             const result = await response.json().catch(() => ({}));
+                            if (disposed) return;
+                            if (result.redirect) {
+                                leaving = true;
+                                window.location.assign(result.redirect);
+                                return;
+                            }
                             if (!response.ok) {
                                 failSetup(result.message || 'Could not save your payment method. Try again.');
                                 return;
                             }
-                            if (disposed) return;
                             if (result.status === 'requires_action') {
                                 const {error} = await stripe.handleNextAction({clientSecret: result.client_secret});
                                 if (error) throw error;

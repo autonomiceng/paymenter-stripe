@@ -2,9 +2,12 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
+use App\Exceptions\DisplayException;
+use App\Models\Invoice;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\{DB, RateLimiter};
 
 /** Rate limits on the Add card and Pay routes, so a signed-in script cannot test stolen cards through them. */
 final class CardLimits
@@ -18,18 +21,29 @@ final class CardLimits
     public const ACCOUNT_FAILURES_PER_HOUR = 5;
     // Failed cards from one network, so a tester cannot reset the count with new accounts.
     public const IP_FAILURES_PER_HOUR = 10;
+    private const SHOP_FAILURES_PER_HOUR = 30;
+    private const SHOP = self::NAME . ':failed-shop';
     private const FAILED = 'ae_stripe_card_failed';
 
     public static function register(): void
     {
         RateLimiter::for(self::NAME, function (Request $request) {
-            $account = 'account:' . $request->user()?->getAuthIdentifier();
+            $userId = $request->user()->getAuthIdentifier();
+            // A setup returning from a bank check is finishing an earlier attempt.
+            if ($request->isMethod('POST') && ($retry = self::shopRetryAfter($userId))) {
+                return self::refusal($request, ['Retry-After' => $retry]);
+            }
+            $account = 'account:' . $userId;
             $ip = 'ip:' . $request->ip();
             $failed = fn () => $request->attributes->get(self::FAILED) === true;
             return array_map(fn (Limit $limit) => $limit->response(self::refusal(...)), [
                 Limit::perHour(self::ACCOUNT_REQUESTS_PER_HOUR)->by($account),
                 Limit::perHour(self::IP_REQUESTS_PER_HOUR)->by($ip),
-                Limit::perHour(self::ACCOUNT_FAILURES_PER_HOUR)->by('failed-' . $account)->after($failed),
+                Limit::perHour(self::ACCOUNT_FAILURES_PER_HOUR)->by('failed-' . $account)->after(function () use ($failed, $userId) {
+                    if (!$failed()) return false;
+                    self::shopFailure($userId);
+                    return true;
+                }),
                 Limit::perHour(self::IP_FAILURES_PER_HOUR)->by('failed-' . $ip)->after($failed),
             ]);
         });
@@ -58,13 +72,50 @@ final class CardLimits
     {
         // The throttle middleware keys a named limit as md5(limiter name . limit key).
         RateLimiter::hit(md5(self::NAME . 'failed-account:' . $userId), 3600);
+        self::shopFailure($userId);
+    }
+
+    /** A partial payment counts even while the invoice still has a balance. */
+    private static function hasPaid(string $userId): bool
+    {
+        return Invoice::where('user_id', $userId)->where(fn ($invoices) => $invoices->where('status', Invoice::STATUS_PAID)
+            ->orWhereHas('transactions', fn ($payments) => $payments->where('status', 'succeeded')->where('amount', '>', 0)))->exists();
+    }
+
+    private static function shopFailure(string $userId): void
+    {
+        if (self::hasPaid($userId) || RateLimiter::hit(self::SHOP, 3600) !== self::SHOP_FAILURES_PER_HOUR) return;
+        $until = now()->addSeconds(RateLimiter::availableIn(self::SHOP));
+        $identity = ['kind' => 'ae_stripe_card_testing', 'source' => (string) $until->getTimestamp()];
+        $notice = [
+            'title' => 'Card testing suspected',
+            'body' => self::SHOP_FAILURES_PER_HOUR . " cards failed in the last hour. New accounts can't add cards until " . $until->format('g:i A') . '.',
+        ];
+        rescue(fn () => DB::transaction(fn () => Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', $notice))));
+    }
+
+    private static function shopRetryAfter(string $userId): int
+    {
+        if (!RateLimiter::tooManyAttempts(self::SHOP, self::SHOP_FAILURES_PER_HOUR) || self::hasPaid($userId)) return 0;
+        return RateLimiter::availableIn(self::SHOP);
+    }
+
+    /** Opening Add card is a component action outside the throttled routes. */
+    public static function checkOpening(string $userId): void
+    {
+        if ($retry = self::shopRetryAfter($userId)) throw new DisplayException(self::message($retry));
+    }
+
+    private static function message(int $seconds): string
+    {
+        $minutes = max(1, (int) ceil($seconds / 60));
+        return 'Too many card attempts. Try again in ' . $minutes . ' ' . ($minutes === 1 ? 'minute.' : 'minutes.');
     }
 
     /** A 429 with Retry-After: JSON for the card forms, a notification on the payment methods page for the Add card return. */
     private static function refusal(Request $request, array $headers)
     {
-        $minutes = max(1, (int) ceil(($headers['Retry-After'] ?? 60) / 60));
-        $message = 'Too many card attempts. Try again in ' . $minutes . ' ' . ($minutes === 1 ? 'minute.' : 'minutes.');
+        $message = self::message($headers['Retry-After'] ?? 60);
         if ($request->expectsJson()) return response()->json(['message' => $message], 429, $headers);
         return redirect()->route('account.payment-methods')->withHeaders($headers)
             ->with('notification', ['type' => 'danger', 'message' => $message]);

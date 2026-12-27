@@ -39,6 +39,11 @@ refused when you save credentials; the message says how to replace it.
 
 ## Payment methods
 
+When Paymenter requires email verification, **Add card** needs a confirmed email unless the customer has a paid
+invoice or an active service. **Add card** and **Pay** allow five failed cards per account and ten per network each hour.
+After 30 failures across accounts with no earlier payment, both actions pause for those accounts until one hour
+after the first failure. Gateway staff get one notice with the reopening time.
+
 - [ ] In the **Payment methods** settings, keep **Cards** and **Link** on. AE Stripe offers only these two, because they
   are the ones a saved payment and Auto Pay can charge later. Other methods you turn on are not shown.
 

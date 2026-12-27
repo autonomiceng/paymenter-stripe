@@ -20,13 +20,26 @@ use App\Exceptions\DisplayException;
 /** Adding a payment method from the account page: Stripe setup, saving consent and the saved result. */
 final class Setup
 {
+    private const VERIFY_EMAIL = 'Confirm your email to add a card.';
+
     public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Saving $saving) {}
+
+    private function verificationUrl(User $user): ?string
+    {
+        if (!config('settings.mail_must_verify') || $user->hasVerifiedEmail()
+            || $user->invoices()->where('status', 'paid')->exists() || $user->services()->where('status', 'active')->exists()) return null;
+
+        session()->flash('notification', ['type' => 'danger', 'message' => self::VERIFY_EMAIL]);
+        return route('verification.notice');
+    }
 
     public function createBillingAgreement($user)
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
+        CardLimits::checkOpening($user->id);
+        if ($url = $this->verificationUrl($user)) return $url;
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
         $includeDetails = (bool) $this->settings->config('stripe_send_address');
         $customer = $this->customers->createOrGetStripeCustomer($user, $includeDetails);
@@ -91,6 +104,7 @@ final class Setup
         abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
         $user = User::findOrFail(Auth::id());
         if (Rules::oneTimeOnly($user)) return response()->json(['message' => Rules::ONE_TIME_ONLY], 409);
+        if ($url = $this->verificationUrl($user)) return response()->json(['message' => self::VERIFY_EMAIL, 'redirect' => $url], 409);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
