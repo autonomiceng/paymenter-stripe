@@ -213,9 +213,9 @@ final class Saving
         }
         usort($matches, fn ($a, $b) => strcmp((string) $b->created_at, (string) $a->created_at) ?: $b->id <=> $a->id);
         // Reserved attached copies still need expiry refresh, but cannot be the saved selection.
-        $selectable = array_values(array_filter($matches, fn ($row) => !Index::savedMethodUnavailable($user, $row->external_reference, $customer, $gateway)));
-        $kept = $selectable[0] ?? null;
-        if (!$kept && Index::savedMethodUnavailable($user, $incomingId, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+        $blocked = Index::unavailableMethods($user, [$incomingId, ...array_column($matches, 'external_reference')], $customer, $gateway);
+        $kept = collect($matches)->first(fn ($row) => !isset($blocked[$row->external_reference]));
+        if (!$kept && isset($blocked[$incomingId])) throw new SavedMethodRetryException(Index::BINDING_RETRY);
         ExtensionLocks::user($user->id, fn () => $this->checkSave($user, $gateway, $customer, $incomingId, $rows));
         return [$matches, $kept];
     }
@@ -225,7 +225,9 @@ final class Saving
     {
         User::where('id', $user->id)->firstOrFail();
         abort_unless(Customers::owns($user, $customer), 409);
-        foreach (array_unique([$incomingId, ...$references]) as $reference) {
+        $references = array_unique([$incomingId, ...$references]);
+        $methods = Index::methods($user, $references, $customer, $gateway);
+        foreach ($references as $reference) {
             // The owner lock precedes the first plain read in each validation transaction. Resolve the id without
             // locking a missing reference's gap, then lock only an existing row and recheck its current identity.
             $id = BillingAgreement::withTrashed()->where('external_reference', $reference)->first()?->id;
@@ -235,18 +237,16 @@ final class Saving
                 throw new DisplayException('This payment method can\'t be used on this account. Add a new payment method.');
             }
             if ($row?->trashed()) throw new DisplayException(self::REMOVED);
-            if (Index::savedMethodIndex($user, $reference, $customer, $gateway)['removed'] ?? false) {
-                throw new DisplayException(self::REMOVED);
-            }
+            if ($methods[$reference]->removed ?? false) throw new DisplayException(self::REMOVED);
         }
         $current = BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get();
-        $references = static function ($items) {
+        $agreementReferences = static function ($items) {
             $result = [];
             foreach ($items as $item) $result[$item->id] = $item->external_reference;
             ksort($result);
             return $result;
         };
-        if ($references($current) !== $references($rows)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
+        if ($agreementReferences($current) !== $agreementReferences($rows)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
     }
 
     /** Every Stripe copy the save updates: its own, the matched rows' and hidden ones only a receipt names; checked under the user lock. */

@@ -202,6 +202,36 @@ check($result['type'] === 'danger' && str_contains($result['message'], 'removed'
     && count(agreements()) === 1 && agreements()['pm_old']['deleted_at'] !== null,
     'Duplicate setup receipts preserve removal of the retained agreement');
 
+// Discovery checks each local identity immediately before asking Stripe. From the last
+// lookup onward the selection and both validations have the whole set of copies.
+$reads = [];
+foreach ([1, 12] as $copies) {
+    resetSavedMethods();
+    $methods = ['pm_new' => nativeCard('pm_new')];
+    foreach (range(1, $copies) as $id) {
+        $methods['pm_copy_' . $id] = nativeCard('pm_copy_' . $id);
+        nativeAgreement($id, 'pm_copy_' . $id);
+    }
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($handler) {
+        if ($verb === 'get') DB::flushQueryLog();
+        return $handler($verb, $path, $data);
+    };
+    DB::enableQueryLog();
+    try {
+        $result = setupReturn($gateway, $setup);
+        // Exclude the existence checks that belong to each updateOrInsert.
+        $queries = array_column(DB::getQueryLog(), 'query');
+        $reads[] = count(preg_grep('/^select (?!exists).* from "ae_stripe_card_(methods|reservations)"/', $queries));
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+        $GLOBALS['stripeHandler'] = $handler;
+    }
+    check($result['type'] === 'success' && $methods['pm_new']->customer === null, 'The measured save completes and detaches its own copy');
+}
+check($reads[0] > 0, 'The query log includes the card availability checks');
+same('Choosing and rechecking twelve matching cards takes the same index reads as one', $reads[0], $reads[1]);
+
 // The same fixture then fails comparisons, finds candidates and meets concurrent writers, one process for the subject.
 require __DIR__ . '/card-dedupe-failures.php';
 require __DIR__ . '/card-dedupe-candidates.php';
