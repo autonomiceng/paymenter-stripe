@@ -42,8 +42,7 @@ All paths start with `/v1`. Reads use `GET` and writes use `POST`, `{id}` is the
 | Right in Stripe | Set to | Used for |
 | --- | --- | --- |
 | Accounts (under Connect, not Accounts v2) | Read | `/account`: the key belongs to the expected account, on every save |
-| Balance | Read | Stripe's fee, expanded as `balance_transaction` on `/payment_intents/{id}` |
-| Balance Transaction Sources | Read | The same expanded read |
+| Balance (not Balance Transaction Sources) | Read | Stripe's fee, expanded as `balance_transaction` on `/payment_intents/{id}` |
 | Charges and Refunds | Write | `/charges/{id}`, `/refunds`, `/refunds/{id}` |
 | Customer Sessions | Write | `/customer_sessions` |
 | Customers | Write | `/customers`, `/customers/{id}` |
