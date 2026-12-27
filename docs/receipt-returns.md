@@ -396,7 +396,7 @@ dispute event after checking for manual adjustments. The next verified win
 reconciles that bill once. Further deliveries move no money.
 
 A dispute hold belongs to the customer's account, not to one dispute. An open
-dispute, or a lost one whose opening was never recorded, suspends the active hosting
+dispute, or a loss first seen with money still taken, suspends the active hosting
 on its invoice that the customer still owns; domains are left alone. While any of the
 customer's disputes is open, held services stay suspended with no expiry, so Paymenter
 cannot terminate them. When none is open but a lost dispute's bill is unpaid, they

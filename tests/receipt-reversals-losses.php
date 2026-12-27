@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Receipt reversals: what a lost dispute holds, books and bills beside refunds, fees and money given back.
 // Loaded by tests/receipt-reversals.php.
+use App\Jobs\Server\{SuspendJob, UnsuspendJob};
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
@@ -168,7 +169,13 @@ $closed = eventRequest($s->dispute, type: 'charge.dispute.closed');
 rejects(fn () => $gateway->webhook($closed), 'HTTP 409');
 check(!$returns() && Invoice::count() === 1, 'A loss without balance entries records nothing');
 $s->dispute->balance_transactions = [disputeEntry(-2000), disputeEntry(2000)];
+$hosting = nativeService([$i]);
+config(['queue.default' => 'database']);
 $gateway->webhook($closed); $gateway->webhook($closed);
+config(['queue.default' => 'sync']);
+same('A first report with nothing kept leaves hosting running without server jobs', ['active', false, 0],
+    [$hosting->fresh()->status, $marked($hosting), DB::table('jobs')->whereIn('payload->displayName', [SuspendJob::class, UnsuspendJob::class])->count()]);
+DB::table('jobs')->delete();
 check($returns()['pi_return:stripe:dispute:du_none']['state'] === 'lost' && Invoice::count() === 1 && !$loss('du_none') && $net() === 20.0
     && $gateway->accountDisputes($owner)[0]['state'] === 'closed', 'A loss of which Stripe kept nothing is closed with no bill');
 same('A dispute Stripe charged nothing for has a known fee of zero', ['du_none' => 0], $rowFees($i));
