@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\{DB, Log};
 /** Removing a saved payment method and every saved copy of it from Stripe, resumed after a lost reply. */
 final class Removal
 {
+    /** Whether Stripe's reply to the last removal would be the same for any other. */
+    private bool $stripeStopped = false;
+
     public function __construct(private Client $client) {}
 
     /** Both enrollment paths hold the saved-method lock until the user transaction and its callbacks finish. */
@@ -28,12 +31,14 @@ final class Removal
     public function retryReplacedCards(): void
     {
         if (!BundledGateway::takesPayments()) return;
+        $this->stripeStopped = false;
         foreach (Index::replacements()->get() as $row) {
             try {
                 Index::withSavedMethodBindingLock($row->user_id, fn () => $this->finishReplacement(User::findOrFail($row->user_id), $row->reference));
             } catch (SavedMethodRetryException $e) {
                 // A save or removal already holds this customer's lock. The next run checks again.
             }
+            if ($this->stripeStopped) break;
         }
     }
 
@@ -151,6 +156,7 @@ final class Removal
                 $this->confirm($user, $gateway, $customer, $clicked, $reference, true);
             }
         } catch (RequestException $e) {
+            $this->stripeStopped = $e->error->stopsRun();
             Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             if ($resume || !empty($planned)) $this->reconcileRemoval($user, $gateway, $clicked);
             return false;

@@ -22,25 +22,27 @@ final class ErrorRead
         /** Stripe refused the currency for this card or account. */
         public readonly bool $currency = false,
         public readonly ?string $type = null,
-        /** Stripe can't answer now: no usable reply, a rate limit or a server error. The same request can work later. */
-        public readonly bool $unavailable = false,
+        /** No answer to this request: no usable reply, a rate limit or a server error. It can work later. */
+        private readonly bool $unavailable = false,
+        /** Stripe repeated the reply it had stored for this request's key, for as long as the key lives. */
+        private readonly bool $replayed = false,
         private readonly ?string $cardMessage = null,
     ) {}
 
-    public static function ofReply(?ApiErrorException $e): self
+    public static function ofReply(?ApiErrorException $e, bool $replayed = false): self
     {
         $error = $e?->getError();
         $code = self::text($error->code ?? null);
         $type = self::text($error->type ?? null);
         $message = self::text($error->message ?? null);
-        if ($code === null && $type === null && $message === null) return new self(unknown: true, unavailable: true);
+        if ($code === null && $type === null && $message === null) return new self(unknown: true, unavailable: true, replayed: $replayed);
 
         $status = $e->getHttpStatus();
         $unavailable = $status === 429 || $status >= 500;
         return new self($status, $code, self::text($error->decline_code ?? null), self::text($error->advice_code ?? null),
             unknown: $unavailable || $status < 400 || $status === 409, unavailable: $unavailable,
             currency: str_contains($message ?? '', 'The currency provided'),
-            type: $type, cardMessage: $type === 'card_error' || CardLimits::bankCheck($code) ? $message : null);
+            type: $type, replayed: $replayed, cardMessage: $type === 'card_error' || CardLimits::bankCheck($code) ? $message : null);
     }
 
     /** Customer-facing text for the card setup response. */
@@ -81,8 +83,20 @@ final class ErrorRead
         return $this->status === 401 || $this->status === 403;
     }
 
-    /** Every other request would fail the same way now, so a run stops here. Any other error is about its own payment or card. */
-    public function stopsRun(): bool { return $this->unavailable || $this->accessRefused(); }
+    /** Stripe didn't answer this request or refused the key, so nothing about its payment or card was decided. */
+    public function undecided(): bool { return $this->unavailable || $this->accessRefused(); }
+
+    /** Stripe as a whole is down: no reply, or a server error of now. A scheduled run asks Stripe nothing more. */
+    public function outage(): bool { return $this->unavailable && !$this->replayed && $this->status !== 429; }
+
+    /**
+     * The next request of the same kind would fail the same way now, so its step stops here: an outage, a rate limit, or a
+     * key refused, perhaps only for this kind. A stored reply, a busy object and any other error are about their own payment or card.
+     */
+    public function stopsRun(): bool
+    {
+        return $this->undecided() && !$this->replayed && $this->code !== 'lock_timeout';
+    }
 
     private static function text(mixed $value): ?string
     {

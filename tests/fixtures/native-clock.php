@@ -5,6 +5,15 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards {
     function time(): int { return \Illuminate\Support\Carbon::now()->getTimestamp(); }
 }
+namespace Paymenter\Extensions\Gateways\AeStripe\Notices {
+    function time(): int { return \Illuminate\Support\Carbon::now()->getTimestamp(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Payments {
+    function time(): int { return \Illuminate\Support\Carbon::now()->getTimestamp(); }
+}
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts {
+    function time(): int { return \Illuminate\Support\Carbon::now()->getTimestamp(); }
+}
+namespace Paymenter\Extensions\Gateways\AeStripe\Stripe {
     function time(): int { return \Illuminate\Support\Carbon::now()->getTimestamp(); }
 }

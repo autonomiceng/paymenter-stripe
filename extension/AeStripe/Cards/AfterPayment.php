@@ -94,9 +94,10 @@ final class AfterPayment
             IntentRead::classify($intent) === IntentRead::Succeeded ? $intent->metadata : null);
     }
 
-    public function retrySavedMethodNotices(): void
+    /** False when Stripe is down. */
+    public function retrySavedMethodNotices(): bool
     {
-        if (!BundledGateway::takesPayments()) return;
+        if (!BundledGateway::takesPayments()) return true;
         foreach ($this->savedNotices->dueSavedNotices() as $notice) {
             $saving = false;
             try {
@@ -124,11 +125,12 @@ final class AfterPayment
                     default => 'provider HTTP ' . $status,
                 };
                 $this->savedNotices->savedNoticeAccessWarning($reason, $notice, $saving ? 'saving' : 'intent');
-                if ($e->error->stopsRun()) break;
+                if ($e->error->stopsRun()) return !$e->error->outage();
             } catch (\Throwable $e) {
                 $this->savedNotices->deferSavedNotice($notice);
                 $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $notice, $saving ? 'saving' : 'intent');
             }
         }
+        return true;
     }
 }

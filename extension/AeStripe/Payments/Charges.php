@@ -23,7 +23,8 @@ class Charges
 {
     public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout) {}
 
-    public function retryChargeAttempts(): void
+    /** False when Stripe is down. */
+    public function retryChargeAttempts(): bool
     {
         $collect = BundledGateway::takesPayments();
         Outbox::retryPaymentNotices();
@@ -53,15 +54,16 @@ class Charges
                 }
                 $this->recoverChargeAttempt($invoice, $attempt, $scan, $renewing ? $scan['schedule']->authority[DomainsRenewal::CONTEXT] ?? null : null);
             } catch (PaymentPendingException $e) {
-                if ($e->stripeUnavailable) break; // One outage does not make the worker wait on every customer.
+                if ($e->error?->stopsRun()) return !$e->error->outage(); // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and tells the customer itself.
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]);
-                if ($e instanceof RequestException && $e->error->stopsRun()) break;
+                if ($e instanceof RequestException && $e->error->stopsRun()) return !$e->error->outage();
             }
         }
+        return true;
     }
 
     /**

@@ -7,14 +7,21 @@ use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\HttpClient\ClientInterface;
 
 final class HttpClient implements ClientInterface
 {
+    /** Whether the last reply was the one Stripe had stored for its idempotency key, which says nothing about Stripe now. */
+    private bool $replayed = false;
+
     public function __construct(private ClientInterface $client) {}
+
+    public function replayed(): bool { return $this->replayed; }
 
     public function request($method, $url, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null)
     {
+        $this->replayed = false;
         [$body, $status, $responseHeaders] = $this->client->request($method, $url, $headers, $params, $hasFile, $apiMode, $maxNetworkRetries);
         // The SDK turns this provider header into a PHP warning before inspecting the response.
         foreach ($responseHeaders as $name => $value) {
             if (strcasecmp($name, 'Stripe-Notice') === 0) unset($responseHeaders[$name]);
+            if (strcasecmp($name, 'Idempotent-Replayed') === 0) $this->replayed = $value === 'true';
         }
         if ($status < 200 || $status >= 300) {
             $reply = json_decode($body);

@@ -159,18 +159,16 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->inheritance->retryAutoPayInheritance())
             ->name('ae-stripe:auto-pay-inheritance')->everyMinute()->onOneServer()->withoutOverlapping(5));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
-            $this->charges->retryChargeAttempts();
-            $this->afterPayment->retrySavedMethodNotices();
-            $this->removal->retryReplacedCards();
+            // The first step Stripe can't answer ends the run: the next one would only wait as long again.
+            $this->charges->retryChargeAttempts() && $this->afterPayment->retrySavedMethodNotices() && $this->removal->retryReplacedCards();
         })
             ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
-            $this->returns->retryReceiptReturns();
-            $this->observations->checkOpenDisputes();
+            $this->returns->retryReceiptReturns() && $this->observations->checkOpenDisputes();
         })
             ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->fees->retryPaymentFees())
-            ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
+            ->name('ae-stripe:payment-fees')->everyMinute()->onOneServer()->withoutOverlapping(5));
         \Illuminate\Console\Application::starting(function ($artisan) {
             $artisan->resolve(ResolveChargeCommand::class);
             $artisan->resolve(DeduplicateCardsCommand::class);

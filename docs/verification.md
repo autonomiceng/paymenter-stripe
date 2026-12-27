@@ -6,8 +6,8 @@ What to check before a release and at each Paymenter upgrade, and what the hosti
 
 ## Hosting
 
-- Keep Paymenter's scheduler running every minute. AE Stripe schedules Auto Pay setup for new services every minute,
-  payment recovery and renewal retries every five minutes, receipt returns every five minutes and fee recovery hourly.
+- Keep Paymenter's scheduler running every minute. AE Stripe schedules Auto Pay setup for new services and fee
+  recovery every minute, and payment recovery, renewal retries and receipt returns every five minutes.
 - Every worker must use the same cache store and namespace: database, Redis, Memcached or DynamoDB. Saved-card changes
   and webhook settings take a shared lock there and are refused on any other store. A database store needs its lock
   table too (`cache_locks` by default).
@@ -86,8 +86,9 @@ it in Stripe and save again. Saving credentials never redirects the bundled gate
 ## Charge recovery
 
 The five-minute recovery reads unresolved payments, settles an authentication or reply the webhook missed, and stops
-its batch while Stripe is unreachable. Lookup errors never prove a charge failed. A refused API key alerts staff once
-per key; only staff can restore access.
+its batch while Stripe is unreachable. An error Stripe stored for one payment's key, or one busy object, stops nothing
+else. Lookup errors never prove a charge failed. A refused API key alerts staff once per key; only staff can restore
+access.
 
 A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
 after 24. A customer creation counts as abandoned only after 25 hours, because Stripe can finish a request after our
@@ -139,8 +140,9 @@ retry, retirement keeps the schedule while a balance remains.
 ## Fees
 
 Fee recovery reads Charges, PaymentIntents and Balance Transactions. A fee is final once it is on the native
-transaction, zero included. The hourly task checks the newest 100 pending fees, estimates no rate, and after 72 hours
-without a fee tells staff once and notes it in the invoice Audit Log; checks continue until the fee arrives.
+transaction, zero included. The task checks each pending fee hourly, longest waiting first, for up to 20 seconds a minute,
+and stops at once when Stripe can't answer. It estimates no rate, and after 72 hours without a fee tells staff once and
+notes it in the invoice Audit Log; checks continue until the fee arrives.
 
 ## Sandbox checks before release
 
