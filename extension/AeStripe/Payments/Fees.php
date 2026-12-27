@@ -25,7 +25,8 @@ final class Fees
     {
         if (!BundledGateway::recordsPayments()) return;
         $started = time();
-        while (time() - $started < Turn::SECONDS && $row = $this->feeRows()->where('due_at', '<=', $started)->orderBy('due_at')->limit(1)->get()[0] ?? null) {
+        while (time() - $started < Turn::SECONDS && $row = $this->feeRows()->where('due_at', '<=', $started)
+            ->orderBy('due_at')->orderBy('created_at')->limit(1)->get()[0] ?? null) {
             // Moved before the read, so a fee Stripe never supplies, or one that ends the run, cannot keep a readable one waiting.
             $this->recheckAt($row, time() + 3600);
             try {
