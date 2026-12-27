@@ -30,19 +30,20 @@ final class Endpoint
     private const SETTINGS_CHANGED = 'Stripe settings changed during verification. Save again.';
 
     /**
-     * The rights a restricted key needs, as docs/settings.md lists them: the level, then a request that Stripe refuses with
-     * 403 without the right. Each write names an object that can't exist, so it changes nothing in Stripe with any key.
+     * The rights a restricted key needs, as docs/settings.md lists them: the level, then a request that Stripe refuses
+     * without the right, before it looks anything up. Each write names an object that can't exist, so it changes nothing in
+     * Stripe with any key.
      */
     public const KEY_RIGHTS = [
         'Accounts under Connect' => ['Read', 'get', '/account', []],
         'Balance' => ['Read', 'get', '/balance_transactions', ['limit' => 1]],
-        'Charges and Refunds' => ['Write', 'post', '/refunds', ['charge' => 'ch_keycheck0000']],
+        'Charges and Refunds' => ['Write', 'post', '/refunds/re_keycheck0000', []],
         'Customer Sessions' => ['Write', 'post', '/customer_sessions', ['customer' => 'cus_keycheck0000']],
         'Customers' => ['Write', 'post', '/customers/cus_keycheck0000', []],
         'Payment Disputes' => ['Read', 'get', '/disputes', ['limit' => 1]],
         'Payment Intents' => ['Write', 'post', '/payment_intents/pi_keycheck0000/cancel', []],
         'Payment Methods' => ['Write', 'post', '/payment_methods/pm_keycheck0000/detach', []],
-        'Setup Intents' => ['Write', 'post', '/setup_intents/seti_keycheck0000/cancel', []],
+        'Setup Intents' => ['Write', 'post', '/setup_intents/seti_keycheck0000', []],
         'Webhook Endpoints, Event Destinations' => ['Write', 'post', '/webhook_endpoints/we_keycheck0000', []],
     ];
 
@@ -120,7 +121,7 @@ final class Endpoint
         return StripeRequest::send($key, 'get', '/account', [])->id ?? null;
     }
 
-    /** The rights this key lacks. Only a permission refusal counts: any other definite answer means the right is there. */
+    /** The rights this key lacks. Only Stripe's code for a missing right counts: a 403 can have other causes. */
     private function missingRights(string $key): array
     {
         $missing = [];
@@ -128,7 +129,7 @@ final class Endpoint
             try {
                 StripeRequest::send($key, $method, $path, $data);
             } catch (RequestException $e) {
-                if ($e->error->status === 403) $missing[] = "$right ($level)";
+                if ($e->error->code === 'more_permissions_required') $missing[] = "$right ($level)";
                 elseif ($e->error->stopsRun()) throw $e;
             }
         }

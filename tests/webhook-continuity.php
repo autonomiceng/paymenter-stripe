@@ -23,14 +23,15 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
     $endpoint = (object) ['id' => 'we_existing', 'url' => route('extensions.gateways.ae-stripe.webhook'),
         'enabled_events' => $events, 'api_version' => '2026-12-16.endive', 'status' => 'enabled'];
     $endpoints = [$endpoint]; $failure = null; $secondPage = false; $creationCache = []; $loseCreation = false;
-    // The rights the key lacks, the status Stripe refuses them with, and the request that tries each right.
-    $denied = []; $refusal = 403;
+    // The rights the key lacks, Stripe's status and code when it refuses them, and the request that tries each right.
+    $lacksRight = [403, 'more_permissions_required'];
+    $denied = []; $refusal = $lacksRight;
     $probes = array_map(fn ($right) => $right[1] . ' ' . $right[2], Endpoint::KEY_RIGHTS);
     Http::$handler = function ($verb, $path, $data) use (&$endpoints, &$failure, &$secondPage, &$creationCache, &$loseCreation, &$denied, &$refusal, $probes) {
         check(DB::transactionLevel() === 0, 'Webhook verification HTTP runs outside every transaction');
         if ($failure === $verb) throw new RuntimeException('Synthetic provider detail must not be shown');
         $right = array_search("$verb $path", $probes, true);
-        if (in_array($right, $denied, true)) throw new \Illuminate\Http\Client\RequestException($refusal, ['error' => ['type' => 'invalid_request_error']]);
+        if (in_array($right, $denied, true)) throw new \Illuminate\Http\Client\RequestException($refusal[0], ['error' => ['type' => 'invalid_request_error', 'code' => $refusal[1]]]);
         if ($right && $path !== '/account') {
             if ($verb === 'get') return (object) ['data' => [], 'has_more' => false];
             throw new \Illuminate\Http\Client\RequestException(404, ['error' => ['type' => 'invalid_request_error']]);
@@ -217,18 +218,19 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
                 'Changing one Stripe credential checks the account and full endpoint list, and a new restricted key\'s rights: ' . $name);
             $extension->settingValues->values[$name] = $original; $gateway->updated($extension);
         }
-        // Only a permission refusal means a right is missing. Without an answer the save can't tell.
+        // Only Stripe's code for a missing right counts. After any other 403, a rate limit or a server error the save can't tell.
         $kept = $gateway->config('stripe_secret_key');
-        foreach ([[array_keys($probes), 403], [['Customer Sessions', 'Payment Disputes'], 403], [['Customer Sessions'], 429], [['Customer Sessions'], 500]] as [$denied, $refusal]) {
+        foreach ([[array_keys($probes), $lacksRight], [['Customer Sessions', 'Payment Disputes'], $lacksRight],
+            [array_keys($probes), [403, null]], [['Customer Sessions'], [429, null]], [['Customer Sessions'], [500, null]]] as [$denied, $refusal]) {
             $extension->settingValues->values['stripe_secret_key'] = 'rk_test_limited'; $before = count(Http::$calls);
             $message = paymentStops(fn () => $gateway->updated($extension));
-            same("A save names every missing right with its level, and none when Stripe answers $refusal", $refusal === 403 ? $denied : [],
+            same("A save names every missing right with its level, and none when Stripe answers $refusal[0] $refusal[1]", $refusal === $lacksRight ? $denied : [],
                 array_keys(array_filter(Endpoint::KEY_RIGHTS, fn ($level, $right) => str_contains($message, "$right ($level[0])"), ARRAY_FILTER_USE_BOTH)));
             check($extension->settingValues->values['stripe_secret_key'] === $kept
                 && !in_array('/webhook_endpoints', array_column(array_slice(Http::$calls, $before), 1), true),
                 'A key whose rights are missing or unknown is refused before the webhook is read or created, and the saved key stays');
         }
-        [$denied, $refusal] = [['Customer Sessions'], 403];
+        [$denied, $refusal] = [['Customer Sessions'], $lacksRight];
         $extension->settingValues->values['stripe_secret_key'] = 'sk_test_full'; $before = count(Http::$calls);
         $gateway->updated($extension);
         check(array_column(array_slice(Http::$calls, $before), 1) === ['/account', '/webhook_endpoints'], 'A secret key has every right, so none is tried');
