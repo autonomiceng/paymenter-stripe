@@ -29,6 +29,23 @@ final class Endpoint
     private const WEBHOOK_OVERLAP = 72 * 3600;
     private const SETTINGS_CHANGED = 'Stripe settings changed during verification. Save again.';
 
+    /**
+     * The rights a restricted key needs, as docs/settings.md lists them: the level, then a request that Stripe refuses with
+     * 403 without the right. Each write names an object that can't exist, so it changes nothing in Stripe with any key.
+     */
+    public const KEY_RIGHTS = [
+        'Accounts under Connect' => ['Read', 'get', '/account', []],
+        'Balance' => ['Read', 'get', '/balance_transactions', ['limit' => 1]],
+        'Charges and Refunds' => ['Write', 'post', '/refunds', ['charge' => 'ch_keycheck0000']],
+        'Customer Sessions' => ['Write', 'post', '/customer_sessions', ['customer' => 'cus_keycheck0000']],
+        'Customers' => ['Write', 'post', '/customers/cus_keycheck0000', []],
+        'Payment Disputes' => ['Read', 'get', '/disputes', ['limit' => 1]],
+        'Payment Intents' => ['Write', 'post', '/payment_intents/pi_keycheck0000/cancel', []],
+        'Payment Methods' => ['Write', 'post', '/payment_methods/pm_keycheck0000/detach', []],
+        'Setup Intents' => ['Write', 'post', '/setup_intents/seti_keycheck0000/cancel', []],
+        'Webhook Endpoints, Event Destinations' => ['Write', 'post', '/webhook_endpoints/we_keycheck0000', []],
+    ];
+
     public function __construct(private Settings $settings) {}
 
     private function webhookEvents(array $existing = []): array
@@ -101,6 +118,21 @@ final class Endpoint
     public function accountOf(string $key): ?string
     {
         return StripeRequest::send($key, 'get', '/account', [])->id ?? null;
+    }
+
+    /** The rights this key lacks. Only a permission refusal counts: any other definite answer means the right is there. */
+    private function missingRights(string $key): array
+    {
+        $missing = [];
+        foreach (self::KEY_RIGHTS as $right => [$level, $method, $path, $data]) {
+            try {
+                StripeRequest::send($key, $method, $path, $data);
+            } catch (RequestException $e) {
+                if ($e->error->status === 403) $missing[] = "$right ($level)";
+                elseif ($e->error->stopsRun()) throw $e;
+            }
+        }
+        return $missing;
     }
 
     private function webhookUrl(): string
@@ -240,6 +272,9 @@ final class Endpoint
                 $mode = $this->settings->stripeKeyMode($key);
                 if (!preg_match('/^(sk|rk)_/', $key) || !str_starts_with($credentials['stripe_publishable_key'], 'pk_')) throw new DisplayException('Use a restricted or secret API key and a publishable key in their matching fields.');
                 if ($this->settings->stripeKeyMode($credentials['stripe_publishable_key']) !== $mode) throw new DisplayException('Use API and publishable keys from the same Stripe mode.');
+                if (str_starts_with($key, 'rk_') && $key !== ($state['credentials']['stripe_secret_key'] ?? null) && $missing = $this->missingRights($key)) {
+                    throw new DisplayException('This Stripe key is missing: ' . implode(', ', $missing) . '. Edit the key in Stripe to add what is missing, then save again.');
+                }
                 $account = $this->accountOf($key);
                 if (!$account) throw new DisplayException('Stripe did not identify the account. Check the API key permissions and save again.');
                 if ($state && ($state['account'] !== $account || $state['mode'] !== $mode)) throw new DisplayException('Keep this gateway on its original Stripe account and mode. Use a separate gateway for another account.');

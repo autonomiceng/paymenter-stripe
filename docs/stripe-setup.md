@@ -8,14 +8,13 @@ mode: set them up in test mode first, then again in live mode.
 A restricted key limits what a leaked key can do. Create one for each mode:
 
 1. Sign in to the Stripe account that takes the payments and pick the mode, test or live.
-2. Open **Developers > API keys** and choose **Create restricted key**, then **Custom permissions**.
+2. Open [**Developers > API keys**](https://dashboard.stripe.com/apikeys) and choose **Create restricted key**, then **Custom permissions**.
 3. Set the 10 rights in [Stripe API permissions](settings.md#stripe-api-permissions). Leave every other right on **None**.
 4. Name the key after the shop and save it in a password manager right away. Stripe may show it only once.
 5. In Paymenter paste it (`rk_live_…` or `rk_test_…`) with the publishable key (`pk_…`) of the same account and mode.
 
-The first save reads the account and creates the webhook, and is refused without those rights. Any other missing right shows
-later, when the action that needs it fails, for example saving a card or sending a refund. Choose **Edit** on the key in Stripe to
-add a right. The key stays the same.
+Saving a new restricted key first checks all 10 rights, without changing anything in Stripe. If any are missing, the save is
+refused and lists them all. Choose **Edit** on the key in Stripe, add them and save again. The key stays the same.
 
 ## Webhook
 
