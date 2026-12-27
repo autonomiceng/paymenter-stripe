@@ -175,6 +175,7 @@ namespace App\Models {
         public function __construct(private array $rows, private ?string $model = null) {}
         public static function table($table) { return new self(array_map(fn ($r) => $table === 'services' ? new NativeServiceRow($r) : (object) $r, \Illuminate\Support\Facades\DB::$tables[$table] ?? []), $table === 'services' ? Service::class : null); }
         public function where($key, $value) { $this->rows = array_filter($this->rows, fn ($r) => ($r->$key ?? null) == $value); return $this; }
+        public function whereNot($key, $value) { $this->rows = array_filter($this->rows, fn ($r) => ($r->$key ?? null) != $value); return $this; }
         public function whereIn($key, $values) { $this->rows = array_filter($this->rows, fn ($r) => in_array($r->$key ?? null, (array) $values)); return $this; }
         public function orderBy($key) { usort($this->rows, fn ($a, $b) => ($a->$key ?? null) <=> ($b->$key ?? null)); return $this; }
         public function whereNull($key) { return $this->where($key, null); }

@@ -49,7 +49,7 @@ final class Removal
                 $old = $owned()->where('external_reference', $reference)->first();
                 $next = $owned()->where('id', $row->replaced_by)->first();
                 if (!$old || !$next || $row->gateway_id != $gateway->id || !Customers::owns($user, $row->customer)
-                    || Account::autoPayCharges($user, $old->id) || $old->services()->exists()
+                    || Account::autoPayCharges($user, $old->id)
                     || Index::savedMethodUnavailable($user, $next->external_reference, $row->customer, $gateway)) {
                     $pending()->update(['replaced_by' => null]);
                     return null;
@@ -216,7 +216,8 @@ final class Removal
             $pending = Index::replacements()->where('user_id', $user->id)->where('reference', $clicked);
             $ids = array_filter(array_values($references));
             if ($pending->first()?->replaced_by != $replacement->id) return false;
-            if (in_array($replacement->id, $ids) || in_array(Account::autoPayCard($user), $ids) || Service::whereIn('billing_agreement_id', $ids)->exists()) {
+            if (in_array($replacement->id, $ids) || in_array(Account::autoPayCard($user), $ids)
+                || Service::whereIn('billing_agreement_id', $ids)->whereNot('status', Service::STATUS_CANCELLED)->exists()) {
                 $pending->update(['replaced_by' => null]);
                 return false;
             }

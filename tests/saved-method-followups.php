@@ -243,8 +243,9 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
             count(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get()), ExtensionHelper::$payments]);
     check($replace()['status'] === 409, 'Replaying a saved-card replacement cannot move Auto Pay a second time');
     $fail = null;
+    DB::$tables['services'][] = ['id' => 41, 'user_id' => 7, 'billing_agreement_id' => 19, 'status' => 'cancelled'];
     invoke($gateway, 'retryReplacedCards');
-    same('The retry removes only the old card', [null, 'cus_owner', [23]], [$methods['pm_old']->customer, $methods['pm_next']->customer,
+    same('A cancelled service still linked to the old card does not prevent its removal on retry', [null, 'cus_owner', [23]], [$methods['pm_old']->customer, $methods['pm_next']->customer,
         array_column(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get(), 'id')]);
 } elseif ($case === 'version') {
     $meta = (new ReflectionClass(AeStripe::class))->getAttributes(\App\Attributes\ExtensionMeta::class)[0]->getArguments();
