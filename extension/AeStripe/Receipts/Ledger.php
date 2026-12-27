@@ -275,8 +275,18 @@ final class Ledger
         return $receipt;
     }
 
+    /** Require the receipt to match this invoice and exactly one locked native payment. */
+    public static function lockedReceiptPayment(Invoice $invoice, array $receipt): object
+    {
+        abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
+            && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $id = $receipt['payment_intent_id'];
+        $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
+        return self::receiptPayment($invoice, $id, $receipt['received_minor'], $payments) ?? abort(409);
+    }
+
     /** The receipt's own payment among every succeeded transaction with its id. */
-    public static function receiptPayment(Invoice $invoice, string $id, int $gross, array $payments)
+    private static function receiptPayment(Invoice $invoice, string $id, int $gross, array $payments)
     {
         $payment = $payments[0] ?? null;
         return count($payments) === 1 && $payment->transaction_id === $id && (int) $payment->invoice_id === (int) $invoice->id

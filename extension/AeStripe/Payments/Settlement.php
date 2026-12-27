@@ -197,11 +197,8 @@ final class Settlement
      */
     public static function project(Invoice $invoice, array $receipt, ?string $changed = null): array
     {
-        abort_unless($receipt['invoice_id'] === (int) $invoice->id && $receipt['user_id'] === (int) $invoice->user_id
-            && $receipt['currency'] === strtolower($invoice->currency_code), 409);
+        $payment = Ledger::lockedReceiptPayment($invoice, $receipt);
         $id = $receipt['payment_intent_id'];
-        $payment = Ledger::receiptPayment($invoice, $id, $receipt['received_minor'], PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded'));
-        abort_unless($payment, 409);
         $receiptEntries = Ledger::receiptEntries()->where('payment_intent_id', $id);
         $entries = ExtensionLocks::currentRead((clone $receiptEntries)->orderBy('allocation_key'))->get();
         $plan = Ledger::receiptPostingPlan($id, $receipt['received_minor'], $entries);

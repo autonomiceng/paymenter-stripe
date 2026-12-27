@@ -152,6 +152,16 @@ check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class, fn ($mai
     'Recovered queue jobs send one customer email for the return without repeating money or the bell item');
 $nativeGateway->update(['enabled' => true]);
 
+// The mail worker is stopped. A full batch of undelivered email must leave the next turn to a later dashboard notice.
+[$i, $s] = $setup();
+$notice = ['recipient_id' => $i->user_id, 'payload' => json_encode(['user_id' => $i->user_id, 'invoice_id' => $i->id,
+    'title' => 'Fixture', 'body' => 'Fixture', 'url' => route('invoices.show', $i)])];
+DB::table('ae_stripe_outbox')->insert(array_map(fn ($n) => $notice + ['source' => (string) $n, 'kind' => 'ae_stripe_return_mail:refunded:customer', 'next_at' => 1], range(1, 100)));
+DB::table('ae_stripe_outbox')->insert($notice + ['source' => 'later', 'kind' => 'ae_stripe_payment_refused:customer', 'next_at' => 2]);
+invoke($gateway, 'retryPaymentNotices'); invoke($gateway, 'retryPaymentNotices');
+same('A stopped mail worker does not block the next dashboard notice', [100, 1], [$mailRows()->where('state', 'pending')->count(), count($noticesTo($i->user_id))]);
+DB::table('jobs')->delete();
+
 Illuminate\Support\Facades\Mail::fake();
 [$i, $s] = $setup(); $deliver($s); $drainReturnMail();
 check(Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->count() === 1,

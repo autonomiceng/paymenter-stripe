@@ -190,7 +190,7 @@ final class Reversals
                     'payment_intent_id' => $row->payment_intent_id, 'amount_minor' => (int) $row->amount_minor, 'stripe_id' => $row->refund_id,
                     'next_step' => $reason]]);
             Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', ['title' => self::REFUND_FAILED,
-                'url' => Staff::adminInvoiceUrl($current), 'body' => Staff::invoiceNoticeBody('reversal', $bellText, $reason)]));
+                'url' => Staff::adminInvoiceUrl($current), 'body' => $bellText]));
         }
     }
 

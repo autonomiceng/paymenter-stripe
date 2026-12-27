@@ -91,8 +91,8 @@ use Illuminate\Support\Facades\{DB, Http};
     DB::$beforeUserLock = fn () => throw new RuntimeException('Lock wait timeout');
     Notification::$fail = true; $auditCount = count(Audit::$rows);
     $recheck(); Notification::$fail = false;
-    check(isset(DB::$tables['ae_stripe_payment_fees']['pi_batch0']) && count(Audit::$rows) === $auditCount + 1
-        && ExtensionHelper::$fees['pi_batch1'] === 0.42, 'Failed notice does not roll back later fees');
+    check(isset(DB::$tables['ae_stripe_payment_fees']['pi_batch1']) && count(Audit::$rows) === $auditCount + 1
+        && ExtensionHelper::$fees['pi_batch0'] === 0.42, 'Fees due together run oldest first and a failed notice does not roll back the newer fee');
     unset(ExtensionHelper::$fees['pi_review']);
     $other = clone Invoice::$row; $other->id = 13; Invoice::$rows[13] = $other;
     DB::$tables['ae_stripe_payment_fees'] = [];

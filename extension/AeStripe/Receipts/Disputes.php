@@ -47,11 +47,15 @@ final class Disputes
         $facts = [];
         // The money is back, so the service stops with no bill. It keeps its paid-through date, so core terminates it by the
         // host's setting; Auto Pay goes off so the card is not charged again. What is held stays suspended as it is.
-        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::release(self::services($current)));
+        if ($prevented) $facts = self::stop($user, $current, $dispute, $key, 'prevented', self::services($current));
         // An inquiry's reply does not answer the dispute it becomes, also one first seen decided.
         if ($previous === 'inquiry' && in_array($state, ['open', 'won', 'lost'], true)) self::entry($current, $key)->update(['sent_at' => null]);
         self::storeFacts($current, $dispute, $key, $state);
-        if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) $facts = self::stop($user, $current, $dispute, $key, $state);
+        if (in_array($state, ['open', 'lost'], true) && !in_array($previous, ['open', 'lost'], true)) {
+            // A loss first seen with nothing kept still ends Auto Pay, but there is no bill to suspend hosting for.
+            $services = $state === 'lost' && !$loss['amount_minor'] ? [] : self::services($current);
+            $facts = self::stop($user, $current, $dispute, $key, $state, $services);
+        }
         $fee = DisputeRead::fee($dispute, $current->currency_code);
         if ($loss['amount_minor']) $facts += self::bill($current, $key, $loss['amount_minor'], $fee ? Money::toMinorUnits($customerFee ?? 0, $current->currency_code) : 0);
         if ($fee !== null) {
@@ -76,14 +80,14 @@ final class Disputes
     }
 
     /**
-     * Suspends the invoice's active services, held unless prevention refunded the payment, then turns Auto Pay off and emails
-     * once. $state: open, lost or prevented. $kept: services already suspended that stay so, named apart from what this suspends.
+     * Suspends the selected active services, held unless prevention refunded the payment, then turns Auto Pay off and emails once.
      */
-    private static function stop($user, Invoice $current, object $dispute, string $key, string $state, array $kept = []): array
+    private static function stop($user, Invoice $current, object $dispute, string $key, string $state, array $services): array
     {
         $hold = $state !== 'prevented';
+        $kept = $hold ? [] : self::release($services);
         $suspended = [];
-        foreach (self::services($current) as $service) {
+        foreach ($services as $service) {
             // Suspending a domain does nothing at the registrar, and unsuspending one registers it again.
             if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
             if ($hold) {

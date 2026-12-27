@@ -22,11 +22,11 @@ same('No refund is sent twice', array_values(array_unique($sent)), $sent);
 $replyMs = 4900;
 [, $longest] = $cycle();
 check(array_sum($longest) < 300, 'A Stripe that takes 4.9 seconds a reply still leaves every step its next turn: ' . json_encode($longest));
-// Four earlier cases take the whole 20 seconds, so the list of older ones waits for the next run.
+// Listing and three earlier cases take the whole 20 seconds, so the fourth case waits.
 $nativeGateway->settings()->where('key', 'ae_stripe_dispute_scan')->first()->update(['value' => json_encode(['scope' => 'live:acct_fixture', 'since' => $start->timestamp,
     'after' => null, 'more' => true, 'waiting' => array_fill_keys(['du_910001', 'du_910002', 'du_910003', 'du_910004'], true)])]);
 $replyMs = 5000;
 $GLOBALS['stripeCalls'] = [];
 $cycle();
 $asked = array_filter(array_column($GLOBALS['stripeCalls'], 1), fn ($path) => str_starts_with($path, '/disputes'));
-same('The dispute check asks Stripe for no list once its time is up', [4, false], [count($asked), in_array('/disputes', $asked, true)]);
+same('Listing counts toward the dispute check time limit', [4, '/disputes'], [count($asked), reset($asked)]);

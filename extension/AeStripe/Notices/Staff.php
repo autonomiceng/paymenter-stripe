@@ -37,13 +37,6 @@ final class Staff
         return $staff->role_id !== null && !array_filter($permissions, fn ($permission) => !$staff->hasPermission($permission));
     }
 
-    public static function invoiceNoticeBody(string $type, string $short, string $details): string
-    {
-        // These types have their complete next step in the native invoice Audit Log.
-        // Payment/return reviews retain their full body until the destination has a resolution action/return state.
-        return in_array($type, ['reversal', 'fee'], true) ? $short : $details;
-    }
-
     public static function staffPaymentNotices(string $scope, array $notice): array
     {
         $notices = [];
