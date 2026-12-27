@@ -41,19 +41,21 @@ final class ConsumerFixtures
     /** Transaction method storage alone, for a consumer that fakes the gateway instead of installing it. */
     public static function installTransactionMethods(): void
     {
+        require_once dirname(__DIR__, 2) . '/extension/AeStripe/Payments/Rules.php';
         if (Schema::hasTable(self::METHODS)) return;
         (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/' . self::TABLES_MIGRATION . '.php')->createTransactionMethods();
+        (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/2026_12_27_000004_add_staff_failure_to_ae_stripe_transaction_methods.php')->up();
     }
 
     /**
      * The method a payment used, as settlement records it: an empty label is a failure with no known method, and the
      * reason belongs to failed payments. A null label removes the record.
      */
-    public static function recordTransactionMethod(InvoiceTransaction $transaction, ?string $label, ?string $failureReason = null): void
+    public static function recordTransactionMethod(InvoiceTransaction $transaction, ?string $label, ?string $failureReason = null, ?string $staffFailure = null): void
     {
         $key = ['invoice_transaction_id' => $transaction->getKey()];
         if ($label === null) { DB::table(self::METHODS)->where($key)->delete(); return; }
-        DB::table(self::METHODS)->updateOrInsert($key, ['label' => $label, 'failure_reason' => $failureReason]);
+        DB::table(self::METHODS)->updateOrInsert($key, ['label' => $label, 'failure_reason' => $failureReason, 'staff_failure' => $staffFailure]);
     }
 
     /** A webhook request at this extension's Stripe API version, signed with the gateway's webhook secret. */

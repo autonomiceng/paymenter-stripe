@@ -74,6 +74,64 @@ final class Rules
         return [self::DECLINED, 'Stripe refused this payment. Choose another payment method or open a ticket.'];
     }
 
+    /** Staff only. A generic decline can come from the issuer or Stripe. Only the Charge identifies a block. */
+    private const STAFF_FAILURES = [
+        'generic_decline' => ['No reason given', 'No reason given. Ask the customer to call their bank.'],
+        'transaction_not_allowed' => ['Payment not allowed', 'Payment not allowed. Ask the customer to call their bank.'],
+        'card_not_supported' => ['Purchase not supported', 'This card cannot make this purchase. Ask for another payment method.'],
+        'currency_not_supported' => ['Currency not supported', 'This card cannot pay in this currency. Ask for another payment method.'],
+        'card_velocity_exceeded' => ['Card limit reached', 'Card limit reached. Ask the customer to check with their bank.'],
+        'withdrawal_count_limit_exceeded' => ['Card limit reached', 'Card limit reached. Ask for another payment method.'],
+        'lost_card' => ['Card reported lost', 'Card reported lost. Ask for another payment method.'],
+        'stolen_card' => ['Card reported stolen', 'Card reported stolen. Ask for another payment method.'],
+        'restricted_card' => ['Card restricted', 'Card restricted. Ask the customer to call their bank.'],
+        'fraudulent' => ['Suspected fraud', 'Suspected fraud. Review the payment before accepting another.'],
+        'do_not_try_again' => ['Do not retry', 'Do not retry this card. Ask for another payment method.'],
+        'high_risk' => ['High risk', 'Stripe blocked a high-risk payment. Review it before retrying.'],
+        'blocked' => ['Blocked by Stripe', 'Stripe blocked this payment. Ask for another payment method.'],
+        'insufficient_funds' => ['Insufficient funds', 'Insufficient funds. Ask for another payment method.'],
+        'expired_card' => ['Card expired', 'Card expired. Ask for another payment method.'],
+        'incorrect_cvc' => ['Incorrect security code', 'Ask the customer to check the card security code.'],
+        'incorrect_zip' => ['Incorrect postal code', 'Ask the customer to check the billing postal code.'],
+        'authentication_required' => ['Bank check incomplete', 'Ask the customer to complete the bank check on the invoice.'],
+        'processing_error' => ['Processing error', 'Payment could not be processed. Try again later.'],
+    ];
+
+    /** https://docs.stripe.com/declines/codes and https://docs.stripe.com/declines/how-declines-work */
+    public static function staffFailureCode(object $intent): string
+    {
+        $outcome = $intent->latest_charge->outcome ?? null;
+        if (($outcome->type ?? null) === 'blocked') {
+            return ($outcome->reason ?? null) === 'highest_risk_level' || ($outcome->risk_level ?? null) === 'highest' ? 'high_risk' : 'blocked';
+        }
+        $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
+        $stop = ($outcome->advice_code ?? $error->advice) === 'do_not_try_again';
+        foreach ([$error->decline, $outcome->reason ?? null, $error->code] as $code) {
+            if (!is_string($code)) continue;
+            $key = match ($code) {
+                'revocation_of_authorization', 'revocation_of_all_authorizations', 'stop_payment_order' => 'do_not_try_again',
+                'pickup_card' => 'restricted_card',
+                'not_permitted', 'service_not_allowed' => 'transaction_not_allowed',
+                'invalid_cvc' => 'incorrect_cvc',
+                'payment_intent_authentication_failure' => 'authentication_required',
+                'issuer_not_available', 'try_again_later' => 'processing_error',
+                'high_risk', 'blocked' => null,
+                default => $code,
+            };
+            if (!isset(self::STAFF_FAILURES[$key])) continue;
+            if ($stop && !in_array($key, ['lost_card', 'stolen_card', 'fraudulent', 'expired_card'], true)) return 'do_not_try_again';
+            return $key;
+        }
+        return $stop ? 'do_not_try_again' : 'generic_decline';
+    }
+
+    /** @return array{short: string, detail: string} */
+    public static function staffFailureWords(string $code): array
+    {
+        [$short, $detail] = self::STAFF_FAILURES[$code] ?? self::STAFF_FAILURES['generic_decline'];
+        return compact('short', 'detail');
+    }
+
     public static function paymentPending(string $message = self::PENDING): never
     {
         throw new PaymentPendingException($message);

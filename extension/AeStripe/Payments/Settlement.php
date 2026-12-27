@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard};
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard, TransactionMethods};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -148,7 +148,8 @@ final class Settlement
             : ($stored->failure_reason ?? Details::transactionFailureReason($intent));
         DB::table('ae_stripe_transaction_methods')->insertOrIgnore([
             'invoice_transaction_id' => $transaction->id, 'label' => $label ?? '',
-        ] + ($failed ? ['failure_reason' => $reason] : []));
+        ] + ($failed ? ['failure_reason' => $reason,
+            'staff_failure' => TransactionMethods::staffFailureRecord($intent, $stored->staff_failure ?? null)] : []));
     }
 
     /**

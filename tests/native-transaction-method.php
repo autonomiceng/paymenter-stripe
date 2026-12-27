@@ -70,7 +70,7 @@ $intent->latest_charge->payment_method_details->card->last4 = '5555';
 DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));
 verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 1);
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
-verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason']);
+verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure']);
 // Consumers read what settlement recorded through TransactionMethods and seed the same records through the fixture.
 $transaction = fn (int $id) => (new App\Models\InvoiceTransaction)->newFromBuilder(['id' => $id]);
 verifyNative(TransactionMethods::recorded($transaction(1)) === ['label' => 'Visa **** 4242', 'failure_reason' => null]
@@ -85,6 +85,17 @@ foreach (['{"last_payment_error":{"decline_code":"insufficient_funds","payment_m
     verifyNative(TransactionMethods::recorded($transaction(2)) === $settled);
     ConsumerFixtures::recordTransactionMethod($transaction(2), null);
 }
+// Staff see the specific reason. The same transaction in customer mail and history never reveals it.
+foreach (['lost_card', 'stolen_card', 'fraudulent', 'generic_decline'] as $code) {
+    $failure = (object) ['last_payment_error' => (object) ['code' => 'card_declined', 'decline_code' => $code]];
+    if ($code === 'stolen_card') $failure->last_payment_error->advice_code = 'do_not_try_again';
+    if ($code === 'generic_decline') $failure->latest_charge = (object) ['outcome' => (object) ['type' => 'blocked', 'reason' => 'highest_risk_level']];
+    DB::transaction(fn () => $record((object) ['id' => 2], $failure, false, true));
+    $staff = TransactionMethods::staffFailuresFor([$transaction(1), $transaction(2)]);
+    verifyNative($staff === [2 => invoke($gateway, 'staffFailureWords', $code === 'generic_decline' ? 'high_risk' : $code)]);
+    verifyNative(TransactionMethods::recorded($transaction(2)) === ['label' => null, 'failure_reason' => 'This payment was declined.']);
+}
+ConsumerFixtures::recordTransactionMethod($transaction(2), null);
 // The failure reason reads exactly as settlement stored it.
 ConsumerFixtures::recordTransactionMethod($transaction(2), 'Visa **** 0002', ' Insufficient funds. ');
 verifyNative(TransactionMethods::recorded($transaction(2)) === ['label' => 'Visa **** 0002', 'failure_reason' => ' Insufficient funds. ']);
@@ -155,7 +166,7 @@ verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 0);
 $container->make(Migrator::class)->rollback([__DIR__ . '/../extension/AeStripe/database/migrations']);
 verifyNative(!Schema::hasTable('ae_stripe_transaction_methods') && TransactionMethods::recorded($transaction(2)) === null);
 ConsumerFixtures::installTransactionMethods();
-verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason']);
+verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure']);
 Schema::drop('ae_stripe_transaction_methods');
 $gateway->upgraded('0.1.0');
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));

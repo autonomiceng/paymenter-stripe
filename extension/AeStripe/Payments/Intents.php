@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, TransactionMethods};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
@@ -103,7 +103,7 @@ final class Intents
                 if ($method->exists()) return $intent;
             } else {
                 $stored = $method->first();
-                if (!empty($stored->failure_reason) && !empty($stored->label)) return $intent;
+                if (TransactionMethods::checkedCharge($stored->staff_failure ?? null, $charge)) return $intent;
             }
         }
         if (preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
@@ -111,7 +111,8 @@ final class Intents
                 $charge = $this->client->request('get', '/charges/' . $charge);
             } catch (RequestException $e) {
                 Log::warning('AeStripe transaction method lookup failed', ['invoice_id' => $invoice->id]);
-                return $intent;
+                if ($status !== 'failed') return $intent;
+                $charge = (object) ['id' => $charge];
             }
         }
         $prepared = clone $intent;
