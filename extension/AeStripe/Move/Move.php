@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Move;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Intents, PaymentLock, Reviews};
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Observations};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Endpoint, ErrorRead, IntentFact, IntentRead, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -67,8 +67,7 @@ final class Move
     private const UNDO_NO_ENDPOINT = 'Stripe has no webhook for Stripe Gateway at %s, so Stripe Gateway will not hear about payments. To add one, clear '
         . 'Stripe webhook secret on Stripe Gateway under Gateways and save: Paymenter creates the webhook.';
 
-    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint,
-        private Intents $intents, private Observations $observations) {}
+    public function __construct(private Settings $settings, private Client $client, private Endpoint $endpoint, private Intents $intents) {}
 
     /** The banner's buttons: staff who may edit gateways move or undo, then read the result or the refusal on the page. */
     public function press(Request $request, bool $undo)
@@ -100,7 +99,7 @@ final class Move
             } catch (DisplayException $e) {
                 return new Result('The cards already moved to AE Stripe', [$e->getMessage()], true);
             }
-            return $this->followUp($fork, $last->id);
+            return $this->followUp($last->id);
         }
         $this->check($sources);
         $this->endpoint->verifyMoveDestination();
@@ -120,7 +119,7 @@ final class Move
                 'bundled_gateway_ids' => json_encode($installed->pluck('id')->values()->all()), 'agreement_ids' => json_encode((object) $agreements),
                 'moved_by' => $staffId, 'moved_at' => time()]);
         });
-        return $this->followUp($fork, $id);
+        return $this->followUp($id);
     }
 
     /**
@@ -157,7 +156,7 @@ final class Move
     }
 
     /** After commit, and again on each retry. A failed check never reverses the move. */
-    private function followUp(Gateway $fork, int $id): Result
+    private function followUp(int $id): Result
     {
         $move = DB::table('ae_stripe_moves')->find($id);
         $failed = $lines = [];
@@ -175,9 +174,6 @@ final class Move
         } catch (\Throwable $e) {
             ErrorRead::report($e, 'move payment recovery');
             $failed[] = self::RECOVERY_FAILED;
-        }
-        if (!$this->observations->checkOpenDisputes($fork)) {
-            $failed[] = "We couldn't finish looking for open Stripe disputes. Press Retry switch or run ae-stripe:move again.";
         }
         if (!$failed) DB::table('ae_stripe_moves')->where('id', $id)->update(['finished_at' => time()]);
         $why = self::undoRefusal($move);
@@ -199,14 +195,25 @@ final class Move
     /** The Stripe endpoint at the bundled gateway's exact address, so another store on the same account is never touched. */
     private function endpoint(): ?object
     {
-        return LazyCollection::make(fn () => $this->client->listed('/webhook_endpoints'))->firstWhere('url', url(self::BUNDLED_WEBHOOK));
+        return LazyCollection::make(fn () => $this->listed('/webhook_endpoints'))->firstWhere('url', url(self::BUNDLED_WEBHOOK));
+    }
+
+    /** Every object of a Stripe list, a page at a time. */
+    private function listed(string $path, array $filters = []): \Generator
+    {
+        $after = null;
+        do {
+            $page = $this->client->request('get', $path, $filters + ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
+            yield from $page->data;
+            $after = end($page->data)->id ?? null;
+        } while (($page->has_more ?? false) && $after);
     }
 
     /** The same three days cover missed payments and unfinished checkouts. Leave reviewed payments to staff on retry. */
     private function recover(object $move): \Generator
     {
         $window = ['gte' => $move->moved_at - self::RECOVERY_WINDOW, 'lte' => $move->moved_at];
-        foreach ($this->client->listed('/payment_intents', ['created' => $window]) as $intent) {
+        foreach ($this->listed('/payment_intents', ['created' => $window]) as $intent) {
             if (isset($intent->metadata->ae_stripe_gateway)) continue;
             $id = $intent->metadata->invoice_id ?? null;
             if (!is_string($id) || !preg_match('/\A[1-9][0-9]*\z/', $id)) continue;

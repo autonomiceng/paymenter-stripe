@@ -47,17 +47,14 @@ restore cannot reverse a payment. Verify held events and payment history before 
 
 ## Open disputes
 
-On first setup, or the next **Save** after upgrading, an enabled AE Stripe checks Stripe once for disputes
-and bank inquiries awaiting a response or decision. If Stripe Gateway is still installed, the check runs during
-[Move](migrating-from-bundled.md) instead. It covers the verified Stripe account and mode, with no date limit.
+After setup, upgrade or [Move](migrating-from-bundled.md), AE Stripe checks once for open disputes and bank
+inquiries created in the past 12 months. The check starts when AE Stripe can take payments and has verified
+the account and mode. Every five minutes, the scheduler reads up to one page and retries unfinished cases.
+A failed read is logged and retried automatically.
 
-The same [dispute rules](receipt-returns.md#refund-and-dispute-observations) apply as for new events.
-An open dispute on a verified payment can suspend hosting and turn off Auto Pay. An inquiry does neither.
-If a payment is unknown, invoice staff get a link to the case in Stripe. Check the payment there and
-reply by the deadline if one is shown. AE Stripe leaves the invoice alone.
-
-If the check fails, the gateway stays saved and payments stay available. Save again, or press **Retry switch**
-during a move. The check starts from the first page and skips alerts already sent.
+The usual [dispute rules](receipt-returns.md#refund-and-dispute-observations) apply. A dispute on a verified
+payment can suspend hosting and turn off Auto Pay. An inquiry does neither. For an unknown payment, invoice
+staff get a link to the case in Stripe. Check the payment there and reply by the deadline if one is shown.
 
 ## Move from bundled Stripe
 

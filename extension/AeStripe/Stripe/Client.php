@@ -22,20 +22,6 @@ final class Client
         }
     }
 
-    /** Read a complete Stripe list. An incomplete page cannot finish a one-time check. */
-    public function listed(string $path, array $filters = []): \Generator
-    {
-        $after = null;
-        do {
-            $page = $this->request('get', $path, $filters + ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
-            abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
-            yield from $page->data;
-            $last = end($page->data)->id ?? null;
-            abort_unless(!$page->has_more || ($last && $last !== $after), 409);
-            $after = $last;
-        } while ($page->has_more);
-    }
-
     /** Check the card against its expected customer. An inconclusive request throws. */
     public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
     {
