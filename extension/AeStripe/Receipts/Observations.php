@@ -134,14 +134,11 @@ final class Observations
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
             $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
-            $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
-            if ($payment) abort_unless($payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe', 409);
+            Ledger::lockedReceiptPayment($current, $receipt);
             abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
-                && !empty($intent->customer) && strtolower($intent->currency ?? '') === strtolower($current->currency_code)
-                && is_int($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
-            abort_unless($receipt['invoice_id'] === $current->id && $receipt['customer'] === $intent->customer
-                && $receipt['received_minor'] === $intent->amount_received && $receipt['currency'] === strtolower($intent->currency)
-                && $payment && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+                && !empty($intent->customer) && $receipt['customer'] === $intent->customer
+                && $receipt['currency'] === strtolower($intent->currency ?? '')
+                && $receipt['received_minor'] === ($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
             if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment, $this->settings->disputeFee())) {
                 Settlement::release($current);
             }

@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead,
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Refusals, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
-use App\Models\{Audit, Credit, Invoice, InvoiceTransaction, User};
+use App\Models\{Audit, Credit, Invoice, User};
 use Illuminate\Support\Facades\{Auth, DB};
 use Illuminate\Support\Str;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
@@ -226,12 +226,7 @@ final class Returns
     private function requireReturnBinding($user, $current, array $receipt, array $checked): void
     {
         ['id' => $id, 'snapshot' => $snapshot, 'intent' => $intent] = $checked;
-        $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $id), 'succeeded');
-        $payment = $payments[0] ?? null;
-        abort_unless(strtolower($current->currency_code) === $receipt['currency'] && count($payments) === 1
-            && $payment->invoice->id === $current->id && ($payment->gateway->extension ?? null) === 'AeStripe'
-            && !$payment->is_credit_transaction
-            && Money::toMinorUnits($payment->amount, $receipt['currency']) === $receipt['received_minor'], 409);
+        Ledger::lockedReceiptPayment($current, $receipt);
         foreach (['customer', 'currency', 'currency_code', 'received_minor', 'invoice_id', 'closed_invoice'] as $field) {
             abort_unless(($receipt[$field] ?? null) === ($snapshot[$field] ?? null), 409);
         }
