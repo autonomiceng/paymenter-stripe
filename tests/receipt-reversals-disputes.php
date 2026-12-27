@@ -52,10 +52,10 @@ $calls = count($GLOBALS['stripeCalls']);
 $run();
 same('A completed check makes no further requests', $calls, count($GLOBALS['stripeCalls']));
 
-// A key refusal leaves the whole page queued. Even ten unsettled cases must leave room for discovery.
+// A key refusal leaves the whole page queued, the refused case last. Even ten unsettled cases must leave room for discovery.
 $continuity->update(['value' => json_encode(['account' => 'acct_fixture', 'mode' => 'live'])]);
 $batch = array_map(fn ($n) => ['id' => 'du_' . $n, 'status' => 'under_review'], range(1, 10));
-$firstNine = array_column(array_slice($batch, 0, 9), 'id');
+$nextNine = array_column(array_slice($batch, 1), 'id');
 $work = []; $refused = false;
 $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($batch, &$work, &$refused) {
     if ($path === '/disputes') {
@@ -73,14 +73,14 @@ $run();
 same('Live mode gets its own check and the first permission refusal stops it', [10, 'du_1'], $work);
 $work = [];
 $run();
-same('Nine waiting cases precede one new case', [...$firstNine, 1, 'du_gone'], $work);
+same('Nine waiting cases precede one new case', [...$nextNine, 1, 'du_gone'], $work);
 $work = [];
 $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
     $work[] = basename($path);
     return ['id' => basename($path), 'status' => 'won'];
 };
 $run(); $run();
-same('Waiting cases rotate behind the untried case and the missing one is gone', ['du_10', ...$firstNine], $work);
+same('Waiting cases rotate behind the refused case and the missing one is gone', ['du_1', ...$nextNine], $work);
 $continuity->delete();
 Carbon::setTestNow();
 

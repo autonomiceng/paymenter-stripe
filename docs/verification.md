@@ -6,8 +6,10 @@ What to check before a release and at each Paymenter upgrade, and what the hosti
 
 ## Hosting
 
-- Keep Paymenter's scheduler running every minute. AE Stripe schedules Auto Pay setup for new services every minute,
-  payment recovery and renewal retries every five minutes, receipt returns every five minutes and fee recovery hourly.
+- Keep Paymenter's scheduler running every minute. AE Stripe schedules Auto Pay setup for new services and fee
+  recovery every minute, and payment recovery, renewal retries and receipt returns every five minutes. Each step that
+  asks Stripe starts work for up to 20 seconds and stops at the first request Stripe leaves unanswered. The next run
+  goes on with the rows behind it.
 - Every worker must use the same cache store and namespace: database, Redis, Memcached or DynamoDB. Saved-card changes
   and webhook settings take a shared lock there and are refused on any other store. A database store needs its lock
   table too (`cache_locks` by default).
@@ -139,8 +141,9 @@ retry, retirement keeps the schedule while a balance remains.
 ## Fees
 
 Fee recovery reads Charges, PaymentIntents and Balance Transactions. A fee is final once it is on the native
-transaction, zero included. The hourly task checks the newest 100 pending fees, estimates no rate, and after 72 hours
-without a fee tells staff once and notes it in the invoice Audit Log; checks continue until the fee arrives.
+transaction, zero included. Each pending fee is checked hourly, longest waiting first. The task estimates no rate, and
+after 72 hours without a fee tells staff once and notes it in the invoice Audit Log; checks continue until the fee
+arrives.
 
 ## Sandbox checks before release
 

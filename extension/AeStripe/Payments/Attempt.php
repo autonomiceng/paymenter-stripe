@@ -72,19 +72,26 @@ final class Attempt
     }
 
     /**
-     * Invoice ids for the recovery scan: debits that need a customer or staff go last, oldest first within each group.
-     * Renewal schedules follow, waiting first by retry time.
+     * Invoice ids for the recovery scan, the longest untried first, so no debit or renewal schedule keeps another out.
+     * Among rows tried together, debits that need a customer or staff go last, and waiting schedules go by retry time.
      * The scan reads each row again under the invoice owner's lock.
      */
     public static function due(int $limit): array
     {
-        $ids = [];
-        foreach ([DB::table(self::TABLE)->orderByRaw('state in (?, ?)', [AttemptState::Action->value, AttemptState::Hold->value])
+        $due = [];
+        foreach ([DB::table(self::TABLE)->orderBy('tried_at')->orderByRaw('state in (?, ?)', [AttemptState::Action->value, AttemptState::Hold->value])
                 ->orderBy('created_at'),
-            DB::table(self::RENEWALS)->orderByDesc('state')->orderBy('due_at')] as $rows) {
-            foreach ($rows->limit($limit)->pluck('invoice_id')->all() as $id) $ids[] = (int) $id;
+            DB::table(self::RENEWALS)->orderBy('tried_at')->orderByDesc('state')->orderBy('due_at')] as $rows) {
+            foreach ($rows->limit($limit)->get(['invoice_id', 'tried_at']) as $row) $due[] = $row;
         }
-        return array_values(array_unique($ids));
+        usort($due, fn ($a, $b) => $a->tried_at <=> $b->tried_at);
+        return array_values(array_unique(array_map(fn ($row) => (int) $row->invoice_id, $due)));
+    }
+
+    /** The scan is about to try this invoice, so it goes behind every other one, whatever comes of it. */
+    public static function tried(int $invoiceId): void
+    {
+        foreach ([self::TABLE, self::RENEWALS] as $table) DB::table($table)->where('invoice_id', $invoiceId)->update(['tried_at' => time()]);
     }
 
     /** The invoice's automatic renewal with its frozen authority, or null. */

@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
@@ -97,7 +97,7 @@ final class AfterPayment
     public function retrySavedMethodNotices(): void
     {
         if (!BundledGateway::takesPayments()) return;
-        foreach ($this->savedNotices->dueSavedNotices() as $notice) {
+        foreach (Turn::rows($this->savedNotices->dueSavedNotices()) as $notice) {
             $saving = false;
             try {
                 $invoice = Invoice::find($notice->invoice_id);

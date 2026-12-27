@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
@@ -24,8 +24,10 @@ final class Fees
     public function retryPaymentFees(): void
     {
         if (!BundledGateway::recordsPayments()) return;
-        // Newest first, so fees Stripe never supplies cannot keep a readable one waiting.
-        foreach ($this->feeRows()->orderByDesc('created_at')->limit(100)->get() as $row) {
+        $started = time();
+        while (time() - $started < Turn::SECONDS && $row = $this->feeRows()->where('due_at', '<=', $started)->orderBy('due_at')->limit(1)->get()[0] ?? null) {
+            // Moved before the read, so a fee Stripe never supplies, or one that ends the run, cannot keep a readable one waiting.
+            $this->recheckAt($row, time() + 3600);
             try {
                 $transaction = InvoiceTransaction::where('transaction_id', $row->payment_intent_id)->first();
                 if (!$transaction?->invoice || ($transaction->gateway->extension ?? null) !== 'AeStripe') {
@@ -33,7 +35,11 @@ final class Fees
                     $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->delete();
                     continue;
                 }
-                $this->recordPaymentFee($row->payment_intent_id, $transaction);
+                if ($this->recordPaymentFee($row->payment_intent_id, $transaction)?->stopsRun()) {
+                    // Nothing is known about this fee yet: it goes behind the other due ones, not an hour away.
+                    $this->recheckAt($row, time());
+                    break;
+                }
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'payment fee retry', ['invoice_id' => ($transaction ?? null)?->invoice?->id]);
                 if (time() - $row->created_at < 72 * 3600) continue;
@@ -47,6 +53,11 @@ final class Fees
                 } catch (\Throwable $failure) { report($failure); }
             }
         }
+    }
+
+    private function recheckAt(object $row, int $due): void
+    {
+        $this->feeRows()->where('payment_intent_id', $row->payment_intent_id)->update(['due_at' => $due]);
     }
 
     public function feeSettlementExpected(string $paymentId): bool
@@ -73,20 +84,22 @@ final class Fees
         return true;
     }
 
-    private function recordPaymentFee(string $paymentId, InvoiceTransaction $transaction): void
+    /** Returns the error when Stripe could not be read. The fee then stays pending. */
+    private function recordPaymentFee(string $paymentId, InvoiceTransaction $transaction): ?ErrorRead
     {
         // A recorded native fee, zero included, is final; a pending row is the only other fee state.
         if ($transaction->fee !== null) {
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
-            return;
+            return null;
         }
-        $balance = null;
+        $balance = $error = null;
         try {
             $intent = $this->client->request('get', '/payment_intents/' . $paymentId, ['expand' => ['latest_charge.balance_transaction']]);
             abort_unless(($intent->id ?? null) === $paymentId, 409);
             $balance = is_object($intent->latest_charge->balance_transaction ?? null) ? $intent->latest_charge->balance_transaction : null;
         } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
-            Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + $e->error->context());
+            $error = $e->error;
+            Log::warning('AeStripe payment fee read will retry', ['invoice_id' => $transaction->invoice->id] + $error->context());
         }
         PaymentLock::withPaymentLock($transaction->invoice, function ($user, $invoice) use ($paymentId, $balance) {
             $current = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId))[0] ?? null;
@@ -101,7 +114,7 @@ final class Fees
                 return;
             }
             if (!$row) {
-                $row = (object) ['payment_intent_id' => $paymentId, 'created_at' => time()];
+                $row = (object) ['payment_intent_id' => $paymentId, 'created_at' => time(), 'due_at' => time()];
                 $this->feeRows()->insert((array) $row);
             }
             try {
@@ -117,6 +130,7 @@ final class Fees
             Settlement::fee($invoice, $paymentId, $fee);
             $this->feeRows()->where('payment_intent_id', $paymentId)->delete();
         });
+        return $error;
     }
 
     /** A balance transaction's fee in the invoice currency. Throws on a fee or rate Stripe should never send. */

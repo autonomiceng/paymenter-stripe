@@ -89,6 +89,20 @@ foreach ([true, false] as $saves) {
 }
 $saves = false;
 
+// The host's own hook keeps one of two held services off after the win, as when staff suspended it.
+[$i, $s] = $withPayment(2000, 20);
+$kept = nativeService([$i]); $off = nativeService(); $keepsOff = $off->id;
+$i->items()->create(['quantity' => 1, 'price' => 0, 'description' => 'Fixture', 'reference_type' => Service::class, 'reference_id' => $off->id]);
+Service::updating(function ($service) use (&$keepsOff) { if ($service->id === $keepsOff) $service->status = 'suspended'; });
+$s->dispute = (object) ['id' => 'du_off', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+config(['queue.default' => 'database']); $s->dispute->status = 'won';
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed')); config(['queue.default' => 'sync']); $keepsOff = null;
+$audits = audits();
+same('A service its host keeps off is neither recorded as unsuspended nor sent to the server', [['active', 'suspended'], $kept->label, 1],
+    [[$kept->fresh()->status, $off->fresh()->status], end($audits)['new_values']['unsuspended'] ?? null, DB::table('jobs')->where('payload->displayName', UnsuspendJob::class)->count()]);
+DB::table('jobs')->delete();
+
 // Lost with no open recorded: staff cancel the bill or credit all of it, which closes the dispute, so nothing holds the service any more.
 foreach (['cancelled', 'paid'] as $closed) {
     [$i, $s] = $withPayment(2000, 20);

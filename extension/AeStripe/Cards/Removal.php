@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 
 use App\Models\{BillingAgreement, Service, User};
@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\{DB, Log};
 /** Removing a saved payment method and every saved copy of it from Stripe, resumed after a lost reply. */
 final class Removal
 {
+    /** Whether Stripe answered the last removal with an error that ends the run. */
+    private bool $stripeStopped = false;
+
     public function __construct(private Client $client) {}
 
     /** Both enrollment paths hold the saved-method lock until the user transaction and its callbacks finish. */
@@ -28,12 +31,15 @@ final class Removal
     public function retryReplacedCards(): void
     {
         if (!BundledGateway::takesPayments()) return;
-        foreach (Index::replacements()->get() as $row) {
+        $this->stripeStopped = false;
+        foreach (Turn::rows(Index::replacements()->orderBy('tried_at')->get()) as $row) {
+            Index::replacements()->where('user_id', $row->user_id)->where('reference', $row->reference)->update(['tried_at' => time()]);
             try {
                 Index::withSavedMethodBindingLock($row->user_id, fn () => $this->finishReplacement(User::findOrFail($row->user_id), $row->reference));
             } catch (SavedMethodRetryException $e) {
                 // A save or removal already holds this customer's lock. The next run checks again.
             }
+            if ($this->stripeStopped) break;
         }
     }
 
@@ -151,6 +157,7 @@ final class Removal
                 $this->confirm($user, $gateway, $customer, $clicked, $reference, true);
             }
         } catch (RequestException $e) {
+            $this->stripeStopped = $e->error->stopsRun();
             Log::warning('AeStripe card removal will retry: Stripe method read failed', ['error' => get_class($e)]);
             if ($resume || !empty($planned)) $this->reconcileRemoval($user, $gateway, $clicked);
             return false;

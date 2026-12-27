@@ -79,7 +79,7 @@
     {
       "area": "native suites",
       "paths": [
-        "tests/bundled-move.php", "tests/card-throttle.php", "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php",
+        "tests/background-blocked.php", "tests/background-replies.php", "tests/background-time.php", "tests/bundled-move.php", "tests/card-throttle.php", "tests/card-dedupe-candidates.php", "tests/card-dedupe-failures.php", "tests/card-dedupe-races.php",
         "tests/card-dedupe.php",
         "tests/checkout-locks.php", "tests/checkout-locks-deadlocks.php",
         "tests/dispute-hosting.php", "tests/gateway-settings.php", "tests/native-app.php", "tests/native-auto-pay-consent.php",

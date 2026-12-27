@@ -29,5 +29,5 @@ try {
 }
 $scheduledFee = end(Schedule::$events);
 check($scheduledFee->singleServer, 'Fee recovery runs on one server');
-check($scheduledFee->overlapMinutes === 55, 'Fee recovery mutex expires before the next hourly run');
+check($scheduledFee->overlapMinutes === 5, 'A crashed fee run holds its mutex for only a few minutes');
 if (realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) echo "PASS: $count schema/scheduler assertions\n";

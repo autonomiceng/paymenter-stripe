@@ -6,17 +6,18 @@ namespace {
         public static array $readLocks = [];
         public static $beforeRead = null;
         private $filters = [], $locked = false, $limit = 100, $order = [];
-        public function where($key, $value) { $this->filters[$key] = $value; return $this; }
-        public function orderByDesc($key) { $this->order[] = $key; return $this; }
+        public function where($key, $operator, $value = null) { $this->filters[$key] = func_num_args() === 2 ? ['=', $operator] : [$operator, $value]; return $this; }
+        public function orderBy($key) { $this->order[] = $key; return $this; }
         public function limit($value) { $this->limit = $value; return $this; }
         public function lockForUpdate() { $this->locked = true; return $this; }
         public function get() {
             $rows = [];
             foreach (\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'] ?? [] as $row) {
-                foreach ($this->filters as $key => $value) if ($row[$key] !== $value) continue 2;
+                $row += ['due_at' => 0];
+                foreach ($this->filters as $key => [$operator, $value]) if ($operator === '=' ? $row[$key] !== $value : $row[$key] > $value) continue 2;
                 $rows[] = (object) $row;
             }
-            usort($rows, function ($a, $b) { foreach ($this->order as $key) { if ($a->$key !== $b->$key) return $b->$key <=> $a->$key; } return 0; });
+            usort($rows, function ($a, $b) { foreach ($this->order as $key) { if ($a->$key !== $b->$key) return $a->$key <=> $b->$key; } return 0; });
             return array_slice($rows, 0, $this->limit);
         }
         public function first() {
@@ -31,6 +32,9 @@ namespace {
             $rows = &\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'];
             if (isset($rows[$row['payment_intent_id']])) throw new \RuntimeException('Duplicate PaymentIntent');
             $rows[$row['payment_intent_id']] = $row;
+        }
+        public function update($values) {
+            foreach ($this->get() as $row) \Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'][$row->payment_intent_id] = $values + (array) $row;
         }
         public function delete() {
             foreach ($this->get() as $row) unset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_payment_fees'][$row->payment_intent_id]);
@@ -178,6 +182,7 @@ namespace {
         public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key], $values, true); return $this; }
         public function whereNull($key) { $this->filters[] = fn ($row) => $row[$key] === null; return $this; }
         public function whereNotNull($key) { $this->filters[] = fn ($row) => $row[$key] !== null; return $this; }
+        public function orderBy($key) { return $this; }
         public function lockForUpdate() { return $this; }
         public function get() {
             $rows = \Illuminate\Support\Facades\DB::$tables[$this->table] ?? [];
@@ -228,9 +233,9 @@ namespace {
     class AttemptQuery extends KeyedQuery {
         public static $beforeRenewalWrite = null;
         public function __construct(private string $name) {
-            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null]
+            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null, 'tried_at' => 0]
                 : array_fill_keys(['intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'agreement_id'], null)
-                    + ['by_customer' => false, 'needs_auto_pay' => false]);
+                    + ['by_customer' => false, 'needs_auto_pay' => false, 'tried_at' => 0]);
         }
         public function orderBy($key) { return $this; }
         public function orderByRaw($sql, $bindings) { return $this; }
@@ -242,7 +247,7 @@ namespace {
             return $this->updateOrInsert(['invoice_id' => $row['invoice_id']], $row);
         }
         public function update($values) {
-            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite) (self::$beforeRenewalWrite)();
+            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite && !isset($values['tried_at'])) (self::$beforeRenewalWrite)();
             return parent::update($values);
         }
     }

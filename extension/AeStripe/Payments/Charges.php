@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
@@ -27,9 +27,10 @@ class Charges
     {
         $collect = BundledGateway::takesPayments();
         Outbox::retryPaymentNotices();
-        foreach (Attempt::due(100) as $invoiceId) {
+        foreach (Turn::rows(Attempt::due(100)) as $invoiceId) {
             $attempt = null;
             try {
+                Attempt::tried($invoiceId);
                 $invoice = Invoice::findOrFail($invoiceId);
                 $scan = PaymentLock::withPaymentLock($invoice, function ($user, $current) {
                     // A schedule with no stored debit is scanned with no command.
