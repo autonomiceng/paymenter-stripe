@@ -167,6 +167,7 @@ final class Checkout
                 if ($autoPay && !$save) throw new DisplayException('Save this card to turn on Auto Pay.');
                 if ($autoPay && !Account::autoPayOffered($invoice->user)) throw new DisplayException(Account::AUTO_PAY_CHANGED);
                 if ($autoPay) Account::assertConsentShown($request->input('auto_pay_version'));
+                if ($refusal = CardLimits::checkNewCard($invoice->user_id, $request)) return $refusal;
                 $form = new PaymentRequest(Payer::Form, $customer, acceptedAmount: (int) $request->input('amount'),
                     acceptedCurrency: strtolower($request->input('currency')), metadata: [
                         'ae_stripe_consent' => $save ? '1' : '0',

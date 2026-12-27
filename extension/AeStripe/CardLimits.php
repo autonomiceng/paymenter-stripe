@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
 use App\Exceptions\DisplayException;
-use App\Models\Invoice;
+use App\Models\{Invoice, InvoiceItem};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -29,10 +29,6 @@ final class CardLimits
     {
         RateLimiter::for(self::NAME, function (Request $request) {
             $userId = $request->user()->getAuthIdentifier();
-            // A setup returning from a bank check is finishing an earlier attempt.
-            if ($request->isMethod('POST') && ($retry = self::shopRetryAfter($userId))) {
-                return self::refusal($request, ['Retry-After' => $retry]);
-            }
             $account = 'account:' . $userId;
             $ip = 'ip:' . $request->ip();
             $failed = fn () => $request->attributes->get(self::FAILED) === true;
@@ -75,10 +71,12 @@ final class CardLimits
         self::shopFailure($userId);
     }
 
-    /** A partial payment counts even while the invoice still has a balance. */
+    /** Partial payments count. Imported paid invoices may have no transactions, so check their line totals too. */
     private static function hasPaid(string $userId): bool
     {
-        return Invoice::where('user_id', $userId)->where(fn ($invoices) => $invoices->where('status', Invoice::STATUS_PAID)
+        $lineTotal = InvoiceItem::selectRaw('SUM(quantity * price)')->whereColumn('invoice_id', 'invoices.id');
+        return Invoice::where('user_id', $userId)->where(fn ($invoices) => $invoices
+            ->where('status', Invoice::STATUS_PAID)->where($lineTotal, '>', 0)
             ->orWhereHas('transactions', fn ($payments) => $payments->where('status', 'succeeded')->where('amount', '>', 0)))->exists();
     }
 
@@ -89,21 +87,20 @@ final class CardLimits
         $identity = ['kind' => 'ae_stripe_card_testing', 'source' => (string) $until->getTimestamp()];
         $notice = [
             'title' => 'Card testing suspected',
-            'body' => self::SHOP_FAILURES_PER_HOUR . " cards failed in the last hour. New accounts can't add cards until " . $until->format('g:i A') . '.',
+            'body' => self::SHOP_FAILURES_PER_HOUR . ' card attempts failed in the last hour. Until ' . $until->format('g:i A')
+                . ", customers who have never paid can't add a card or pay with a new one.",
         ];
         rescue(fn () => DB::transaction(fn () => Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', $notice))));
     }
 
-    private static function shopRetryAfter(string $userId): int
+    /** Pause only new cards. Saved cards already passed the bank check, and payments under way can finish. */
+    public static function checkNewCard(string $userId, ?Request $request = null)
     {
-        if (!RateLimiter::tooManyAttempts(self::SHOP, self::SHOP_FAILURES_PER_HOUR) || self::hasPaid($userId)) return 0;
-        return RateLimiter::availableIn(self::SHOP);
-    }
-
-    /** Opening Add card is a component action outside the throttled routes. */
-    public static function checkOpening(string $userId): void
-    {
-        if ($retry = self::shopRetryAfter($userId)) throw new DisplayException(self::message($retry));
+        if (!RateLimiter::tooManyAttempts(self::SHOP, self::SHOP_FAILURES_PER_HOUR) || self::hasPaid($userId)) return null;
+        $retry = RateLimiter::availableIn(self::SHOP);
+        // Opening Add card is a component action. Both forms submit by HTTP.
+        if (!$request) throw new DisplayException(self::message($retry));
+        return self::refusal($request, ['Retry-After' => $retry]);
     }
 
     private static function message(int $seconds): string
