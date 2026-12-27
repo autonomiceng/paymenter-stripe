@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index, SavedCardCheck, Saving};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index, SavedCardCheck};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -24,7 +24,7 @@ final class Commands
     private const METHOD_REMOVED = 'This payment method was removed. Choose another payment method.';
     private const METHOD_DETACHED = 'This payment method is no longer saved. Choose another payment method.';
 
-    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings, private Saving $saving) {}
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation, private Settings $settings) {}
 
     /**
      * Every debit entry reserves one command: a fresh key, inputs frozen at reservation and one PaymentIntent, created
@@ -277,7 +277,7 @@ final class Commands
             $intent = $this->client->request('get', '/payment_intents/' . $intentId);
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
             $check = ($intent->confirmation_method ?? null) === 'manual' && $fact->card && $read === Outcome::Pending
-                ? $this->saving->readSavedCard($fact->card, $intent->customer) : null;
+                ? $this->client->readSavedCard($fact->card, $intent->customer) : null;
             // Under the lock: what to send (the intent when nothing is owed, a refusal, the claimed send to replay or a
             // new claim) and the stored command.
             [$send, $command] = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $read, $fact, $params, $ownerKey, $check, $expectedAmount, $expectedCurrency, $expectedRenewalKey, $recovering) {

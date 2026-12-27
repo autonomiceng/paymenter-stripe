@@ -160,13 +160,6 @@ function runWorker(array $case, string $role, $input, $output): void
     $GLOBALS['workerInput'] = $input;
     $GLOBALS['workerOutput'] = $output;
     if (isset($case['timeout'])) DB::statement('set session innodb_lock_wait_timeout = ' . (int) $case['timeout']);
-    if ($role === 'b' && !empty($case['prepared_b'])) {
-        pauseBefore('/^final-save$/');
-        $userLocks = 0;
-        DB::connection()->beforeExecuting(function ($sql) use (&$userLocks) {
-            if (preg_match('/^select .* from `ae_stripe_locks`.*for update$/', $sql) && ++$userLocks === 7) pausePoint('final-save');
-        });
-    }
     if ($role === 'a') pauseBefore($case['pause']);
     fwrite($output, 'ready ' . DB::selectOne('select connection_id() as id')->id . "\n"); fflush($output);
     if (fgets($input) === false) throw new RuntimeException('The driver stopped before this session ran.');
@@ -238,7 +231,7 @@ function resetFixtureTables(): void
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;
 foreach ($cases as $name => $case) {
     if (($argv[1] ?? null) === 'case' && $name !== ($argv[2] ?? null)) continue;
-    $roles = !empty($case['prepared_b']) ? ['b', 'a'] : ['a', 'b'];
+    $roles = ['a', 'b'];
     $workers = ($argv[1] ?? null) === 'case' && function_exists('pcntl_fork') ? forkCaseWorkers($roles, $case, $release) : [];
     resetFixtureTables();
     DB::table('settings')->where('key', 'ae_stripe_webhook_continuity')->delete();
@@ -253,7 +246,6 @@ foreach ($cases as $name => $case) {
     foreach ($roles as $role) {
         $workers[$role][3] = (int) substr(workerLine($workers[$role]), 6);
         fwrite($workers[$role][1], "run\n");
-        if ($role === 'b' && !empty($case['prepared_b'])) check(workerLine($workers['b']) === 'paused', $name . ': B prepares consent before its final save locks');
         if ($role === 'a') check(($line = workerLine($workers['a'])) === 'paused', $name . ': request A reaches its pause point: ' . $line);
     }
     // B runs until it finishes or waits on a lock that A holds. InnoDB can omit a waiting session. One-second
@@ -261,7 +253,6 @@ foreach ($cases as $name => $case) {
     $waiting = fn () => (bool) DB::selectOne("select count(*) as n from information_schema.innodb_trx where trx_mysql_thread_id = ? and trx_state = 'LOCK WAIT'", [$workers['b'][3]])->n
         || (!empty($case['blocked_sql']) && preg_match($case['blocked_sql'], DB::selectOne('select info from information_schema.processlist where id = ?', [$workers['b'][3]])?->info ?? ''))
         || (bool) DB::selectOne("select count(*) as n from information_schema.processlist where id = ? and command in ('Query', 'Execute') and time_ms > 1500", [$workers['b'][3]])->n;
-    if (!empty($case['prepared_b'])) fwrite($workers['b'][1], "go\n");
     $early = workerLine($workers['b'], $waiting);
     fwrite($workers['a'][1], "go\n");
     for ($round = 1; $round < ($case['rounds'] ?? 1); ++$round) {
@@ -283,8 +274,6 @@ foreach ($cases as $name => $case) {
     }
     echo $name . ': B ' . ($early === null ? 'waited on A' : 'finished while A was paused') . "\n";
     echo $name . ': requests ' . json_encode($results) . '; deadlocks=' . ($deadlocks = array_sum(array_column($results, 'deadlocks'))) . "\n";
-    if (!empty($case['prepared_b'])) echo $name . ': saved_cards=' . DB::table('billing_agreements')->count()
-        . '; paid_invoices=' . Invoice::where('status', 'paid')->count() . "\n";
     check(($early === null) === !empty($case['waits']), $name . ': B ' . (empty($case['waits']) ? 'never waits on A' : 'waits on A'));
     check(isset($results['a']['ok'], $results['b']['ok']), $name . ': both requests finish: ' . json_encode($results));
     check($deadlocks === ($case['deadlocks'] ?? 0), $name . ': InnoDB reports ' . ($case['deadlocks'] ?? 0) . ' deadlocks between the two');

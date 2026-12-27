@@ -119,7 +119,15 @@ if (in_array($case, ['pending-survivor', 'removed-survivor', 'reserved-survivor'
     $reserve();
     $methods['pm_paid'] = $card('pm_paid'); // Each save brings its own Stripe copy.
     if ($case === 'save-reserved-expiry') $methods['pm_added']->card->exp_year = $methods['pm_paid']->card->exp_year = 2035;
-    if ($case === 'save-reserved-new') unset(ExtensionHelper::$agreements['pm_old']);
+    if ($case === 'save-reserved-new') {
+        unset(ExtensionHelper::$agreements['pm_old']);
+        try {
+            invoke($gateway, 'persistAgreement', $user, $methods['pm_new'], ['source' => 'seti_reserved', 'user_id' => 7]);
+            throw new RuntimeException('Expected reserved incoming card refusal');
+        } catch (Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException $e) {
+            check(!$writes, 'A save with no usable match refuses the reserved incoming card before any provider write');
+        }
+    }
     foreach (['seti_fresh' => 'pm_added', 'pi_fresh' => 'pm_paid'] as $source => $copy) {
         $result = invoke($gateway, 'persistAgreement', $user, $methods[$copy], ['source' => $source, 'user_id' => 7, 'accepted_at' => time()]);
         $receipt = DB::table('ae_stripe_card_saves')->where('source', $source)->where('incoming', $copy)->first();

@@ -145,8 +145,20 @@ final class Index
 
     public static function savedMethodUnavailable($user, string $reference, $customer, $gateway): bool
     {
-        $reservation = self::reservations($user, [$reference])[$reference] ?? null;
-        $index = self::savedMethodIndex($user, $reference, $customer, $gateway);
-        return self::reservedFor($reservation, $customer, $gateway->id) || ($index['removed'] ?? false) || isset($index['removing']);
+        return isset(self::unavailableMethods($user, [$reference], $customer, $gateway)[$reference]);
+    }
+
+    /** References we cannot bind. A missing copy can still bind, but a cleanup reservation blocks it. */
+    public static function unavailableMethods($user, array $references, $customer, $gateway): array
+    {
+        $reservations = self::reservations($user, $references);
+        $methods = self::methods($user, $references, $customer, $gateway);
+        $blocked = [];
+        foreach ($references as $reference) {
+            $method = $methods[$reference] ?? null;
+            if (self::reservedFor($reservations[$reference] ?? null, $customer, $gateway->id)
+                || $method?->removed || isset($method->removing)) $blocked[$reference] = true;
+        }
+        return $blocked;
     }
 }

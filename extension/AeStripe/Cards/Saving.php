@@ -37,28 +37,10 @@ final class Saving
         if (!$gateway || !$customer || !$reference || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id
             || $agreement->trashed()) return SavedCardCheck::Unknown;
         try {
-            return $this->readSavedCard($reference, $customer);
+            return $this->client->readSavedCard($reference, $customer);
         } catch (RequestException $e) {
             ErrorRead::report($e, 'saved card check', ['agreement_id' => $agreement->id]);
             return SavedCardCheck::Unknown;
-        }
-    }
-
-    /** What Stripe says now about the card $reference, which should belong to $customer. No answer throws. */
-    public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
-    {
-        $method = $this->readSavedMethod($reference);
-        return $method ? SavedCardCheck::ofReply($method, $reference, $customer) : SavedCardCheck::Gone;
-    }
-
-    /** The method as Stripe returns it, or null when Stripe says it has none. */
-    public function readSavedMethod(string $reference): ?object
-    {
-        try {
-            return $this->client->request('get', '/payment_methods/' . $reference);
-        } catch (RequestException $e) {
-            if (!$e->error->missing()) throw $e;
-            return null;
         }
     }
 
@@ -71,7 +53,7 @@ final class Saving
         // Read and stored under the lock of every save, removal and cleanup. While one runs this throws, and Stripe sends the event again.
         Index::withSavedMethodBindingLock((int) $owner, function () use ($gateway, $saved, $owner, $reference) {
             $agreement = $saved();
-            $method = $agreement ? $this->readSavedMethod($reference) : null;
+            $method = $agreement ? $this->client->readSavedMethod($reference) : null;
             $user = User::where('id', $owner)->first();
             if (($method->type ?? null) !== 'card' || !Customers::owns($user, $method)) return;
             ExtensionLocks::user($user->id, function () use ($user, $gateway, $agreement, $method) {
@@ -159,7 +141,7 @@ final class Saving
         });
         if ($save && $save->kept === null && !$save->retired) {
             try {
-                $method = $this->readSavedMethod($incomingId);
+                $method = $this->client->readSavedMethod($incomingId);
                 if (isset($method->customer) && Customers::owns($user, $method)) $this->detachCopy($source, $incomingId);
             } catch (RequestException $e) {
                 Log::warning('AeStripe refused card detach will retry', ['error' => get_class($e)]);
@@ -202,7 +184,7 @@ final class Saving
             if (isset($known['removing']) || ($known['removed'] ?? false)) continue;
             if ($identity !== null && isset($known['identity']) && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
-                if (!$remotes[$row->external_reference] = $this->readSavedMethod($row->external_reference)) {
+                if (!$remotes[$row->external_reference] = $this->client->readSavedMethod($row->external_reference)) {
                     Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => RequestException::class]);
                     continue;
                 }
@@ -213,9 +195,9 @@ final class Saving
         }
         usort($matches, fn ($a, $b) => strcmp((string) $b->created_at, (string) $a->created_at) ?: $b->id <=> $a->id);
         // Reserved attached copies still need expiry refresh, but cannot be the saved selection.
-        $selectable = array_values(array_filter($matches, fn ($row) => !Index::savedMethodUnavailable($user, $row->external_reference, $customer, $gateway)));
-        $kept = $selectable[0] ?? null;
-        if (!$kept && Index::savedMethodUnavailable($user, $incomingId, $customer, $gateway)) throw new SavedMethodRetryException(Index::BINDING_RETRY);
+        $blocked = Index::unavailableMethods($user, [$incomingId, ...array_column($matches, 'external_reference')], $customer, $gateway);
+        $kept = collect($matches)->first(fn ($row) => !isset($blocked[$row->external_reference]));
+        if (!$kept && isset($blocked[$incomingId])) throw new SavedMethodRetryException(Index::BINDING_RETRY);
         ExtensionLocks::user($user->id, fn () => $this->checkSave($user, $gateway, $customer, $incomingId, $rows));
         return [$matches, $kept];
     }
@@ -225,9 +207,10 @@ final class Saving
     {
         User::where('id', $user->id)->firstOrFail();
         abort_unless(Customers::owns($user, $customer), 409);
-        foreach (array_unique([$incomingId, ...$references]) as $reference) {
-            // The owner lock precedes the first plain read in each validation transaction. Resolve the id without
-            // locking a missing reference's gap, then lock only an existing row and recheck its current identity.
+        $references = array_unique([$incomingId, ...$references]);
+        $methods = Index::methods($user, $references, $customer, $gateway);
+        foreach ($references as $reference) {
+            // Both reads run under the user lock. Recheck the reference by id without taking a gap lock.
             $id = BillingAgreement::withTrashed()->where('external_reference', $reference)->first()?->id;
             $row = $id ? BillingAgreement::withTrashed()->where('id', $id)->where('external_reference', $reference)->first() : null;
             if ($id && !$row) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
@@ -235,18 +218,16 @@ final class Saving
                 throw new DisplayException('This payment method can\'t be used on this account. Add a new payment method.');
             }
             if ($row?->trashed()) throw new DisplayException(self::REMOVED);
-            if (Index::savedMethodIndex($user, $reference, $customer, $gateway)['removed'] ?? false) {
-                throw new DisplayException(self::REMOVED);
-            }
+            if ($methods[$reference]->removed ?? false) throw new DisplayException(self::REMOVED);
         }
         $current = BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id)->get();
-        $references = static function ($items) {
+        $agreementReferences = static function ($items) {
             $result = [];
             foreach ($items as $item) $result[$item->id] = $item->external_reference;
             ksort($result);
             return $result;
         };
-        if ($references($current) !== $references($rows)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
+        if ($agreementReferences($current) !== $agreementReferences($rows)) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
     }
 
     /** Every Stripe copy the save updates: its own, the matched rows' and hidden ones only a receipt names; checked under the user lock. */
@@ -261,7 +242,7 @@ final class Saving
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
-            $remote = $this->readSavedMethod($incoming);
+            $remote = $this->client->readSavedMethod($incoming);
             if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
                 && Details::savedMethodIdentity($remote) === $identity) $targets[$incoming] = null;
         }

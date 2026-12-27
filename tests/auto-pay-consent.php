@@ -288,6 +288,13 @@ check(($payer->consent['ae_stripe_auto_pay'] ?? null) === AeStripe::AUTO_PAY_CON
 $processing = new Invoice($user); $processing->id = 40;
 $payer->settle($processing, 'succeeded', 'pm_other', null);
 check($payer->autoPayDefault($user) === null, 'Another payment settling the invoice turns nothing on');
+// An upgrade changed the consent words while the first payment was processing.
+$payer->pending = true; $turnOn(46); $payer->pending = false;
+$processing = new Invoice($user); $processing->id = 46;
+$payer->settle($processing, 'succeeded', 'pm_turn_on', ['ae_stripe_auto_pay' => 'auto_pay_account_v2'] + $payer->consent);
+check($payer->autoPayDefault($user) === null && $existing->billing_agreement_id === 55
+    && array_filter(ExtensionHelper::$payments, fn ($row, $key) => str_starts_with($key, '46:') && $row['status'] === 'succeeded', ARRAY_FILTER_USE_BOTH),
+    'A payment carrying old consent settles without enabling Auto Pay');
 $payer->pending = true; $result = $turnOn(47); $payer->pending = false;
 $processing = new Invoice($user); $processing->id = 47;
 $payer->settle($processing, 'succeeded', 'pm_turn_on', $payer->consent);

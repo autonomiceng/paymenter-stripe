@@ -116,6 +116,17 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     invoke($gateway, 'persistAgreement', $user, $methods['pm_fresh'], ['source' => 'seti_unknown', 'user_id' => 7, 'accepted_at' => 1794071700]);
     check(count(array_filter(array_slice(Http::$calls, $before), fn ($c) => $c[1] === '/payment_methods/' . $unknown)) === 2,
         'Unknown receipt-only identity is remotely verified and matching copies are refreshed');
+    // An attached copy known only by a receipt cannot be refreshed once removal was confirmed.
+    seedCardMethod($user, $unknown, 'cus_owner', 2, ['removed' => true]);
+    $methods['pm_next'] = $card('pm_next');
+    $before = count(Http::$calls);
+    try {
+        invoke($gateway, 'persistAgreement', $user, $methods['pm_next'], ['source' => 'seti_next']);
+        throw new RuntimeException('A removed copy must block the refresh');
+    } catch (App\Exceptions\DisplayException $e) {
+        check(!array_filter(array_slice(Http::$calls, $before), fn ($call) => $call[0] === 'post'),
+            'The removed receipt copy stops the save before any provider write');
+    }
 } elseif ($case === 'cleanup-lock') {
     ExtensionHelper::$agreements['pm_new'] = $row(20, 'pm_new');
     $handler = Http::$handler;

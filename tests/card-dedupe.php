@@ -15,17 +15,18 @@ $serviceRows = fn () => tableRows('services', ['id']);
 $bind = fn (int $agreement) => nativeService()->forceFill(['billing_agreement_id' => $agreement])->save();
 $calls = fn (int $start) => array_slice($GLOBALS['stripeCalls'], $start);
 
-// Database read views and missing-key locks are exercised by mariadb-locks.php. These checks cover the saved result.
 resetSavedMethods();
-nativeAgreement(19, 'pm_old');
+nativeAgreement(19, 'pm_old', ['expiry' => '2029-05-31']);
 $result = setupReturn($gateway, $setup);
-check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
-    'A confirmed duplicate setup retains one saved card and shows one notice');
+check($result['type'] === 'success' && count(agreements()) === 1 && agreements()['pm_old']['expiry'] === '2030-05-31',
+    'A confirmed duplicate refreshes the expiry of the single retained agreement');
 check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
     'Duplicate setup detaches its new Stripe copy and broadens redisplay on the retained method');
-$result = setupReturn($gateway, $setup);
-check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
-    'Webhook or redirect retries recognize the detached duplicate without another agreement');
+$start = count($GLOBALS['stripeCalls']);
+$replayed = setupReturn($gateway, $setup);
+check($replayed === $result && count(agreements()) === 1, 'A replay returns the same saved result without another agreement');
+same('Replaying the setup only reads the setup intent', [['get', '/setup_intents/' . $setup->id]],
+    array_map(fn ($call) => [$call[0], $call[1]], $calls($start)));
 
 // Exercise the public command using the installed gateway settings, like Paymenter's console lifecycle.
 $nativeGateway->settings()->create(['key' => 'stripe_secret_key', 'value' => 'installed-secret']);
@@ -186,9 +187,12 @@ resetSavedMethods();
 nativeAgreement(19, 'pm_old');
 nativeAgreement(20, 'pm_new');
 $setup->payment_method = 'pm_old';
-setupReturn($gateway, $setup);
+$result = setupReturn($gateway, $setup);
+$choice = DB::table('ae_stripe_card_saves')->where('source', $setup->id)->where('incoming', 'pm_old')->sole();
+check($result['type'] === 'success' && $choice->kept === 'pm_new',
+    'Of two copies created together, a save of the older one selects the higher agreement ID');
 check(agreements()['pm_old']['deleted_at'] === null && $methods['pm_old']->customer === 'cus_owner',
-    'Retrying the oldest saved method never replaces it with a newer duplicate');
+    'The older copy still has a local agreement and stays attached');
 $setup->payment_method = 'pm_new';
 
 // A previous duplicate receipt never revives a removed retained agreement.
@@ -201,6 +205,36 @@ $result = setupReturn($gateway, $setup);
 check($result['type'] === 'danger' && str_contains($result['message'], 'removed')
     && count(agreements()) === 1 && agreements()['pm_old']['deleted_at'] !== null,
     'Duplicate setup receipts preserve removal of the retained agreement');
+
+// Discovery checks each local identity immediately before asking Stripe. From the last
+// lookup onward the selection and both validations have the whole set of copies.
+$reads = [];
+foreach ([1, 12] as $copies) {
+    resetSavedMethods();
+    $methods = ['pm_new' => nativeCard('pm_new')];
+    foreach (range(1, $copies) as $id) {
+        $methods['pm_copy_' . $id] = nativeCard('pm_copy_' . $id);
+        nativeAgreement($id, 'pm_copy_' . $id);
+    }
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($handler) {
+        if ($verb === 'get') DB::flushQueryLog();
+        return $handler($verb, $path, $data);
+    };
+    DB::enableQueryLog();
+    try {
+        $result = setupReturn($gateway, $setup);
+        // Exclude the existence checks that belong to each updateOrInsert.
+        $queries = array_column(DB::getQueryLog(), 'query');
+        $reads[] = count(preg_grep('/^select (?!exists).* from "ae_stripe_card_(methods|reservations)"/', $queries));
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+        $GLOBALS['stripeHandler'] = $handler;
+    }
+    check($result['type'] === 'success' && $methods['pm_new']->customer === null, 'The measured save completes and detaches its own copy');
+}
+check($reads[0] > 0, 'The query log includes the card availability checks');
+same('Choosing and rechecking twelve matching cards takes the same index reads as one', $reads[0], $reads[1]);
 
 // The same fixture then fails comparisons, finds candidates and meets concurrent writers, one process for the subject.
 require __DIR__ . '/card-dedupe-failures.php';
