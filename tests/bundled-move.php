@@ -284,7 +284,7 @@ $check->resume(true);
 $calls = count($GLOBALS['stripeCalls']);
 invoke($gateway, 'checkOpenDisputes');
 same('A fresh Move after Undo retries the waiting case and lists disputes again, whatever an earlier check saves',
-    ['/disputes/du_move', '/payment_intents/pi_unread', '/disputes', '/disputes/du_move', '/payment_intents/pi_unread'],
+    ['/disputes', '/disputes/du_move', '/payment_intents/pi_unread'],
     array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
 $GLOBALS['stripeHandler'] = $stripe;
 check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1

@@ -52,6 +52,18 @@ $calls = count($GLOBALS['stripeCalls']);
 $run();
 same('A completed check makes no further requests', $calls, count($GLOBALS['stripeCalls']));
 
+// A persistent failure on the first page must not hide an older inquiry from staff.
+$continuity->update(['value' => json_encode(['account' => 'acct_older', 'mode' => 'test'])]);
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => match ($path) {
+    '/disputes' => ($data['starting_after'] ?? null) === 'du_stuck'
+        ? ['has_more' => false, 'data' => [['id' => 'du_older', 'status' => 'warning_under_review']]]
+        : ['has_more' => true, 'data' => [['id' => 'du_stuck', 'status' => 'needs_response']]],
+    '/disputes/du_stuck' => throw new StripeFixtureError(503),
+    '/disputes/du_older' => ['id' => 'du_older', 'status' => 'warning_under_review', 'amount' => 500, 'currency' => 'usd', 'livemode' => false],
+};
+$run(); $run(); $run();
+check(str_contains($noticesTo(99)[3]['url'] ?? '', 'du_older'), 'An unreadable dispute does not hide the next page from staff');
+
 // A key refusal leaves the whole page queued, the refused case last. Even ten unsettled cases must leave room for discovery.
 $continuity->update(['value' => json_encode(['account' => 'acct_fixture', 'mode' => 'live'])]);
 $batch = array_map(fn ($n) => ['id' => 'du_' . $n, 'status' => 'under_review'], range(1, 10));
@@ -73,7 +85,7 @@ $run();
 same('Live mode gets its own check and the first permission refusal stops it', [10, 'du_1'], $work);
 $work = [];
 $run();
-same('Nine waiting cases precede one new case', [...$nextNine, 1, 'du_gone'], $work);
+same('List one new case before checking the nine waiting cases', [1, ...$nextNine, 'du_gone'], $work);
 $work = [];
 $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
     $work[] = basename($path);

@@ -43,29 +43,29 @@ final class Observations
         }
 
         $until = time() + Turn::SECONDS;
-        // Leave one of the ten slots for discovery even if every earlier case still has to wait.
-        $first = array_slice(array_keys($scan['waiting']), 0, $scan['more'] ? 9 : 10);
-        if ($this->checkDisputeIds($scan['waiting'], $first, $until) && $scan['more'] && time() < $until) {
+        // List first so a case that always fails cannot hide older disputes. Reserve at least one of ten slots for discovery.
+        $cases = array_slice($scan['waiting'], 0, $scan['more'] ? 9 : 10, true);
+        if ($scan['more']) {
             try {
-                $params = ['limit' => 10 - count($first), 'created' => ['gte' => $scan['since']]];
+                $params = ['limit' => 10 - count($cases), 'created' => ['gte' => $scan['since']]];
                 if ($scan['after']) $params['starting_after'] = $scan['after'];
                 $page = $this->client->request('get', '/disputes', $params);
                 abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
                 $last = end($page->data)->id ?? null;
                 abort_unless(!$page->has_more || ($last && $last !== $scan['after']), 409);
-                $open = [];
                 foreach ($page->data as $case) {
                     abort_unless(is_string($case->status ?? null) && is_string($case->id ?? null), 409);
-                    if (DisputeRead::pending($case)) $open[] = $case->id;
+                    if (DisputeRead::pending($case)) $cases[$case->id] = true;
                 }
                 $scan['after'] = $last;
                 $scan['more'] = $page->has_more;
-                $scan['waiting'] += array_fill_keys($open, true);
-                $this->checkDisputeIds($scan['waiting'], $open, $until);
+                $scan['waiting'] += $cases;
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'open dispute list');
+                return;
             }
         }
+        $this->checkDisputeIds($scan['waiting'], array_keys($cases), $until);
         if (!$scan['more'] && !$scan['waiting']) $scan = ['done' => $scope];
         // A Move may have restarted the check while Stripe answered. Its marker wins.
         ExtensionLocks::transaction('gateway', fn () => self::disputeScan($gateway) === $stored ? self::saveDisputeScan($gateway, $scan) : null);
@@ -88,11 +88,11 @@ final class Observations
         $gateway->settings()->updateOrCreate(['key' => Settings::DISPUTE_SCAN], ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
     }
 
-    /** False ends this run: Stripe can't answer now, or the time is up. A case that failed or must wait goes to the back. */
-    private function checkDisputeIds(array &$waiting, array $ids, int $until): bool
+    /** A case that failed or must wait goes to the back. */
+    private function checkDisputeIds(array &$waiting, array $ids, int $until): void
     {
         foreach ($ids as $id) {
-            if (time() >= $until) return false;
+            if (time() >= $until) return;
             try {
                 $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute, scanning: true);
                 unset($waiting[$id]);
@@ -100,10 +100,9 @@ final class Observations
                 ErrorRead::report($e, 'open dispute check');
                 unset($waiting[$id]);
                 $waiting[$id] = true;
-                if ($e instanceof RequestException && $e->error->stopsRun()) return false;
+                if ($e instanceof RequestException && $e->error->stopsRun()) return;
             }
         }
-        return true;
     }
 
     public function recordReceiptReversalEvent($object, EntryKind $kind, bool $scanning = false): void
