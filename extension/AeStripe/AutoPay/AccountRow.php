@@ -32,4 +32,12 @@ final class AccountRow
         return new self((int) $row->generation, $card, $row->consent_version, (int) $row->consented_at, (int) $row->consent_generation,
             $int($row->consent_staff_id), $int($row->card_set_by), $int($row->card_set_at));
     }
+
+    /** The consent under its column names, as the audit log keeps it. */
+    public function consent(): array
+    {
+        return ['card_id' => $this->cardId, 'consent_version' => $this->consentVersion, 'consented_at' => $this->consentedAt,
+            'consent_generation' => $this->consentGeneration, 'consent_staff_id' => $this->consentStaffId,
+            'card_set_by' => $this->cardSetBy, 'card_set_at' => $this->cardSetAt];
+    }
 }

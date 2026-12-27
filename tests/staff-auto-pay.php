@@ -35,7 +35,8 @@ DB::$tables['ae_stripe_outbox'] = [];
 $mails = fn (string $kind) => array_values(array_filter(DB::$tables['ae_stripe_outbox'] ?? [],
     fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:' . $kind . ':customer' && $row['recipient_id'] == 7));
 $onBefore = count($mails('on'));
-$auditsBefore = count(array_filter(\App\Models\Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_auto_pay_consent' && $row['auditable_id'] === 7));
+$audited = fn (string $event) => array_values(array_filter(\App\Models\Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_auto_pay_' . $event && $row['auditable_id'] === 7));
+$auditsBefore = [count($audited('consent')), count($audited('off'))];
 
 // Off, without the customer's agreement: staff only save the card choice. Nothing is charged and no service is linked.
 $result = $gateway->staffSetAutoPayCard($user, $agreement(81), 5);
@@ -99,12 +100,21 @@ $named['customer'] = $gateway->autoPayDefault($user)['consent_staff'] ?? null;
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 same('A consent given while staff act as the customer names the staff member', ['switch' => 6, 'payment' => 6, 'customer' => null], $named);
 
-// Off clears the account's row, and the audit log still names every consent and the card staff moved it to.
-$kept = array_slice(array_filter(\App\Models\Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_auto_pay_consent' && $row['auditable_id'] === 7), $auditsBefore);
-same('Every consent outlives Off, with its words, card and staff', [
-    [81, AeStripe::AUTO_PAY_CONSENT, null, null], [82, 'auto_pay_account_v2', null, 5], [81, AeStripe::AUTO_PAY_CONSENT, 6, null],
-    [81, AeStripe::AUTO_PAY_CONSENT, 6, null], [81, AeStripe::AUTO_PAY_CONSENT, 6, null], [81, AeStripe::AUTO_PAY_CONSENT, null, null],
-], array_map(fn ($row) => array_map(fn ($key) => $row['new_values'][$key], ['card_id', 'consent_version', 'consent_staff_id', 'card_set_by']), $kept));
+// Off clears the account's row, and the audit log still names every consent, the card staff moved it to and who acted.
+$kept = array_slice($audited('consent'), $auditsBefore[0]);
+same('Every consent outlives Off, with its words, card, staff and who acted', [
+    [81, AeStripe::AUTO_PAY_CONSENT, null, null, 7], [82, 'auto_pay_account_v2', null, 5, 5], [81, AeStripe::AUTO_PAY_CONSENT, 6, null, 6],
+    [81, AeStripe::AUTO_PAY_CONSENT, 6, null, 6], [81, AeStripe::AUTO_PAY_CONSENT, 6, null, 6], [81, AeStripe::AUTO_PAY_CONSENT, null, null, 7],
+], array_map(fn ($row) => [...array_map(fn ($key) => $row['new_values'][$key], ['card_id', 'consent_version', 'consent_staff_id', 'card_set_by']), $row['user_id']], $kept));
+// Each Off keeps the consent it ended and who turned it off. Another Off, by staff acting as the customer, ends nothing.
+Session::put('impersonating', 7); Session::put(Auth::getName(), 6);
+$gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+$ended = array_slice($audited('off'), $auditsBefore[1]);
+same('One entry for each consent that ended', [82, 81, 81, 81, 81], array_map(fn ($row) => $row['old_values']['card_id'], $ended));
+$switchOn(); $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
+Session::forget('impersonating'); Session::forget(Auth::getName());
+$last = $audited('off'); $last = end($last);
+same('Off names the customer, or the staff member acting as the customer', [7, 6, ['reason' => 'turned_off']], [$ended[0]['user_id'], $last['user_id'], $last['new_values']]);
 check(autoPayRow($user)['consented_at'] === null && $kept[1]['new_values']['consented_at'] === $before['accepted_at'],
     'A card staff moved keeps the time the customer agreed');
 

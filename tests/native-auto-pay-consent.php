@@ -27,6 +27,7 @@ $container->instance('app', $container);
 $container->instance('config', new Repository(['audit' => ['enabled' => false]]));
 $container->instance('events', new Dispatcher($container));
 $container->instance('auth', new class { public function id() { return 7; } });
+$container->instance('session', new Illuminate\Session\Store('test', new Illuminate\Session\ArraySessionHandler(1)));
 // JSON responses do not need the factory's view/redirect services.
 $container->instance(Illuminate\Contracts\Routing\ResponseFactory::class,
     (new ReflectionClass(Illuminate\Routing\ResponseFactory::class))->newInstanceWithoutConstructor());
@@ -58,6 +59,9 @@ Schema::create('billing_agreements', function ($t) {
 Schema::create('services', function ($t) {
     $t->id(); $t->foreignId('user_id'); $t->string('subscription_id')->nullable(); $t->foreignId('billing_agreement_id')->nullable(); $t->timestamps();
 });
+Schema::create('audits', function ($t) {
+    $t->id(); $t->nullableMorphs('user'); $t->string('event'); $t->morphs('auditable'); $t->text('old_values'); $t->text('new_values'); $t->timestamps();
+});
 DB::table('users')->insert([['id' => 7], ['id' => 8]]);
 DB::table('extensions')->insert(['extension' => 'AeStripe', 'type' => 'gateway', 'enabled' => true]);
 DB::table('billing_agreements')->insert([['id' => 91, 'user_id' => 7, 'gateway_id' => 1], ['id' => 92, 'user_id' => 8, 'gateway_id' => 1]]);
@@ -67,7 +71,7 @@ $count = 0;
 // removal may be unavailable, and Off must not need it.
 foreach ([true, false] as $enabled) foreach (['route', 'call'] as $via) {
     DB::table('extensions')->update(['enabled' => $enabled]);
-    foreach (['services', 'properties', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending'] as $table) DB::table($table)->delete();
+    foreach (['services', 'properties', 'audits', 'ae_stripe_auto_pay', 'ae_stripe_auto_pay_pending'] as $table) DB::table($table)->delete();
     $user = User::findOrFail(7);
     DB::table('ae_stripe_auto_pay')->insert(['user_id' => 7, 'card_id' => 91, 'consent_version' => AeStripe::AUTO_PAY_CONSENT,
         'consented_at' => time(), 'consent_generation' => 0]);
@@ -84,6 +88,9 @@ foreach ([true, false] as $enabled) foreach (['route', 'call'] as $via) {
     if ($response && ($response->getStatusCode() !== 200 || $response->getData(true) !== ['ok' => true, 'enabled' => false])
         || DB::table('ae_stripe_auto_pay')->where('user_id', 7)->whereNotNull('consented_at')->exists()) {
         throw new RuntimeException("Minimal Off ($via) must clear the default with gateway " . ($enabled ? 'enabled' : 'paused'));
+    }
+    if (DB::table('audits')->pluck('user_id', 'event')->all() !== ['ae_stripe_auto_pay_off' => 7] || DB::table('audits')->count() !== 1) {
+        throw new RuntimeException("Off ($via) must leave one audit entry naming who turned it off");
     }
     ++$count;
     $state = fn ($id) => [Service::findOrFail($id)->billing_agreement_id,

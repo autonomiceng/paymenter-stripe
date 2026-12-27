@@ -129,7 +129,9 @@ acceptance time, the choice count it was given at and, in `consent_staff_id`, th
 gave it while acting as the customer. On links every recurring, uncancelled service of the user to
 the card, under the user lock; off clears the consent, unlinks every service and keeps the card as the choice.
 The user's audit log keeps every consent and staff card move as `ae_stripe_auto_pay_consent`, also after off, a removed
-card or a dispute.
+card or a dispute. Its user is who acted: the staff member, or else the customer who agreed. The end of a consent is
+`ae_stripe_auto_pay_off`: the consent as it was in `old_values`, a `reason` of `turned_off`, `card_removed` or `disputed`
+in `new_values`, and who was signed in as its user, if anyone. Turning off an account without a consent adds nothing.
 Stripe subscriptions keep their own billing either way.
 Native Service Created records pending inheritance with each new recurring service
 without a selected agreement or subscription. Binding runs after the order commits. If payments are paused or

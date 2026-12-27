@@ -44,6 +44,9 @@ check($second->fresh()->expires_at->toDateString() === now()->addDays(10)->toDat
 $second->fresh()->update(['status' => 'suspended']); Carbon::setTestNow();
 check($gateway->autoPayDefault($owner) === null && $hosting->fresh()->billing_agreement_id === null,
     'Open turns Auto Pay off for the account and unlinks its services');
+same('The audit log says a dispute ended the consent, and names nobody', [[null, $card->id, ['reason' => 'disputed']]],
+    array_map(fn ($row) => [$row['user_id'], $row['old_values']['card_id'], $row['new_values']],
+        array_values(array_filter(audits(), fn ($row) => $row['event'] === 'ae_stripe_auto_pay_off'))));
 $return = $gateway->allocateReceiptReturn($i, 'pi_return', 'domains:disputed', 500);
 check($return['state'] === 'void' && !$s->posts && !credits(),
     'An observed dispute prevents a return even if the charge snapshot has not caught up');

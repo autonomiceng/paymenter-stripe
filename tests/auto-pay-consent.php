@@ -187,6 +187,9 @@ Http::$handler = function ($verb, $path) { if ($verb === 'get') return ['id' => 
 check($gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_default'])) === true
     && $current->billing_agreement_id === null && autoPayRow($user)['consented_at'] === null, 'Removing the account card turns Auto Pay off');
 check($gateway->autoPayCard($user) === null, 'Removing the chosen card clears its saved preference');
+$ended = end(\App\Models\Audit::$rows);
+same('The audit log says the removed card ended the consent', ['ae_stripe_auto_pay_off', 7, 91, 'card_removed'],
+    [$ended['event'], $ended['user_id'], $ended['old_values']['card_id'] ?? null, $ended['new_values']['reason'] ?? null]);
 Http::$handler = null;
 
 // Turn on and pay: the first ticked invoice is charged before Auto Pay turns on, so a card that declines leaves
