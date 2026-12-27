@@ -216,12 +216,13 @@ final class Account
 
     /**
      * A card pick alone, from the picker or staff with Auto Pay off. False, saving nothing, while a consent charges
-     * another card: only a turn-on changes that card. A consent whose card is gone already reads off and goes with the pick.
+     * another card: only a turn-on changes that card. A consent whose card is gone already reads off and goes with the
+     * pick, by $actorId.
      */
-    public static function rememberAutoPayCard(User $user, int $agreementId): bool
+    public static function rememberAutoPayCard(User $user, int $agreementId, ?int $actorId): bool
     {
         if ($consent = self::consented($user)) return $consent->cardId === $agreementId;
-        self::endConsent($user, self::row($user), ['card_id' => $agreementId], self::actor(), self::CARD_REMOVED);
+        self::endConsent($user, self::row($user), ['card_id' => $agreementId], $actorId, self::CARD_REMOVED);
         return true;
     }
 
