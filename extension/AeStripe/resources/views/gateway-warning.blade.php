@@ -22,9 +22,17 @@
     @elseif ($plan)
         <x-filament::modal heading="Move to AE Stripe?" width="lg">
             <x-slot name="trigger"><x-filament::button>Move to AE Stripe</x-filament::button></x-slot>
-            @foreach ($plan->lines() as $line)
-                <p>{{ $line }}</p>
-            @endforeach
+            @php($lines = $plan->lines())
+            <p>{{ $lines['summary'] }}</p>
+            <div>
+                <strong>{{ $lines['period'] }}</strong>
+                <ul class="mt-2 fi-sc-unordered-list fi-size-md">
+                    <li>{{ $lines['checkouts'] }}</li>
+                    <li class="mt-2">{{ $lines['review'] }}</li>
+                </ul>
+            </div>
+            <p>{{ $lines['refund'] }}</p>
+            <p>{{ $lines['undo'] }}</p>
             <x-slot name="footer">
                 <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move') }}" class="fi-modal-footer-actions">
                     @csrf

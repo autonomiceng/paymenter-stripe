@@ -143,28 +143,29 @@ check(!$bundled->fresh()->trashed() && $owners() === [$bundled->id, $bundled->id
     && !array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'), 'Refused moves leave every card, gateway and webhook in place');
 $endpoints[0]['status'] = 'enabled';
 
-// An old checkout can still be confirmed after the switch. The list is only a lead: ownership and status can
-// change before the individual read, and a cancellation may land even if its reply or the next read is lost.
-$open = [
-    $intent('pi_started', 33, 'requires_payment_method'), $intent('pi_confirm', 33, 'requires_confirmation'),
-    $intent('pi_action', 33, 'requires_action'), $intent('pi_bank', 33, 'processing'), $intent('pi_capture', 33, 'requires_capture'),
-    $intent('pi_ours', 33, 'requires_confirmation', ['ae_stripe_gateway' => '1']), $intent('pi_foreign', 33, 'requires_action'),
-    $intent('pi_changed', 33, 'requires_action'), $intent('pi_reassigned', 33, 'requires_action'), $intent('pi_switched', 33, 'requires_action'),
-    $intent('pi_other_invoice', 33, 'requires_confirmation'), $intent('pi_paid_part', 33, 'requires_payment_method'),
-    $intent('pi_unrelated', 999, 'requires_action'),
+// One three-day scan for missed payments and unfinished checkouts. A list entry alone never authorizes cancellation.
+App\Helpers\ExtensionHelper::addPayment(nativeInvoice(36, 30)->id, 'Stripe', 10, null, 'pi_deposit');
+$recent = [
+    $intent('pi_started', 36, 'requires_payment_method'), $intent('pi_confirm', 33, 'requires_confirmation'),
+    $intent('pi_card', 33, 'requires_action', ['billing_agreement_id' => '1']),
+    $intent('pi_ours', 33, 'requires_confirmation', ['ae_stripe_gateway' => '1']),
+    $intent('pi_guest', 33, 'requires_action'), $intent('pi_foreign', 33, 'requires_action'),
+    $intent('pi_amount', 33, 'requires_action'), $intent('pi_currency', 33, 'requires_action'),
+    $intent('pi_older', 33, 'requires_action'), $intent('pi_partial', 33, 'requires_payment_method'),
+    $intent('pi_changed', 33, 'requires_confirmation'), $intent('pi_charging', 33, 'requires_action'),
+    $intent('pi_changed_card', 33, 'requires_action'), $intent('pi_reassigned', 33, 'requires_action'),
+    $intent('pi_switched', 33, 'requires_action'), $intent('pi_capture', 33, 'requires_capture'),
+    $intent('pi_refused', 33, 'requires_action'), $intent('pi_action', 33, 'requires_action'),
 ];
-$open = array_column($open, null, 'id');
+$open = array_column($recent, null, 'id');
+$open['pi_guest']->customer = null;
 $open['pi_foreign']->customer = 'cus_another';
-$open['pi_paid_part']->amount_received = 100;
-foreach ($open as $row) $row->created -= 8 * 86400;
-$events = $keys = [];
-$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($stripe, $open, &$events, &$keys) {
-    if ($path === '/payment_intents' && !isset($data['created']['gte'])) {
-        check($data['created']['lte'] === Move::last()->moved_at, 'The open checkout scan stops at the original move');
-        if (!isset($data['starting_after'])) return ['data' => [$open['pi_started']], 'has_more' => true];
-        same('The next checkout page starts after the last payment read', 'pi_started', $data['starting_after']);
-        return ['data' => array_slice(array_values($open), 1), 'has_more' => false];
-    }
+$open['pi_amount']->amount++;
+$open['pi_currency']->currency = 'eur';
+$open['pi_older']->created = App\Models\Invoice::find(33)->created_at->timestamp - 1;
+$open['pi_partial']->amount_received = 100;
+$events = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($stripe, $open, &$events) {
     if (!preg_match('#^/payment_intents/(pi_\w+)(/cancel)?$#', $path, $match)) return $stripe($verb, $path, $data, $request);
     $id = $match[1];
     $row = $open[$id];
@@ -172,31 +173,41 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($strip
     if ($verb === 'post') {
         check(isset($match[2]) && $data === ['cancellation_reason' => 'abandoned'] && DB::transactionLevel() === 0,
             'Move sends only cancellation outside the transfer transaction');
-        $keys[$id][] = idempotencyKey($request);
+        if ($id === 'pi_refused') throw new StripeFixtureError(500);
         $row->status = 'canceled';
         if ($id === 'pi_confirm') throw new Illuminate\Http\Client\ConnectionException('Lost cancellation reply');
     } elseif ($id === 'pi_action' && $row->status === 'canceled') {
         throw new StripeFixtureError(503);
-    } elseif ($id === 'pi_changed') $row->status = 'processing';
+    } elseif ($id === 'pi_changed') $row->amount++;
+    elseif ($id === 'pi_charging') $row->status = 'processing';
+    elseif ($id === 'pi_changed_card') $row->metadata->billing_agreement_id = '1';
     elseif ($id === 'pi_reassigned') $row->customer = 'cus_another';
-    elseif ($id === 'pi_other_invoice') $row->metadata->invoice_id = '999';
     elseif ($id === 'pi_switched') $row->metadata->ae_stripe_gateway = '1';
     return $row;
 };
 $before = payments();
+$calls = count($GLOBALS['stripeCalls']);
 $result = $gateway->moveFromBundled($staff->id);
-same('Only the three still open for this invoice and customer are cancelled and read back, even after a lost answer',
-    array_fill_keys(['pi_started', 'pi_confirm', 'pi_action'], ['get', 'post', 'get']),
+$lists = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'));
+same('Checkouts use only the existing three-day payment scan', [1, Move::last()->moved_at - 259200, Move::last()->moved_at],
+    [count($lists), $lists[0][2]['created']['gte'] ?? null, $lists[0][2]['created']['lte'] ?? null]);
+same('Only certain matches still open at the individual read get a cancellation, each followed by a read even on error',
+    array_fill_keys(['pi_started', 'pi_confirm', 'pi_refused', 'pi_action'], ['get', 'post', 'get']),
     array_filter($events, fn ($steps) => in_array('post', $steps, true)));
-check(count(array_unique(array_filter(array_column($keys, 0)))) === 3, 'Each cancellation has its own idempotency key');
-check($result->failed && Move::last()->finished_at === null && $owners() === array_fill(0, 4, $nativeGateway->id),
-    'A missing readback leaves the transfer in place with a retry, even after a successful POST');
+check($result->failed && Move::last()->finished_at === null, 'A missing readback leaves the switch unfinished');
+$sent = $events;
 $result = $gateway->moveFromBundled($staff->id);
-check(!$result->failed && Move::last()->finished_at !== null && array_sum(array_map('count', $keys)) === 3,
-    'A retry sees the cancelled checkouts and sends no second cancellation');
+check(!$result->failed && Move::last()->finished_at !== null && $events === $sent,
+    'Retry leaves cancelled and reviewed payments alone, including a confirmed failure');
+foreach ($open as $id => $row) {
+    $review = in_array($id, ['pi_guest', 'pi_foreign', 'pi_amount', 'pi_currency', 'pi_older', 'pi_partial', 'pi_changed', 'pi_reassigned', 'pi_refused'], true);
+    same('Only uncertain matches and confirmed open checkouts get a single invoice review: ' . $id,
+        (int) $review, $reviews((int) $row->metadata->invoice_id, $id));
+}
 $gateway->undoMoveFromBundled();
 check($open['pi_action']->status === 'canceled' && payments() === $before, 'Undo reopens no checkout and changes no payment');
 $GLOBALS['stripeHandler'] = $stripe;
+$recent = [];
 
 // A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
 // and turns off only Stripe Gateway's webhook.
@@ -261,7 +272,7 @@ check(str_contains($notice()['body'], 'INV-35') && Move::last()->finished_at !==
 check(trim($html = $banner()) !== '' && !str_contains($html, $undoUrl) && trim($banner()) === '',
     'The successful retry shows its result once on Invoices, without Undo');
 $page('resources.gateways');
-$read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents' && isset($call[2]['created']['gte'])))[0][2];
+$read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'))[0][2];
 same('The scan reads payments started in the 3 days before the move, nothing expanded', [Move::last()->moved_at - 259200, Move::last()->moved_at, null],
     [$read['created']['gte'], $read['created']['lte'], $read['expand'] ?? null]);
 same('Payments Stripe Gateway recorded stay its own', [$bundled->id, $bundled->id],

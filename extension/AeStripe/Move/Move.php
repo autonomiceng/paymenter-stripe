@@ -4,9 +4,9 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Move;
 
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Intents};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Intents, PaymentLock, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Endpoint, ErrorRead, IntentFact, IntentRead, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Endpoint, ErrorRead, IntentFact, IntentRead, Money, Settings};
 
 use App\Exceptions\DisplayException;
 use App\Helpers\ExtensionHelper;
@@ -55,8 +55,7 @@ final class Move
     private const DUPLICATES = '%s share a Stripe card reference with another saved card. Paymenter does not allow this, so they came from an '
         . 'import or a manual edit. Merge them as Imported stores in docs/migrating-from-bundled.md describes. ' . self::AGAIN;
     private const ENDPOINT_FAILED = 'The cards moved, but turning off Stripe Gateway\'s webhook failed. Press Retry switch or run ae-stripe:move again.';
-    private const CANCEL_FAILED = 'Stripe didn’t confirm that all unfinished checkouts were cancelled. Press Retry switch to check again.';
-    private const RECOVERY_FAILED = 'The cards moved, but checking Stripe for payments Stripe Gateway missed did not finish. '
+    private const RECOVERY_FAILED = 'The cards moved, but the payment check didn’t finish. '
         . 'Press Retry switch or run ae-stripe:move again.';
     private const NO_ENDPOINT = 'No Stripe webhook points to Stripe Gateway at %s. If its webhook uses another address, turn it off in the Stripe Dashboard.';
     private const LISTED = 'Listed a Stripe payment on invoice %s for staff review: this store has not recorded it.';
@@ -170,12 +169,6 @@ final class Move
             $failed[] = self::ENDPOINT_FAILED;
         }
         try {
-            if (!$this->closeCheckouts($move)) $failed[] = self::CANCEL_FAILED;
-        } catch (\Throwable $e) {
-            ErrorRead::report($e, 'move checkout cancellation');
-            $failed[] = self::CANCEL_FAILED;
-        }
-        try {
             // Each payment reaches the result as the scan finds it, even when a later read or settlement fails.
             foreach ($this->recover($move) as $line) $lines[] = $line;
         } catch (\Throwable $e) {
@@ -211,75 +204,71 @@ final class Move
         $after = null;
         do {
             $page = $this->client->request('get', $path, $filters + ['limit' => 100] + ($after ? ['starting_after' => $after] : []));
-            if (!is_array($page->data ?? null) || !is_bool($page->has_more ?? null)) throw new \UnexpectedValueException('Incomplete Stripe list.');
             yield from $page->data;
-            $next = end($page->data)->id ?? null;
-            if ($page->has_more && (!$next || $next === $after)) throw new \UnexpectedValueException('Missing Stripe page cursor.');
-            $after = $next;
-        } while ($page->has_more);
+            $after = end($page->data)->id ?? null;
+        } while (($page->has_more ?? false) && $after);
     }
 
-    /** A checkout can outlive the three-day webhook window. Never include one started after the switch. */
-    private function closeCheckouts(object $move): bool
-    {
-        $complete = true;
-        foreach ($this->listed('/payment_intents', ['created' => ['lte' => $move->moved_at]]) as $listed) {
-            if (isset($listed->metadata->ae_stripe_gateway) || !isset($listed->metadata->invoice_id, $listed->customer)) continue;
-            $status = IntentRead::classify($listed);
-            if ($status->paidOrPending() || $status === IntentRead::Canceled) continue;
-            $id = $listed->metadata->invoice_id;
-            if (!is_string($id) || !preg_match('/\A[1-9][0-9]*\z/', $id)) continue;
-            $invoice = Invoice::find($id);
-            if (!$invoice?->user || !Customers::owns($invoice->user, $listed)) continue;
-            $fact = IntentFact::of($listed);
-            if ($fact->read === IntentRead::Unknown) {
-                $complete = false;
-                continue;
-            }
-            if ($fact->received !== 0) continue;
-            try {
-                if (!$this->closeCheckout($invoice, $fact)) $complete = false;
-            } catch (RequestException $e) {
-                ErrorRead::report($e, 'move checkout check', ['invoice_id' => $invoice->id]);
-                $complete = false;
-            }
-        }
-        return $complete;
-    }
-
-    /** Recheck the exact owner and status before the POST. Only the independent read afterwards settles a lost reply. */
-    private function closeCheckout(Invoice $invoice, IntentFact $listed): bool
-    {
-        $path = '/payment_intents/' . $listed->id;
-        $current = IntentFact::of($this->client->request('get', $path), $listed->id);
-        if ($current->read === IntentRead::Unknown) return false;
-        // A changed payment is no longer ours to cancel.
-        if (!in_array($current->read, [IntentRead::NeedsPaymentMethod, IntentRead::NeedsConfirmation, IntentRead::NeedsAction], true)
-            || $current->received !== 0 || isset($current->intent->metadata->ae_stripe_gateway)
-            || ($current->intent->metadata->invoice_id ?? null) !== (string) $invoice->id
-            || $current->customer !== $listed->customer) return true;
-        try {
-            $this->client->request('post', $path . '/cancel', ['cancellation_reason' => 'abandoned'], 'ae_move_cancel_' . $listed->id);
-        } catch (RequestException $e) {
-            ErrorRead::report($e, 'move checkout cancellation', ['invoice_id' => $invoice->id]);
-        }
-        $after = IntentFact::of($this->client->request('get', $path), $listed->id);
-        return $after->read === IntentRead::Canceled && $after->received === 0;
-    }
-
-    /**
-     * Payments Stripe Gateway may have missed: succeeded ones started in the 3 days before the move, not started by this gateway,
-     * naming an invoice here and not recorded under their id. Settlement lists each for staff, once, and records none.
-     */
+    /** The same three days cover missed payments and unfinished checkouts. Leave reviewed payments to staff on retry. */
     private function recover(object $move): \Generator
     {
         $window = ['gte' => $move->moved_at - self::RECOVERY_WINDOW, 'lte' => $move->moved_at];
         foreach ($this->listed('/payment_intents', ['created' => $window]) as $intent) {
-            $invoice = isset($intent->metadata->ae_stripe_gateway) || $intent->status !== 'succeeded' ? null : Invoice::find($intent->metadata->invoice_id ?? null);
+            if (isset($intent->metadata->ae_stripe_gateway)) continue;
+            $id = $intent->metadata->invoice_id ?? null;
+            if (!is_string($id) || !preg_match('/\A[1-9][0-9]*\z/', $id)) continue;
+            $checkout = self::openCheckout($intent);
+            if (!$checkout && IntentRead::classify($intent) !== IntentRead::Succeeded) continue;
+            $invoice = Invoice::find($id);
             if (!$invoice || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) continue;
-            $this->intents->recordIntentPayment($intent, 'succeeded', prepareMethod: false);
-            yield sprintf(self::LISTED, $invoice->number ?: $invoice->id);
+            if ($checkout && Reviews::paymentReview($intent->id, $invoice->id)) continue;
+            if ($checkout && self::matchesInvoice($intent, $invoice)) $intent = $this->closeCheckout($invoice, $intent->id);
+            if (self::openCheckout($intent)) {
+                PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Reviews::recordPaymentReview($current, $intent,
+                    'Unfinished Stripe checkout ' . $intent->id,
+                    'Verify the customer, amount and currency in Stripe before cancelling or recording this payment.'));
+                yield 'Review an unfinished checkout on invoice ' . ($invoice->number ?: $invoice->id) . '.';
+            } elseif (IntentRead::classify($intent) === IntentRead::Succeeded && !isset($intent->metadata->ae_stripe_gateway)
+                && ($intent->metadata->invoice_id ?? null) === $id) {
+                $this->intents->recordIntentPayment($intent, 'succeeded', prepareMethod: false);
+                yield sprintf(self::LISTED, $invoice->number ?: $invoice->id);
+            }
         }
+    }
+
+    /** The bundled gateway marks saved-card charges separately from customer checkout. */
+    private static function openCheckout(object $intent): bool
+    {
+        return !isset($intent->metadata->ae_stripe_gateway) && !isset($intent->metadata->billing_agreement_id)
+            && in_array(IntentRead::classify($intent), [IntentRead::NeedsPaymentMethod, IntentRead::NeedsConfirmation, IntentRead::NeedsAction], true);
+    }
+
+    private static function matchesInvoice(object $intent, Invoice $invoice): bool
+    {
+        return ($intent->metadata->invoice_id ?? null) === (string) $invoice->id && ($intent->amount_received ?? null) === 0
+            && $invoice->created_at && is_int($intent->created ?? null) && $intent->created >= $invoice->created_at->timestamp
+            && ($intent->currency ?? null) === strtolower($invoice->currency_code)
+            && ($intent->amount ?? null) === Money::toMinorUnits($invoice->remaining, $invoice->currency_code)
+            && $invoice->user && Customers::owns($invoice->user, $intent);
+    }
+
+    /** Check the payment again immediately before cancelling. Read back even when the cancellation reply was lost. */
+    private function closeCheckout(Invoice $invoice, string $id): object
+    {
+        $path = '/payment_intents/' . $id;
+        $read = function () use ($path, $id) {
+            $fact = IntentFact::of($this->client->request('get', $path), $id);
+            if ($fact->read === IntentRead::Unknown) throw new \UnexpectedValueException('Incomplete checkout read.');
+            return $fact->intent;
+        };
+        $current = $read();
+        if (!self::openCheckout($current) || !self::matchesInvoice($current, $invoice)) return $current;
+        try {
+            $this->client->request('post', $path . '/cancel', ['cancellation_reason' => 'abandoned']);
+        } catch (RequestException $e) {
+            ErrorRead::report($e, 'move checkout cancellation', ['invoice_id' => $invoice->id]);
+        }
+        return $read();
     }
 
     /**

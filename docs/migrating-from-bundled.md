@@ -36,22 +36,21 @@ saved cards: their services cannot renew until the cards move, so the banner off
   row is removed as its **Delete** button does. Payments stay as history. Services and Auto Pay keep the same card.
   Cards saved on AE Stripe's Stripe account keep renewing. A card saved on another account could not be charged
   before the move either: at its next renewal, its customer is asked to choose another card.
-- After the transfer, Move turns off Stripe Gateway's webhook at `/extensions/stripe/webhook` and cancels unfinished
-  checkouts. Customers can start again from the invoice. Move looks through payments started up to the switch,
-  including older checkouts. It only cancels a payment with no funds received that still needs a payment method,
-  confirmation or customer action. The payment must name a local invoice, match its Stripe customer and have no
-  AE Stripe marker. Move checks these details again in Stripe immediately before cancelling and reads the payment
-  afterwards, even if Stripe didn't answer the cancellation request.
-- Move also checks for successful payments started in the 3 days before the switch that the store has not recorded.
-  An invoice number alone cannot prove who took a payment. AE Stripe flags it once for staff review on the invoice,
-  even if Stripe sends it again. Check the payment in Stripe. If it belongs to that invoice, record it with no
-  gateway and its Stripe payment ID as the Transaction ID. In stock Paymenter use **New invoice transaction** under
-  **Transactions**, with **Gateway** left empty.
+- Move turns off Stripe Gateway's webhook and checks payments started in the 3 days before the switch. It skips
+  older payments. For an open checkout to be cancelled, it must name a local invoice, match its Stripe customer,
+  remaining amount and currency, and be at least as recent as the invoice. Move leaves saved-card charges, AE Stripe
+  payments and payments with funds received alone. It checks the checkout again in Stripe before cancelling and
+  reads it back even if the cancellation reply was lost. Customers can retry from their invoice.
+- In **Invoices**, check the **Audit Log** for uncertain matches, including checkouts with no Stripe customer,
+  and checkouts Stripe still shows as open after cancellation. These need staff review and do not block the switch.
+  Check the customer, amount and currency in Stripe before cancelling a checkout.
+- A successful payment missing from this store also gets one review on the invoice. Verify it in Stripe. If it
+  belongs to the invoice, record it under **Transactions** with **New invoice transaction**. Leave **Gateway**
+  empty and use the Stripe payment ID as the **Transaction ID**. AE Stripe never records that payment itself.
 
-If a check fails or Stripe doesn't confirm a cancellation, the cards stay with AE Stripe. Staff see **Retry switch**
-on admin pages. Correct any webhook problem, then retry there or run `php artisan ae-stripe:move`. The retry verifies
-the AE Stripe webhook and repeats the follow-up checks. It skips payments Stripe already cancelled. On large accounts
-the scan can take longer than a web request, so use the command if the page times out.
+If the webhook or payment check fails, including a lost readback, the cards stay with AE Stripe. Correct any
+webhook problem, then press **Retry switch** on any admin page or run `php artisan ae-stripe:move`. This rechecks
+the AE Stripe webhook and the same three days of payments. Cancelled and reviewed checkouts stay as they are.
 
 When the switch finishes, the result appears once where you started it and stays on **Gateways** while you can undo it.
 

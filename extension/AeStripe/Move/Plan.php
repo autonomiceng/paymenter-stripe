@@ -45,16 +45,18 @@ final class Plan
         return $gateways->filter(fn ($row) => !$row->trashed() || $withCards->contains($row->id));
     }
 
-    /** The confirm screen, one sentence each; the command prints the same. */
+    /** The confirm screen and the same lines in the command. */
     public function lines(): array
     {
         $cards = Result::count($this->cards, 'saved card') . ' for ' . Result::count($this->customers, 'customer');
         return [
-            $this->installed ? 'AE Stripe will replace Stripe Gateway for payments' . ($this->cards ? ' and ' . $cards : '') . '.'
+            'summary' => $this->installed ? 'AE Stripe replaces Stripe Gateway' . ($this->cards ? ', moving ' . $cards : '') . '.'
                 : 'Moves ' . $cards . ' from the removed Stripe Gateway to AE Stripe.',
-            'Payments waiting for customers to finish checkout will be cancelled. Customers can start again from the invoice.',
-            'Invoices flag missing payments started in the last 3 days. Refund earlier payments in the Stripe Dashboard only.',
-            self::UNDO,
+            'period' => 'Payments started in the last 3 days',
+            'checkouts' => 'Open checkouts matched to invoices are cancelled. Customers can retry from their invoice.',
+            'review' => 'Review uncertain matches and missing payments in Invoices.',
+            'refund' => 'Refund pre-move payments only in the Stripe Dashboard.',
+            'undo' => 'Undo ends when AE Stripe takes a payment or saves a card.',
         ];
     }
 }
