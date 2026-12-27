@@ -19,6 +19,8 @@ final class Enrollment
 {
     private const CARD_PICK_WHILE_ON = 'Auto Pay was turned on for this account with another card. Reload the page to change the Auto Pay card.';
 
+    private const CARD_UNCHECKED = 'Stripe is unavailable. Your Auto Pay card did not change. Try again.';
+
     /**
      * On with the chosen card: links every recurring service to it, stores the consent and queues the "Auto Pay is on"
      * email, or with $cardSetBy, staff move the existing consent to the card and queue the card-changed email. The same
@@ -175,9 +177,10 @@ final class Enrollment
         $old = (int) $request->input('replaces');
         $consent = (object) Account::autoPayIntentConsent($user, true);
         $next = self::bindableCard($user, $request->input('agreement_id'));
-        if (!Account::autoPayCharges($user, $old) || $saving->checkSavedCard($user, $next) !== SavedCardCheck::Usable) {
-            throw new DisplayException(Index::CHANGED_RETRY);
-        }
+        if (!Account::autoPayCharges($user, $old)) throw new DisplayException(Index::CHANGED_RETRY);
+        $check = $saving->checkSavedCard($user, $next);
+        if ($check === SavedCardCheck::Unknown) return response()->json(['message' => self::CARD_UNCHECKED], 503);
+        if ($check !== SavedCardCheck::Usable) throw new DisplayException(Index::CHANGED_RETRY);
         $result = ExtensionLocks::user($user->id, fn () => self::replaceCard(User::findOrFail($user->id), $old,
             self::bindableCard($user, $next->id), $removal, $consent));
         if (!$result) throw new DisplayException(Index::CHANGED_RETRY);

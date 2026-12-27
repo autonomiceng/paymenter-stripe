@@ -79,7 +79,10 @@ service links and old card's `replaced_by` mark commit together. The old card st
 succeeds. The gateway tries immediately after commit and retries every five minutes. Before detaching it
 checks that the new card is still saved and that no Auto Pay choice or service still uses the old card.
 A cancelled service does not block removal.
-If either check fails, the old card stays. An unanswered detach is checked at Stripe before another try.
+If either check fails, the old card stays. Once detaching starts, the gateway finishes that removal even if
+the new card is removed too. A copy of the old card saved after that stays. If staff chose the old card for a
+service since, the removal ends and the card stays saved and usable.
+An unanswered detach is checked at Stripe before another try.
 
 ## Copies, removal and cleanup
 

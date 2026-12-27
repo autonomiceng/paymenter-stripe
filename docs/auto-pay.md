@@ -128,6 +128,7 @@ Use the default's numeric `agreement_id` even if the theme groups copies of the 
 - For a different saved card, show `autoPayConsent($cardLabel)` for the new choice and “We’ll remove
   your old card.” Send the On request above with the new `agreement_id` and the old ID in `replaces`.
   On success, show the returned `message` and reload the cards and Auto Pay state.
+  A 503 with a `message` means Stripe could not check the new card. Nothing changed, so the customer can try again.
 
 Replace never pays an invoice. It stops scheduled retries and switches recurring services to the new card.
 If the customer changes Auto Pay during the bank check, the card is saved and the later choice stands.

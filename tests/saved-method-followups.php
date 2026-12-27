@@ -228,6 +228,8 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     $methods['pm_next']->missing = true;
     check($replace()['status'] === 409 && $gateway->autoPayCard($user) === 19, 'A missing replacement leaves the original card in place');
     unset($methods['pm_next']->missing);
+    $fail = ['get', '/payment_methods/pm_next'];
+    same('An unanswered check of the replacement asks the customer to retry and changes nothing', [503, 19], [$replace()['status'], $gateway->autoPayCard($user)]);
     $fail = ['get', '/payment_methods/pm_old'];
     $replace();
     $fail = null;
@@ -243,6 +245,23 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
             count(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get()), ExtensionHelper::$payments]);
     check($replace()['status'] === 409, 'Replaying a saved-card replacement cannot move Auto Pay a second time');
     $fail = null;
+    $started = [DB::$tables, ExtensionHelper::$agreements];
+    // Paymenter's staff service form still offers the old card.
+    DB::$tables['services'][] = ['id' => 42, 'user_id' => 7, 'billing_agreement_id' => 19, 'status' => 'active'];
+    invoke($gateway, 'retryReplacedCards');
+    same('A started removal ends when staff chose the old card for a service, and the card can be charged again', ['cus_owner', true, []],
+        [$methods['pm_old']->customer, $gateway->savedCards($user, BillingAgreement::where('user_id', 7)->get())[19]['usable'], DB::$tables['ae_stripe_card_removals']]);
+    [DB::$tables, ExtensionHelper::$agreements] = $started;
+    // Losing the new card must not strand a started removal.
+    check($remove('pm_next'), 'The new card is removed while the old one waits');
+    (new BillingAgreement(ExtensionHelper::$agreements['pm_next']))->delete();
+    ExtensionHelper::$agreements['pm_new'] = $row(24, 'pm_new');
+    $methods['pm_new']->customer = 'cus_owner';
+    invoke($gateway, 'retryReplacedCards');
+    same('A started removal finishes without the new card and keeps the same card saved again since', [null, 'cus_owner', [24]],
+        [$methods['pm_old']->customer, $methods['pm_new']->customer, array_column(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get(), 'id')]);
+    [DB::$tables, ExtensionHelper::$agreements] = $started;
+    $methods['pm_old']->customer = $methods['pm_next']->customer = 'cus_owner';
     DB::$tables['services'][] = ['id' => 41, 'user_id' => 7, 'billing_agreement_id' => 19, 'status' => 'cancelled'];
     invoke($gateway, 'retryReplacedCards');
     same('A cancelled service still linked to the old card does not prevent its removal on retry', [null, 'cus_owner', [23]], [$methods['pm_old']->customer, $methods['pm_next']->customer,

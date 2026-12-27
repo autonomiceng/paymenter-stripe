@@ -48,8 +48,10 @@ final class Removal
                 $owned = fn () => BillingAgreement::where('user_id', $user->id)->where('gateway_id', $gateway->id);
                 $old = $owned()->where('external_reference', $reference)->first();
                 $next = $owned()->where('id', $row->replaced_by)->first();
-                if (!$old || !$next || $row->gateway_id != $gateway->id || !Customers::owns($user, $row->customer)
-                    || Account::autoPayCharges($user, $old->id)
+                $mine = $old && $row->gateway_id == $gateway->id && Customers::owns($user, $row->customer);
+                // A started removal finishes even without the new card.
+                if ($mine && $this->members($user, $reference)) return [$old, null];
+                if (!$mine || !$next || Account::autoPayCharges($user, $old->id)
                     || Index::savedMethodUnavailable($user, $next->external_reference, $row->customer, $gateway)) {
                     $pending()->update(['replaced_by' => null]);
                     return null;
@@ -58,7 +60,7 @@ final class Removal
             });
             if (!$pair) return;
             [$old, $next] = $pair;
-            if (!$this->removeSavedMethodCopies($old, $next)) return;
+            if (!$this->removeSavedMethodCopies($old, $next, plannedOnly: !$next)) return;
             ExtensionLocks::user($user->id, function () use ($old, $pending) {
                 $old->delete();
                 $pending()->update(['replaced_by' => null]);
@@ -93,7 +95,8 @@ final class Removal
         return array_column([...$this->plan($user, $clicked)->get()], null, 'reference');
     }
 
-    private function removeSavedMethodCopies(BillingAgreement $agreement, ?BillingAgreement $replacement = null): bool
+    /** $plannedOnly finishes a started removal. A copy of the same card saved since then stays. */
+    private function removeSavedMethodCopies(BillingAgreement $agreement, ?BillingAgreement $replacement = null, bool $plannedOnly = false): bool
     {
         $gateway = Settings::gatewayQuery()->firstOrFail();
         $clicked = $agreement->external_reference;
@@ -121,11 +124,18 @@ final class Removal
                     Saves::incoming($user, includeRetired: true)];
             });
             if (!$snapshot || !$snapshot[0]) return false;
-            [$customer, $rows, $incoming] = $snapshot;
+            [$customer, $rows, $incoming] = $plannedOnly ? [$snapshot[0], [], []] : $snapshot;
             if ($resume && ($previous[$clicked]->customer !== $customer || $previous[$clicked]->agreement_id != $agreement->id)) return false;
             $found = $this->removalCopies($user, $gateway, $customer, $agreement, $rows, $incoming, $resume ? $previous : [], $replacement);
             if (!$found) return false;
             [$method, $identity, $references, $attached] = $found;
+            if ($plannedOnly && ExtensionLocks::user($user->id, fn () => $this->inUse($user, array_intersect_key($references, $attached)))) {
+                // Staff chose the card for a service since. A copy Stripe already detached still counts as removed.
+                foreach (array_diff_key($references, $attached) as $reference => $id) $this->confirm($user, $gateway, $customer, $clicked, $reference, true);
+                $this->reconcileRemoval($user, $gateway, $clicked);
+                $this->endPlan($user, $clicked);
+                return false;
+            }
             $planned = ExtensionLocks::user($user->id, fn () => $this->planRemoval($user, $gateway, $customer, $clicked, $references, $identity, $previous, $replacement));
             if (!$planned) return false;
             // Discovery puts the clicked method last so a partial failure leaves it available for retry.
@@ -146,7 +156,7 @@ final class Removal
             return false;
         }
         $removed = $this->reconcileRemoval($user, $gateway, $clicked);
-        if (!$replacement && $removed && !$method && $identity === null) {
+        if (!$replacement && !$plannedOnly && $removed && !$method && $identity === null) {
             $notice = ['type' => 'warning', 'message' => 'This payment method was already removed in Stripe. We removed it here, but other copies of this card may remain. Open a ticket to have them removed.'];
             \Illuminate\Support\Facades\Session::flash('notification', $notice);
             // Native removal runs after bootHasNotifications. Notify before Livewire collects dispatched events.
@@ -214,10 +224,8 @@ final class Removal
         if ($replacement) {
             // Removal covers every verified copy. Never detach the replacement or another card still in use.
             $pending = Index::replacements()->where('user_id', $user->id)->where('reference', $clicked);
-            $ids = array_filter(array_values($references));
             if ($pending->first()?->replaced_by != $replacement->id) return false;
-            if (in_array($replacement->id, $ids) || in_array(Account::autoPayCard($user), $ids)
-                || Service::whereIn('billing_agreement_id', $ids)->whereNot('status', Service::STATUS_CANCELLED)->exists()) {
+            if (in_array($replacement->id, $references) || $this->inUse($user, $references)) {
                 $pending->update(['replaced_by' => null]);
                 return false;
             }
@@ -234,6 +242,23 @@ final class Removal
             Index::replace($user, $reference, $customer, $gateway, $identity, null, $clicked);
         }
         return true;
+    }
+
+    /** Under the user lock: Auto Pay or a service that is not cancelled pays with one of these agreements. */
+    private function inUse(User $user, array $references): bool
+    {
+        $ids = array_filter(array_values($references));
+        return in_array(Account::autoPayCard($user), $ids)
+            || Service::whereIn('billing_agreement_id', $ids)->whereNot('status', Service::STATUS_CANCELLED)->exists();
+    }
+
+    /** The cards Stripe still holds stay saved and can be charged again. */
+    private function endPlan(User $user, string $clicked): void
+    {
+        ExtensionLocks::user($user->id, function () use ($user, $clicked) {
+            $this->plan($user, $clicked)->delete();
+            Index::release($user, $clicked);
+        });
     }
 
     private function confirm($user, $gateway, string $customer, string $clicked, string $reference, bool $updateMethod): void

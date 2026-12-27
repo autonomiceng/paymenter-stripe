@@ -152,11 +152,10 @@ final class Setup
             return ExtensionLocks::user($user->id, function () use ($user, $digest, $previousKey) {
                 $owner = User::where('id', $user->id)->firstOrFail();
                 $attempt = Claim::setup($owner);
-                // An unanswered request whose key expired starts over: a spare setup at Stripe has no consent and saves no card.
-                if ($attempt && $attempt->key !== $previousKey && (isset($attempt->intent) || Claim::live($attempt->created))) {
-                    abort_unless(isset($attempt->intent) || $attempt->digest === $digest, 409);
-                    return $attempt;
-                }
+                // An unanswered request for another setup, or whose key expired, starts over: a spare setup at Stripe has no
+                // consent and saves no card.
+                if ($attempt && $attempt->key !== $previousKey
+                    && (isset($attempt->intent) || ($attempt->digest === $digest && Claim::live($attempt->created)))) return $attempt;
                 return Claim::reserveSetup($owner, $digest);
             });
         };

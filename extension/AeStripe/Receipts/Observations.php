@@ -34,11 +34,12 @@ final class Observations
         $state = $this->settings->storedContinuityState($gateway);
         if (!isset($state['account'], $state['mode'])) return;
         $scope = $state['mode'] . ':' . $state['account'];
-        $key = ['key' => Settings::DISPUTE_SCAN];
-        $scan = json_decode($gateway->settings()->where($key)->first()?->value ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        $stored = self::disputeScan($gateway);
+        $scan = json_decode($stored ?? '{}', true, flags: JSON_THROW_ON_ERROR);
         if (($scan['done'] ?? null) === $scope || !BundledGateway::takesPayments()) return;
-        if (($scan['scope'] ?? null) !== $scope) {
-            $scan = ['scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true, 'waiting' => []];
+        if (($scan['scope'] ?? null) !== $scope || !isset($scan['since'])) {
+            $scan = ['scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true,
+                'waiting' => ($scan['scope'] ?? null) === $scope ? $scan['waiting'] : []];
         }
 
         // Leave one of the ten slots for discovery even if every earlier case still has to wait.
@@ -65,7 +66,25 @@ final class Observations
             }
         }
         if (!$scan['more'] && !$scan['waiting']) $scan = ['done' => $scope];
-        $gateway->settings()->updateOrCreate($key, ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
+        // A Move may have restarted the check while Stripe answered. Its marker wins.
+        ExtensionLocks::transaction('gateway', fn () => self::disputeScan($gateway) === $stored ? self::saveDisputeScan($gateway, $scan) : null);
+    }
+
+    /** For a Move, in its transaction: list disputes again from the start. Cases still waiting may be closed by now, so they stay. */
+    public static function restartDisputeScan(Gateway $gateway): void
+    {
+        $scan = json_decode(self::disputeScan($gateway) ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        self::saveDisputeScan($gateway, array_intersect_key($scan, ['scope' => true, 'waiting' => true]) + ['restarted' => time()]);
+    }
+
+    private static function disputeScan(Gateway $gateway): ?string
+    {
+        return $gateway->settings()->where('key', Settings::DISPUTE_SCAN)->first()?->value;
+    }
+
+    private static function saveDisputeScan(Gateway $gateway, array $scan): void
+    {
+        $gateway->settings()->updateOrCreate(['key' => Settings::DISPUTE_SCAN], ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
     }
 
     /** False stops this run on an account-wide failure. Only the individual cases that must wait go to the back. */

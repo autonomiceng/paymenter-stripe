@@ -72,6 +72,13 @@ final class Index
         return DB::table('ae_stripe_card_methods')->whereNotNull('replaced_by');
     }
 
+    /** Under the user lock: a removal that ended early no longer blocks its cards. */
+    public static function release($user, string $clicked): void
+    {
+        DB::table('ae_stripe_card_methods')->where('user_id', $user->id)->where('removing', $clicked)
+            ->update(['removing' => null, 'replaced_by' => null, 'version' => bin2hex(random_bytes(16))]);
+    }
+
     public static function removed($user, string $reference, $customer, $gateway, string $clicked): void
     {
         self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('removing', $clicked)
