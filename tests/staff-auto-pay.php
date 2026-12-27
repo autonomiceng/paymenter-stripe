@@ -35,6 +35,7 @@ DB::$tables['ae_stripe_outbox'] = [];
 $mails = fn (string $kind) => array_values(array_filter(DB::$tables['ae_stripe_outbox'] ?? [],
     fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:' . $kind . ':customer' && $row['recipient_id'] == 7));
 $onBefore = count($mails('on'));
+$auditsBefore = count(array_filter(\App\Models\Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_auto_pay_consent' && $row['auditable_id'] === 7));
 
 // Off, without the customer's agreement: staff only save the card choice. Nothing is charged and no service is linked.
 $result = $gateway->staffSetAutoPayCard($user, $agreement(81), 5);
@@ -97,6 +98,15 @@ $switchOn();
 $named['customer'] = $gateway->autoPayDefault($user)['consent_staff'] ?? null;
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 same('A consent given while staff act as the customer names the staff member', ['switch' => 6, 'payment' => 6, 'customer' => null], $named);
+
+// Off clears the account's row, and the audit log still names every consent and the card staff moved it to.
+$kept = array_slice(array_filter(\App\Models\Audit::$rows, fn ($row) => $row['event'] === 'ae_stripe_auto_pay_consent' && $row['auditable_id'] === 7), $auditsBefore);
+same('Every consent outlives Off, with its words, card and staff', [
+    [81, AeStripe::AUTO_PAY_CONSENT, null, null], [82, 'auto_pay_account_v2', null, 5], [81, AeStripe::AUTO_PAY_CONSENT, 6, null],
+    [81, AeStripe::AUTO_PAY_CONSENT, 6, null], [81, AeStripe::AUTO_PAY_CONSENT, 6, null], [81, AeStripe::AUTO_PAY_CONSENT, null, null],
+], array_map(fn ($row) => array_map(fn ($key) => $row['new_values'][$key], ['card_id', 'consent_version', 'consent_staff_id', 'card_set_by']), $kept));
+check(autoPayRow($user)['consented_at'] === null && $kept[1]['new_values']['consented_at'] === $before['accepted_at'],
+    'A card staff moved keeps the time the customer agreed');
 
 // On through a service linked on its own, with no account record: a card pick without agreement is refused, links stay.
 $service->billing_agreement_id = 81;
