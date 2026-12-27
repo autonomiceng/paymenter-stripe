@@ -390,6 +390,7 @@ final class Observations
         // A pooled balance cannot prove which credit was spent or what can be debited.
         $auditStep = $event . ': ' . $amount . '.' . (!$details['needs_review'] ? ' Check any manual adjustment against Stripe.'
             : match (true) {
+                $kind === EntryKind::Dispute && DisputeRead::replied($latest) => '',
                 $kind === EntryKind::Dispute && $state === 'open' => ' Submit evidence in Stripe' . ($before ?? '.'),
                 $kind === EntryKind::Dispute && $state === 'inquiry' => ' Reply in Stripe' . ($before ?? '.'),
                 default => ' Compare it with Stripe and the customer\'s credit, then mark it resolved.',
