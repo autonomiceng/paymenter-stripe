@@ -101,7 +101,7 @@ final class Disputes
             $suspended[] = self::serviceName($service);
         }
         $autoPay = Account::autoPayOn($user);
-        Enrollment::disableAutoPay($user);
+        Enrollment::disableAutoPay($user, null, Account::DISPUTED);
         $words = [Money::display((int) $dispute->amount, $current->currency_code, $current) . ' on ' . Staff::invoiceLabel($current) . '.'];
         // Only an open dispute says what the suspension waits for: one first seen lost is over, and none restarts a refunded service.
         $waits = $state === 'open' && !self::returnedInFull($current);

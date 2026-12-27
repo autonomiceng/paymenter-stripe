@@ -84,15 +84,15 @@ final class Enrollment
 
     /**
      * Off for the account, by the customer's switch or an opened dispute: stops waiting renewal retries, keeps the card
-     * choice, deletes the consent record and unlinks every service, including links set per service. The caller holds
-     * the user lock.
+     * choice, deletes the consent record and unlinks every service, including links set per service. $actorId turned it
+     * off, null for a dispute. The caller holds the user lock.
      */
-    public static function disableAutoPay(User $user): void
+    public static function disableAutoPay(User $user, ?int $actorId, string $reason): void
     {
         Attempt::stopWaiting($user);
         // Off is the latest word: any consent still waiting on a payment is now older and cannot turn it on.
         Account::nextAutoPayGeneration($user);
-        Account::forgetAutoPayConsent($user);
+        Account::forgetAutoPayConsent($user, $actorId, $reason);
         foreach (Account::autoPayServices($user) as $service) {
             Account::clearPendingAutoPay($service);
             if ($service->billing_agreement_id) $service->update(['billing_agreement_id' => null]);
@@ -102,7 +102,8 @@ final class Enrollment
     /** Off from the customer's switch or another extension, under the user lock. */
     public static function turnOffAutoPay(User $user): void
     {
-        ExtensionLocks::user($user->id, fn () => self::disableAutoPay(User::where('id', $user->id)->firstOrFail()));
+        ExtensionLocks::user($user->id, fn () => self::disableAutoPay(User::where('id', $user->id)->firstOrFail(),
+            Account::actor(), Account::TURNED_OFF));
     }
 
     /**

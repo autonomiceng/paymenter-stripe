@@ -26,6 +26,8 @@ final class Account
     private const PENDING = 'ae_stripe_auto_pay_pending';
     private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
         'consent_staff_id' => null, 'card_set_by' => null, 'card_set_at' => null];
+    // Why a consent ended, in its audit log entry.
+    public const TURNED_OFF = 'turned_off', DISPUTED = 'disputed', CARD_REMOVED = 'card_removed';
     public const AUTO_PAY_CHANGED = 'Auto Pay changed. Refresh the invoice before paying.';
     public const AUTO_PAY_TERMS_CHANGED = 'Auto Pay did not turn on. Refresh the page to review the current terms and try again.';
 
@@ -182,8 +184,14 @@ final class Account
             'consent_generation' => $generation, 'consent_staff_id' => $staffId, 'card_set_by' => $cardSetBy,
             'card_set_at' => $cardSetBy === null ? null : time()];
         self::save($user, $consent);
-        Audit::create(['event' => 'ae_stripe_auto_pay_consent', 'auditable_type' => $user->getMorphClass(), 'auditable_id' => $user->id,
-            'old_values' => [], 'new_values' => $consent]);
+        self::audit('ae_stripe_auto_pay_consent', $user, $cardSetBy ?? $staffId ?? (int) $user->id, [], $consent);
+    }
+
+    /** One line in the account's audit log. $actorId is who did it, passed in because a webhook saves some of these signed out. */
+    private static function audit(string $event, User $user, ?int $actorId, array $old, array $new): void
+    {
+        Audit::create(['event' => $event, 'user_type' => $actorId === null ? null : $user->getMorphClass(), 'user_id' => $actorId,
+            'auditable_type' => $user->getMorphClass(), 'auditable_id' => $user->id, 'old_values' => $old, 'new_values' => $new]);
     }
 
     /** Staff move the customer's consent to another card: the acceptance and its words stay; the card, its count and who moved it are new. */
@@ -193,8 +201,18 @@ final class Account
         self::storeAutoPayConsent($user, $agreementId, $consent->consentedAt, $generation, $consent->consentStaffId, $staffId, $consent->consentVersion);
     }
 
-    /** Off keeps the card as the customer's choice. */
-    public static function forgetAutoPayConsent(User $user): void { self::save($user, self::NO_CONSENT); }
+    /** Who is signed in: the staff member while acting as a customer, null for a webhook or the scheduler. */
+    public static function actor(): ?int { return self::actingStaff() ?? (Auth::id() === null ? null : (int) Auth::id()); }
+
+    /** Off keeps the card as the customer's choice. $actorId turned it off; null for a dispute. */
+    public static function forgetAutoPayConsent(User $user, ?int $actorId, string $reason): void { self::endConsent($user, self::row($user), [], $actorId, $reason); }
+
+    /** Clears the consent in $ended, the user's row, with $choice as the card kept. The audit log gets that consent, and nothing when there was none. */
+    private static function endConsent(User $user, ?AccountRow $ended, array $choice, ?int $actorId, string $reason): void
+    {
+        self::save($user, $choice + self::NO_CONSENT);
+        if ($ended?->consentedAt !== null) self::audit('ae_stripe_auto_pay_off', $user, $actorId, $ended->consent(), ['reason' => $reason]);
+    }
 
     /**
      * A card pick alone, from the picker or staff with Auto Pay off. False, saving nothing, while a consent charges
@@ -203,7 +221,7 @@ final class Account
     public static function rememberAutoPayCard(User $user, int $agreementId): bool
     {
         if ($consent = self::consented($user)) return $consent->cardId === $agreementId;
-        self::save($user, ['card_id' => $agreementId] + self::NO_CONSENT);
+        self::endConsent($user, self::row($user), ['card_id' => $agreementId], self::actor(), self::CARD_REMOVED);
         return true;
     }
 
@@ -213,7 +231,7 @@ final class Account
         $row = self::row($user);
         if ($row?->cardId !== $agreementId) return;
         if ($row->consentedAt !== null) self::nextAutoPayGeneration($user);
-        self::save($user, ['card_id' => null] + self::NO_CONSENT);
+        self::endConsent($user, $row, ['card_id' => null], self::actor(), self::CARD_REMOVED);
     }
 
     /** Card cleanup moves the choice, and the consent on it, from a removed duplicate to the kept card. */

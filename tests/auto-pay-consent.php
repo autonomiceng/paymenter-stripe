@@ -96,6 +96,12 @@ $before = autoPayRow($user);
 $response = $gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
 check($response['status'] === 409 && ($response['data']['message'] ?? '') !== '' && autoPayRow($user) === $before
     && $existing->billing_agreement_id === 91, 'A card preference alone while Auto Pay is on is refused and saves nothing');
+// Its card is gone, so a pick ends the consent that still named it, and the audit log says who picked.
+ExtensionHelper::$agreements['pm_default']['deleted_at'] = '2026-11-01 00:00:00';
+$gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
+$ended = end(\App\Models\Audit::$rows);
+same('A pick that ends a consent names the person', ['ae_stripe_auto_pay_off', 7, 91], [$ended['event'], $ended['user_id'], $ended['old_values']['card_id'] ?? null]);
+ExtensionHelper::$agreements['pm_default']['deleted_at'] = null;
 unset(ExtensionHelper::$agreements['pm_selected'], ExtensionHelper::$agreements['pm_added']);
 $gateway->saveAutoPayDefault(new Request($choice));
 
@@ -187,6 +193,9 @@ Http::$handler = function ($verb, $path) { if ($verb === 'get') return ['id' => 
 check($gateway->cancelBillingAgreement(new BillingAgreement(ExtensionHelper::$agreements['pm_default'])) === true
     && $current->billing_agreement_id === null && autoPayRow($user)['consented_at'] === null, 'Removing the account card turns Auto Pay off');
 check($gateway->autoPayCard($user) === null, 'Removing the chosen card clears its saved preference');
+$ended = end(\App\Models\Audit::$rows);
+same('The audit log says the removed card ended the consent', ['ae_stripe_auto_pay_off', 7, 91, 'card_removed'],
+    [$ended['event'], $ended['user_id'], $ended['old_values']['card_id'] ?? null, $ended['new_values']['reason'] ?? null]);
 Http::$handler = null;
 
 // Turn on and pay: the first ticked invoice is charged before Auto Pay turns on, so a card that declines leaves
