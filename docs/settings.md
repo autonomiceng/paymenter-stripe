@@ -45,7 +45,7 @@
 | Charges and Refunds | Write | `/charges/{id}`, `/refunds`, `/refunds/{id}` |
 | Customer Sessions | Write | `/customer_sessions` |
 | Customers | Write | `/customers`, `/customers/{id}` |
-| Payment Disputes | Read | `/disputes/{id}` |
+| Payment Disputes | Read | `/disputes`, `/disputes/{id}` |
 | Payment Intents | Write | `/payment_intents`, `/payment_intents/{id}`, `/payment_intents/{id}/confirm`, `/payment_intents/{id}/cancel` |
 | Payment Methods | Write | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
 | Setup Intents | Write | `/setup_intents`, `/setup_intents/{id}` |

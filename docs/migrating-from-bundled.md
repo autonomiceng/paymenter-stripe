@@ -63,6 +63,7 @@ not also record them by hand, with two exceptions: a payment you recorded yourse
 you record on the invoice once Stripe shows it completed; and a "Stripe refund not recorded" notice, whose steps you
 follow.
 
+After Move, the scheduler checks for [open disputes and bank inquiries](install.md#open-disputes).
 If AE Stripe cannot match a dispute to a payment, it alerts staff without adjusting the invoice. If the bank later
 rules against you, staff receive a separate loss notice. Check the payment and any earlier refunds in Stripe before
 reconciling the invoice.

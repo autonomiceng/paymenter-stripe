@@ -5,6 +5,85 @@ use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, Use
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
+// A scheduled check discovers IDs only. A live reply can land after Stripe prepared the page.
+[$i, $s] = $withPayment(2000, 20);
+$continuity = $nativeGateway->settings()->create(['key' => 'ae_stripe_webhook_continuity', 'encrypted' => true,
+    'value' => json_encode(['account' => 'acct_fixture', 'mode' => 'test'])]);
+$job = collect(\Illuminate\Support\Facades\Schedule::events())->firstWhere('description', 'ae-stripe:receipt-returns');
+$run = fn () => $job->run(app());
+$s->dispute = (object) ['id' => 'du_live', 'payment_intent' => 'pi_return', 'livemode' => false, 'status' => 'under_review',
+    'amount' => 2000, 'currency' => 'usd', 'evidence_details' => (object) ['due_by' => 1794182399]];
+nativeInvoice(811);
+$later = clone $s->intent; $later->id = 'pi_wait';
+$later->metadata = (object) ['invoice_id' => '811', 'ae_stripe_gateway' => '1'];
+$pages = []; $reads = [];
+Carbon::setTestNow(now());
+$since = now()->subMonthsNoOverflow(12)->getTimestamp();
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($gateway, $s, $later, &$pages, &$reads) {
+    if ($path === '/disputes') {
+        $pages[] = [$data['created']['gte'] ?? null, $data['starting_after'] ?? null];
+        if (count($pages) === 1) {
+            $stale = clone $s->dispute; $stale->status = 'needs_response';
+            $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+            return ['has_more' => true, 'data' => [$stale, ['id' => 'du_closed', 'status' => 'lost']]];
+        }
+        if (count($pages) === 2) throw new StripeFixtureError(503);
+        return ['has_more' => false, 'data' => [['id' => 'du_wait', 'status' => 'needs_response'], ['id' => 'du_other', 'status' => 'warning_under_review']]];
+    }
+    if (str_starts_with($path, '/disputes/')) $reads[] = basename($path);
+    if ($path === '/payment_intents/pi_wait') return $later;
+    if ($path === '/disputes/du_wait') return ['id' => 'du_wait', 'charge' => ['id' => 'ch_wait', 'payment_intent' => 'pi_wait'], 'status' => 'needs_response',
+        'amount' => 2000, 'currency' => 'usd', 'livemode' => false, 'balance_transactions' => [disputeEntry(-2000)]];
+    if ($path === '/disputes/du_other') return ['id' => 'du_other', 'status' => 'warning_under_review', 'amount' => 500, 'currency' => 'usd', 'livemode' => false];
+    return $s->request($verb, $path, $data, $request);
+};
+$run();
+same('One page, a fresh read after the live event and no restored deadline or repeated notice',
+    [[[$since, null]], ['du_live', 'du_live'], [810], [], 1], [$pages, $reads, $gateway::openDisputes(), $gateway::evidenceDue(), count($noticesTo(99))]);
+Carbon::setTestNow(now()->addMinutes(5));
+$run(); $run();
+same('A failed page resumes after the last case with the original cutoff', [[$since, null], [$since, 'du_closed'], [$since, 'du_closed']], $pages);
+check(count($noticesTo(99)) === 2 && str_contains($noticesTo(99)[1]['url'], 'du_other'), 'A waiting payment alerts nobody and does not block a different inquiry');
+$gateway->webhook(eventRequest($later));
+$run();
+same('Only the waiting case returns and reaches the settled payment once', [['du_live', 'du_live', 'du_wait', 'du_other', 'du_wait'], [810, 811], 3],
+    [$reads, $gateway::openDisputes(), count($noticesTo(99))]);
+$calls = count($GLOBALS['stripeCalls']);
+$run();
+same('A completed check makes no further requests', $calls, count($GLOBALS['stripeCalls']));
+
+// A key refusal leaves the whole page queued. Even ten unsettled cases must leave room for discovery.
+$continuity->update(['value' => json_encode(['account' => 'acct_fixture', 'mode' => 'live'])]);
+$batch = array_map(fn ($n) => ['id' => 'du_' . $n, 'status' => 'under_review'], range(1, 10));
+$firstNine = array_column(array_slice($batch, 0, 9), 'id');
+$work = []; $refused = false;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($batch, &$work, &$refused) {
+    if ($path === '/disputes') {
+        $work[] = $data['limit'];
+        return isset($data['starting_after']) ? ['has_more' => false, 'data' => [['id' => 'du_gone', 'status' => 'needs_response']]]
+            : ['has_more' => true, 'data' => $batch];
+    }
+    if ($path === '/payment_intents/pi_pending') return ['id' => 'pi_pending', 'metadata' => ['invoice_id' => '812', 'ae_stripe_gateway' => '1']];
+    $work[] = basename($path);
+    if (!$refused) { $refused = true; throw new StripeFixtureError(403); }
+    if ($path === '/disputes/du_gone') throw new StripeFixtureError(404, ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']]);
+    return ['id' => basename($path), 'payment_intent' => 'pi_pending', 'status' => 'under_review'];
+};
+$run();
+same('Live mode gets its own check and the first permission refusal stops it', [10, 'du_1'], $work);
+$work = [];
+$run();
+same('Nine waiting cases precede one new case', [...$firstNine, 1, 'du_gone'], $work);
+$work = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
+    $work[] = basename($path);
+    return ['id' => basename($path), 'status' => 'won'];
+};
+$run(); $run();
+same('Waiting cases rotate behind the untried case and the missing one is gone', ['du_10', ...$firstNine], $work);
+$continuity->delete();
+Carbon::setTestNow();
+
 // A bundled payment can reach this webhook both before and after the move.
 [$i, $s] = $setup(2000, 20);
 $bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);

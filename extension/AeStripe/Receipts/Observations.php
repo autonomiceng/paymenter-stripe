@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -27,21 +27,84 @@ final class Observations
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns, private Settings $settings) {}
 
+    /** One page per scheduled run. A case waiting for local settlement must not hold up later pages. */
+    public function checkOpenDisputes(): void
+    {
+        $gateway = Settings::gatewayQuery()->first();
+        $state = $this->settings->storedContinuityState($gateway);
+        if (!isset($state['account'], $state['mode'])) return;
+        $scope = $state['mode'] . ':' . $state['account'];
+        $key = ['key' => 'ae_stripe_dispute_scan'];
+        $scan = json_decode($gateway->settings()->where($key)->first()?->value ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if (($scan['done'] ?? null) === $scope || !BundledGateway::takesPayments()) return;
+        if (($scan['scope'] ?? null) !== $scope) {
+            $scan = ['scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true, 'waiting' => []];
+        }
+
+        // Leave one of the ten slots for discovery even if every earlier case still has to wait.
+        $first = array_slice(array_keys($scan['waiting']), 0, $scan['more'] ? 9 : 10);
+        if ($this->checkDisputeIds($scan['waiting'], $first) && $scan['more']) {
+            try {
+                $params = ['limit' => 10 - count($first), 'created' => ['gte' => $scan['since']]];
+                if ($scan['after']) $params['starting_after'] = $scan['after'];
+                $page = $this->client->request('get', '/disputes', $params);
+                abort_unless(is_array($page->data ?? null) && is_bool($page->has_more ?? null), 409);
+                $last = end($page->data)->id ?? null;
+                abort_unless(!$page->has_more || ($last && $last !== $scan['after']), 409);
+                $open = [];
+                foreach ($page->data as $case) {
+                    abort_unless(is_string($case->status ?? null) && is_string($case->id ?? null), 409);
+                    if (DisputeRead::pending($case)) $open[] = $case->id;
+                }
+                $scan['after'] = $last;
+                $scan['more'] = $page->has_more;
+                $scan['waiting'] += array_fill_keys($open, true);
+                $this->checkDisputeIds($scan['waiting'], $open);
+            } catch (\Throwable $e) {
+                ErrorRead::report($e, 'open dispute list');
+            }
+        }
+        if (!$scan['more'] && !$scan['waiting']) $scan = ['done' => $scope];
+        $gateway->settings()->updateOrCreate($key, ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
+    }
+
+    /** False stops this run on an account-wide failure. Only the individual cases that must wait go to the back. */
+    private function checkDisputeIds(array &$waiting, array $ids): bool
+    {
+        foreach ($ids as $id) {
+            try {
+                $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute);
+                unset($waiting[$id]);
+            } catch (\Throwable $e) {
+                ErrorRead::report($e, 'open dispute check');
+                $error = $e instanceof RequestException ? $e->error : null;
+                if ($error?->stopsRun()) return false;
+                unset($waiting[$id]);
+                if (!$error?->missing()) $waiting[$id] = true;
+            }
+        }
+        return true;
+    }
+
     public function recordReceiptReversalEvent($object, EntryKind $kind): void
     {
         $id = $object->id ?? '';
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
-        // The signed event locates the receipt; only canonical state is recorded below.
+        // Neither a list page nor a webhook can tell us whether staff have since submitted evidence.
+        if ($kind === EntryKind::Dispute) {
+            $object = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
+            abort_unless(($object->id ?? null) === $id, 409);
+        }
         $paymentId = $this->paymentIntentOf($object);
         if (!$owned = $this->ownedPayment($paymentId)) {
-            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id, array_filter([$paymentId, $object->charge ?? null]));
+            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($object, $paymentId);
             return;
         }
         [$invoice, , $bundled] = $owned;
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
-        $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
-        $latestPayment = $this->paymentIntentOf($latest);
+        $latest = $kind === EntryKind::Refund ? $this->client->request('get', '/refunds/' . $id) : $object;
+        $latestPayment = $kind === EntryKind::Refund ? $this->paymentIntentOf($latest) : $paymentId;
         PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
             abort_unless(($latest->id ?? null) === $id, 409);
             if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
@@ -61,12 +124,12 @@ final class Observations
     }
 
     /** A shared Stripe account can take payments elsewhere. Tell staff without claiming the payment. */
-    private function noticeOtherDispute(string $id, array $refs): void
+    private function noticeOtherDispute(object $dispute, ?string $paymentId): void
     {
+        $id = $dispute->id;
+        $refs = array_filter([$paymentId, $dispute->charge->id ?? $dispute->charge ?? null]);
         // A bundled payment is already known even while the move prevents us from claiming it.
         if (InvoiceTransaction::whereIn('transaction_id', $refs)->whereNotNull('gateway_id')->exists()) return;
-        $dispute = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
-        abort_unless(($dispute->id ?? null) === $id, 409);
         $state = DisputeRead::classify($dispute);
         if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
 
@@ -114,7 +177,7 @@ final class Observations
     /** The PaymentIntent a Stripe refund, dispute or fraud warning is about. Some name only its charge. */
     private function paymentIntentOf(object $object): ?string
     {
-        $paymentId = $object->payment_intent ?? null;
+        $paymentId = $object->payment_intent ?? $object->charge->payment_intent ?? null;
         if ($paymentId || !is_string($object->charge ?? null)) return $paymentId;
         $charge = $this->client->request('get', '/charges/' . $object->charge);
         abort_unless(($charge->id ?? null) === $object->charge, 409);

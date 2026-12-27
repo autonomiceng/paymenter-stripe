@@ -162,7 +162,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
             $this->afterPayment->retrySavedMethodNotices();
         })
             ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
-        app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->returns->retryReceiptReturns())
+        app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
+            $this->returns->retryReceiptReturns();
+            $this->observations->checkOpenDisputes();
+        })
             ->name('ae-stripe:receipt-returns')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(fn () => $this->fees->retryPaymentFees())
             ->name('ae-stripe:payment-fees')->hourly()->onOneServer()->withoutOverlapping(55));
