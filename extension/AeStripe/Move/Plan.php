@@ -54,8 +54,8 @@ final class Plan
                 : 'Moves ' . $cards . ' from the removed Stripe Gateway to AE Stripe.',
             'period' => 'Payments started in the last 3 days',
             'checkouts' => 'Open checkouts matched to invoices are cancelled. Customers can retry from their invoice.',
-            'review' => 'Review uncertain matches and missing payments in Invoices.',
-            'refund' => 'Refund pre-move payments only in the Stripe Dashboard.',
+            'review' => 'Review missing payments, and any checkout left open, in Invoices.',
+            'refundInstructions' => 'Refund pre-move payments only in the Stripe Dashboard.',
             'undo' => 'Undo ends when AE Stripe takes a payment or saves a card.',
         ];
     }

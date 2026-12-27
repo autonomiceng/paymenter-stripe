@@ -31,7 +31,7 @@
                     <li class="mt-2">{{ $lines['review'] }}</li>
                 </ul>
             </div>
-            <p>{{ $lines['refund'] }}</p>
+            <p>{{ $lines['refundInstructions'] }}</p>
             <p>{{ $lines['undo'] }}</p>
             <x-slot name="footer">
                 <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move') }}" class="fi-modal-footer-actions">

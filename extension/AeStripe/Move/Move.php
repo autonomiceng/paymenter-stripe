@@ -221,12 +221,12 @@ final class Move
             if (!$checkout && IntentRead::classify($intent) !== IntentRead::Succeeded) continue;
             $invoice = Invoice::find($id);
             if (!$invoice || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) continue;
-            if ($checkout && Reviews::paymentReview($intent->id, $invoice->id)) continue;
+            if ($checkout && Reviews::checkoutReviewed($intent->id, $invoice->id)) continue;
             if ($checkout && self::matchesInvoice($intent, $invoice)) $intent = $this->closeCheckout($invoice, $intent->id);
             if (self::openCheckout($intent)) {
                 PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Reviews::recordPaymentReview($current, $intent,
                     'Unfinished Stripe checkout ' . $intent->id,
-                    'Verify the customer, amount and currency in Stripe before cancelling or recording this payment.'));
+                    'Verify the customer, amount and currency in Stripe before cancelling or recording this payment.', unfinishedCheckout: true));
                 yield 'Review an unfinished checkout on invoice ' . ($invoice->number ?: $invoice->id) . '.';
             } elseif (IntentRead::classify($intent) === IntentRead::Succeeded && !isset($intent->metadata->ae_stripe_gateway)
                 && ($intent->metadata->invoice_id ?? null) === $id) {

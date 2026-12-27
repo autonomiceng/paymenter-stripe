@@ -204,6 +204,15 @@ foreach ($open as $id => $row) {
     same('Only uncertain matches and confirmed open checkouts get a single invoice review: ' . $id,
         (int) $review, $reviews((int) $row->metadata->invoice_id, $id));
 }
+// The customer can still finish a checkout Stripe refused to cancel. Even repeated delivery needs just one new alert.
+$notified = count(notices());
+$paid = $intent('pi_refused', 33, 'succeeded');
+$gateway->webhook(eventRequest($paid));
+$gateway->webhook(eventRequest($paid));
+$amounts = App\Models\Audit::where('event', 'ae_stripe_payment_review')->where('auditable_id', 33)
+    ->where('new_values->payment_intent_id', $paid->id)->orderBy('id')->get()->pluck('new_values.amount_minor')->all();
+same('A later success alerts staff once more and leaves the unmarked payment for them to record', [[0, 2000], [$staff->id], false],
+    [$amounts, array_column(array_slice(notices(), $notified), 'user_id'), isset(payments()['33:pi_refused'])]);
 $gateway->undoMoveFromBundled();
 check($open['pi_action']->status === 'canceled' && payments() === $before, 'Undo reopens no checkout and changes no payment');
 $GLOBALS['stripeHandler'] = $stripe;
