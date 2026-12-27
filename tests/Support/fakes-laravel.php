@@ -36,6 +36,7 @@ namespace Illuminate\Support\Facades {
     }
     class RateLimiter {
         public static $limiters = [];
+        public static function tooManyAttempts($key, $limit) { return false; } // Real limits: tests/card-throttle.php.
         public static function for($name, $callback) { self::$limiters[$name] = $callback; }
     }
     class Schedule {

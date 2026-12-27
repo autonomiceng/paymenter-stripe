@@ -47,6 +47,7 @@ try {
     const until = await pageSignal(page);
     const errors = [];
     let rejectStripe = false;
+    let verifyEmail = false;
     let holdConsent = false;
     const pendingConsent = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -109,11 +110,13 @@ try {
         }
         if (url.pathname.endsWith('setup-confirm')) {
             assert.deepEqual(route.request().postDataJSON(), { intent: 'fixture-intent', confirmation_token: 'ctoken_fixture', consent: true, version: 'off_session_v3' });
+            if (verifyEmail) return route.fulfill({ status: 409, json: { redirect: '/email/verify' } });
             // The server confirms the card, and Stripe declines it.
             const ok = await page.evaluate(() => { probe.consent++; if (!probe.failConsent) probe.confirms++; return !probe.failConsent; });
             if (holdConsent) await new Promise((resolve) => pendingConsent.push(resolve));
             return route.fulfill(ok ? { status: 409, json: { message: 'Test decline. Try again.' } } : { status: 503, json: { ok } });
         }
+        if (url.pathname === '/email/verify') return route.fulfill({ contentType: 'text/html', body: '' });
         assert.equal(url.pathname, '/', 'Unexpected request');
         return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html class="dark"><head><meta name="csrf-token" content="offline"></head><body>
             ${render(false)}<script src="/livewire.js" data-csrf="offline" data-update-uri="/livewire/update" defer></script></body></html>` });
@@ -203,8 +206,13 @@ try {
     await closeForm();
     assert.equal(await page.evaluate(() => probe.active + probe.themeListeners), 0);
     assert.deepEqual(errors, [], 'No browser errors across a failed load');
+    verifyEmail = true;
+    await openForm();
+    await cardShown();
+    await press('Save card');
+    await page.waitForURL('http://setup.test/email/verify');
     console.log(`PASS: 2 open/decline/close cycles; ${counts.confirms} confirmations; ${counts.destroyed} Elements disposed`);
-    console.log('PASS: failed consent retry; failed script removal and retry');
+    console.log('PASS: failed consent retry; failed script removal and retry; email verification redirect');
 } finally {
     await browser.close();
 }

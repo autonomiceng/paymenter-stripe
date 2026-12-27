@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 // Native suite: the card route limits (CardLimits.php) through the real routes, middleware and rate limiter.
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 // Saving a card locks through a shared cache store. The limiter keeps the array store it was given at boot.
@@ -77,6 +78,7 @@ same('The failed Pay bank check counted toward the limit', 429, $addCard()->getS
 // once, however often delivered.
 Cache::store('array')->flush();
 $setupCheck = clone $setup;
+$setupCheck->metadata = clone $setup->metadata;
 [$setupCheck->status, $setupCheck->last_setup_error] = ['requires_payment_method',
     (object) ['code' => 'setup_intent_authentication_failure', 'type' => 'invalid_request_error']];
 $setupReport = fn () => $gateway->webhook(eventRequest($setupCheck, type: 'setup_intent.setup_failed', id: 'evt_setup_check'))->getStatusCode();
@@ -84,3 +86,79 @@ same('Stripe\'s report of the failed Add card bank check, and its redelivery, ar
 [$setup->status, $declines] = ['requires_payment_method', true];
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Add card bank check is answered");
 same('The failed Add card bank check counted toward the limit', 429, $addCard()->getStatusCode());
+
+// Another payment is already at its bank check before the shop pause starts.
+$inFlight = (object) ['id' => 'pi_inFlight', 'status' => 'processing', 'customer' => 'cus_owner', 'currency' => 'usd',
+    'amount' => 2000, 'amount_received' => 0, 'confirmation_method' => 'automatic',
+    'metadata' => (object) ['invoice_id' => (string) $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_attempt' => 'in_flight']];
+seedCheckoutCommand($invoice, ['key' => 'in_flight', 'intent_id' => $inFlight->id, 'state' => 'action']);
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => $path === '/payment_intents/' . $inFlight->id ? $inFlight : $addCardStripe($verb, $path, $data);
+
+// Bank checks on other accounts plus a decline here reach the shop limit, without hitting this account's or network's.
+Cache::store('array')->flush();
+Carbon::setTestNow(now());
+$beforeNotices = count(notices());
+$reportCheck = fn (string $event) => $gateway->webhook(eventRequest($setupCheck, type: 'setup_intent.setup_failed', id: $event));
+$paid = App\Models\User::forceCreate(['first_name' => 'Test', 'last_name' => 'Returning',
+    'email' => 'returning@example.test', 'password' => 'synthetic']);
+$paid->properties()->create(['key' => 'stripe_id', 'value' => 'cus_returning']);
+$imported = App\Models\Invoice::forceCreate(['user_id' => $paid->id, 'currency_code' => 'USD', 'status' => 'paid', 'due_at' => now()]);
+$imported->items()->create(['quantity' => 2, 'price' => 10, 'description' => 'Service']);
+$setupCheck->metadata->user_id = (string) $paid->id;
+$reportCheck('evt_returning');
+foreach (range(1, 6) as $number) {
+    $customer = App\Models\User::forceCreate(['first_name' => 'Test', 'last_name' => 'Card',
+        'email' => "card$number@example.test", 'password' => 'synthetic']);
+    $setupCheck->metadata->user_id = (string) $customer->id;
+    for ($n = 1; $n <= ($number === 6 ? 4 : 5); ++$n) $reportCheck("evt_wave_{$number}_$n");
+}
+Carbon::setTestNow(now()->addMinutes(20));
+$declinedAnswer($addCard(), 'The thirtieth failure is still answered');
+$pay = fn ($input) => $send('POST', '/extensions/ae-stripe/confirm', $input + ['amount' => 2000, 'save' => false]);
+$blocked = $addCard();
+$newCard = $pay(['invoice' => $invoice->id, 'confirmation_token' => 'ctoken_new', 'currency' => 'usd']);
+same('The shop limit stops Add card and Pay with a new card', [429, 429], [$blocked->getStatusCode(), $newCard->getStatusCode()]);
+same('The wait ends one hour after the first failure', 40 * 60, (int) $blocked->headers->get('Retry-After'));
+try {
+    $gateway->createBillingAgreement($owner);
+    throw new RuntimeException('Opening Add card during a wave must stop before setup');
+} catch (App\Exceptions\DisplayException $e) {
+    same('Opening also gives the card limit refusal', $blocked->getData(true)['message'], $e->getMessage());
+}
+$reportCheck('evt_wave_late');
+same('Only one notice reaches gateway staff for the wave', [$staff->id], array_column(array_slice(notices(), $beforeNotices), 'user_id'));
+auth()->login($paid);
+config(['settings.mail_must_verify' => true]);
+[$setup->metadata->user_id, $setup->customer] = [(string) $paid->id, 'cus_returning'];
+$declinedAnswer($addCard(), 'A positive imported paid invoice exempts an unverified customer from both new limits');
+$imported->items()->create(['quantity' => 1, 'price' => -20, 'description' => 'Discount']);
+same('A paid invoice with lines totalling zero does not lift the pause', 429, $addCard()->getStatusCode());
+$partial = $paid->invoices()->create(['currency_code' => 'USD', 'status' => 'pending', 'due_at' => now()]);
+$partial->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Service']);
+$partial->transactions()->create(['amount' => 5, 'transaction_id' => 'partial', 'status' => 'succeeded']);
+$declinedAnswer($addCard(), 'A successful partial payment lifts the pause even with a balance due');
+auth()->login($owner);
+config(['settings.mail_must_verify' => false]);
+[$setup->metadata->user_id, $setup->customer] = [(string) $owner->id, 'cus_owner'];
+$continued = $pay(['intent' => $inFlight->id]);
+same('Pay after a bank check can still report the payment in progress', [200, 'processing'],
+    [$continued->getStatusCode(), $continued->getData(true)['status'] ?? null]);
+Carbon::setTestNow(now()->addMinutes(40));
+$declinedAnswer($addCard(), 'The shop reopens at the end of the hour');
+Carbon::setTestNow();
+
+// A form opened before verification became required must also stop at confirmation.
+Cache::store('array')->flush();
+config(['settings.mail_must_verify' => true]);
+$before = count($GLOBALS['stripeCalls']);
+$confirm = $addCard();
+same('An unverified account goes to email verification before Stripe sees a confirmation',
+    [409, route('verification.notice'), $before],
+    [$confirm->getStatusCode(), $confirm->getData(true)['redirect'] ?? null, count($GLOBALS['stripeCalls'])]);
+same('Opening Add card also redirects before creating a setup', [route('verification.notice'), $before],
+    [$gateway->createBillingAgreement($owner), count($GLOBALS['stripeCalls'])]);
+$service = nativeService();
+$declinedAnswer($addCard(), 'An active service still permits a card update');
+$service->update(['status' => 'suspended']);
+$owner->markEmailAsVerified();
+$declinedAnswer($addCard(), 'Verifying the email permits a card update');
