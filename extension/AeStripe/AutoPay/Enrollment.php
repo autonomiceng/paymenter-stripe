@@ -30,7 +30,13 @@ final class Enrollment
         ?int $cardSetBy = null): int
     {
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
-        $agreement = self::bindableCard($user, $agreementId);
+        return self::enroll($user, self::bindableCard($user, $agreementId), $acceptedAt, $consentStaffId, $cardSetBy);
+    }
+
+    /** The caller checked account policy, ownership and binding availability under this same user lock. */
+    private static function enroll(User $user, BillingAgreement $agreement, ?int $acceptedAt = null, ?int $consentStaffId = null,
+        ?int $cardSetBy = null): int
+    {
         Attempt::stopWaiting($user);
         $generation = Account::nextAutoPayGeneration($user);
         $current = Account::autoPayDefault($user);
@@ -62,15 +68,17 @@ final class Enrollment
      */
     public static function enableFromPayment(User $user, string $card, object $metadata): void
     {
+        if (($metadata->ae_stripe_auto_pay ?? null) !== Account::AUTO_PAY_CONSENT) return;
         $generation = (string) ($metadata->ae_stripe_auto_pay_gen ?? '');
         $gateway = Settings::gatewayQuery()->first();
-        if (!$gateway || ($metadata->ae_stripe_auto_pay ?? null) !== Account::AUTO_PAY_CONSENT
-            || !preg_match('/\A\d+\z/', $generation) || !BundledGateway::takesPayments()
+        if (!$gateway || !preg_match('/\A\d+\z/', $generation) || !BundledGateway::takesPayments()
             || (int) $generation !== Account::autoPayGeneration($user) || Account::autoPayOn($user) || Rules::oneTimeOnly($user)) return;
         $agreement = BillingAgreement::where('external_reference', $card)->where('user_id', $user->id)->where('gateway_id', $gateway->id)->first();
         $customer = Customers::id($user);
         if (!$agreement || Index::savedMethodUnavailable($user, $card, $customer, $gateway)) return;
-        self::enableAutoPay($user, (int) $agreement->id, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(),
+        // The agreement lookup can ignore case. The card index compares exact references.
+        if ($card !== $agreement->external_reference) Index::assertSavedMethodBindable($user, $agreement);
+        self::enroll($user, $agreement, (int) ($metadata->ae_stripe_auto_pay_at ?? 0) ?: time(),
             (int) ($metadata->ae_stripe_auto_pay_staff ?? 0) ?: null);
     }
 
@@ -162,12 +170,10 @@ final class Enrollment
                     Account::rememberAutoPayCard($user, (int) $agreement->id);
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }
-                if (!$current) {
-                    $services = self::enableAutoPay($user, (int) $agreement->id, time(), consentStaffId: $staffId);
-                    return ['enabled' => true, 'turned_on' => true, 'services' => $services];
-                }
-                $services = self::enableAutoPay($user, (int) $agreement->id, cardSetBy: $staffId);
-                return ['enabled' => true, 'turned_on' => false, 'services' => $services];
+                if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
+                $services = $current ? self::enroll($user, $agreement, cardSetBy: $staffId)
+                    : self::enroll($user, $agreement, time(), consentStaffId: $staffId);
+                return ['enabled' => true, 'turned_on' => !$current, 'services' => $services];
             }));
     }
 

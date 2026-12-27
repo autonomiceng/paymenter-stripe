@@ -120,6 +120,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
             [$rules::ONE_TIME_PAYMENT, fn () => $gateway->chargeAccepted($invoice, 20, $old)],
             [$rules::ONE_TIME_ONLY, fn () => $gateway->turnOnAutoPayAndPay($user, $old, [[$invoice, '20']], $consent)],
             [$rules::ONE_TIME_ONLY, fn () => $gateway->saveAutoPayDefault($post(['enabled' => true, 'agreement_id' => $old->id, 'consent' => true, 'version' => $consent]))],
+            [$rules::ONE_TIME_ONLY, fn () => $gateway->staffSetAutoPayCard($user, $old, 99, customerAgreed: true)],
         ];
         $assert(!$gateway->autoPayOffered($user), 'The pay dialog does not offer Auto Pay.');
         foreach ($words as $index => [$expected, $act]) {
