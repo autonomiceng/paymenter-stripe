@@ -33,11 +33,12 @@ final class Setup
         return route('verification.notice');
     }
 
-    public function createBillingAgreement($user)
+    public function createBillingAgreement($user, ?int $replaces = null)
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
+        if ($replaces !== null && !Account::autoPayCharges($user, $replaces)) throw new DisplayException(Index::CHANGED_RETRY);
         CardLimits::checkNewCard($user->id);
         if ($url = $this->verificationUrl($user)) return $url;
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
@@ -49,7 +50,7 @@ final class Setup
                 'user_id' => $user->id,
                 'is_billing_agreement' => '1',
                 'ae_stripe_gateway' => '1',
-            ],
+            ] + ($replaces === null ? [] : ['ae_stripe_replaces' => (string) $replaces]),
             'usage' => 'off_session',
             'customer' => $customer->id,
             // Auto Pay charges a saved card or Link later, so the form offers only those.
@@ -62,7 +63,7 @@ final class Setup
             'currency' => strtolower((string) config('settings.default_currency', 'usd')),
             'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
             'saveConsentVersion' => Saving::SAVE_CONSENT,
-            'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
+            'replaces' => $replaces, 'autoPay' => $replaces ? Account::autoPayConsent() : null]);
     }
 
     public function setupAgreement(Request $request)
@@ -100,25 +101,32 @@ final class Setup
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'confirmation_token' => 'required|string|regex:/^ctoken_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',
+            'replaces' => 'sometimes|integer|min:1',
         ]);
         abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
         $user = User::findOrFail(Auth::id());
         if (Rules::oneTimeOnly($user)) return response()->json(['message' => Rules::ONE_TIME_ONLY], 409);
+        $replaces = $request->input('replaces');
+        if ($replaces !== null && $request->input('auto_pay_version') !== Account::AUTO_PAY_CONSENT) {
+            return response()->json(['message' => Account::AUTO_PAY_TERMS_CHANGED], 409);
+        }
+        $autoPay = Account::autoPayIntentConsent($user, $replaces !== null);
+        if ($replaces !== null && !Account::autoPayCharges($user, (int) $replaces)) return response()->json(['message' => Index::CHANGED_RETRY], 409);
         if ($refusal = CardLimits::checkNewCard($user->id, $request)) return $refusal;
         if ($url = $this->verificationUrl($user)) return response()->json(['message' => self::VERIFY_EMAIL, 'redirect' => $url], 409);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
         abort_unless(($intent->metadata->user_id ?? null) == Auth::id()
             && ($intent->metadata->is_billing_agreement ?? null) === '1'
             && Customers::owns($user, $intent), 403);
-        abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
+        abort_unless(($intent->metadata->ae_stripe_replaces ?? '') === (string) $replaces
+            && in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
         // Record the versioned terms and authenticated acceptance before confirmation.
         $this->client->request('post', '/setup_intents/' . $intent->id, ['metadata' => [
             'ae_stripe_setup_consent' => Saving::SAVE_CONSENT,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),
-            // Always sent: an empty value clears the staff member of an earlier try.
             'ae_stripe_setup_consent_staff' => (string) Account::actingStaff(),
-        ]]);
+        ] + $autoPay]);
         try {
             $intent = $this->client->request('post', '/setup_intents/' . $intent->id . '/confirm', [
                 'confirmation_token' => $request->input('confirmation_token'),
@@ -140,32 +148,31 @@ final class Setup
     private function accountSetupIntent($user, array $data)
     {
         $digest = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
-        $reserve = function (?string $completedKey = null) use ($user, $digest) {
-            return ExtensionLocks::user($user->id, function () use ($user, $digest, $completedKey) {
+        $reserve = function (?string $previousKey = null) use ($user, $digest) {
+            return ExtensionLocks::user($user->id, function () use ($user, $digest, $previousKey) {
                 $owner = User::where('id', $user->id)->firstOrFail();
                 $attempt = Claim::setup($owner);
-                // An unanswered request whose key expired starts over: a spare setup at Stripe has no consent and saves no card.
-                if ($attempt && $attempt->key !== $completedKey && (isset($attempt->intent) || Claim::live($attempt->created))) {
-                    abort_unless(isset($attempt->intent) || $attempt->digest === $digest, 409);
-                    return $attempt;
-                }
+                // An unanswered request for another setup, or whose key expired, starts over: a spare setup at Stripe has no
+                // consent and saves no card.
+                if ($attempt && $attempt->key !== $previousKey
+                    && (isset($attempt->intent) || ($attempt->digest === $digest && Claim::live($attempt->created)))) return $attempt;
                 return Claim::reserveSetup($owner, $digest);
             });
         };
         $attempt = $reserve();
         while (isset($attempt->intent)) {
             $intent = $this->client->request('get', '/setup_intents/' . $attempt->intent);
-            if (in_array($intent->status, ['succeeded', 'canceled'], true)) {
-                // Only rotate the terminal attempt we inspected; another opener may have advanced it.
-                $attempt = $reserve($attempt->key);
-                continue;
+            if (!in_array($intent->status, ['succeeded', 'canceled'], true)) {
+                abort_unless($intent->customer === $data['customer']
+                    && ($intent->metadata->user_id ?? null) == $user->id
+                    && ($intent->metadata->is_billing_agreement ?? null) === '1'
+                    && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
+                abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
+                // The old card identifies a Replace for its whole lifetime. An Add has no old card.
+                if (($intent->metadata->ae_stripe_replaces ?? null) === ($data['metadata']['ae_stripe_replaces'] ?? null)) return $intent;
             }
-            abort_unless($intent->customer === $data['customer']
-                && ($intent->metadata->user_id ?? null) == $user->id
-                && ($intent->metadata->is_billing_agreement ?? null) === '1'
-                && ($intent->metadata->ae_stripe_gateway ?? null) === '1', 409);
-            abort_unless(in_array($intent->status, ['requires_payment_method', 'requires_confirmation', 'requires_action'], true), 409);
-            return $intent;
+            // Only rotate the attempt we inspected; another opener may have advanced it.
+            $attempt = $reserve($attempt->key);
         }
         // The retry key is committed before HTTP, so a lost answer is replayed. A late one cannot replace a newer claim.
         $intent = $this->client->request('post', '/setup_intents', $data, $attempt->key);

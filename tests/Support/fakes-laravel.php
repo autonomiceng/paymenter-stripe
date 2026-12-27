@@ -94,7 +94,7 @@ namespace Illuminate\Support\Facades {
             'ae_stripe_card_reservations' => new \KeyedQuery($name, ['user_id', 'reference'], []),
             'ae_stripe_card_removals' => new \KeyedQuery($name, ['user_id', 'clicked', 'reference'], ['detached' => false]),
             'ae_stripe_card_methods' => new \KeyedQuery($name, ['user_id', 'reference'], ['identity' => null, 'save_id' => null,
-                'missing' => false, 'removing' => null, 'removed' => false]),
+                'missing' => false, 'removing' => null, 'removed' => false, 'replaced_by' => null]),
             'ae_stripe_card_notices' => new \CardNoticeQuery, 'ae_stripe_auto_pay' => new \KeyedQuery($name, 'user_id', ['generation' => 0]
             + array_fill_keys(['card_id', 'consent_version', 'consented_at', 'consent_generation', 'consent_staff_id', 'card_set_by', 'card_set_at'], null)),
             'ae_stripe_payment_reviews' => new \KeyedQuery($name, 'intent_id', ['accounted_at' => null]),

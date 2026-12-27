@@ -81,6 +81,68 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
         && !isset(ExtensionHelper::$agreements['pm_consent']), 'Setup persistence refuses ' . $key . ' without an agreement');
     $target->$key = $saved;
 }
+// Add and Replace can only confirm their own setups.
+(function () use ($gateway, $user, $agreementIntent, $confirm) {
+    $tables = DB::$tables; $previous = Http::$handler; $agreements = ExtensionHelper::$agreements;
+    $service = \App\Models\Service::$row;
+    $renewing = \App\Models\Service::$row = new \App\Models\Service;
+    $renewing->plan->type = 'recurring'; $renewing->subscription_id = null;
+    $replace = ['replaces' => 19, 'auto_pay_version' => $gateway::AUTO_PAY_CONSENT];
+    $old = ['id' => 19, 'user_id' => 7, 'gateway_id' => 2, 'external_reference' => 'pm_old', 'name' => 'Visa **** 4242',
+        'type' => 'visa', 'expiry' => '2030-05-31', 'deleted_at' => null];
+    $card = fn ($id, $fingerprint) => (object) ['id' => $id, 'type' => 'card', 'customer' => 'cus_owner',
+        'card' => (object) ['fingerprint' => $fingerprint, 'brand' => 'visa', 'last4' => '4242', 'exp_month' => 6, 'exp_year' => 2032]];
+    foreach (['return', 'webhook', 'same', 'off', 'changed', 'reselected', 'failed', 'add'] as $case) {
+        clearCardRecords($user);
+        ExtensionHelper::$agreements = ['pm_old' => $old];
+        $renewing->billing_agreement_id = 19;
+        seedAutoPay($user, 19);
+        seedRenewalSchedule(new \App\Models\Invoice($user), ['agreement_id' => 19, 'state' => \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::Waiting]);
+        $agreementIntent->status = 'requires_payment_method';
+        $agreementIntent->metadata = (object) ['is_billing_agreement' => '1', 'user_id' => '7', 'ae_stripe_gateway' => '1'];
+        if ($case !== 'add') $agreementIntent->metadata->ae_stripe_replaces = '19';
+        $detached = [];
+        Http::$handler = function ($verb, $path, $data) use ($previous, $card, $case, &$detached) {
+            if (str_ends_with($path, '/detach')) { $detached[] = basename(dirname($path)); return (object) ['customer' => null]; }
+            if ($path === '/payment_methods/pm_other') return $card('pm_other', 'other');
+            if ($path === '/payment_methods/pm_old') return $card('pm_old', 'old');
+            if ($path === '/payment_methods/pm_consent' && $case !== 'webhook') return $card('pm_consent', $case === 'same' ? 'old' : 'new');
+            return $previous($verb, $path, $data);
+        };
+        if ($case === 'return') {
+            $before = count(Http::$calls);
+            check($confirm(['replaces' => 20] + $replace)['status'] === 409 && $confirm(['auto_pay_version' => 'old'] + $replace)['status'] === 409
+                && count(Http::$calls) === $before, 'Only the present Auto Pay card and current terms can start a replacement');
+        }
+        if ($case === 'return') rejects(fn () => $confirm(), 'HTTP 409');
+        if ($case === 'add') rejects(fn () => $confirm($replace), 'HTTP 409');
+        $confirm($case === 'add' ? [] : $replace);
+        if ($case === 'failed') $agreementIntent->status = 'requires_payment_method';
+        if ($case === 'off' || $case === 'reselected') $gateway->turnOffAutoPay($user);
+        if ($case === 'reselected') $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 19, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
+        if ($case === 'changed') {
+            ExtensionHelper::$agreements['pm_other'] = ['id' => 20, 'external_reference' => 'pm_other'] + $old;
+            $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 20, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
+        }
+        $mail = fn () => count(array_filter(DB::$tables['ae_stripe_outbox'] ?? [], fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:on:customer'));
+        $sent = $mail(); $payments = ExtensionHelper::$payments;
+        $webhook = fn () => $gateway->webhook(eventRequest($agreementIntent, type: 'setup_intent.succeeded'));
+        if ($case === 'webhook') $webhook();
+        $result = $gateway->setupAgreement(new Request(['setup_intent' => $agreementIntent->id]));
+        if ($case !== 'failed') $webhook();
+        $moved = in_array($case, ['return', 'webhook'], true);
+        $expected = match ($case) { 'return', 'webhook' => 4, 'off' => null, 'changed' => 20, default => 19 };
+        same("Replace ($case) keeps the last choice, the right cards and one email per move without paying",
+            [$expected, $expected, $moved, !in_array($case, ['failed', 'same']), $moved ? ['pm_old'] : ($case === 'same' ? ['pm_consent'] : []),
+                (int) $moved, true, $case === 'failed' ? 'danger' : 'success'],
+            [$gateway->autoPayDefault($user)['agreement_id'] ?? null, $renewing->billing_agreement_id, isset(ExtensionHelper::$agreements['pm_old']['deleted_at']),
+                isset(ExtensionHelper::$agreements['pm_consent']), $detached, $mail() - $sent, ExtensionHelper::$payments === $payments, $result['type']]);
+        if ($case === 'same') same('Same card refreshes expiry without cancelling a renewal retry', ['2032-06-30', 'waiting'],
+            [ExtensionHelper::$agreements['pm_old']['expiry'], DB::table('ae_stripe_renewals')->where('invoice_id', 12)->first()->state]);
+    }
+    DB::$tables = $tables; Http::$handler = $previous; ExtensionHelper::$agreements = $agreements; \App\Models\Service::$row = $service;
+})();
+
 $agreementIntent->metadata->ae_stripe_setup_consent_user = '99';
 check(invoke($gateway, 'setupBillingAgreement', $agreementIntent->id, false) === false, 'Consent recorded for another user cannot persist');
 rejects(fn () => $confirm(), 'HTTP 409');

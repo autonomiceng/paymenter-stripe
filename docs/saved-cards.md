@@ -70,6 +70,20 @@ before the confirmation gives the answer `Gone`. Nothing was charged, so the cal
 try another copy. On any other exception, stop and never try another copy: a `PaymentPendingException` may still take the
 money. Compare the type, never the message.
 
+## Removal after replacement
+
+[Replace](auto-pay.md#replacing-the-auto-pay-card) creates a setup for the old agreement ID. Only another
+Replace for that card can reuse it. Add card has a separate setup. Confirmation records versioned consent
+without changing the setup's purpose. The bank return and webhook share the same save receipt. The new card, consent,
+service links and old card's `replaced_by` mark commit together. The old card stays listed until removal
+succeeds. The gateway tries immediately after commit and retries every five minutes. Before detaching it
+checks that the new card is still saved and that no Auto Pay choice or service still uses the old card.
+A cancelled service does not block removal.
+If either check fails, the old card stays. Once detaching starts, the gateway finishes that removal even if
+the new card is removed too. A copy of the old card saved after that stays. If staff chose the old card for a
+service since, the removal ends and the card stays saved and usable.
+An unanswered detach is checked at Stripe before another try.
+
 ## Copies, removal and cleanup
 
 The native agreement is the selectable payment method. A bundled Stripe import can be listed and bound
@@ -81,7 +95,7 @@ customer (`consent_staff_id`); receipts survive removal and user deletion.
 Saving a card reuses the newest local agreement with the same Stripe fingerprint, for the same Paymenter user,
 Stripe customer and AE Stripe gateway, skipping one that is being removed; a card without a fingerprint matches nothing. Link saves match the full
 Stripe Link account email, ignoring case; billing email and masked labels never identify an account. Other
-method types never match. A match leaves service bindings and Auto Pay as they are. Existing
+method types never match. In Add card, a match leaves service bindings and Auto Pay as they are. Existing
 duplicates and attached Stripe methods remain intact for provider references and Auto Pay. Every verified copy
 receives the expiry and consent refresh, including verified receipt-only incoming copies that provider
 subscriptions may still charge. Once a save binds to an older agreement, its own incoming copy, which no local

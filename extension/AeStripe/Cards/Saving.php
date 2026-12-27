@@ -26,7 +26,7 @@ final class Saving
     /** Saving a card for later charges: "Save this card" in the pay dialog, or Save card in the Add card dialog. */
     public const SAVE_CONSENT = 'off_session_v3';
 
-    public function __construct(private Client $client) {}
+    public function __construct(private Client $client, private Removal $removal) {}
 
     /** Asks Stripe whether this user's live agreement can still be charged. Reads only; docs/saved-cards.md names the contract. */
     public function checkSavedCard($user, BillingAgreement $agreement): SavedCardCheck
@@ -112,7 +112,7 @@ final class Saving
         $updates = $this->refreshSavedCopies($user, $gateway, $customer, $save, $method, $targets);
         try {
             $saved = ExtensionLocks::user($user->id, fn () => $this->bindSave($user, $gateway, $customer, $rows, $save,
-                $method, $identity, $kept, $updates, $autoPay));
+                $method, $identity, $kept, $updates, $autoPay, $consent['replacement'] ?? null));
             // The account became one-time-only while Stripe was checked: its new copy goes the way a refused save does.
             if ($saved === null) $this->refuseSave($user, $incomingId, $consent);
         } catch (UniqueConstraintViolationException $e) {
@@ -274,7 +274,7 @@ final class Saving
     }
 
     /** Bind verified copies and finish the save in the same user transaction as the agreement; null on a one-time-only account. */
-    private function bindSave($user, $gateway, $customer, $rows, $save, $method, ?string $identity, $kept, array $updates, ?object $autoPay)
+    private function bindSave($user, $gateway, $customer, $rows, $save, $method, ?string $identity, $kept, array $updates, ?object $autoPay, ?object $replacement)
     {
         // The user row read here, under the user lock, so the policy sees a closure committed while Stripe was checked.
         if (Rules::oneTimeOnly(User::where('id', $user->id)->firstOrFail())) return null;
@@ -285,11 +285,20 @@ final class Saving
             ? sprintf(self::EXPIRY_UPDATED, substr($expiry, 5, 2), substr($expiry, 0, 4))
             : 'This Link account is already saved. We updated it.') : null;
         $this->checkSave($user, $gateway, $customer, $save->incoming, $rows, array_keys($updates));
-        if (!$kept) ExtensionHelper::makeBillingAgreement($user, 'AeStripe', $data['name'], $reference, $data['type'], $data['expiry']);
+        $agreement = $kept ?? ExtensionHelper::makeBillingAgreement($user, 'AeStripe', $data['name'], $reference, $data['type'], $data['expiry']);
         foreach ($updates as $target => $change) {
             if ($change['older']) continue;
             $change['row']?->update($data);
             Index::replace($user, $target, $customer, $gateway, $identity, $save->id);
+        }
+        if ($replacement) {
+            $old = (int) $replacement->ae_stripe_replaces;
+            // The save refreshed all matching copies, including an older one Auto Pay may still use.
+            $same = collect($updates)->first(fn ($update) => $update['row']?->id == $old);
+            if (!$same) {
+                $moved = Enrollment::replaceCard($user, $old, $agreement, $this->removal, $replacement);
+                $message = $moved['message'] ?? __('Card added. Auto Pay was not changed.');
+            }
         }
         Saves::finish($user, $save, $reference, $message);
         // The card is saved with Auto Pay on, or neither; a finished save's retries return above and turn nothing on.
@@ -336,6 +345,7 @@ final class Saving
         if (!Customers::owns($user, $setupIntent)) return false;
         // Only its id: saving reads the method while its save is unfinished, and a finished save's copy may be detached.
         return $this->persistAgreement($user, (object) ['id' => $setupIntent->payment_method], ['source' => $setupIntent->id,
+            'replacement' => empty($setupIntent->metadata->ae_stripe_replaces) ? null : $setupIntent->metadata,
             'version' => $setupIntent->metadata->ae_stripe_setup_consent,
             'accepted_at' => (int) $setupIntent->metadata->ae_stripe_setup_consent_at, 'user_id' => $user->id,
             'staff_id' => (int) ($setupIntent->metadata->ae_stripe_setup_consent_staff ?? 0) ?: null]);

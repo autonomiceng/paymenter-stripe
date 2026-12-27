@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Move;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Intents, PaymentLock, Reviews};
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Ledger, Observations};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, Endpoint, ErrorRead, IntentFact, IntentRead, Money, Settings};
 
 use App\Exceptions\DisplayException;
@@ -115,6 +115,8 @@ final class Move
                 ExtensionHelper::call($row, 'disabled', [$row], mayFail: true);
                 $row->delete();
             }
+            // Disputes may have opened while the bundled gateway was back in charge.
+            Observations::restartDisputeScan($fork);
             return DB::table('ae_stripe_moves')->insertGetId(['fork_gateway_id' => $fork->id,
                 'bundled_gateway_ids' => json_encode($installed->pluck('id')->values()->all()), 'agreement_ids' => json_encode((object) $agreements),
                 'moved_by' => $staffId, 'moved_at' => time()]);

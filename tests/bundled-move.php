@@ -221,6 +221,7 @@ $recent = [];
 // A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
 // and turns off only Stripe Gateway's webhook.
 $calls = count($GLOBALS['stripeCalls']);
+$nativeGateway->settings()->updateOrCreate(['key' => 'ae_stripe_dispute_scan'], ['encrypted' => true, 'value' => json_encode(['done' => 'live:acct_fixture'])]);
 [$code, $lines] = $command(['--yes' => true]);
 same('The command moves the live cards of both sources without reading them', [0, []],
     [$code, array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => str_starts_with($call[1], '/payment_methods/'))]);
@@ -229,6 +230,18 @@ same('Only the endpoint at Stripe Gateway\'s exact address is turned off', [['/w
     array_map(fn ($call) => [$call[1], $call[2]], $posts));
 check(Gateway::withTrashed()->find($bundled->id)->trashed() && $owners() === array_fill(0, 4, $nativeGateway->id), 'Every card of both sources, the removed one too, is AE Stripe\'s');
 same('After the move only AE Stripe is offered', [['AeStripe'], ['AeStripe']], $listed());
+// The previous move finished its check. The new one must find cases opened in between.
+$GLOBALS['stripeHandler'] = $disputes = fn ($verb, $path) => match ($path) {
+    '/disputes' => ['has_more' => false, 'data' => [['id' => 'du_move', 'status' => 'needs_response']]],
+    '/disputes/du_move' => ['id' => 'du_move', 'payment_intent' => 'pi_unread'],
+    '/payment_intents/pi_unread' => throw new StripeFixtureError(404, ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']]),
+};
+$calls = count($GLOBALS['stripeCalls']);
+invoke($gateway, 'checkOpenDisputes'); invoke($gateway, 'checkOpenDisputes');
+same('A new Move restarts the check and a missing payment keeps its dispute waiting',
+    ['/disputes', '/disputes/du_move', '/payment_intents/pi_unread', '/disputes/du_move', '/payment_intents/pi_unread'],
+    array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
+$GLOBALS['stripeHandler'] = $stripe;
 same('A completed move leaves Invoices clear', '', trim($banner()));
 same('The move count includes both sources and excludes removed cards', 3, Move::cardCount(Move::last()));
 $page('resources.gateways');
@@ -239,6 +252,15 @@ $undo = fn () => $gateway->pressUndoMove(tap(Request::create('/extensions/ae-str
 auth()->login($owner);
 rejects($undo, 'HTTP 403');
 auth()->login($staff);
+// A check that was already asking Stripe finishes only after Undo and the next Move.
+$GLOBALS['stripeHandler'] = function ($verb, $path) use ($disputes, &$late) {
+    if (!$late && $path === '/disputes/du_move') $late = Fiber::suspend();
+    return $disputes($verb, $path);
+};
+$late = false;
+$check = new Fiber(fn () => invoke($gateway, 'checkOpenDisputes'));
+$check->start();
+$GLOBALS['stripeHandler'] = $stripe;
 $undo();
 $notice = function () {
     $mailbox = app(\Filament\Notifications\NotificationMailbox::class);
@@ -257,6 +279,14 @@ $recent = [$intent('pi_missed', 33, 'succeeded'), $intent('pi_inflight', 32, 'pr
     $intent('pi_ae', 33, 'succeeded', ['ae_stripe_gateway' => '1']), $intent('pi_elsewhere', 999, 'succeeded'), $intent('pi_refunded', 35, 'succeeded', [], 2000)];
 $pageTwoFails = true;
 $result = $gateway->moveFromBundled($staff->id);
+$GLOBALS['stripeHandler'] = $disputes;
+$check->resume(true);
+$calls = count($GLOBALS['stripeCalls']);
+invoke($gateway, 'checkOpenDisputes');
+same('A fresh Move after Undo retries the waiting case and lists disputes again, whatever an earlier check saves',
+    ['/disputes/du_move', '/payment_intents/pi_unread', '/disputes', '/disputes/du_move', '/payment_intents/pi_unread'],
+    array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
+$GLOBALS['stripeHandler'] = $stripe;
 check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1
     && str_contains($html = $banner(), 'action="' . $moveUrl . '"') && str_contains($html, $undoUrl), 'A failed scan keeps what it listed, with retry and Undo');
 $page('invoice.resources.invoices');

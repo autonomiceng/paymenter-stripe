@@ -1,9 +1,8 @@
 # Auto Pay integration
 
-Saving a payment method and enabling Auto Pay are separate actions. Auto Pay is one
-account switch: on, every recurring service, current and new, renews with the account
-card; off, none do. Paying an invoice never turns it on. Customer and staff views use
-the same words.
+Auto Pay covers all recurring services on the account, including new ones. Saving a card
+or paying an invoice alone leaves Auto Pay unchanged. Customers and staff see the same
+consent terms.
 
 ## Account switch (theme integration)
 
@@ -13,10 +12,9 @@ account card, a native BillingAgreement. Read `autoPayCard($user)` for the chose
 agreement ID while Off as well as On. This preference grants no charging consent.
 Do not derive consent from boolean properties or old Stripe metadata.
 
-Show an Off switch for Auto Pay. Turning it on is the consent: confirm what it covers in
-one line, for example “Renewals for all 3 services charge Visa **** 4242.”, and keep the
-configured Terms link in its help. With one owned saved method the switch uses it; with
-more, retain their saved choice. With no choice yet, use the oldest saved method so
+Show an Off switch for Auto Pay. When asking for consent, render the text and Terms link
+from `autoPayConsent($cardLabel)`. For a new card, leave out the label. Use the only saved card
+when there is just one. With several cards, retain the customer’s choice. With no choice yet, use the oldest saved method so
 adding a new card or Link cannot silently replace the displayed card. Open invoices are not
 charged by turning it on; offer Pay now for those.
 
@@ -101,7 +99,7 @@ POST JSON to `route('extensions.gateways.ae-stripe.auto-pay-default')` with the 
 session, Accept application/json and X-CSRF-TOKEN:
 
 ```json
-{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v3"}
+{"enabled":true,"agreement_id":123,"consent":true,"version":"auto_pay_account_v4"}
 ```
 
 Send the `version` that `autoPayConsent()` returned with the words the customer saw. Every turn-on, here, in
@@ -117,7 +115,27 @@ another card alone is refused with 409, and the full On request above changes th
 On always requires the full fresh consent request above.
 A 200 returns `ok`; switch requests also return `enabled` and, when on,
 `services` (how many were linked). A 409 carries a `message` to show the customer. Preserve the
-control on errors. No default is inferred from setup completion.
+control on errors.
+
+### Replacing the Auto Pay card
+
+Offer Replace only on the account default when the gateway defines `AeStripe::REPLACE_CARD`.
+Use the default's numeric `agreement_id` even if the theme groups copies of the same card.
+
+- For a new card or Link, call `createBillingAgreement($user, $replaces)` with that ID. The usual setup
+  form displays the consent and removal notice above Replace. Keep both visible with the buttons.
+  Choosing Link also confirms replacement. Calling the method with just the user still opens Add card.
+- For a different saved card, show `autoPayConsent($cardLabel)` for the new choice and “We’ll remove
+  your old card.” Send the On request above with the new `agreement_id` and the old ID in `replaces`.
+  On success, show the returned `message` and reload the cards and Auto Pay state.
+  A 503 with a `message` means Stripe could not check the new card. Nothing changed, so the customer can try again.
+
+Replace never pays an invoice. It stops scheduled retries and switches recurring services to the new card.
+If the customer changes Auto Pay during the bank check, the card is saved and the later choice stands.
+Entering the original card again only refreshes it and keeps its renewal retry. See [removal after
+replacement](saved-cards.md#removal-after-replacement).
+
+### Consent records
 
 A recorded consent stays valid when the words change: a new `auto_pay_account_` version applies to new consents, and the
 saved one still says which words the customer saw. Words that ask for more than the old ones need the customer to agree

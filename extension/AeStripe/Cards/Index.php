@@ -56,6 +56,29 @@ final class Index
         self::scoped($user, $customer, $gateway)->where('reference', $reference)->update(['identity' => $identity, 'version' => bin2hex(random_bytes(16))]);
     }
 
+    /** The old agreement may predate the index. The mark commits with the new Auto Pay choice. */
+    public static function markReplacement(User $user, BillingAgreement $old, int $next): void
+    {
+        $customer = Customers::id($user);
+        $gateway = $old->gateway;
+        if (!self::savedMethodIndex($user, $old->external_reference, $customer, $gateway)) {
+            self::replace($user, $old->external_reference, $customer, $gateway, null, null);
+        }
+        self::scoped($user, $customer, $gateway)->where('reference', $old->external_reference)->update(['replaced_by' => $next]);
+    }
+
+    public static function replacements()
+    {
+        return DB::table('ae_stripe_card_methods')->whereNotNull('replaced_by');
+    }
+
+    /** Under the user lock: a removal that ended early no longer blocks its cards. */
+    public static function release($user, string $clicked): void
+    {
+        DB::table('ae_stripe_card_methods')->where('user_id', $user->id)->where('removing', $clicked)
+            ->update(['removing' => null, 'replaced_by' => null, 'version' => bin2hex(random_bytes(16))]);
+    }
+
     public static function removed($user, string $reference, $customer, $gateway, string $clicked): void
     {
         self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('removing', $clicked)

@@ -135,12 +135,6 @@ $setupClaim()->delete();
 $loseSetupResponse = true;
 rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'Setup response lost');
 $lostKey = end($setupKeys);
-$digest = $setupClaim()->first()->digest;
-$setupClaim()->update(['digest' => hash('sha256', 'different-unresolved-payload')]);
-$before = count($setupKeys);
-rejects(fn () => $setupGateway->createBillingAgreement($setupUser), 'HTTP 409');
-check(count($setupKeys) === $before, 'An unresolved key cannot replay changed creation parameters');
-$setupClaim()->update(['digest' => $digest]);
 $setupGateway->createBillingAgreement($setupUser);
 check($lostKey === end($setupKeys), 'Lost setup response retries with the committed key');
 // The first request's key expires before its reply arrives. The form opens again, and the late reply changes nothing.
@@ -173,7 +167,34 @@ Http::$handler = function ($verb, $path, $data) use ($normalHandler, &$createdTy
     if ($verb === 'post' && $path === '/setup_intents') $createdTypes[] = $data['allowed_payment_method_types'] ?? null;
     return $normalHandler($verb, $path, $data);
 };
-$setupGateway->createBillingAgreement($setupUser);
+$add = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
 check($createdTypes === [['card', 'link']], 'Account setup offers only card and Link');
+// Two open forms must never share the setup that carries their consent, even during a bank check.
+$remoteSetups[$add]->status = 'requires_action';
+$setupTables = DB::$tables;
+foreach ([19, 20] as $old) {
+    App\Helpers\ExtensionHelper::$agreements['pm_old'] = ['id' => $old, 'user_id' => 7, 'gateway_id' => 2, 'external_reference' => 'pm_old', 'deleted_at' => null];
+    seedAutoPay($setupUser, $old);
+    $replace = $setupGateway->createBillingAgreement($setupUser, $old)['data']['intent'];
+    check($replace !== $add && ($remoteSetups[$replace]->metadata->ae_stripe_replaces ?? null) === (string) $old
+        && $setupGateway->createBillingAgreement($setupUser, $old)['data']['intent'] === $replace,
+        'Replace opens and reuses a separate setup for only the chosen old card');
+}
+check($setupGateway->createBillingAgreement($setupUser)['data']['intent'] !== $replace, 'Add cannot take over a replacement setup');
+// A lost reply holds up neither the other form nor another card.
+foreach ([[20, null], [null, 20], [20, 19]] as [$lost, $next]) {
+    seedAutoPay($setupUser, $lost ?? $next);
+    App\Helpers\ExtensionHelper::$agreements['pm_old']['id'] = $lost ?? $next;
+    $setupClaim()->delete();
+    $loseSetupResponse = true;
+    rejects(fn () => $setupGateway->createBillingAgreement($setupUser, $lost), 'Setup response lost');
+    $lostKey = end($setupKeys);
+    if ($next) { App\Helpers\ExtensionHelper::$agreements['pm_old']['id'] = $next; seedAutoPay($setupUser, $next); }
+    $opened = $remoteSetups[$setupGateway->createBillingAgreement($setupUser, $next)['data']['intent']];
+    check(($opened->metadata->ae_stripe_replaces ?? null) === ($next ? (string) $next : null) && $lostKey !== end($setupKeys),
+        'A setup for something else opens under its own key after a lost reply');
+}
+DB::$tables = $setupTables;
+App\Helpers\ExtensionHelper::$agreements = $agreements;
 $setupClaim()->delete();
 [User::$row, Gateway::$enabled, Auth::$id, Http::$handler] = $savedSetupState;

@@ -11,6 +11,7 @@ use App\Exceptions\DisplayException;
 final class Settings
 {
     public const WEBHOOK_STATE = 'ae_stripe_webhook_continuity';
+    public const DISPUTE_SCAN = 'ae_stripe_dispute_scan';
     public const SETUP_PENDING = 'ae_stripe_setup_pending';
     private const THREE_D_SECURE_OVER = '200';
 

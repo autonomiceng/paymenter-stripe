@@ -1,13 +1,12 @@
 <form id="payment-form" class="ae-stripe-form mt-2" x-data="aeStripeSetup({
     publishableKey: @js($stripePublishableKey), currency: @js($currency),
     linkDisplay: @js($linkDisplay), intent: @js($intent), consentVersion: @js($saveConsentVersion), confirmUrl: @js(route('extensions.gateways.ae-stripe.setup-confirm')),
+    replaces: @js($replaces), autoPayVersion: @js($autoPay['version'] ?? null),
     returnUrl: @js(route('extensions.gateways.ae-stripe.setup-agreement')), csrf: @js(csrf_token()),
     name: {{ \Illuminate\Support\Js::from(auth()->user()->name) }},
     email: {{ \Illuminate\Support\Js::from(auth()->user()->email) }},
     businessName: @js($businessName)
 })">
-    {{-- No agreement sentence: choosing Link or Save card in a dialog titled Add card is the opt-in to save, and the
-         terms say how saved cards are used. Auto Pay has its own consent where it is turned on. --}}
     {{-- Link uses what the customer saved there; the wrapper keeps it above the card fields if a theme reorders the form. --}}
     <div id="setup-link" class="ae-stripe-setup-link">
         <div id="express-checkout" class="ae-stripe-express" hidden inert wire:ignore>
@@ -23,9 +22,15 @@
     </div>
     <div id="payment-element" class="ae-stripe-element mt-4" inert wire:ignore></div>
     <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400"></div>
+    @if($autoPay)
+    <div class="ae-stripe-replacement mt-4">
+        @include('gateways.ae-stripe::auto-pay-line', ['consent' => $autoPay])
+        <p class="mt-2 text-sm">{{ __('We’ll remove your old card.') }}</p>
+    </div>
+    @endif
     <button id="submit" disabled
         class="ae-stripe-submit mt-4 bg-secondary-500 text-white hover:bg-secondary py-2 px-4 rounded-md w-full bg-gradient-to-tr from-secondary via-50% via-20% via-secondary to-[#5573FD80] duration-300">
-        Save card
+        @if($autoPay) Replace @else Save card @endif
     </button>
 </form>
 @script
@@ -86,9 +91,10 @@ Alpine.data('aeStripeSetup', (config) => {
                             const response = await fetch(config.confirmUrl, {
                                 method: 'POST', signal,
                                 headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': config.csrf},
-                                // The customer chose Link or Save card in the Add card dialog, so the choice is the consent.
+                                // The card button and Link both accept the terms shown for this setup.
                                 body: JSON.stringify({intent: config.intent, confirmation_token: token.confirmationToken.id,
-                                    consent: true, version: config.consentVersion}),
+                                    consent: true, version: config.consentVersion,
+                                    ...(config.replaces ? {replaces: config.replaces, auto_pay_version: config.autoPayVersion} : {})}),
                             });
                             const result = await response.json().catch(() => ({}));
                             if (disposed) return;
