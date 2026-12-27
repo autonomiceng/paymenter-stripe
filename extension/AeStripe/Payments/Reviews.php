@@ -68,6 +68,19 @@ final class Reviews
         return ExtensionLocks::currentRead($query)->first();
     }
 
+    // An open checkout can still succeed. Reserve the unprefixed review and alert for the payment itself.
+    private static function checkoutKey(string $intentId): string
+    {
+        return 'checkout:' . $intentId;
+    }
+
+    public static function checkoutReviewed(string $intentId, int $invoiceId): bool
+    {
+        $query = DB::table('ae_stripe_payment_reviews')->where('invoice_id', $invoiceId)
+            ->whereIn('intent_id', [$intentId, self::checkoutKey($intentId)]);
+        return ExtensionLocks::currentRead($query)->exists();
+    }
+
     public static function accountFunds($invoice, object $attempt): void
     {
         // A partial payment can go straight from a hold to staff accounting, without a prior settlement review.
@@ -75,16 +88,18 @@ final class Reviews
             'reason' => $attempt->reason, 'created_at' => time(), 'accounted_at' => time()], ['intent_id'], ['accounted_at']);
     }
 
-    public static function recordPaymentReview($invoice, $intent, string $reason, string $resolution = self::REFUND_OR_CREDIT): void
+    public static function recordPaymentReview($invoice, $intent, string $reason, string $resolution = self::REFUND_OR_CREDIT,
+        bool $unfinishedCheckout = false): void
     {
-        // The caller holds the user and invoice locks. Keep one staff record and alert per invoice and PaymentIntent.
+        // The caller holds the user and invoice locks. Keep one staff record and alert per invoice and review key.
         if (in_array($reason, ['customer mismatch', 'currency mismatch', 'invoice not pending'], true)) {
             if (Attempt::find($invoice->user, $invoice)?->intent_id === $intent->id) Attempt::hold($invoice, $reason);
         }
-        $identity = ['kind' => 'ae_stripe_payment_review', 'source' => $intent->id . ':' . $invoice->id];
+        $key = $unfinishedCheckout ? self::checkoutKey($intent->id) : $intent->id;
+        $identity = ['kind' => 'ae_stripe_payment_review', 'source' => $key . ':' . $invoice->id];
         // A conflicting invoice gets its own alert but cannot take over this payment's review.
-        if (!DB::table('ae_stripe_payment_reviews')->insertOrIgnore(['intent_id' => $intent->id, 'invoice_id' => $invoice->id,
-            'reason' => $reason, 'created_at' => time()]) && (self::paymentReview($intent->id, $invoice->id) || Outbox::queued($identity))) return;
+        if (!DB::table('ae_stripe_payment_reviews')->insertOrIgnore(['intent_id' => $key, 'invoice_id' => $invoice->id,
+            'reason' => $reason, 'created_at' => time()]) && (self::paymentReview($key, $invoice->id) || Outbox::queued($identity))) return;
         Audit::create([
             'event' => 'ae_stripe_payment_review',
             'auditable_type' => $invoice->getMorphClass(), 'auditable_id' => $invoice->id,
