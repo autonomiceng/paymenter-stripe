@@ -71,6 +71,14 @@ $GLOBALS['stripeHandler'] = $stripe;
 $listed = fn () => array_map(fn ($gateways) => array_map(fn ($gateway) => $gateway->extension, $gateways),
     [App\Helpers\ExtensionHelper::getCheckoutGateways(20, 'USD', 'invoice'), App\Helpers\ExtensionHelper::getBillingAgreementGateways()]);
 $banner = fn () => (string) FilamentView::renderHook(PanelsRenderHook::CONTENT_START);
+$page = function (string $name) {
+    $route = app('router')->getRoutes()->getByName('filament.admin.' . $name . '.index');
+    if (!$route) throw new RuntimeException('Missing admin page ' . $name);
+    request()->setRouteResolver(fn () => $route);
+};
+$page('invoice.resources.invoices');
+$moveUrl = route('extensions.gateways.ae-stripe.move');
+$undoUrl = route('extensions.gateways.ae-stripe.move-undo');
 $owners = fn () => BillingAgreement::withTrashed()->orderBy('id')->pluck('gateway_id')->all();
 $reviews = fn (int $invoice, string $id) => App\Models\Audit::where('event', 'ae_stripe_payment_review')->where('auditable_id', $invoice)
     ->where('new_values->payment_intent_id', $id)->count();
@@ -97,11 +105,11 @@ same('Customers see no banner', '', trim($banner()));
 auth()->login($staff);
 $bundled->update(['enabled' => false]);
 $html = $banner();
-check(str_contains($html, 'Move to AE Stripe') && str_contains($html, '3 saved cards of 1 customer') || !print($html),
-    'Staff see the Move button and the counts of both sources, even while Stripe Gateway is disabled');
+check(str_contains($html, 'action="' . $moveUrl . '"'),
+    'Staff see the Move action on Invoices, even while Stripe Gateway is disabled');
 $bundled->update(['enabled' => true]);
 $bundled->delete();
-check(str_contains($html = $banner(), 'Move to AE Stripe') && str_contains($html, '3 saved cards') || !print($html),
+check(str_contains($banner(), 'action="' . $moveUrl . '"'),
     'Move is still offered when only removed Stripe Gateways hold saved cards');
 $bundled->restore();
 
@@ -135,33 +143,94 @@ check(!$bundled->fresh()->trashed() && $owners() === [$bundled->id, $bundled->id
     && !array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'), 'Refused moves leave every card, gateway and webhook in place');
 $endpoints[0]['status'] = 'enabled';
 
+// An old checkout can still be confirmed after the switch. The list is only a lead: ownership and status can
+// change before the individual read, and a cancellation may land even if its reply or the next read is lost.
+$open = [
+    $intent('pi_started', 33, 'requires_payment_method'), $intent('pi_confirm', 33, 'requires_confirmation'),
+    $intent('pi_action', 33, 'requires_action'), $intent('pi_bank', 33, 'processing'), $intent('pi_capture', 33, 'requires_capture'),
+    $intent('pi_ours', 33, 'requires_confirmation', ['ae_stripe_gateway' => '1']), $intent('pi_foreign', 33, 'requires_action'),
+    $intent('pi_changed', 33, 'requires_action'), $intent('pi_reassigned', 33, 'requires_action'), $intent('pi_switched', 33, 'requires_action'),
+    $intent('pi_other_invoice', 33, 'requires_confirmation'), $intent('pi_paid_part', 33, 'requires_payment_method'),
+    $intent('pi_unrelated', 999, 'requires_action'),
+];
+$open = array_column($open, null, 'id');
+$open['pi_foreign']->customer = 'cus_another';
+$open['pi_paid_part']->amount_received = 100;
+foreach ($open as $row) $row->created -= 8 * 86400;
+$events = $keys = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($stripe, $open, &$events, &$keys) {
+    if ($path === '/payment_intents' && !isset($data['created']['gte'])) {
+        check($data['created']['lte'] === Move::last()->moved_at, 'The open checkout scan stops at the original move');
+        if (!isset($data['starting_after'])) return ['data' => [$open['pi_started']], 'has_more' => true];
+        same('The next checkout page starts after the last payment read', 'pi_started', $data['starting_after']);
+        return ['data' => array_slice(array_values($open), 1), 'has_more' => false];
+    }
+    if (!preg_match('#^/payment_intents/(pi_\w+)(/cancel)?$#', $path, $match)) return $stripe($verb, $path, $data, $request);
+    $id = $match[1];
+    $row = $open[$id];
+    $events[$id][] = $verb;
+    if ($verb === 'post') {
+        check(isset($match[2]) && $data === ['cancellation_reason' => 'abandoned'] && DB::transactionLevel() === 0,
+            'Move sends only cancellation outside the transfer transaction');
+        $keys[$id][] = idempotencyKey($request);
+        $row->status = 'canceled';
+        if ($id === 'pi_confirm') throw new Illuminate\Http\Client\ConnectionException('Lost cancellation reply');
+    } elseif ($id === 'pi_action' && $row->status === 'canceled') {
+        throw new StripeFixtureError(503);
+    } elseif ($id === 'pi_changed') $row->status = 'processing';
+    elseif ($id === 'pi_reassigned') $row->customer = 'cus_another';
+    elseif ($id === 'pi_other_invoice') $row->metadata->invoice_id = '999';
+    elseif ($id === 'pi_switched') $row->metadata->ae_stripe_gateway = '1';
+    return $row;
+};
+$before = payments();
+$result = $gateway->moveFromBundled($staff->id);
+same('Only the three still open for this invoice and customer are cancelled and read back, even after a lost answer',
+    array_fill_keys(['pi_started', 'pi_confirm', 'pi_action'], ['get', 'post', 'get']),
+    array_filter($events, fn ($steps) => in_array('post', $steps, true)));
+check(count(array_unique(array_filter(array_column($keys, 0)))) === 3, 'Each cancellation has its own idempotency key');
+check($result->failed && Move::last()->finished_at === null && $owners() === array_fill(0, 4, $nativeGateway->id),
+    'A missing readback leaves the transfer in place with a retry, even after a successful POST');
+$result = $gateway->moveFromBundled($staff->id);
+check(!$result->failed && Move::last()->finished_at !== null && array_sum(array_map('count', $keys)) === 3,
+    'A retry sees the cancelled checkouts and sends no second cancellation');
+$gateway->undoMoveFromBundled();
+check($open['pi_action']->status === 'canceled' && payments() === $before, 'Undo reopens no checkout and changes no payment');
+$GLOBALS['stripeHandler'] = $stripe;
+
 // A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
 // and turns off only Stripe Gateway's webhook.
 $calls = count($GLOBALS['stripeCalls']);
 [$code, $lines] = $command(['--yes' => true]);
-same('The command moves the live cards of both sources, reading none, and leaves what moved to the banner', [0, false, []],
-    [$code, str_contains(implode(' ', $lines), 'Moved 3 saved cards'), array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => str_starts_with($call[1], '/payment_methods/'))]);
-$posts = array_values(array_filter($GLOBALS['stripeCalls'], fn ($call) => $call[0] === 'post'));
+same('The command moves the live cards of both sources without reading them', [0, []],
+    [$code, array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => str_starts_with($call[1], '/payment_methods/'))]);
+$posts = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] === 'post'));
 same('Only the endpoint at Stripe Gateway\'s exact address is turned off', [['/webhook_endpoints/we_bundled', ['disabled' => 'true']]],
     array_map(fn ($call) => [$call[1], $call[2]], $posts));
 check(Gateway::withTrashed()->find($bundled->id)->trashed() && $owners() === array_fill(0, 4, $nativeGateway->id), 'Every card of both sources, the removed one too, is AE Stripe\'s');
 same('After the move only AE Stripe is offered', [['AeStripe'], ['AeStripe']], $listed());
-check(str_contains($html = $banner(), 'Moved 3 saved cards') && str_contains($html, '/extensions/ae-stripe/move/undo') && !str_contains($html, 'Move again'),
-    'The banner shows what moved and offers Undo, not Move again');
+same('A completed move leaves Invoices clear', '', trim($banner()));
+same('The move count includes both sources and excludes removed cards', 3, Move::cardCount(Move::last()));
+$page('resources.gateways');
+check(str_contains($html = $banner(), $undoUrl) && !str_contains($html, 'action="' . $moveUrl . '"'),
+    'Only Undo remains on Gateways while the switch can still be reversed');
 // The banner's Undo, as the router hands it the signed-in user.
 $undo = fn () => $gateway->pressUndoMove(tap(Request::create('/extensions/ae-stripe/move/undo', 'POST'), fn ($request) => $request->setUserResolver(fn () => auth()->user())));
 auth()->login($owner);
 rejects($undo, 'HTTP 403');
 auth()->login($staff);
 $undo();
-same('Staff read that the undo is done', ['Move undone', 'success'],
-    (function () { $mailbox = app(\Filament\Notifications\NotificationMailbox::class); $mailbox->flush(); $last = collect($mailbox->pull())->last();
-        return [$last['title'], $last['status']]; })());
+$notice = function () {
+    $mailbox = app(\Filament\Notifications\NotificationMailbox::class);
+    $mailbox->flush();
+    return collect($mailbox->pull())->last();
+};
+same('Staff read that the undo is done', 'success', $notice()['status']);
 check(!$bundled->fresh()->trashed() && Gateway::withTrashed()->find($retired->id)->trashed() && $owners() === [$bundled->id, $bundled->id, $retired->id, $bundled->id]
     && $endpoints[2]['status'] === 'enabled' && Move::last()->undone_at !== null, 'Undo puts each source back as it was, with its cards, and the webhook on');
 same('After undo only Stripe Gateway is offered again', [['Stripe'], ['Stripe']], $listed());
 
-// The move again, after payments Stripe Gateway missed. The scan fails on its second page and Move again finishes. Nothing ties
+// Stripe Gateway missed payments. The scan fails on its second page and a retry finishes. Nothing ties
 // a payment Stripe Gateway took to an invoice here, so even one matching its open invoice is listed for staff and not recorded,
 // once however often it is seen. A processing, recorded or marked payment, or one naming no invoice here, is not listed.
 $recent = [$intent('pi_missed', 33, 'succeeded'), $intent('pi_inflight', 32, 'processing'), $intent('pi_past', 31, 'succeeded'),
@@ -169,25 +238,30 @@ $recent = [$intent('pi_missed', 33, 'succeeded'), $intent('pi_inflight', 32, 'pr
 $pageTwoFails = true;
 $result = $gateway->moveFromBundled($staff->id);
 check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1
-    && str_contains($html = $banner(), 'Move again') && str_contains($html, '/extensions/ae-stripe/move/undo'), 'A failed scan keeps what it listed, with Move again and Undo');
+    && str_contains($html = $banner(), 'action="' . $moveUrl . '"') && str_contains($html, $undoUrl), 'A failed scan keeps what it listed, with retry and Undo');
+$page('invoice.resources.invoices');
+check(str_contains($html = $banner(), $moveUrl) && !str_contains($html, $undoUrl), 'Invoices offers a retry but never Undo');
 $pageTwoFails = false;
 // Staff restore bundled delivery and pause AE Stripe before retrying the unfinished move.
 $pending = Move::last();
 $endpoints[2]['status'] = 'enabled';
 $endpoints[0]['status'] = 'disabled';
 $calls = count($GLOBALS['stripeCalls']);
-same('Move again refuses a paused destination', 1, $command(['--yes' => true])[0]);
+same('A retry refuses a paused destination', 1, $command(['--yes' => true])[0]);
 check(Move::last()->id === $pending->id && Move::last()->finished_at === null && $owners() === array_fill(0, 4, $nativeGateway->id)
     && !array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[0] === 'post'),
     'The transfer stands and the follow-up leaves bundled delivery on and the move unfinished');
 $endpoints[0]['status'] = 'enabled';
 $endpoints[0]['enabled_events'] = ['*'];
 $calls = count($GLOBALS['stripeCalls']);
-$result = $gateway->moveFromBundled($staff->id);
-check(!$result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && Move::last()->finished_at !== null && $endpoints[2]['status'] === 'disabled'
+$gateway->pressMove(tap(Request::create($moveUrl, 'POST'), fn ($request) => $request->setUserResolver(fn () => auth()->user())));
+check(str_contains($notice()['body'], 'INV-35') && Move::last()->finished_at !== null && $endpoints[2]['status'] === 'disabled'
     && [$reviews(33, 'pi_missed'), $reviews(35, 'pi_refunded')] === [1, 1] && !isset(payments()['33:pi_missed']) && !isset(payments()['35:pi_refunded'])
-    && App\Models\Invoice::find(33)->status === 'pending', 'Move again finishes; a matching payment is listed once for staff, not recorded, and a second scan adds no review');
-$read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents'))[0][2];
+    && App\Models\Invoice::find(33)->status === 'pending', 'A retry finishes; a matching payment is listed once for staff, not recorded, and a second scan adds no review');
+check(trim($html = $banner()) !== '' && !str_contains($html, $undoUrl) && trim($banner()) === '',
+    'The successful retry shows its result once on Invoices, without Undo');
+$page('resources.gateways');
+$read = array_values(array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => $call[1] === '/payment_intents' && isset($call[2]['created']['gte'])))[0][2];
 same('The scan reads payments started in the 3 days before the move, nothing expanded', [Move::last()->moved_at - 259200, Move::last()->moved_at, null],
     [$read['created']['gte'], $read['created']['lte'], $read['expand'] ?? null]);
 same('Payments Stripe Gateway recorded stay its own', [$bundled->id, $bundled->id],

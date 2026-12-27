@@ -36,14 +36,24 @@ saved cards: their services cannot renew until the cards move, so the banner off
   row is removed as its **Delete** button does. Payments stay as history. Services and Auto Pay keep the same card.
   Cards saved on AE Stripe's Stripe account keep renewing. A card saved on another account could not be charged
   before the move either: at its next renewal, its customer is asked to choose another card.
-- Last, it turns off the Stripe webhook at Stripe Gateway's address (`/extensions/stripe/webhook`) and checks Stripe
-  for successful payments started in the 3 days before the move that this store has not recorded. Nothing ties such a
-  payment to an invoice here, so AE Stripe never records one, then or when Stripe sends it later: each gets one review
-  on the invoice it names, saying what to check in Stripe and, if it is real, to record it on the invoice with no
-  gateway and its Stripe payment ID as its Transaction ID. In stock Paymenter that is **New invoice transaction** under
-  **Transactions**, with **Gateway** left empty. If either step fails, the move stands: the banner shows **Move
-  again**. It rechecks the AE Stripe webhook before turning off Stripe Gateway's webhook. If the check fails,
-  the cards stay on AE Stripe. Correct the webhook and retry with **Move again** or `php artisan ae-stripe:move`.
+- After the transfer, Move turns off Stripe Gateway's webhook at `/extensions/stripe/webhook` and cancels unfinished
+  checkouts. Customers can start again from the invoice. Move looks through payments started up to the switch,
+  including older checkouts. It only cancels a payment with no funds received that still needs a payment method,
+  confirmation or customer action. The payment must name a local invoice, match its Stripe customer and have no
+  AE Stripe marker. Move checks these details again in Stripe immediately before cancelling and reads the payment
+  afterwards, even if Stripe didn't answer the cancellation request.
+- Move also checks for successful payments started in the 3 days before the switch that the store has not recorded.
+  An invoice number alone cannot prove who took a payment. AE Stripe flags it once for staff review on the invoice,
+  even if Stripe sends it again. Check the payment in Stripe. If it belongs to that invoice, record it with no
+  gateway and its Stripe payment ID as the Transaction ID. In stock Paymenter use **New invoice transaction** under
+  **Transactions**, with **Gateway** left empty.
+
+If a check fails or Stripe doesn't confirm a cancellation, the cards stay with AE Stripe. Staff see **Retry switch**
+on admin pages. Correct any webhook problem, then retry there or run `php artisan ae-stripe:move`. The retry verifies
+the AE Stripe webhook and repeats the follow-up checks. It skips payments Stripe already cancelled. On large accounts
+the scan can take longer than a web request, so use the command if the page times out.
+
+When the switch finishes, the result appears once where you started it and stays on **Gateways** while you can undo it.
 
 With no Stripe Gateway rows or saved cards, skip Move. Verify signed delivery in test mode and refund one test
 payment in the Stripe Dashboard. Check that the invoice shows the refund exactly once. Before taking live payments,
@@ -62,12 +72,14 @@ Keep Stripe Gateway's files installed so Undo can bring its row back.
 
 ## Undo
 
-Press **Undo the move** on the banner, or run `php artisan ae-stripe:move --undo`. Each saved card goes back to the
-Stripe Gateway it came from; a row the move removed comes back, while a row removed before the move stays removed.
-Payments stay as they are. When a row comes back and Stripe has a webhook at Stripe Gateway's address, Undo first
-turns it back on: until Stripe confirms that, nothing is undone and you can press Undo again. If a row comes back and
-Stripe has no webhook there, Undo goes ahead and says how to add one. Undo is not available while AE Stripe has a payment or renewal in progress,
-and not at all once AE Stripe has recorded a payment or saved a card. Then keep AE Stripe active and keep the current
+On **Gateways**, press **Undo** and confirm with **Undo the move**, or run `php artisan ae-stripe:move --undo`.
+Each saved card goes back to its original Stripe Gateway. A gateway removed by the move comes back. One removed
+before the move stays removed. Cancelled payments stay cancelled.
+
+When a gateway comes back and Stripe has a webhook at its address, Undo first turns it back on. Until Stripe confirms
+that, nothing is undone and you can press Undo again. If Stripe has no webhook there, Undo goes ahead and says how
+to add one. Undo is not available while AE Stripe has a payment or renewal in progress. It expires once AE Stripe has
+recorded a payment or saved a card. Then keep AE Stripe active and keep the current
 database: restoring an earlier backup would lose later records while Stripe keeps the charges.
 
 ## Retiring a Stripe Gateway

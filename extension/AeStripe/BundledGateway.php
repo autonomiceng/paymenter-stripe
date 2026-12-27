@@ -52,7 +52,7 @@ final class BundledGateway
         return false;
     }
 
-    /** The admin banner: Move while a source is left; after a move, its result, Move again and Undo while they apply. */
+    /** Move and retry are visible across the admin panel. Only Gateways offers Undo. */
     public static function gatewayWarning()
     {
         $panel = Filament::getCurrentPanel();
@@ -60,9 +60,16 @@ final class BundledGateway
         if (!$panel || $panel->getId() !== 'admin' || !$user || !$user->canAccessPanel($panel) || !self::recordsPayments()) return '';
         $plan = Plan::read();
         $move = $plan ? null : Move::last();
-        $undo = $move && !Move::undoRefusal($move);
-        if (!$plan && (!$move || $move->undone_at !== null || !$undo && $move->finished_at !== null)) return '';
-        return view('gateways.ae-stripe::gateway-warning', ['plan' => $plan, 'summary' => $move ? Move::summary($move) : [],
-            'finished' => $move?->finished_at !== null, 'undo' => $undo, 'canMove' => $user->hasPermission('admin.gateways.update')]);
+        $gateways = request()->routeIs('filament.admin.resources.gateways.index');
+        $finished = $move?->finished_at !== null;
+        $justMoved = session()->pull('ae_stripe_moved', false);
+        if (!$plan && (!$move || $move->undone_at !== null || ($finished && !$gateways && !$justMoved))) return '';
+        $undo = $move && $gateways && !Move::undoRefusal($move);
+        if ($finished && !$undo && !$justMoved) return '';
+        return view('gateways.ae-stripe::gateway-warning', [
+            'plan' => $plan, 'cards' => $move ? Move::cardCount($move) : 0, 'finished' => $finished,
+            'undo' => $undo, 'restoresGateway' => $undo && json_decode($move->bundled_gateway_ids) !== [],
+            'canMove' => $user->hasPermission('admin.gateways.update'),
+        ]);
     }
 }

@@ -1,14 +1,27 @@
-<x-filament::section role="alert" :icon="$plan ? 'heroicon-o-exclamation-triangle' : 'heroicon-o-check-circle'" :icon-color="$plan ? 'warning' : 'success'">
+@use('Paymenter\Extensions\Gateways\AeStripe\Move\Plan')
+@use('Paymenter\Extensions\Gateways\AeStripe\Move\Result')
+<x-filament::section compact role="alert" :icon="$finished ? 'heroicon-o-check-circle' : 'heroicon-o-exclamation-triangle'" :icon-color="$finished ? 'success' : 'warning'">
     @if ($plan?->installed)
-        <x-slot name="heading">AE Stripe is installed but off.</x-slot>
-        <p>Customers cannot pay or save cards with AE Stripe while Stripe Gateway is installed, even when it is disabled: Paymenter still runs it, and both would handle the same Stripe payments.</p>
+        <x-slot name="heading">AE Stripe is off</x-slot>
+        <x-slot name="description">Customers can’t pay or save cards with AE Stripe while Stripe Gateway is installed.</x-slot>
     @elseif ($plan)
-        <x-slot name="heading">Saved cards are left on a removed Stripe Gateway.</x-slot>
-        <p>{{ $plan->cards }} {{ \Illuminate\Support\Str::plural('saved card', $plan->cards) }} still belong to it, so the services that renew from them cannot be charged.</p>
+        <x-slot name="heading">Saved cards are still on a removed Stripe Gateway</x-slot>
+        <x-slot name="description">Renewals can’t charge {{ Result::count($plan->cards, 'saved card') }} until you move.</x-slot>
+    @elseif (!$finished)
+        <x-slot name="heading">The switch didn’t finish.</x-slot>
+        <x-slot name="description">{{ $cards ? Result::count($cards, 'saved card') . ' moved to AE Stripe.' : 'AE Stripe now handles payments.' }}</x-slot>
+    @elseif ($cards)
+        <x-slot name="heading">{{ Result::count($cards, 'saved card') }} moved to AE Stripe.</x-slot>
+        <x-slot name="description">{{ Plan::RENEWING }}</x-slot>
+    @else
+        <x-slot name="heading">AE Stripe now handles payments.</x-slot>
     @endif
-    @if ($plan && $canMove)
+
+    @if (!$finished && !$canMove)
+        <p>Staff with Update Gateways permission can {{ $plan ? 'move to AE Stripe' : 'retry the switch' }}.</p>
+    @elseif ($plan)
         <x-filament::modal heading="Move to AE Stripe?" width="lg">
-            <x-slot name="trigger"><x-filament::button class="mt-2">Move to AE Stripe</x-filament::button></x-slot>
+            <x-slot name="trigger"><x-filament::button>Move to AE Stripe</x-filament::button></x-slot>
             @foreach ($plan->lines() as $line)
                 <p>{{ $line }}</p>
             @endforeach
@@ -20,35 +33,26 @@
                 </form>
             </x-slot>
         </x-filament::modal>
-    @elseif ($plan)
-        <p class="mt-2">Staff whose role has Update Gateways can move to AE Stripe.</p>
-    @else
-        <x-slot name="heading">Moved to AE Stripe.</x-slot>
-        <p>{{ implode(' ', $summary) }}</p>
-        @if (!$finished)
-            <p class="mt-2">Turning off Stripe Gateway's webhook or checking Stripe for payments it missed did not finish.{{ $canMove ? '' : ' Staff whose role has Update Gateways can retry it.' }}</p>
-            @if ($canMove)
-                <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move') }}" class="mt-2">
-                    @csrf
-                    <x-filament::button type="submit">Move again</x-filament::button>
-                </form>
-            @endif
-        @endif
-        @if ($undo)
-            <p class="mt-2">{{ \Paymenter\Extensions\Gateways\AeStripe\Move\Plan::UNDO }}</p>
-            @if ($canMove)
-                <x-filament::modal heading="Undo the move?" width="lg">
-                    <x-slot name="trigger"><x-filament::button color="gray" class="mt-2">Undo the move</x-filament::button></x-slot>
-                    <p>Each saved card goes back to the Stripe Gateway it came from. A Stripe Gateway the move removed comes back, which turns AE Stripe off again until you move, and Undo turns its Stripe webhook back on if Stripe still has it.</p>
-                    <x-slot name="footer">
-                        <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move-undo') }}" class="fi-modal-footer-actions">
-                            @csrf
-                            <x-filament::button type="submit" color="danger">Undo the move</x-filament::button>
-                            <x-filament::button color="gray" x-on:click="close()">Cancel</x-filament::button>
-                        </form>
-                    </x-slot>
-                </x-filament::modal>
-            @endif
-        @endif
+    @elseif (!$finished)
+        <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move') }}">
+            @csrf
+            <x-filament::button type="submit">Retry switch</x-filament::button>
+        </form>
+    @endif
+    @if ($undo && $canMove)
+        <div @class(['flex flex-wrap items-center gap-3', 'mt-2' => !$finished])>
+            <p class="text-sm">{{ Plan::UNDO }}</p>
+            <x-filament::modal :heading="$restoresGateway ? 'Turn off AE Stripe?' : 'Undo the move?'" width="lg">
+                <x-slot name="trigger"><x-filament::button color="gray">Undo</x-filament::button></x-slot>
+                <p>{{ $restoresGateway ? 'Saved cards return to Stripe Gateway.' : 'Saved cards return to the removed Stripe Gateway.' }} Cancelled payments stay cancelled.</p>
+                <x-slot name="footer">
+                    <form method="POST" action="{{ route('extensions.gateways.ae-stripe.move-undo') }}" class="fi-modal-footer-actions">
+                        @csrf
+                        <x-filament::button type="submit" color="danger">Undo the move</x-filament::button>
+                        <x-filament::button color="gray" x-on:click="close()">Cancel</x-filament::button>
+                    </form>
+                </x-slot>
+            </x-filament::modal>
+        </div>
     @endif
 </x-filament::section>
