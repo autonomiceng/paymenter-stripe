@@ -96,6 +96,12 @@ $before = autoPayRow($user);
 $response = $gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
 check($response['status'] === 409 && ($response['data']['message'] ?? '') !== '' && autoPayRow($user) === $before
     && $existing->billing_agreement_id === 91, 'A card preference alone while Auto Pay is on is refused and saves nothing');
+// Its card is gone, so a pick ends the consent that still named it, and the audit log says who picked.
+ExtensionHelper::$agreements['pm_default']['deleted_at'] = '2026-11-01 00:00:00';
+$gateway->saveAutoPayDefault(new Request(['agreement_id' => 92]));
+$ended = end(\App\Models\Audit::$rows);
+same('A pick that ends a consent names the person', ['ae_stripe_auto_pay_off', 7, 91], [$ended['event'], $ended['user_id'], $ended['old_values']['card_id'] ?? null]);
+ExtensionHelper::$agreements['pm_default']['deleted_at'] = null;
 unset(ExtensionHelper::$agreements['pm_selected'], ExtensionHelper::$agreements['pm_added']);
 $gateway->saveAutoPayDefault(new Request($choice));
 
