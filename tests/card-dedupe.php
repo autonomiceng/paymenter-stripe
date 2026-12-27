@@ -15,7 +15,6 @@ $serviceRows = fn () => tableRows('services', ['id']);
 $bind = fn (int $agreement) => nativeService()->forceFill(['billing_agreement_id' => $agreement])->save();
 $calls = fn (int $start) => array_slice($GLOBALS['stripeCalls'], $start);
 
-// Database read views and missing-key locks are exercised by mariadb-locks.php. These checks cover the saved result.
 resetSavedMethods();
 nativeAgreement(19, 'pm_old', ['expiry' => '2029-05-31']);
 $result = setupReturn($gateway, $setup);

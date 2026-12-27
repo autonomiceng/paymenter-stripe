@@ -210,8 +210,7 @@ final class Saving
         $references = array_unique([$incomingId, ...$references]);
         $methods = Index::methods($user, $references, $customer, $gateway);
         foreach ($references as $reference) {
-            // The owner lock precedes the first plain read in each validation transaction. Resolve the id without
-            // locking a missing reference's gap, then lock only an existing row and recheck its current identity.
+            // Both reads run under the user lock. Recheck the reference by id without taking a gap lock.
             $id = BillingAgreement::withTrashed()->where('external_reference', $reference)->first()?->id;
             $row = $id ? BillingAgreement::withTrashed()->where('id', $id)->where('external_reference', $reference)->first() : null;
             if ($id && !$row) throw new SavedMethodRetryException(Index::CHANGED_RETRY);
