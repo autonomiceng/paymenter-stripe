@@ -8,7 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
-use App\Models\{BillingAgreement, Invoice, Service, User};
+use App\Models\{Audit, BillingAgreement, Invoice, Service, User};
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\{Auth, DB, Session};
 
@@ -172,14 +172,18 @@ final class Account
     /**
      * Consent to charge $agreementId, given at $acceptedAt (through staff when $staffId is set), recorded as choice
      * $generation, in the words of $version; $cardSetBy staff moved it to this card. The only writer of consent: it sets
-     * every part at once.
+     * every part at once. The row holds only the current consent, so the account's audit log keeps each one for a later
+     * dispute. The caller holds the user lock.
      */
     public static function storeAutoPayConsent(User $user, int $agreementId, int $acceptedAt, int $generation, ?int $staffId = null,
         ?int $cardSetBy = null, string $version = self::AUTO_PAY_CONSENT): void
     {
-        self::save($user, ['card_id' => $agreementId, 'consent_version' => $version, 'consented_at' => $acceptedAt,
+        $consent = ['card_id' => $agreementId, 'consent_version' => $version, 'consented_at' => $acceptedAt,
             'consent_generation' => $generation, 'consent_staff_id' => $staffId, 'card_set_by' => $cardSetBy,
-            'card_set_at' => $cardSetBy === null ? null : time()]);
+            'card_set_at' => $cardSetBy === null ? null : time()];
+        self::save($user, $consent);
+        Audit::create(['event' => 'ae_stripe_auto_pay_consent', 'auditable_type' => $user->getMorphClass(), 'auditable_id' => $user->id,
+            'old_values' => [], 'new_values' => $consent]);
     }
 
     /** Staff move the customer's consent to another card: the acceptance and its words stay; the card, its count and who moved it are new. */
