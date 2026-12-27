@@ -19,7 +19,7 @@ final class Duplicates
     private const DETACHED_UNRECONCILED = 'Detached saved card could not be reconciled. Review it manually.';
     private const BINDINGS_UNRECONCILED = 'Saved card bindings could not be reconciled. Review them manually.';
 
-    public function __construct(private Client $client, private Saving $saving) {}
+    public function __construct(private Client $client) {}
 
     private function cardIdentity($method): ?array
     {
@@ -113,7 +113,7 @@ final class Duplicates
                 if ($reservation) throw new DisplayException('Reserved survivor is not available. Review its cleanup plan.');
                 continue;
             }
-            if (!$remote = $this->saving->readSavedMethod($kept->external_reference)) {
+            if (!$remote = $this->client->readSavedMethod($kept->external_reference)) {
                 Log::warning('AeStripe duplicate card survivor skipped: method missing in Stripe', ['error' => RequestException::class]);
                 continue;
             }

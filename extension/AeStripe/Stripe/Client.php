@@ -2,6 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
+use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedCardCheck;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Refusals;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
 
@@ -18,6 +19,24 @@ final class Client
         } catch (RequestException $e) {
             if ($e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal($key);
             throw $e;
+        }
+    }
+
+    /** Check the card against its expected customer. An inconclusive request throws. */
+    public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
+    {
+        $method = $this->readSavedMethod($reference);
+        return $method ? SavedCardCheck::ofReply($method, $reference, $customer) : SavedCardCheck::Gone;
+    }
+
+    /** The method as Stripe returns it, or null when Stripe says it has none. */
+    public function readSavedMethod(string $reference): ?object
+    {
+        try {
+            return $this->request('get', '/payment_methods/' . $reference);
+        } catch (RequestException $e) {
+            if (!$e->error->missing()) throw $e;
+            return null;
         }
     }
 }

@@ -37,28 +37,10 @@ final class Saving
         if (!$gateway || !$customer || !$reference || $agreement->user_id != $user->id || $agreement->gateway_id != $gateway->id
             || $agreement->trashed()) return SavedCardCheck::Unknown;
         try {
-            return $this->readSavedCard($reference, $customer);
+            return $this->client->readSavedCard($reference, $customer);
         } catch (RequestException $e) {
             ErrorRead::report($e, 'saved card check', ['agreement_id' => $agreement->id]);
             return SavedCardCheck::Unknown;
-        }
-    }
-
-    /** What Stripe says now about the card $reference, which should belong to $customer. No answer throws. */
-    public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
-    {
-        $method = $this->readSavedMethod($reference);
-        return $method ? SavedCardCheck::ofReply($method, $reference, $customer) : SavedCardCheck::Gone;
-    }
-
-    /** The method as Stripe returns it, or null when Stripe says it has none. */
-    public function readSavedMethod(string $reference): ?object
-    {
-        try {
-            return $this->client->request('get', '/payment_methods/' . $reference);
-        } catch (RequestException $e) {
-            if (!$e->error->missing()) throw $e;
-            return null;
         }
     }
 
@@ -71,7 +53,7 @@ final class Saving
         // Read and stored under the lock of every save, removal and cleanup. While one runs this throws, and Stripe sends the event again.
         Index::withSavedMethodBindingLock((int) $owner, function () use ($gateway, $saved, $owner, $reference) {
             $agreement = $saved();
-            $method = $agreement ? $this->readSavedMethod($reference) : null;
+            $method = $agreement ? $this->client->readSavedMethod($reference) : null;
             $user = User::where('id', $owner)->first();
             if (($method->type ?? null) !== 'card' || !Customers::owns($user, $method)) return;
             ExtensionLocks::user($user->id, function () use ($user, $gateway, $agreement, $method) {
@@ -159,7 +141,7 @@ final class Saving
         });
         if ($save && $save->kept === null && !$save->retired) {
             try {
-                $method = $this->readSavedMethod($incomingId);
+                $method = $this->client->readSavedMethod($incomingId);
                 if (isset($method->customer) && Customers::owns($user, $method)) $this->detachCopy($source, $incomingId);
             } catch (RequestException $e) {
                 Log::warning('AeStripe refused card detach will retry', ['error' => get_class($e)]);
@@ -202,7 +184,7 @@ final class Saving
             if (isset($known['removing']) || ($known['removed'] ?? false)) continue;
             if ($identity !== null && isset($known['identity']) && $known['identity'] !== $identity) continue;
             if ($row->external_reference !== $incomingId && $identity !== null) {
-                if (!$remotes[$row->external_reference] = $this->readSavedMethod($row->external_reference)) {
+                if (!$remotes[$row->external_reference] = $this->client->readSavedMethod($row->external_reference)) {
                     Log::warning('AeStripe saved card match skipped: method missing in Stripe', ['error' => RequestException::class]);
                     continue;
                 }
@@ -261,7 +243,7 @@ final class Saving
             $known = Index::savedMethodIndex($user, $incoming, $customer, $gateway);
             if (isset($known['removing'])) continue;
             if (isset($known['identity']) && $known['identity'] !== $identity) continue;
-            $remote = $this->readSavedMethod($incoming);
+            $remote = $this->client->readSavedMethod($incoming);
             if (($remote->id ?? null) === $incoming && ($remote->customer ?? null) === $customer
                 && Details::savedMethodIdentity($remote) === $identity) $targets[$incoming] = null;
         }

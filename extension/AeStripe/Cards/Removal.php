@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\{DB, Log};
 /** Removing a saved payment method and every saved copy of it from Stripe, resumed after a lost reply. */
 final class Removal
 {
-    public function __construct(private Client $client, private Saving $saving) {}
+    public function __construct(private Client $client) {}
 
     public function cancelBillingAgreement(BillingAgreement $billingAgreement): bool
     {
@@ -55,7 +55,7 @@ final class Removal
                 // A changed customer can verify a lost reply but cannot authorize another detach.
                 foreach ($previous as $reference => $member) {
                     if ($member->detached) continue;
-                    $remote = $this->saving->readSavedMethod($reference);
+                    $remote = $this->client->readSavedMethod($reference);
                     if (!$remote || (($remote->id ?? null) === $reference && ($remote->customer ?? null) === null)) {
                         $this->confirm($user, $gateway, $member->customer, $clicked, $reference, false);
                     }
@@ -112,7 +112,7 @@ final class Removal
     private function removalCopies($user, $gateway, $customer, $agreement, $rows, array $incoming, array $previous): ?array
     {
         $clicked = $agreement->external_reference;
-        $method = $this->saving->readSavedMethod($clicked);
+        $method = $this->client->readSavedMethod($clicked);
         if ($method && (($method->id ?? null) !== $clicked || !in_array($method->customer ?? null, [null, $customer], true))) return null;
         $identity = $method ? Details::savedMethodIdentity($method) : (Index::savedMethodIndex($user, $clicked, $customer, $gateway)['identity'] ?? null);
         $references = $attached = [];
@@ -126,7 +126,7 @@ final class Removal
                 $known = Index::savedMethodIndex($user, $reference, $customer, $gateway);
                 if (isset($known['identity']) && $known['identity'] !== $identity) continue;
             }
-            $remote = $this->saving->readSavedMethod($reference);
+            $remote = $this->client->readSavedMethod($reference);
             $matches = ($remote->id ?? null) === $reference && in_array($remote->customer ?? null, [null, $customer], true)
                 && Details::savedMethodIdentity($remote) === $identity;
             if (isset($previous[$reference])) {
