@@ -115,6 +115,9 @@ final class Move
                 ExtensionHelper::call($row, 'disabled', [$row], mayFail: true);
                 $row->delete();
             }
+            // Disputes may have opened while the bundled gateway was back in charge.
+            $scan = $fork->settings()->where('key', Settings::DISPUTE_SCAN)->first();
+            if ($scan && isset(json_decode($scan->value)->done)) $scan->delete();
             return DB::table('ae_stripe_moves')->insertGetId(['fork_gateway_id' => $fork->id,
                 'bundled_gateway_ids' => json_encode($installed->pluck('id')->values()->all()), 'agreement_ids' => json_encode((object) $agreements),
                 'moved_by' => $staffId, 'moved_at' => time()]);

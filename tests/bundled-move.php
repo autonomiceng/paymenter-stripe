@@ -221,6 +221,7 @@ $recent = [];
 // A move with no payments since: the command moves the cards of both sources, the removed one's without reading any card,
 // and turns off only Stripe Gateway's webhook.
 $calls = count($GLOBALS['stripeCalls']);
+$nativeGateway->settings()->create(['key' => 'ae_stripe_dispute_scan', 'encrypted' => true, 'value' => json_encode(['done' => 'live:acct_fixture'])]);
 [$code, $lines] = $command(['--yes' => true]);
 same('The command moves the live cards of both sources without reading them', [0, []],
     [$code, array_filter(array_slice($GLOBALS['stripeCalls'], $calls), fn ($call) => str_starts_with($call[1], '/payment_methods/'))]);
@@ -229,6 +230,18 @@ same('Only the endpoint at Stripe Gateway\'s exact address is turned off', [['/w
     array_map(fn ($call) => [$call[1], $call[2]], $posts));
 check(Gateway::withTrashed()->find($bundled->id)->trashed() && $owners() === array_fill(0, 4, $nativeGateway->id), 'Every card of both sources, the removed one too, is AE Stripe\'s');
 same('After the move only AE Stripe is offered', [['AeStripe'], ['AeStripe']], $listed());
+// The previous move finished its check. The new one must find cases opened in between.
+$GLOBALS['stripeHandler'] = fn ($verb, $path) => match ($path) {
+    '/disputes' => ['has_more' => false, 'data' => [['id' => 'du_move', 'status' => 'needs_response']]],
+    '/disputes/du_move' => ['id' => 'du_move', 'payment_intent' => 'pi_unread'],
+    '/payment_intents/pi_unread' => throw new StripeFixtureError(404, ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']]),
+};
+$calls = count($GLOBALS['stripeCalls']);
+invoke($gateway, 'checkOpenDisputes'); invoke($gateway, 'checkOpenDisputes');
+same('A new Move restarts the check and a missing payment keeps its dispute waiting',
+    ['/disputes', '/disputes/du_move', '/payment_intents/pi_unread', '/disputes/du_move', '/payment_intents/pi_unread'],
+    array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1));
+$GLOBALS['stripeHandler'] = $stripe;
 same('A completed move leaves Invoices clear', '', trim($banner()));
 same('The move count includes both sources and excludes removed cards', 3, Move::cardCount(Move::last()));
 $page('resources.gateways');

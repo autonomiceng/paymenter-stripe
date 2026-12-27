@@ -34,7 +34,7 @@ final class Observations
         $state = $this->settings->storedContinuityState($gateway);
         if (!isset($state['account'], $state['mode'])) return;
         $scope = $state['mode'] . ':' . $state['account'];
-        $key = ['key' => 'ae_stripe_dispute_scan'];
+        $key = ['key' => Settings::DISPUTE_SCAN];
         $scan = json_decode($gateway->settings()->where($key)->first()?->value ?? '{}', true, flags: JSON_THROW_ON_ERROR);
         if (($scan['done'] ?? null) === $scope || !BundledGateway::takesPayments()) return;
         if (($scan['scope'] ?? null) !== $scope) {
@@ -73,27 +73,33 @@ final class Observations
     {
         foreach ($ids as $id) {
             try {
-                $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute);
+                $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute, scanning: true);
                 unset($waiting[$id]);
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'open dispute check');
                 $error = $e instanceof RequestException ? $e->error : null;
                 if ($error?->stopsRun()) return false;
                 unset($waiting[$id]);
-                if (!$error?->missing()) $waiting[$id] = true;
+                $waiting[$id] = true;
             }
         }
         return true;
     }
 
-    public function recordReceiptReversalEvent($object, EntryKind $kind): void
+    public function recordReceiptReversalEvent($object, EntryKind $kind, bool $scanning = false): void
     {
         $id = $object->id ?? '';
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
         // Neither a list page nor a webhook can tell us whether staff have since submitted evidence.
         if ($kind === EntryKind::Dispute) {
-            $object = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
+            try {
+                $object = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
+            } catch (RequestException $e) {
+                if (!$scanning || !$e->error->missing()) throw $e;
+                Log::info('AeStripe open dispute no longer exists', $e->error->context());
+                return;
+            }
             abort_unless(($object->id ?? null) === $id, 409);
         }
         $paymentId = $this->paymentIntentOf($object);
