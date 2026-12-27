@@ -36,24 +36,28 @@
 
 ## Stripe API permissions
 
-The rights a restricted key needs, named as Stripe shows them. [How to create the key](stripe-setup.md#keys).
-All paths start with `/v1`. Reads use `GET` and writes use `POST`, `{id}` is the resource ID. Write includes read.
+[Create a restricted key](stripe-setup.md#keys) with these permissions. **Write** includes **Read**.
 
-| Right in Stripe | Set to | Used for |
+| Permission in Stripe | Set to | API paths |
 | --- | --- | --- |
-| Accounts under Connect (not Accounts v2) | Read | `/account`: the key belongs to the expected account, on Move and on [saves that check the credentials](verification.md#webhook-continuity) |
-| Balance (not Balance Transaction Sources) | Read | Stripe's fee, expanded as `balance_transaction` on `/payment_intents/{id}` |
+| Accounts under Connect (not Accounts v2) | Read | `/account` |
+| Balance (not Balance Transaction Sources) | Read | `/payment_intents/{id}` with `balance_transaction` expanded for Stripe's fee |
 | Charges and Refunds | Write | `/charges/{id}`, `/refunds`, `/refunds/{id}` |
 | Customer Sessions | Write | `/customer_sessions` |
 | Customers | Write | `/customers`, `/customers/{id}` |
 | Payment Disputes | Read | `/disputes/{id}` |
-| Payment Intents | Write | `/payment_intents`, `/payment_intents/{id}`, and its `/confirm` and `/cancel` |
+| Payment Intents | Write | `/payment_intents`, `/payment_intents/{id}`, `/payment_intents/{id}/confirm`, `/payment_intents/{id}/cancel` |
 | Payment Methods | Write | `/payment_methods/{id}`, `/payment_methods/{id}/detach` |
 | Setup Intents | Write | `/setup_intents`, `/setup_intents/{id}` |
-| Webhook Endpoints, Event Destinations | Write | `/webhook_endpoints`, `/webhook_endpoints/{id}`: creates and updates this gateway's webhook |
+| Webhook Endpoints, Event Destinations | Write | `/webhook_endpoints`, `/webhook_endpoints/{id}` |
 
-Stripe warns that the webhook right also lets the key read event data. The gateway needs it to manage its own webhook.
-Move checks each installed Stripe Gateway key against AE Stripe's saved account.
+All paths start with `/v1`. Reads use `GET` and writes use `POST`. `{id}` is the resource ID.
+
+The gateway needs webhook access to create and update its webhook. Stripe warns that this permission also allows the key to
+read event data.
+
+[Credential checks on save](verification.md#webhook-continuity) use `/account` to verify the Stripe account. Move checks each
+installed Stripe Gateway key against AE Stripe's saved account.
 
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).

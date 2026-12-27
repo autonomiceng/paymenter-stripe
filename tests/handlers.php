@@ -127,7 +127,7 @@ sort($registered);
 same('docs/stripe-setup.md lists every event the webhook registers and no other', $registered, $documented[1]);
 
 // Staff set a restricted key's rights from this table, and a save checks the same ones.
-preg_match('/^\| Right in Stripe \|.*?\n\n/ms', file_get_contents(__DIR__ . '/../docs/settings.md'), $table);
+preg_match('/^\| Permission in Stripe \|.*?\n\n/ms', file_get_contents(__DIR__ . '/../docs/settings.md'), $table);
 preg_match_all('/^\| ([^|(]+?)(?: \([^|]*\))? \| (Read|Write) \|/m', $table[0], $documented);
 same('docs/settings.md lists every right a save checks, with its level, and no other',
     array_map(fn ($right) => $right[0], Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint::KEY_RIGHTS), array_combine($documented[1], $documented[2]));

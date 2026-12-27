@@ -5,16 +5,18 @@ mode: set them up in test mode first, then again in live mode.
 
 ## Keys
 
-A restricted key limits what a leaked key can do. Create one for each mode:
+A restricted key limits what someone can do if it leaks. Create a separate key for each mode.
 
-1. Sign in to the Stripe account that takes the payments and pick the mode, test or live.
-2. Open [**Developers > API keys**](https://dashboard.stripe.com/apikeys) and choose **Create restricted key**, then **Custom permissions**.
-3. Set the 10 rights in [Stripe API permissions](settings.md#stripe-api-permissions). Leave every other right on **None**.
-4. Name the key after the shop and save it in a password manager right away. Stripe may show it only once.
-5. In Paymenter paste it (`rk_live_…` or `rk_test_…`) with the publishable key (`pk_…`) of the same account and mode.
+1. Sign in to the Stripe account that receives payments. Select test or live mode.
+2. Open [**Developers > API keys**](https://dashboard.stripe.com/apikeys). Choose **Create restricted key**, then **Custom permissions**.
+3. Set the 10 [Stripe API permissions](settings.md#stripe-api-permissions). Leave all others at **None**.
+4. Name the key after your shop and save it in a password manager immediately. Stripe may show it only once.
+5. In Paymenter, paste the restricted key (`rk_test_…` or `rk_live_…`) and the publishable key (`pk_…`) from the same account
+   and mode.
 
-Saving a new restricted key first checks all 10 rights, without changing anything in Stripe. If any are missing, the save is
-refused and lists them all. Choose **Edit** on the key in Stripe, add them and save again. The key stays the same.
+Before saving a new restricted key, Paymenter checks all 10 permissions without changing anything in Stripe. If any are missing,
+Paymenter lists them and leaves any saved key in place. In Stripe, choose **Edit** on the new key, add the missing permissions
+and save. Save again in Paymenter with the same key.
 
 ## Webhook
 
