@@ -72,11 +72,13 @@ money. Compare the type, never the message.
 
 ## Removal after replacement
 
-[Replace](auto-pay.md#replacing-the-auto-pay-card) records the old agreement ID and versioned Auto Pay
-consent on the setup. The bank return and webhook share the same save receipt. The new card, consent,
+[Replace](auto-pay.md#replacing-the-auto-pay-card) creates a setup for the old agreement ID. Only another
+Replace for that card can reuse it. Add card has a separate setup. Confirmation records versioned consent
+without changing the setup's purpose. The bank return and webhook share the same save receipt. The new card, consent,
 service links and old card's `replaced_by` mark commit together. The old card stays listed until removal
 succeeds. The gateway tries immediately after commit and retries every five minutes. Before detaching it
-checks that the new card is still saved and that no service or Auto Pay choice uses the old card.
+checks that the new card is still saved and that no Auto Pay choice or service still uses the old card.
+A cancelled service does not block removal.
 If either check fails, the old card stays. An unanswered detach is checked at Stripe before another try.
 
 ## Copies, removal and cleanup

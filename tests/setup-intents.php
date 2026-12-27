@@ -173,7 +173,21 @@ Http::$handler = function ($verb, $path, $data) use ($normalHandler, &$createdTy
     if ($verb === 'post' && $path === '/setup_intents') $createdTypes[] = $data['allowed_payment_method_types'] ?? null;
     return $normalHandler($verb, $path, $data);
 };
-$setupGateway->createBillingAgreement($setupUser);
+$add = $setupGateway->createBillingAgreement($setupUser)['data']['intent'];
 check($createdTypes === [['card', 'link']], 'Account setup offers only card and Link');
+// Two open forms must never share the setup that carries their consent, even during a bank check.
+$remoteSetups[$add]->status = 'requires_action';
+$setupTables = DB::$tables;
+foreach ([19, 20] as $old) {
+    App\Helpers\ExtensionHelper::$agreements['pm_old'] = ['id' => $old, 'user_id' => 7, 'gateway_id' => 2, 'external_reference' => 'pm_old', 'deleted_at' => null];
+    seedAutoPay($setupUser, $old);
+    $replace = $setupGateway->createBillingAgreement($setupUser, $old)['data']['intent'];
+    check($replace !== $add && ($remoteSetups[$replace]->metadata->ae_stripe_replaces ?? null) === (string) $old
+        && $setupGateway->createBillingAgreement($setupUser, $old)['data']['intent'] === $replace,
+        'Replace opens and reuses a separate setup for only the chosen old card');
+}
+check($setupGateway->createBillingAgreement($setupUser)['data']['intent'] !== $replace, 'Add cannot take over a replacement setup');
+DB::$tables = $setupTables;
+App\Helpers\ExtensionHelper::$agreements = $agreements;
 $setupClaim()->delete();
 [User::$row, Gateway::$enabled, Auth::$id, Http::$handler] = $savedSetupState;

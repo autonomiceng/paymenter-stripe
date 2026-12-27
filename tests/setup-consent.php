@@ -81,7 +81,7 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
         && !isset(ExtensionHelper::$agreements['pm_consent']), 'Setup persistence refuses ' . $key . ' without an agreement');
     $target->$key = $saved;
 }
-// The same SetupIntent can be confirmed again as Add card after an abandoned Replace.
+// Add and Replace can only confirm their own setups.
 (function () use ($gateway, $user, $agreementIntent, $confirm) {
     $tables = DB::$tables; $previous = Http::$handler; $agreements = ExtensionHelper::$agreements;
     $service = \App\Models\Service::$row;
@@ -99,6 +99,8 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
         seedAutoPay($user, 19);
         seedRenewalSchedule(new \App\Models\Invoice($user), ['agreement_id' => 19, 'state' => \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::Waiting]);
         $agreementIntent->status = 'requires_payment_method';
+        $agreementIntent->metadata = (object) ['is_billing_agreement' => '1', 'user_id' => '7', 'ae_stripe_gateway' => '1'];
+        if ($case !== 'add') $agreementIntent->metadata->ae_stripe_replaces = '19';
         $detached = [];
         Http::$handler = function ($verb, $path, $data) use ($previous, $card, $case, &$detached) {
             if (str_ends_with($path, '/detach')) { $detached[] = basename(dirname($path)); return (object) ['customer' => null]; }
@@ -112,9 +114,10 @@ foreach (['customer' => 'cus_other', 'ae_stripe_setup_consent' => 'unknown', 'ae
             check($confirm(['replaces' => 20] + $replace)['status'] === 409 && $confirm(['auto_pay_version' => 'old'] + $replace)['status'] === 409
                 && count(Http::$calls) === $before, 'Only the present Auto Pay card and current terms can start a replacement');
         }
-        $confirm($replace);
+        if ($case === 'return') rejects(fn () => $confirm(), 'HTTP 409');
+        if ($case === 'add') rejects(fn () => $confirm($replace), 'HTTP 409');
+        $confirm($case === 'add' ? [] : $replace);
         if ($case === 'failed') $agreementIntent->status = 'requires_payment_method';
-        if ($case === 'add') { $agreementIntent->status = 'requires_payment_method'; $confirm(); }
         if ($case === 'off' || $case === 'reselected') $gateway->turnOffAutoPay($user);
         if ($case === 'reselected') $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 19, 'consent' => true, 'version' => $gateway::AUTO_PAY_CONSENT]));
         if ($case === 'changed') {
