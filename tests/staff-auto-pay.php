@@ -117,6 +117,13 @@ $last = $audited('off'); $last = end($last);
 same('Off names the customer, or the staff member acting as the customer', [7, 6, ['reason' => 'turned_off']], [$ended[0]['user_id'], $last['user_id'], $last['new_values']]);
 check(autoPayRow($user)['consented_at'] === null && $kept[1]['new_values']['consented_at'] === $before['accepted_at'],
     'A card staff moved keeps the time the customer agreed');
+// The card of a consent is gone: a pick by staff ends it in their name, whoever is signed in.
+$switchOn();
+ExtensionHelper::$agreements['pm_staff_81']['deleted_at'] = '2026-11-01 00:00:00';
+$gateway->staffSetAutoPayCard($user, $agreement(82), 5);
+$last = $audited('off');
+same('A card staff pick after a removal names them', [5, 81], [end($last)['user_id'], end($last)['old_values']['card_id']]);
+ExtensionHelper::$agreements['pm_staff_81']['deleted_at'] = null;
 
 // On through a service linked on its own, with no account record: a card pick without agreement is refused, links stay.
 $service->billing_agreement_id = 81;

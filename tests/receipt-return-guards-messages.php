@@ -3,6 +3,7 @@
 // Receipt return guards on staff pages: the same native actions and keys refuse receipt-bound writes, and the
 // actions staff must not use are unavailable. Loaded by tests/receipt-return-guards.php.
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction};
+use Illuminate\Support\Facades\DB;
 
 // Staff pages use the same native actions and database keys.
 if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
@@ -71,6 +72,26 @@ if (!$guardCase || str_starts_with((string) $guardCase, 'message-')) {
         $table = $page->instance()->getTable();
         $delete = $table->getRecordActions()[0]->record($payment)->livewire($page->instance());
         check($delete->isDisabled(), 'Owned Delete is refused on the Transactions list');
+        // Rows of AE Stripe, of the Stripe gateway its move removed, and of none.
+        $removed = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => false]);
+        $removed->delete();
+        $reads = [];
+        foreach ([1, 3] as $copies) {
+            $first = InvoiceTransaction::max('id') + 1;
+            foreach (range(1, $copies) as $_) foreach ([$nativeGateway->id, $removed->id, null] as $gatewayId) {
+                DB::table('invoice_transactions')->insert(['invoice_id' => $i->id, 'gateway_id' => $gatewayId, 'amount' => 1, 'status' => 'succeeded']);
+            }
+            DB::flushQueryLog(); DB::enableQueryLog();
+            $page = Livewire\Livewire::test(App\Admin\Resources\InvoiceTransactions\Pages\ListInvoiceTransactions::class);
+            $reads[] = count(array_filter(DB::getQueryLog(), fn ($query) => str_contains($query['query'], 'from "extensions"')));
+            DB::disableQueryLog();
+        }
+        check($reads === [2, 2], 'Four and ten payments take the same gateway reads on the Transactions list');
+        $refused = fn ($gatewayId) => $page->instance()->getTable()->getRecordActions()[0]->livewire($page->instance())
+            ->record(InvoiceTransaction::where('id', '>=', $first)->where('gateway_id', $gatewayId)->first())->isDisabled();
+        check($refused($nativeGateway->id) && !$refused($removed->id) && !$refused(null), 'Only AE Stripe payments refuse Delete on the Transactions list');
+        InvoiceTransaction::where('gateway_id', $removed->id)->orWhereNull('gateway_id')->toBase()->delete();
+        DB::table('extensions')->where('id', $removed->id)->delete();
     }
     if (!$guardCase || in_array($guardCase, ['message-owned-bulk', 'message-owned-create'], true)) {
         $payment = InvoiceTransaction::where('transaction_id', 'pi_return')->sole();

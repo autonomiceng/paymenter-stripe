@@ -103,10 +103,17 @@ final class NativeMoneyGuard
             }
             if ($message) self::refuseStatus($message);
         });
-        Gate::before(function ($user, string $ability, array $arguments) {
+        // A page asks this for every payment it lists, so it reads the gateways once. Each write asks owns() again.
+        $gateways = new \WeakMap;
+        $listed = function (InvoiceTransaction $transaction) use ($gateways): bool {
+            if (!$page = \Livewire\Livewire::current()) return self::owns($transaction);
+            $gateways[$page] ??= Gateway::withTrashed()->where('extension', 'AeStripe')->pluck('id');
+            return $gateways[$page]->intersect(self::gatewayIds($transaction))->isNotEmpty();
+        };
+        Gate::before(function ($user, string $ability, array $arguments) use ($listed) {
             $record = $arguments[0] ?? null;
             // Native Refund uses the update policy.
-            if (in_array($ability, ['update', 'delete'], true) && $record instanceof InvoiceTransaction && self::owns($record)) return $user->hasPermission('admin.invoice_transactions.' . $ability) ? Response::deny(self::TRANSACTION) : false;
+            if (in_array($ability, ['update', 'delete'], true) && $record instanceof InvoiceTransaction && $listed($record)) return $user->hasPermission('admin.invoice_transactions.' . $ability) ? Response::deny(self::TRANSACTION) : false;
             if ($ability === 'delete' && $record instanceof Invoice && self::hasReceipt($record->id)) return $user->hasPermission('admin.invoices.delete') ? Response::deny(self::INVOICE) : false;
             if ($ability === 'delete' && $record instanceof User && self::hasReceipt($record->id, 'user_id')) return $user->hasPermission('admin.users.delete') ? Response::deny(self::USER) : false;
             return null;
@@ -216,8 +223,13 @@ final class NativeMoneyGuard
 
     private static function owns(InvoiceTransaction $transaction): bool
     {
-        return Gateway::withTrashed()->whereIn('id', array_filter([$transaction->gateway_id, $transaction->getRawOriginal('gateway_id')]))
-            ->where('extension', 'AeStripe')->exists();
+        return Gateway::withTrashed()->whereIn('id', self::gatewayIds($transaction))->where('extension', 'AeStripe')->exists();
+    }
+
+    /** The gateway the payment names now and the one it was saved with. */
+    private static function gatewayIds(InvoiceTransaction $transaction): array
+    {
+        return array_filter([$transaction->gateway_id, $transaction->getRawOriginal('gateway_id')]);
     }
 
     private static function hasReceipt(int|string $value, string $column = 'invoice_id'): bool

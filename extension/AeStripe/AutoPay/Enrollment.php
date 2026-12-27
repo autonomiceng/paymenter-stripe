@@ -133,7 +133,7 @@ final class Enrollment
             // A picker change alone saves a preference while Auto Pay is off, never enables or disables any service.
             if ($request->input('enabled') === null) {
                 $agreement = self::bindableCard($user, $request->input('agreement_id'));
-                if (!Account::rememberAutoPayCard($user, (int) $agreement->id)) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
+                if (!Account::rememberAutoPayCard($user, (int) $agreement->id, Account::actor())) return response()->json(['message' => self::CARD_PICK_WHILE_ON], 409);
                 return response()->json(['ok' => true]);
             }
             abort_unless($request->boolean('consent'), 422);
@@ -168,7 +168,7 @@ final class Enrollment
                 if (!$current && !$customerAgreed) {
                     // On through services linked one by one: a saved preference would not move their charges, so ask for consent.
                     abort_unless(!Account::autoPayOn($user), 409, 'Auto Pay is on through linked services. The customer must agree again.');
-                    Account::rememberAutoPayCard($user, (int) $agreement->id);
+                    Account::rememberAutoPayCard($user, (int) $agreement->id, $staffId);
                     return ['enabled' => false, 'turned_on' => false, 'services' => 0];
                 }
                 if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
