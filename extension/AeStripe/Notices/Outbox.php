@@ -102,7 +102,9 @@ final class Outbox
                 $isAccount = str_starts_with($row->kind, 'ae_stripe_auto_pay_');
                 $isMail = self::isMail($row);
                 if ($isMail && !$sendMail) {
-                    // Acceptance by the queue does not complete delivery. A lost enqueue keeps this entry pending.
+                    // Put a retry behind other due notices while keeping it ready for the mail worker.
+                    $now = time();
+                    if ($row->next_at < $now) DB::table('ae_stripe_outbox')->where('id', $id)->update(['next_at' => $now]);
                     DB::afterCommit(fn () => Queue::push(new DeliverNoticeMail($id)));
                     return;
                 }
