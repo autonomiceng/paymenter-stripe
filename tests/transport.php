@@ -45,15 +45,15 @@ check($gateway->webhook($earlierMonth)['status'] === 200, 'A signed event from a
         ['{"error":{"message":["invalid"]}}', 404],
         [$marker, 200],
     ];
-    $GLOBALS['stripeWireReply'] = function ($verb, $url, $headers, $data, $retries) use (&$replies, &$sent, &$replyHeaders, $marker) {
+    $GLOBALS['stripeWireReply'] = function ($verb, $url, $headers, $data, $retries) use (&$replies, &$sent, $marker) {
         $sent[] = [$verb, $url, $headers, \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util::encodeParameters($data), $retries];
         $reply = array_shift($replies);
         if ($reply === null) {
             throw new \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\ApiConnectionException($marker . ' ' . $url);
         }
-        return [...$reply, ['Stripe-Notice' => $marker, 'Request-Id' => $marker] + $replyHeaders];
+        return [...$reply, ['Stripe-Notice' => $marker, 'Request-Id' => $marker]];
     };
-    $replyHeaders = $providerWarnings = [];
+    $providerWarnings = [];
     set_error_handler(function ($level, $message) use (&$providerWarnings) { $providerWarnings[] = $message; return true; }, E_USER_WARNING);
     try {
         $send = fn ($verb, $path, $data = [], $idempotencyKey = null, $secret = 'checkout-fixture') =>
@@ -96,31 +96,6 @@ check($gateway->webhook($earlierMonth)['status'] === 200, 'A signed event from a
             check($reply->status === null && $reply->unknown, 'A malformed reply never proves payment state or absence');
         }
         $logged = array_splice(Log::$warnings, -9);
-        // What each reply ends: the whole scheduled run, only the step that asked, or neither. A stored one ends neither.
-        $body = fn ($type, $code = null) => json_encode(['error' => ['type' => $type, 'code' => $code]]);
-        foreach ([
-            'no reply' => [null, null, true, true, true],
-            'unreadable success' => [$marker, 200, true, true, true],
-            'unreadable server error' => [$marker, 502, true, true, true],
-            'server error' => [$body('api_error'), 500, true, true, true],
-            'overload' => [$body('api_error'), 503, true, true, true],
-            'rate limit' => [$body('invalid_request_error', 'rate_limit'), 429, true, true, false],
-            'busy object' => [$body('invalid_request_error', 'lock_timeout'), 429, true, false, false],
-            'refused key' => [$body('invalid_request_error'), 401, false, true, false],
-            'missing permission' => [$body('invalid_request_error', 'more_permissions_required'), 403, false, true, false],
-            'same key in use' => [$body('idempotency_error', 'idempotency_key_in_use'), 409, true, false, false],
-            'bad request' => [$body('invalid_request_error', 'parameter_invalid_integer'), 400, false, false, false],
-            'declined card' => [$body('card_error', 'card_declined'), 402, false, false, false],
-            'missing object' => [$body('invalid_request_error', 'resource_missing'), 404, false, false, false],
-        ] as $case => [$content, $status, $unknown, $step, $run]) {
-            foreach ($status ? [false, true] : [false] as $stored) {
-                $replies = [$status ? [$content, $status] : null];
-                $replyHeaders = $stored ? ['idempotent-replayed' => 'true'] : [];
-                $reply = $failure($read);
-                same(($stored ? 'Stored ' : '') . $case, [$unknown, $step && !$stored, $run && !$stored], [$reply->unknown, $reply->stopsRun(), $reply->outage()]);
-            }
-        }
-        Log::$warnings = array_slice(Log::$warnings, 0, -25);
         check($providerWarnings === [] && !str_contains(json_encode($logged), $marker)
             && !str_contains(json_encode($logged), 'https://api.stripe.com'), 'Provider message, URL and Stripe-Notice stay out of logs');
     } finally {

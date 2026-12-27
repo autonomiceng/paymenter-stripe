@@ -72,7 +72,7 @@ final class Commands
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
-                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), error: $error);
+                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: $error->stopsRun());
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
@@ -178,7 +178,7 @@ final class Commands
     {
         try { $answer = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $command); }
         catch (RequestException $e) {
-            throw new PaymentPendingException('We are checking the earlier payment before replacing it.', error: $e->error);
+            throw new PaymentPendingException('We are checking the earlier payment before replacing it.', stripeUnavailable: $e->error->stopsRun());
         }
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $answer, $notice, $recovered) {
             $stored = Attempt::find($user, $current);
@@ -311,7 +311,7 @@ final class Commands
                 throw $send;
             } else $result = $send;
         } catch (RequestException $e) {
-            throw new PaymentPendingException(Rules::CHECKING, error: $e->error);
+            throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: $e->error->stopsRun());
         }
         $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }

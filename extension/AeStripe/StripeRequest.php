@@ -26,7 +26,7 @@ final class StripeRequest
         #[\SensitiveParameter] array $data,
         #[\SensitiveParameter] ?string $idempotencyKey = null,
     ): object {
-        $http = self::http();
+        self::configureHttp();
         $path = '/v1' . $path;
         if ($method !== 'post' && $data !== []) $path .= '?' . Util::encodeParameters($data);
         $options = $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey];
@@ -36,28 +36,28 @@ final class StripeRequest
             $reply = $client->rawRequest($method, $path, $method === 'post' ? $data : null, $options, 0);
             $object = json_decode($reply->body);
             if (is_object($object)) return $object;
-            $error = ErrorRead::ofReply(null, $http->replayed());
+            $error = ErrorRead::ofReply(null);
         } catch (ApiErrorException $e) {
-            $error = ErrorRead::ofReply($e, $http->replayed());
+            $error = ErrorRead::ofReply($e);
         } catch (UnexpectedValueException | InvalidArgumentException) {
-            $error = ErrorRead::ofReply(null, $http->replayed());
+            $error = ErrorRead::ofReply(null);
         }
 
         throw new RequestException($error);
     }
 
-    private static function http(): HttpClient
+    private static function configureHttp(): void
     {
-        static $wrapped = null;
-        if ($wrapped) return $wrapped;
+        static $configured = false;
+        if ($configured) return;
 
         $http = ApiRequestor::httpClient();
         if ($http instanceof CurlClient) {
             $http->setTimeout(5);
             $http->setConnectTimeout(2);
         }
-        ApiRequestor::setHttpClient($wrapped = new HttpClient($http));
+        ApiRequestor::setHttpClient(new HttpClient($http));
         Stripe::setEnableTelemetry(false);
-        return $wrapped;
+        $configured = true;
     }
 }

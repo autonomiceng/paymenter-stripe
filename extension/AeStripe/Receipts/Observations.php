@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
@@ -42,9 +42,10 @@ final class Observations
                 'waiting' => ($scan['scope'] ?? null) === $scope ? $scan['waiting'] : []];
         }
 
+        $until = time() + Turn::SECONDS;
         // Leave one of the ten slots for discovery even if every earlier case still has to wait.
         $first = array_slice(array_keys($scan['waiting']), 0, $scan['more'] ? 9 : 10);
-        if ($this->checkDisputeIds($scan['waiting'], $first) && $scan['more']) {
+        if ($this->checkDisputeIds($scan['waiting'], $first, $until) && $scan['more'] && time() < $until) {
             try {
                 $params = ['limit' => 10 - count($first), 'created' => ['gte' => $scan['since']]];
                 if ($scan['after']) $params['starting_after'] = $scan['after'];
@@ -60,7 +61,7 @@ final class Observations
                 $scan['after'] = $last;
                 $scan['more'] = $page->has_more;
                 $scan['waiting'] += array_fill_keys($open, true);
-                $this->checkDisputeIds($scan['waiting'], $open);
+                $this->checkDisputeIds($scan['waiting'], $open, $until);
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'open dispute list');
             }
@@ -87,19 +88,19 @@ final class Observations
         $gateway->settings()->updateOrCreate(['key' => Settings::DISPUTE_SCAN], ['value' => json_encode($scan, JSON_THROW_ON_ERROR), 'encrypted' => true]);
     }
 
-    /** False stops this run on an account-wide failure. Only the individual cases that must wait go to the back. */
-    private function checkDisputeIds(array &$waiting, array $ids): bool
+    /** False ends this run: Stripe can't answer now, or the time is up. A case that failed or must wait goes to the back. */
+    private function checkDisputeIds(array &$waiting, array $ids, int $until): bool
     {
         foreach ($ids as $id) {
+            if (time() >= $until) return false;
             try {
                 $this->recordReceiptReversalEvent((object) ['id' => $id], EntryKind::Dispute, scanning: true);
                 unset($waiting[$id]);
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'open dispute check');
-                $error = $e instanceof RequestException ? $e->error : null;
-                if ($error?->stopsRun()) return false;
                 unset($waiting[$id]);
                 $waiting[$id] = true;
+                if ($e instanceof RequestException && $e->error->stopsRun()) return false;
             }
         }
         return true;

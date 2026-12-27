@@ -204,7 +204,7 @@ function eventRequest($object, $time = null, $type = 'payment_intent.succeeded',
 /** A Stripe API error response. */
 class StripeFixtureError extends RuntimeException
 {
-    public function __construct(public int $status, public array $body = [], public array $headers = []) { parent::__construct('Stripe fixture HTTP ' . $status); }
+    public function __construct(public int $status, public array $body = []) { parent::__construct('Stripe fixture HTTP ' . $status); }
 }
 // Stripe fixtures: $handler($verb, $path, $data, $request) returns an object/array or throws.
 $GLOBALS['stripeHandler'] = fn ($verb, $path) => throw new RuntimeException('Unexpected HTTP request: ' . $path);
@@ -225,7 +225,7 @@ Http::fake(function ($request) {
     $headers = array_map(fn ($values) => $values[0] ?? null, $request->headers());
     $GLOBALS['stripeCalls'][] = [$verb, $path, $data, $headers];
     try { $value = ($GLOBALS['stripeHandler'])($verb, $path, $data, $request); }
-    catch (StripeFixtureError $e) { return Http::response($e->body ?: ['error' => ['type' => 'api_error']], $e->status, $e->headers); }
+    catch (StripeFixtureError $e) { return Http::response($e->body ?: ['error' => ['type' => 'api_error']], $e->status); }
     catch (ConnectionException $e) { return Http::failedConnection($e->getMessage())($request); }
     // Encode the body directly so empty Stripe objects stay objects.
     return Http::response(json_encode($value, JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);

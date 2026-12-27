@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, ExtensionLocks};
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, Client};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, IntentRead, RefundRead, Money, Client, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{PaymentLock, Refusals, Settlement};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
@@ -15,16 +15,9 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException;
 /** Money going back from a receipt: each return reserved, sent, checked and recorded. */
 final class Returns
 {
-    /** The Stripe error that ended the last return's step. */
-    private ?ErrorRead $receiptError = null;
+    private bool $receiptStripeUnavailable = false;
 
     public function __construct(private Client $client, private Refusals $refusals) {}
-
-    /** Whether Stripe left the last return undecided: it stays due as it is, and only staff are told. */
-    private function undecided(): bool
-    {
-        return (bool) $this->receiptError?->undecided();
-    }
 
     /** Under caller locks, reserve from the current ledger. */
     public function allocateReceiptReturn(Invoice $invoice, string $paymentIntentId, string $allocationKey, int $amountMinor): array
@@ -107,13 +100,13 @@ final class Returns
         if ($invoice) Settlement::project($invoice, $receipt, $key);
     }
 
-    /** False when Stripe is down. */
-    public function retryReceiptReturns(): bool
+    public function retryReceiptReturns(): void
     {
-        if (!BundledGateway::recordsPayments()) return true;
-        $this->receiptError = null;
-        foreach (Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)
-            ->get(['invoice_id', 'user_id', 'payment_intent_id', 'allocation_key', 'state']) as $row) {
+        if (!BundledGateway::recordsPayments()) return;
+        $this->receiptStripeUnavailable = false;
+        $due = Ledger::receiptRows()->where('due_at', '<=', time())->orderBy('due_at')->limit(100)
+            ->get(['invoice_id', 'user_id', 'payment_intent_id', 'allocation_key', 'state']);
+        foreach (Turn::rows($due) as $row) {
             try {
                 $invoice = Invoice::findOrFail($row->invoice_id);
                 abort_unless((int) $row->user_id === (int) $invoice->user_id, 409);
@@ -124,9 +117,8 @@ final class Returns
                 Ledger::receiptEntry($row->payment_intent_id, EntryKind::Allocation, $row->allocation_key)->where('state', $row->state)->update(['due_at' => null, 'state' => 'review',
                     'reason' => 'Automatic checks for this return stopped. Check the error log. Compare the invoice and its customer with Stripe and restore them if they changed. Do not send another refund or credit until it is fixed.']);
             }
-            if ($this->receiptError?->stopsRun()) return !$this->receiptError->outage();
+            if ($this->receiptStripeUnavailable) break;
         }
-        return true;
     }
 
     /** A webhook for our own refund runs its return's step at once. False: the refund is not one of this ledger's returns. */
@@ -148,7 +140,7 @@ final class Returns
         if (in_array($a['state'], ['credited', 'void'], true)) return;
         [$a['state'], $a['reason']] = ['review', $reason];
         $this->writeReceipt($user, $receipt['payment_intent_id'], $receipt, $key);
-        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->undecided());
+        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable);
         DB::afterCommit(fn () => $this->processReceiptReturns($current, $receipt['payment_intent_id'], $key));
     }
 
@@ -161,7 +153,7 @@ final class Returns
             foreach ($keys as $key) {
                 try { $this->advanceReceiptReturn($invoice, $id, $key); }
                 catch (\Throwable $e) { ErrorRead::report($e, 'receipt return step', ['invoice_id' => $invoice->id]); }
-                if ($this->receiptError?->stopsRun()) break;
+                if ($this->receiptStripeUnavailable) break;
             }
         } catch (\Throwable $e) { ErrorRead::report($e, 'receipt returns', ['invoice_id' => $invoice->id]); } // Settlement is committed; the scheduler retries.
     }
@@ -175,7 +167,7 @@ final class Returns
      */
     private function advanceReceiptReturn($invoice, string $id, string $key, bool $refundEvent = false): void
     {
-        $this->receiptError = null;
+        $this->receiptStripeUnavailable = false;
         // Rotate checked receipts, including failures, so one outage cannot starve the queue.
         $snapshot = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key) {
             $receipt = Ledger::readReceipt($user, $id);
@@ -210,21 +202,21 @@ final class Returns
             };
             while (PaymentLock::withPaymentLock($invoice, $pass, fn () => true, withCredit: RefundRead::classify($refund)->failed())) {}
         } catch (\Throwable $e) {
-            $this->receiptError = $e instanceof RequestException ? $e->error : null;
+            $this->receiptStripeUnavailable = $e instanceof RequestException && $e->error->stopsRun();
             // The refund is sent inside the payment transaction, whose rollback drops the notice Client queued.
-            if ($this->receiptError?->accessRefused()) $this->refusals->notifyPaymentAccessRefusal();
+            if ($e instanceof RequestException && $e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal();
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = Ledger::readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];
                 // An outage gives no new evidence about a confirmed refund. Stripe retries the failed webhook.
                 if (in_array($a['state'], ['credited', 'void'], true)
-                    || $a['state'] === 'refunded' && (!$refundEvent || $this->undecided())) return;
+                    || $a['state'] === 'refunded' && (!$refundEvent || $this->receiptStripeUnavailable)) return;
                 // The row was last written at Stripe's last answer. Until the claim window ends, it stays due as it is and nobody is told.
-                if ($this->undecided() && Claim::live((int) Ledger::receiptEntry($id, EntryKind::Allocation, $key)->first()->updated_at)) return;
+                if ($this->receiptStripeUnavailable && Claim::live((int) Ledger::receiptEntry($id, EntryKind::Allocation, $key)->first()->updated_at)) return;
                 $a['state'] = 'review';
                 $a['reason'] = ReturnNotices::UNVERIFIED;
                 $this->writeReceipt($user, $id, $receipt, $key);
-                ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->undecided());
+                ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable);
             });
             throw $e;
         }
@@ -356,7 +348,7 @@ final class Returns
             ExtensionLocks::currentRead($entries)->get())['worst'] < $worstBefore) {
             Settlement::release($current);
         }
-        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->undecided(), $read === RefundRead::NeedsAction, $facts);
+        ReturnNotices::queueReceiptReturn($user, $current, $receipt, $key, $this->receiptStripeUnavailable, $read === RefundRead::NeedsAction, $facts);
     }
 
     /**

@@ -1,14 +1,14 @@
 <?php
 // Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
 
-/** The invoice's stored debit by column name, with its frozen request decoded, or null. */
+/** The invoice's stored debit by column name, with its frozen request decoded, or null. When the scan last tried it is left out. */
 function checkoutCommand($invoice): ?array
 {
     $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->where('invoice_id', $invoice->id)->first();
     if (!$row) return null;
 
     return ['request' => json_decode($row['request'], true)]
-        + array_diff_key($row, array_flip(['invoice_id', 'user_id']));
+        + array_diff_key($row, array_flip(['invoice_id', 'user_id', 'tried_at']));
 }
 
 /** Sets the named debit columns. An invoice without a debit gets an unsent command of its customer first. */
@@ -34,13 +34,14 @@ function ageCheckoutSend($invoice): void
     seedCheckoutCommand($invoice, ['sent_at' => checkoutCommand($invoice)['sent_at'] - 601]);
 }
 
-/** The invoice's renewal schedule columns with the authority decoded, or null. */
+/** The invoice's renewal schedule columns with the authority decoded, or null. When the scan last tried it is left out. */
 function renewalSchedule($invoice): ?array
 {
     $row = (array) \Illuminate\Support\Facades\DB::table('ae_stripe_renewals')->where('invoice_id', $invoice->id)->first();
     if (!$row) return null;
     $row['state'] = \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::from($row['state']);
     $row['authority'] = json_decode($row['authority'], true);
+    unset($row['tried_at']);
     return $row;
 }
 

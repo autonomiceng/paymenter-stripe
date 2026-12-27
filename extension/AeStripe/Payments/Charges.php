@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
@@ -23,14 +23,14 @@ class Charges
 {
     public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout) {}
 
-    /** False when Stripe is down. */
-    public function retryChargeAttempts(): bool
+    public function retryChargeAttempts(): void
     {
         $collect = BundledGateway::takesPayments();
         Outbox::retryPaymentNotices();
-        foreach (Attempt::due(100) as $invoiceId) {
+        foreach (Turn::rows(Attempt::due(100)) as $invoiceId) {
             $attempt = null;
             try {
+                Attempt::tried($invoiceId);
                 $invoice = Invoice::findOrFail($invoiceId);
                 $scan = PaymentLock::withPaymentLock($invoice, function ($user, $current) {
                     // A schedule with no stored debit is scanned with no command.
@@ -54,16 +54,15 @@ class Charges
                 }
                 $this->recoverChargeAttempt($invoice, $attempt, $scan, $renewing ? $scan['schedule']->authority[DomainsRenewal::CONTEXT] ?? null : null);
             } catch (PaymentPendingException $e) {
-                if ($e->error?->stopsRun()) return !$e->error->outage(); // One outage does not make the worker wait on every customer.
+                if ($e->stripeUnavailable) break; // One outage does not make the worker wait on every customer.
                 // The durable retry marker survives an outage. Other invoices still get their turn.
             } catch (\App\Exceptions\DisplayException $e) {
                 // Each refusal ends its own command and tells the customer itself.
             } catch (\Throwable $e) {
                 ErrorRead::report($e, 'charge retry', ['invoice_id' => $invoiceId]);
-                if ($e instanceof RequestException && $e->error->stopsRun()) return !$e->error->outage();
+                if ($e instanceof RequestException && $e->error->stopsRun()) break;
             }
         }
-        return true;
     }
 
     /**

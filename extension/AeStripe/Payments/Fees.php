@@ -3,7 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
@@ -14,9 +14,6 @@ use Illuminate\Support\Facades\{DB, Log};
 /** The Stripe fee of each payment: read from its balance transaction, recorded once on its native row. */
 final class Fees
 {
-    /** Seconds one run may start reads for. Other scheduled tasks wait behind it, so a backlog continues in the next run. */
-    private const RUN = 20;
-
     public function __construct(private Client $client) {}
 
     private function feeRows()
@@ -28,7 +25,7 @@ final class Fees
     {
         if (!BundledGateway::recordsPayments()) return;
         $started = time();
-        while (time() - $started < self::RUN && $row = $this->feeRows()->where('due_at', '<=', $started)->orderBy('due_at')->limit(1)->get()[0] ?? null) {
+        while (time() - $started < Turn::SECONDS && $row = $this->feeRows()->where('due_at', '<=', $started)->orderBy('due_at')->limit(1)->get()[0] ?? null) {
             // Moved before the read, so a fee Stripe never supplies, or one that ends the run, cannot keep a readable one waiting.
             $this->recheckAt($row, time() + 3600);
             try {

@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
@@ -94,11 +94,10 @@ final class AfterPayment
             IntentRead::classify($intent) === IntentRead::Succeeded ? $intent->metadata : null);
     }
 
-    /** False when Stripe is down. */
-    public function retrySavedMethodNotices(): bool
+    public function retrySavedMethodNotices(): void
     {
-        if (!BundledGateway::takesPayments()) return true;
-        foreach ($this->savedNotices->dueSavedNotices() as $notice) {
+        if (!BundledGateway::takesPayments()) return;
+        foreach (Turn::rows($this->savedNotices->dueSavedNotices()) as $notice) {
             $saving = false;
             try {
                 $invoice = Invoice::find($notice->invoice_id);
@@ -125,12 +124,11 @@ final class AfterPayment
                     default => 'provider HTTP ' . $status,
                 };
                 $this->savedNotices->savedNoticeAccessWarning($reason, $notice, $saving ? 'saving' : 'intent');
-                if ($e->error->stopsRun()) return !$e->error->outage();
+                if ($e->error->stopsRun()) break;
             } catch (\Throwable $e) {
                 $this->savedNotices->deferSavedNotice($notice);
                 $this->savedNotices->savedNoticeAccessWarning('local recovery unavailable', $notice, $saving ? 'saving' : 'intent');
             }
         }
-        return true;
     }
 }

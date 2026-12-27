@@ -130,7 +130,7 @@ final class Endpoint
                 StripeRequest::send($key, $method, $path, $data);
             } catch (RequestException $e) {
                 if ($e->error->code === 'more_permissions_required') $missing[] = "$right ($level)";
-                elseif ($e->error->undecided()) throw $e;
+                elseif ($e->error->stopsRun()) throw $e;
             }
         }
         return $missing;

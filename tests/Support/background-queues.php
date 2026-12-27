@@ -35,7 +35,7 @@ $insert = function (string $table, int $count, Closure $row): void {
 };
 /** Customers from $base up, each with a Stripe customer of the same number. */
 $customers = function (int $count, int $base) use ($insert): void {
-    $insert('users', $count, fn ($i) => ['id' => $base + $i, 'email' => 'c' . ($base + $i) . '@example.test', 'password' => 'synthetic']);
+    $insert('users', $count, fn ($i) => ['id' => $base + $i, 'email' => 'c' . ($base + $i) . '@example.com', 'password' => 'synthetic']);
     $insert('properties', $count, fn ($i) => ['model_type' => App\Models\User::class, 'model_id' => $base + $i, 'key' => 'stripe_id', 'value' => 'cus_' . ($base + $i)]);
 };
 /** Invoices of the owner from $base up, paid by the named PaymentIntents if $paid. */
@@ -49,7 +49,7 @@ $bills = function (int $count, int $base, ?string $paid = null) use ($insert, $s
 // their end. A row that only left its queue doesn't count as done.
 // $kind 'held' adds rows Stripe has no final answer for yet.
 $queues = [
-    'charges' => ['charge-attempts', 4, function (int $count, int $base, string $kind) use ($insert, $bills, $old, $since) {
+    'charges' => ['charge-attempts', 10, function (int $count, int $base, string $kind) use ($insert, $bills, $old, $since) {
         $bills($count, $base);
         $insert('ae_stripe_attempts', $count, fn ($i) => ['invoice_id' => $base + $i, 'user_id' => 7, 'intent_id' => 'pi_open' . $kind . ($base + $i), 'key' => 'checkout_' . ($base + $i),
             'state' => 'sent', 'step' => 1, 'sent_at' => $old, 'customer' => 'cus_owner', 'amount_minor' => 2000, 'created_at' => $since($kind), 'request' => '{"create":[],"confirm":[]}']);
@@ -58,7 +58,7 @@ $queues = [
         $bills($count, $base, 'fee' . $kind);
         $insert('ae_stripe_payment_fees', $count, fn ($i) => ['payment_intent_id' => 'pi_fee' . $kind . ($base + $i), 'created_at' => $kind === 'held' ? $old : $old - 60]);
     }, fn () => DB::table('invoice_transactions')->where('transaction_id', 'like', 'pi_feeready%')->where('fee', '>', 0)->count()],
-    'returns' => ['receipt-returns', 4, function (int $count, int $base, string $kind) use ($insert, $bills, $old, $since, $gateway) {
+    'returns' => ['receipt-returns', 30, function (int $count, int $base, string $kind) use ($insert, $bills, $old, $since, $gateway) {
         $bills($count, $base, 'back' . $kind);
         $gateway->withReceiptScope(7, function () use ($insert, $count, $base, $kind, $old, $since) {
             $insert('ae_stripe_receipts', $count, fn ($i) => ['intent_id' => 'pi_back' . $kind . ($base + $i), 'invoice_id' => $base + $i, 'user_id' => 7, 'customer' => 'cus_owner', 'currency_code' => 'USD', 'received_minor' => 2000]);
@@ -69,13 +69,13 @@ $queues = [
     'notices' => ['charge-attempts', 4, fn (int $count, int $base, string $kind) => $insert('ae_stripe_outbox', $count, fn ($i) => ['kind' => 'ae_stripe_auto_pay_on:customer', 'source' => $kind . ($base + $i),
         'recipient_id' => 7, 'payload' => $kind === 'held' ? '{' : json_encode(['user_id' => 7, 'title' => 'Fixture', 'body' => 'Fixture', 'url' => '/']), 'next_at' => $since($kind)]),
         fn () => DB::table('ae_stripe_outbox')->where('source', 'like', 'ready%')->where('state', 'sent')->count()],
-    'saved card notices' => ['charge-attempts', 2, function (int $count, int $base) use ($insert, $customers, $bills, $old) {
+    'saved card notices' => ['charge-attempts', 40, function (int $count, int $base) use ($insert, $customers, $bills, $old) {
         $customers($count, $base);
         $bills($count, $base);
         DB::table('invoices')->whereBetween('id', [$base + 1, $base + $count])->update(['user_id' => DB::raw('id')]);
         $insert('ae_stripe_card_notices', $count, fn ($i) => ['user_id' => $base + $i, 'token' => 'token' . ($base + $i), 'invoice_id' => $base + $i, 'intent_id' => 'pi_save' . ($base + $i), 'state' => 'pending', 'created_at' => $old]);
     }, fn () => DB::table('ae_stripe_card_notices')->where('state', 'ready')->count()],
-    'replaced cards' => ['charge-attempts', 1, function (int $count, int $base) use ($insert, $customers, $nativeGateway) {
+    'replaced cards' => ['charge-attempts', 30, function (int $count, int $base) use ($insert, $customers, $nativeGateway) {
         $customers($count, $base);
         foreach (['old' => 0, 'new' => 50000] as $card => $offset) $insert('billing_agreements', $count, fn ($i) => ['id' => $base + $offset + $i, 'external_reference' => 'pm_' . $card . ($base + $i),
             'user_id' => $base + $i, 'gateway_id' => $nativeGateway->id, 'name' => 'Visa **** 4242', 'type' => 'visa', 'ulid' => (string) Str::ulid()]);
@@ -96,6 +96,7 @@ $queues = [
     }, fn () => DB::table('ae_stripe_outbox')->where('kind', 'like', 'ae_stripe_other_dispute%')->distinct()->count('source')],
 ];
 $disputes = 0;
+$replyMs = 500;
 $seeded = array_fill_keys(array_keys($queues), 0);
 $seed = function (string $name, int $count, int $base, string $kind = 'ready') use (&$queues, &$seeded): void {
     $queues[$name][2]($count, $base, $kind);
@@ -103,8 +104,8 @@ $seed = function (string $name, int $count, int $base, string $kind = 'ready') u
 };
 /** The ready rows of a queue that haven't reached their end. */
 $left = function (string $name) use ($queues, &$seeded): int { return $seeded[$name] - $queues[$name][3](); };
-$healthy = function ($verb, $path, $data) use (&$disputes) {
-    Carbon::setTestNow(now()->addMilliseconds(500));
+$healthy = function ($verb, $path, $data) use (&$disputes, &$replyMs) {
+    Carbon::setTestNow(now()->addMilliseconds($replyMs));
     $id = basename($path);
     $number = (int) preg_replace('/\D/', '', $id);
     if ($verb === 'post' && $path === '/refunds') return ['id' => 're_' . $data['payment_intent'], 'payment_intent' => $data['payment_intent'], 'amount' => $data['amount'], 'currency' => 'usd', 'metadata' => $data['metadata'],

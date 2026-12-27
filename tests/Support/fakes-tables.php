@@ -182,6 +182,7 @@ namespace {
         public function whereIn($key, $values) { $this->filters[] = fn ($row) => in_array($row[$key], $values, true); return $this; }
         public function whereNull($key) { $this->filters[] = fn ($row) => $row[$key] === null; return $this; }
         public function whereNotNull($key) { $this->filters[] = fn ($row) => $row[$key] !== null; return $this; }
+        public function orderBy($key) { return $this; }
         public function lockForUpdate() { return $this; }
         public function get() {
             $rows = \Illuminate\Support\Facades\DB::$tables[$this->table] ?? [];
@@ -232,9 +233,9 @@ namespace {
     class AttemptQuery extends KeyedQuery {
         public static $beforeRenewalWrite = null;
         public function __construct(private string $name) {
-            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null]
+            parent::__construct($name, 'invoice_id', $name === 'ae_stripe_renewals' ? ['retries' => 0, 'due_at' => null, 'tried_at' => 0]
                 : array_fill_keys(['intent_id', 'step', 'sent_at', 'card', 'customer', 'amount_minor', 'reason', 'agreement_id'], null)
-                    + ['by_customer' => false, 'needs_auto_pay' => false]);
+                    + ['by_customer' => false, 'needs_auto_pay' => false, 'tried_at' => 0]);
         }
         public function orderBy($key) { return $this; }
         public function orderByRaw($sql, $bindings) { return $this; }
@@ -246,7 +247,7 @@ namespace {
             return $this->updateOrInsert(['invoice_id' => $row['invoice_id']], $row);
         }
         public function update($values) {
-            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite) (self::$beforeRenewalWrite)();
+            if ($this->name === 'ae_stripe_renewals' && self::$beforeRenewalWrite && !isset($values['tried_at'])) (self::$beforeRenewalWrite)();
             return parent::update($values);
         }
     }
