@@ -14,6 +14,8 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     Gateway::$deleted = false;
     BillingAgreement::$snapshot = null;
     DB::$tables['services'] = [['id' => 41, 'billing_agreement_id' => 19, 'auto_pay' => true]];
+    // A focused run has no user lock row yet. Create it before comparing unrelated tables.
+    \Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks::user($user->id, static fn () => null);
     $gateway = new AeStripe(['stripe_secret_key' => 'fake-secret', 'stripe_webhook_secret' => 'whsec_test']);
     $card = fn ($id, $month = 5) => (object) ['id' => $id, 'customer' => 'cus_owner', 'type' => 'card',
         'allow_redisplay' => 'always', 'card' => (object) ['fingerprint' => 'fp_same', 'brand' => 'visa',

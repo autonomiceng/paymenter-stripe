@@ -17,15 +17,17 @@ $calls = fn (int $start) => array_slice($GLOBALS['stripeCalls'], $start);
 
 // Database read views and missing-key locks are exercised by mariadb-locks.php. These checks cover the saved result.
 resetSavedMethods();
-nativeAgreement(19, 'pm_old');
+nativeAgreement(19, 'pm_old', ['expiry' => '2029-05-31']);
 $result = setupReturn($gateway, $setup);
-check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
-    'A confirmed duplicate setup retains one saved card and shows one notice');
+check($result['type'] === 'success' && count(agreements()) === 1 && agreements()['pm_old']['expiry'] === '2030-05-31',
+    'A confirmed duplicate refreshes the expiry of the single retained agreement');
 check($methods['pm_new']->customer === null && $methods['pm_old']->customer === 'cus_owner' && $methods['pm_old']->allow_redisplay === 'always',
     'Duplicate setup detaches its new Stripe copy and broadens redisplay on the retained method');
-$result = setupReturn($gateway, $setup);
-check($result['message'] === 'This card is already saved. We updated its expiry to 05/2030.' && count(agreements()) === 1,
-    'Webhook or redirect retries recognize the detached duplicate without another agreement');
+$start = count($GLOBALS['stripeCalls']);
+$replayed = setupReturn($gateway, $setup);
+check($replayed === $result && count(agreements()) === 1, 'A replay returns the same saved result without another agreement');
+same('Replaying the setup only reads the setup intent', [['get', '/setup_intents/' . $setup->id]],
+    array_map(fn ($call) => [$call[0], $call[1]], $calls($start)));
 
 // Exercise the public command using the installed gateway settings, like Paymenter's console lifecycle.
 $nativeGateway->settings()->create(['key' => 'stripe_secret_key', 'value' => 'installed-secret']);
@@ -186,9 +188,12 @@ resetSavedMethods();
 nativeAgreement(19, 'pm_old');
 nativeAgreement(20, 'pm_new');
 $setup->payment_method = 'pm_old';
-setupReturn($gateway, $setup);
+$result = setupReturn($gateway, $setup);
+$choice = DB::table('ae_stripe_card_saves')->where('source', $setup->id)->where('incoming', 'pm_old')->sole();
+check($result['type'] === 'success' && $choice->kept === 'pm_new',
+    'Of two copies created together, a save of the older one selects the higher agreement ID');
 check(agreements()['pm_old']['deleted_at'] === null && $methods['pm_old']->customer === 'cus_owner',
-    'Retrying the oldest saved method never replaces it with a newer duplicate');
+    'The older copy still has a local agreement and stays attached');
 $setup->payment_method = 'pm_new';
 
 // A previous duplicate receipt never revives a removed retained agreement.
