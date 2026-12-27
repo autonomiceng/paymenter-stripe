@@ -3,19 +3,20 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
-use App\Models\{Audit, Credit, Gateway, Invoice, InvoiceTransaction};
+use App\Models\{Audit, Credit, Extension, Gateway, Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
 
 /** Records the refunds and disputes Stripe reports on a receipt; a refund that withdraws a return's completion holds it in `Returns`. */
 final class Observations
 {
+    private const DISPUTES_CHECKED = 'ae_stripe_disputes_checked';
     private const UNMATCHED = 'Stripe reported a %s on invoice %s for a payment the bundled Stripe gateway took before the move. '
         . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
         . 'Open the payment in Stripe. %s';
@@ -27,23 +28,63 @@ final class Observations
 
     public function __construct(private Client $client, private Fees $fees, private Returns $returns, private Settings $settings) {}
 
+    /** After verification or Move. A failed page leaves Save or Retry switch free to run the same check again. */
+    public function checkOpenDisputes(Extension $gateway): bool
+    {
+        try {
+            $state = $this->settings->savedContinuityState($gateway);
+            $account = $state['mode'] . ':' . $state['account'];
+            if ($gateway->settings()->where('key', self::DISPUTES_CHECKED)->first()?->value === $account) return true;
+
+            // Stripe has no status filter. Expand through the charge for cases naming only a charge, too.
+            foreach ($this->client->listed('/disputes', ['expand' => ['data.charge.payment_intent']]) as $dispute) {
+                abort_unless(is_string($dispute->status ?? null), 409);
+                if (DisputeRead::pending($dispute)) $this->observeReversal($dispute, EntryKind::Dispute, listed: true);
+            }
+            $gateway->settings()->updateOrCreate(['key' => self::DISPUTES_CHECKED], ['value' => $account, 'encrypted' => true]);
+            return true;
+        } catch (\Throwable $e) {
+            ErrorRead::report($e, 'open dispute check');
+            return false;
+        }
+    }
+
     public function recordReceiptReversalEvent($object, EntryKind $kind): void
     {
+        $this->observeReversal($object, $kind, listed: false);
+    }
+
+    /** A signed event locates the current objects. The expanded list already supplies both. */
+    private function observeReversal(object $object, EntryKind $kind, bool $listed): void
+    {
         $id = $object->id ?? '';
-        // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
-        // The signed event locates the receipt; only canonical state is recorded below.
-        $paymentId = $this->paymentIntentOf($object);
-        if (!$owned = $this->ownedPayment($paymentId)) {
-            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id, array_filter([$paymentId, $object->charge ?? null]));
+        if ($listed) {
+            $charge = $object->charge ?? null;
+            $intent = $charge->payment_intent ?? null;
+            $paymentId = $intent->id ?? null;
+            abort_unless(is_string($charge->id ?? null) && ($intent === null || is_string($paymentId))
+                && (!isset($object->payment_intent) || $object->payment_intent === $paymentId), 409);
+            $chargeId = $charge->id;
+        } else {
+            $paymentId = $this->paymentIntentOf($object);
+            $chargeId = $object->charge ?? null;
+        }
+        if (!$owned = $this->ownedPayment($paymentId, waitForSettlement: !$listed)) {
+            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($id, array_filter([$paymentId, $chargeId]), $listed ? $object : null);
             return;
         }
         [$invoice, , $bundled] = $owned;
-        $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
-        $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
-        $latestPayment = $this->paymentIntentOf($latest);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
+        if ($listed) {
+            $latest = $object;
+            $latestPayment = $paymentId;
+        } else {
+            $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
+            $latest = $this->client->request('get', ($kind === EntryKind::Refund ? '/refunds/' : '/disputes/') . $id);
             abort_unless(($latest->id ?? null) === $id, 409);
+            $latestPayment = $this->paymentIntentOf($latest);
+        }
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
             if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
             $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
             $payment = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded')[0] ?? null;
@@ -61,11 +102,11 @@ final class Observations
     }
 
     /** A shared Stripe account can take payments elsewhere. Tell staff without claiming the payment. */
-    private function noticeOtherDispute(string $id, array $refs): void
+    private function noticeOtherDispute(string $id, array $refs, ?object $dispute = null): void
     {
         // A bundled payment is already known even while the move prevents us from claiming it.
         if (InvoiceTransaction::whereIn('transaction_id', $refs)->whereNotNull('gateway_id')->exists()) return;
-        $dispute = $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
+        $dispute ??= $this->client->request('get', '/disputes/' . $id, ['expand' => ['charge']]);
         abort_unless(($dispute->id ?? null) === $id, 409);
         $state = DisputeRead::classify($dispute);
         if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
@@ -87,7 +128,7 @@ final class Observations
     /** A partial dispute still identifies the original payment by the full charge. A match only names the invoice. */
     private static function importedInvoice(object $charge): ?Invoice
     {
-        $refs = array_filter([$charge->id, $charge->payment_intent ?? null]);
+        $refs = array_filter([$charge->id, $charge->payment_intent->id ?? $charge->payment_intent ?? null]);
         $payments = InvoiceTransaction::whereNull('gateway_id')->where('status', 'succeeded')->where('is_credit_transaction', false)
             ->whereIn('transaction_id', $refs)->with('invoice')->get();
         $matches = $payments->filter(fn ($payment) => in_array($payment->transaction_id, $refs, true)
@@ -125,7 +166,7 @@ final class Observations
      * Our payment behind a Stripe refund, dispute or fraud warning, or null when it is not ours.
      * @return ?array{Invoice, ?InvoiceTransaction, bool} Invoice, native payment, taken by the bundled gateway before the move
      */
-    private function ownedPayment(?string $paymentId): ?array
+    private function ownedPayment(?string $paymentId, bool $waitForSettlement = true): ?array
     {
         if (!$paymentId) return null; // Not a PaymentIntent receipt.
         abort_unless(preg_match('/^pi_[a-zA-Z0-9]+$/D', $paymentId), 409);
@@ -135,9 +176,9 @@ final class Observations
         if ($bundled && !(BundledGateway::takesPayments() && Gateway::withTrashed()->whereKey($payment->gateway_id)->value('extension') === 'Stripe')) return null;
         $row = Ledger::receiptHeaders()->where('intent_id', $paymentId)->first();
         if (!$payment && !$row) {
-            // Reuse the gateway's checkout ownership checks. The event can
-            // arrive before settlement; retry it rather than discarding owned money.
-            if ($this->fees->feeSettlementExpected($paymentId)) abort(409);
+            // A webhook can arrive before settlement and Stripe will retry it. The one-time list reports
+            // every unknown payment to staff without making a separate request to look up the intent.
+            if ($waitForSettlement && $this->fees->feeSettlementExpected($paymentId)) abort(409);
             return null;
         }
         return [$payment?->invoice ?? Invoice::findOrFail($row->invoice_id), $payment, $bundled];

@@ -61,6 +61,10 @@ $stripe = function ($verb, $path, $data, $request) use (&$endpoints, &$recent, &
         $endpoints[2]['status'] = $data['disabled'] === 'true' ? 'disabled' : 'enabled';
         return $endpoints[2];
     }
+    if ($verb === 'get' && $path === '/disputes') {
+        return ['data' => [['id' => 'du_external', 'livemode' => true, 'status' => 'warning_under_review', 'amount' => 550, 'currency' => 'usd',
+            'charge' => ['id' => 'ch_external', 'payment_intent' => ['id' => 'pi_external'], 'amount' => 2000, 'currency' => 'usd']]], 'has_more' => false];
+    }
     if ($verb === 'get' && $path === '/payment_intents') {
         if (isset($data['starting_after'])) throw new StripeFixtureError(400, ['error' => ['type' => 'invalid_request_error']]);
         return ['data' => $recent, 'has_more' => $pageTwoFails];
@@ -199,6 +203,9 @@ $sent = $events;
 $result = $gateway->moveFromBundled($staff->id);
 check(!$result->failed && Move::last()->finished_at !== null && $events === $sent,
     'Retry leaves cancelled and reviewed payments alone, including a confirmed failure');
+same('Move and retry list disputes once and link staff to the unknown inquiry without claiming it',
+    [1, [$staff->id], []], [count(array_keys(array_column(array_slice($GLOBALS['stripeCalls'], $calls), 1), '/disputes')),
+        array_column(array_filter(notices(), fn ($n) => str_ends_with($n['url'], '/du_external')), 'user_id'), $gateway::openDisputes()]);
 foreach ($open as $id => $row) {
     $review = in_array($id, ['pi_guest', 'pi_foreign', 'pi_amount', 'pi_currency', 'pi_older', 'pi_partial', 'pi_changed', 'pi_reassigned', 'pi_refused'], true);
     same('Only uncertain matches and confirmed open checkouts get a single invoice review: ' . $id,

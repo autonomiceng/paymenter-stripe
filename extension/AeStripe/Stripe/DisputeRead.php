@@ -28,6 +28,12 @@ enum DisputeRead: string
         };
     }
 
+    /** On setup, only cases awaiting a response or a decision belong to this store's check. */
+    public static function pending(object $dispute): bool
+    {
+        return self::replied($dispute) || in_array($dispute->status ?? null, ['needs_response', 'warning_needs_response', 'appeal_needs_response'], true);
+    }
+
     /** Prevention resolved it by refunding the cardholder. A block refunds nothing and the sale stands. */
     public static function refunded(object $dispute): bool
     {
@@ -37,7 +43,7 @@ enum DisputeRead: string
     /** The reply to an inquiry or the evidence for a dispute went in, and the bank has not decided. */
     public static function replied(object $dispute): bool
     {
-        return in_array($dispute->status ?? null, ['under_review', 'warning_under_review'], true);
+        return in_array($dispute->status ?? null, ['under_review', 'warning_under_review', 'appeal_under_review'], true);
     }
 
     /**

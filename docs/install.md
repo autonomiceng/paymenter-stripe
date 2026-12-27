@@ -45,6 +45,20 @@ restore cannot reverse a payment. Verify held events and payment history before 
 5. Verify `/extensions/ae-stripe/webhook` is reachable over HTTPS. Subscribe to the events
    automatically registered by the gateway. Each new endpoint needs its own signing secret.
 
+## Open disputes
+
+On first setup, or the next **Save** after upgrading, an enabled AE Stripe checks Stripe once for disputes
+and bank inquiries awaiting a response or decision. If Stripe Gateway is still installed, the check runs during
+[Move](migrating-from-bundled.md) instead. It covers the verified Stripe account and mode, with no date limit.
+
+The same [dispute rules](receipt-returns.md#refund-and-dispute-observations) apply as for new events.
+An open dispute on a verified payment can suspend hosting and turn off Auto Pay. An inquiry does neither.
+If a payment is unknown, invoice staff get a link to the case in Stripe. Check the payment there and
+reply by the deadline if one is shown. AE Stripe leaves the invoice alone.
+
+If the check fails, the gateway stays saved and payments stay available. Save again, or press **Retry switch**
+during a move. The check starts from the first page and skips alerts already sent.
+
 ## Move from bundled Stripe
 
 The two gateways have distinct identities and can be installed together during setup.

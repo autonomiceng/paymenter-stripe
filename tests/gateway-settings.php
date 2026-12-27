@@ -8,6 +8,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
+use Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures;
 
 nativeSharedCache();
 
@@ -58,9 +59,52 @@ $paymentGateway = App\Helpers\ExtensionHelper::getExtension('gateway', 'AeStripe
 $time = time();
 $signature = 't=' . $time . ',v1=' . hash_hmac('sha256', $time . '.{}', $credentials['stripe_webhook_secret']);
 check(invoke($paymentGateway, 'validWebhookSignature', '{}', $signature), 'The legacy webhook still accepts signed deliveries after a failed settings check');
-$GLOBALS['stripeHandler'] = $verifyEndpoint;
-Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
+
+// First verified save on an existing store. A partial read must keep the settings and leave the check retryable.
+$former = App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
+$invoice = nativeInvoice(121);
+$invoice->transactions()->create(['gateway_id' => $former->id, 'amount' => 20, 'transaction_id' => 'pi_prior', 'status' => 'succeeded']);
+$former->delete();
+$intent = (object) ['id' => 'pi_prior', 'status' => 'succeeded', 'customer' => 'cus_owner', 'amount_received' => 2000, 'currency' => 'usd'];
+$case = (object) ['id' => 'du_prior', 'livemode' => false, 'payment_intent' => $intent->id, 'charge' => 'ch_prior', 'amount' => 2000,
+    'currency' => 'usd', 'status' => 'needs_response', 'evidence_details' => (object) ['due_by' => 1794182399]];
+$pages = [];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($verifyEndpoint, $case, $intent, &$pages) {
+    if ($path !== '/disputes' || ($data['limit'] ?? null) === 1) return $verifyEndpoint($verb, $path);
+    $pages[] = [$verb, $data['starting_after'] ?? null];
+    if (isset($data['starting_after'])) {
+        if (count($pages) === 2) throw new StripeFixtureError(503);
+        return ['data' => [['id' => 'du_closed', 'status' => 'lost']], 'has_more' => false];
+    }
+    $listed = clone $case;
+    if (in_array('data.charge.payment_intent', $data['expand'] ?? [], true)) {
+        $listed->charge = (object) ['id' => $case->charge, 'payment_intent' => $intent];
+    }
+    return ['data' => [$listed], 'has_more' => true];
+};
+$mailbox = app(Filament\Notifications\NotificationMailbox::class);
+$mailbox->flush();
+$mailbox->pull();
+$save = fn () => Livewire::test(EditGateway::class, ['record' => $nativeGateway->id])->call('save');
+$save();
 same('Verifying the legacy gateway keeps checkout and card setup available', [['AeStripe'], ['AeStripe']], $listed());
+$mailbox->flush();
+check(in_array('warning', array_column($mailbox->pull(), 'status'), true) && AeStripe::openDisputes() === [121],
+    'A failed second dispute page warns staff and keeps the first page');
+$save();
+same('Save repeats an incomplete scan including the next page', [['get', null], ['get', 'du_prior'], ['get', null], ['get', 'du_prior']], $pages);
+$staffAlerts = fn () => count(array_filter(notices(), fn ($notice) => $notice['user_id'] === $staff->id));
+same('One open dispute claims the bundled payment once and the historical loss is ignored',
+    ['AeStripe', 1, []], [payments()['121:pi_prior']['gateway'], $staffAlerts(), AeStripe::lostDisputeInvoices()]);
+$GLOBALS['stripeHandler'] = fn ($verb, $path) => match ($path) {
+    '/payment_intents/pi_prior' => $intent, '/disputes/du_prior' => $case, default => $verifyEndpoint($verb, $path),
+};
+$gateway->webhook(ConsumerFixtures::signedEvent('charge.dispute.created', $case, $credentials['stripe_webhook_secret']));
+same('A live event for the listed dispute adds no staff alert', 1, $staffAlerts());
+$case->status = 'won';
+$gateway->webhook(ConsumerFixtures::signedEvent('charge.dispute.closed', $case, $credentials['stripe_webhook_secret']));
+same('The closing event updates the listed dispute in place', [[], ['won']], [AeStripe::openDisputes(), array_column($gateway->accountDisputes($owner), 'state')]);
+$GLOBALS['stripeHandler'] = $verifyEndpoint;
 $saved = fn (string $key) => $nativeGateway->settings()->where('key', $key)->first()?->value;
 
 $page = Livewire::test(EditGateway::class, ['record' => $nativeGateway->id]);
@@ -127,7 +171,6 @@ $nativeGateway->delete();
 $staffRole->update(['permissions' => array_merge($staffRole->permissions, ['admin.gateways.create'])]);
 auth()->login($staff->refresh());
 config(['cache.default' => 'file']);
-$mailbox = app(Filament\Notifications\NotificationMailbox::class);
 $mailbox->flush();
 $mailbox->pull();
 $calls = count($GLOBALS['stripeCalls']);

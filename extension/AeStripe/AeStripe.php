@@ -11,6 +11,7 @@ use App\Models\Extension;
 use App\Models\Invoice;
 use App\Models\Service;
 use App\Models\User;
+use Filament\Notifications\Notification;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Http\Request;
@@ -107,7 +108,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout);
         $this->turnOn = new AutoPay\TurnOn($this->charges, $this->checkout);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
-        $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
+        $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents, $this->observations);
     }
 
     public function installed()
@@ -217,6 +218,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function updated(Extension $gateway)
     {
         $this->endpoint->updateWebhookContinuity($gateway);
+        if ($gateway->enabled && BundledGateway::bundledInactive() && !$this->observations->checkOpenDisputes($gateway)) {
+            Notification::make()->title("Saved. We couldn't finish looking for open Stripe disputes. Save again to retry.")
+                ->warning()->persistent()->send();
+        }
     }
 
     public function supportsBillingAgreements(): bool

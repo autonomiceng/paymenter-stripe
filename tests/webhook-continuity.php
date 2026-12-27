@@ -409,7 +409,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(!array_filter(Http::$calls, fn ($call) => $call[0] === 'delete'), 'No credential edit deletes a Stripe endpoint');
 
         $endpoints = [];
-        $extension->settingValues->values = $config;
+        // A completed live check does not cover test disputes on the same account.
+        $extension->settingValues->values = $config + ['ae_stripe_disputes_checked' => 'live:acct_original'];
         $gateway = new AeStripe($config); $before = count(Http::$calls);
         $gateway->updated($extension);
         $cliState = json_decode($extension->settingValues->values[$stateKey], true);
@@ -417,8 +418,8 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
             && $cliState['endpoint'] === null && $cliState['delivery'] === 'stripe_cli'
             && $cliState['credentials'] === $config && $cliState['previous'] === [],
             'TEST mode with a saved secret and no endpoint saves verified CLI forwarding state');
-        check(array_column(array_slice(Http::$calls, $before), 1) === [...array_column(Endpoint::KEY_RIGHTS, 2), '/account', '/webhook_endpoints'],
-            'CLI forwarding verifies the account and endpoint list without creating an endpoint');
+        check(array_column(array_slice(Http::$calls, $before), 1) === [...array_column(Endpoint::KEY_RIGHTS, 2), '/account', '/webhook_endpoints', '/disputes'],
+            'CLI forwarding verifies the account and endpoint list, then checks disputes without creating an endpoint');
         $configFields = array_column((new AeStripe)->getConfig(), null, 'name');
         check(str_contains($configFields['stripe_webhook_secret']['description'], 'Webhooks: Stripe CLI forwarding (test mode)'),
             'The gateway webhook setting plainly shows test-mode CLI forwarding');

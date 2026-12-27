@@ -47,8 +47,10 @@ saved cards: their services cannot renew until the cards move, so the banner off
 - A successful payment missing from this store also gets one review on the invoice. Verify it in Stripe. If it
   belongs to the invoice, record it under **Transactions** with **New invoice transaction**. Leave **Gateway**
   empty and use the Stripe payment ID as the **Transaction ID**. AE Stripe never records that payment itself.
+- Move also checks [open disputes and bank inquiries](install.md#open-disputes), including those on older payments.
+  As with a new dispute, a verified disputed payment can suspend hosting and turn off Auto Pay.
 
-If the webhook or payment check fails, including a lost readback, the cards stay with AE Stripe. Correct any
+If the webhook, payment or dispute check fails, including a lost readback, the cards stay with AE Stripe. Correct any
 webhook problem, then press **Retry switch** on any admin page or run `php artisan ae-stripe:move`. This rechecks
 the AE Stripe webhook and the same three days of payments. Cancelled and reviewed checkouts stay as they are.
 
