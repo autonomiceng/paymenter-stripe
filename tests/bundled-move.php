@@ -231,7 +231,7 @@ same('Only the endpoint at Stripe Gateway\'s exact address is turned off', [['/w
 check(Gateway::withTrashed()->find($bundled->id)->trashed() && $owners() === array_fill(0, 4, $nativeGateway->id), 'Every card of both sources, the removed one too, is AE Stripe\'s');
 same('After the move only AE Stripe is offered', [['AeStripe'], ['AeStripe']], $listed());
 // The previous move finished its check. The new one must find cases opened in between.
-$GLOBALS['stripeHandler'] = fn ($verb, $path) => match ($path) {
+$GLOBALS['stripeHandler'] = $disputes = fn ($verb, $path) => match ($path) {
     '/disputes' => ['has_more' => false, 'data' => [['id' => 'du_move', 'status' => 'needs_response']]],
     '/disputes/du_move' => ['id' => 'du_move', 'payment_intent' => 'pi_unread'],
     '/payment_intents/pi_unread' => throw new StripeFixtureError(404, ['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']]),
@@ -270,6 +270,11 @@ $recent = [$intent('pi_missed', 33, 'succeeded'), $intent('pi_inflight', 32, 'pr
     $intent('pi_ae', 33, 'succeeded', ['ae_stripe_gateway' => '1']), $intent('pi_elsewhere', 999, 'succeeded'), $intent('pi_refunded', 35, 'succeeded', [], 2000)];
 $pageTwoFails = true;
 $result = $gateway->moveFromBundled($staff->id);
+$GLOBALS['stripeHandler'] = $disputes;
+$calls = count($GLOBALS['stripeCalls']);
+invoke($gateway, 'checkOpenDisputes');
+same('A fresh Move after Undo discovers new disputes even while a previous case was waiting', '/disputes', $GLOBALS['stripeCalls'][$calls][1] ?? null);
+$GLOBALS['stripeHandler'] = $stripe;
 check($result->failed && str_contains(implode(' ', $result->lines), 'invoice INV-35') && $reviews(33, 'pi_missed') === 1
     && str_contains($html = $banner(), 'action="' . $moveUrl . '"') && str_contains($html, $undoUrl), 'A failed scan keeps what it listed, with retry and Undo');
 $page('invoice.resources.invoices');
