@@ -4,25 +4,28 @@ import assert from 'node:assert/strict';
 
 export default async function ({page, formReady, alertShown, openFixture, submitForm, tick, render, paymentFields, installStripe, recordReturns, savedReturn, setupBody, desktop}) {
     // Add card offers two choices under one consent line: the Link wallet, or a card. Each saves at once, phone and desktop.
-    for (const viewport of [{width: 390, height: 844}, {width: 1440, height: 900}]) {
+    for (const [width, replacing] of [[390, false], [1440, false], [390, true]]) {
+        const viewport = {width, height: width === 390 ? 844 : 900};
+        const submit = replacing ? 'Replace' : 'Save card';
+        const body = replacing ? {...setupBody, replaces: 19, auto_pay_version: 'auto_pay_account_v4'} : setupBody;
         await openFixture({viewport});
         await installStripe(page, false);
-        await page.setContent(render('billing-agreement'));
-        await page.evaluate(async () => {
+        await page.setContent(render('billing-agreement', undefined, undefined, undefined, undefined, {autoPay: replacing}));
+        await page.evaluate(async replacing => {
             window.failure = 'action-success';
             window.setupRequests = [];
             window.linkFailures = [];
             window.consentOk = false;
             window.fetch = async (url, options) => { setupRequests.push({url, body: JSON.parse(options.body)});
                 return {ok: consentOk, async json() { return consentOk ? {status: 'succeeded', client_secret: null} : {}; }}; };
-            window.component = setupFactory({ publishableKey: 'fixture-key', currency: 'usd', intent: 'fixture-intent', consentVersion: 'off_session_v3', confirmUrl: '/confirm', returnUrl: 'https://example.com/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
+            window.component = setupFactory({ ...(replacing ? {replaces: 19, autoPayVersion: 'auto_pay_account_v4'} : {}), publishableKey: 'fixture-key', currency: 'usd', intent: 'fixture-intent', consentVersion: 'off_session_v3', confirmUrl: '/confirm', returnUrl: 'https://example.com/return', csrf: 'fixture-csrf', name: 'Fixture', email: 'Fixture', linkDisplay: 'above_card', businessName: 'Fixture Hosting' });
             component.$el = document.querySelector('form');
             await component.init();
-        });
-        const at = `${viewport.width}px`;
+        }, replacing);
+        const at = `${submit} at ${width}px`;
         const returns = await recordReturns(page);
         for (const [label, locator] of [['Link choice', page.getByText('Use your Link wallet')],
-            ['divider', page.getByText('or add a card')], ['card fields', page.locator('#payment-element')], ['Save card', page.getByRole('button', {name: 'Save card'})]]) {
+            ['divider', page.getByText('or add a card')], ['card fields', page.locator('#payment-element')], [submit, page.getByRole('button', {name: submit})]]) {
             assert.equal(await locator.isVisible(), true, `${at}: ${label} shows before any choice`);
         }
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${at}: nothing runs off the side`);
@@ -35,7 +38,7 @@ export default async function ({page, formReady, alertShown, openFixture, submit
             assert.equal(await page.locator('#submit').isEnabled(), true, `${at}: failed ${choice} consent permits retry`);
         }
         assert.deepEqual(await page.evaluate(() => linkFailures), [{reason: 'fail'}], `${at}: consent failure dismisses Link`);
-        assert.deepEqual(await page.evaluate(() => setupRequests), Array.from({length: 2}, () => ({url: '/confirm', body: setupBody})));
+        assert.deepEqual(await page.evaluate(() => setupRequests), Array.from({length: 2}, () => ({url: '/confirm', body})));
         // Either choice saves at once; each viewport proves one, because a saved card leaves the page.
         const choice = viewport.width === 390 ? 'Link' : 'card';
         await page.evaluate(() => {consentOk = true; setupRequests = []; linkFailures = [];});
@@ -43,7 +46,7 @@ export default async function ({page, formReady, alertShown, openFixture, submit
         if (choice === 'Link') await page.evaluate(() => elementHandlers.expressCheckout.confirm({paymentFailed: value => linkFailures.push(value)}));
         else await submitForm();
         await sent;
-        assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/confirm', body: setupBody}],
+        assert.deepEqual(await page.evaluate(() => setupRequests), [{url: '/confirm', body}],
             `${at}: choosing ${choice} records the agreement with the card in one request`);
         assert.deepEqual([...returns], savedReturn, `${at}: ${choice} saves at once`);
         assert.deepEqual(await page.evaluate(() => linkFailures), [], `${at}: ${choice} never fails for consent`);
@@ -130,7 +133,7 @@ export default async function ({page, formReady, alertShown, openFixture, submit
         assert.deepEqual(sent[0].order, ['updated', 'submit', 'token'], 'Card and Link submit only after options apply');
         const save = scenario.startsWith('save') || offered;
         assert.deepEqual(paymentFields(sent[0].body), {invoice: 12, confirmation_token: 'ctoken_newcard', currency: 'usd', amount: 1099, save, auto_pay: autoPay,
-            ...(autoPay ? {auto_pay_version: 'auto_pay_account_v3'} : {})});
+            ...(autoPay ? {auto_pay_version: 'auto_pay_account_v4'} : {})});
         assert.deepEqual(sent[0].tokenOptions.paymentMethodTypes, ['card', 'link']);
         assert.deepEqual(sent[0].tokenOptions.paymentMethodOptions, {
             card: {setup_future_usage: save ? 'off_session' : 'none'},

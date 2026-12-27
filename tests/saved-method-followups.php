@@ -79,7 +79,7 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     check(ExtensionHelper::$agreements['pm_new']['deleted_at'] !== null, 'Cleanup retires the unbound newer copy');
     if ($case === 'cleanup-replay') {
         $save('pm_alias');
-        check(count(BillingAgreement::where('user_id', 7)->get()) === 1, 'A completed save still replays against the surviving agreement');
+        check(count(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get()) === 1, 'A completed save still replays against the surviving agreement');
     } else {
         check($remove(), 'The surviving agreement is removable after cleanup');
         check($methods['pm_alias']->customer === null, 'Removal still detaches the receipt-linked incoming copy after cleanup');
@@ -217,9 +217,38 @@ if (in_array($case, ['pending', 'removed-replay'], true)) {
     $save('pm_alias', 'seti_fresh');
     check(!$gateway->markSavedCardMissing($user, 'pm_old', $cards[19]['version']) && $gateway->savedCards($user, $agreements)[19]['usable'],
         'A later verified save makes the card usable again and rejects the original missing report');
+    // A failure after the switch leaves both cards saved. The scheduled retry checks Stripe before detaching again.
+    $methods['pm_next'] = $card('pm_next');
+    $methods['pm_next']->card->fingerprint = 'next';
+    ExtensionHelper::$agreements['pm_next'] = $row(23, 'pm_next');
+    seedAutoPay($user, 19);
+    seedRenewalSchedule(Invoice::$row, ['agreement_id' => 19, 'state' => \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::Waiting]);
+    $replace = fn () => $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 23, 'replaces' => 19,
+        'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT]));
+    $methods['pm_next']->missing = true;
+    check($replace()['status'] === 409 && $gateway->autoPayCard($user) === 19, 'A missing replacement leaves the original card in place');
+    unset($methods['pm_next']->missing);
+    $fail = ['get', '/payment_methods/pm_old'];
+    $replace();
+    $fail = null;
+    $gateway->saveAutoPayDefault(new Request(['enabled' => true, 'agreement_id' => 19, 'consent' => true, 'version' => AeStripe::AUTO_PAY_CONSENT]));
+    invoke($gateway, 'retryReplacedCards');
+    check($methods['pm_old']->customer === 'cus_owner' && $gateway->autoPayCard($user) === 19, 'Choosing the original card again cancels its pending removal');
+    seedRenewalSchedule(Invoice::$row, ['agreement_id' => 19, 'state' => \Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState::Waiting]);
+    $fail = ['post', '/payment_methods/pm_old/detach'];
+    $response = $replace();
+    same('Removal starts after the new card is saved', $fail, array_slice(end(Http::$calls), 0, 2));
+    same('After a failed removal only the new card can renew, and no payment was made', [200, 23, 'stopped', 2, []],
+        [$response['status'], $gateway->autoPayDefault($user)['agreement_id'], DB::table('ae_stripe_renewals')->where('invoice_id', 12)->first()->state,
+            count(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get()), ExtensionHelper::$payments]);
+    check($replace()['status'] === 409, 'Replaying a saved-card replacement cannot move Auto Pay a second time');
+    $fail = null;
+    invoke($gateway, 'retryReplacedCards');
+    same('The retry removes only the old card', [null, 'cus_owner', [23]], [$methods['pm_old']->customer, $methods['pm_next']->customer,
+        array_column(BillingAgreement::where('user_id', 7)->where('gateway_id', 2)->get(), 'id')]);
 } elseif ($case === 'version') {
     $meta = (new ReflectionClass(AeStripe::class))->getAttributes(\App\Attributes\ExtensionMeta::class)[0]->getArguments();
-    check(version_compare($meta['version'], '0.1.1', '>'), 'A schema-changing update advertises a newer extension version');
+    check(version_compare($meta['version'], '0.1.2', '>'), 'A schema-changing update advertises a newer extension version');
 } elseif ($case === 'terms') {
     $view = file_get_contents(__DIR__ . '/../extension/AeStripe/resources/views/billing-agreement.blade.php');
     check(!str_contains($view, 'id="setup-terms"') && !str_contains($view, 'id="setup-consent-note"'), 'Add card shows no consent sentence of its own');

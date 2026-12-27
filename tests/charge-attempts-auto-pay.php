@@ -21,7 +21,7 @@ $run('accepted-sending-opt-out', function ($invoice, $stripe) use ($gateway) {
 
 $run('one-time-pay-consent', function ($invoice, $stripe) use ($gateway) {
     $stripe->loseCreate = true;
-    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, ['ae_stripe_auto_pay' => 'auto_pay_account_v3']));
+    paymentStops(fn () => $gateway->chargeAccepted($invoice, 20, new BillingAgreement, false, ['ae_stripe_auto_pay' => 'auto_pay_account_v4']));
     $gateway->charge($invoice, 20, new BillingAgreement);
     $intent = $stripe->intents[$stripe->charges[0][0] ?? ''] ?? null;
     check(count($stripe->charges) === 1 && $intent && !isset($intent->metadata->ae_stripe_auto_pay) && $stripe->intents['pi_test1']->status === 'canceled',
@@ -109,7 +109,7 @@ $run('revoked-native-confirmation', function ($invoice, $stripe) use ($gateway) 
 
 $run('auto-pay-consent-recovery', function ($invoice, $stripe) use ($gateway) {
     // A turn-on and pay whose create response is lost before confirmation: recovery still confirms with the consent.
-    $consent = ['ae_stripe_auto_pay' => 'auto_pay_account_v3', 'ae_stripe_auto_pay_at' => '1794071800', 'ae_stripe_auto_pay_gen' => '0'];
+    $consent = ['ae_stripe_auto_pay' => 'auto_pay_account_v4', 'ae_stripe_auto_pay_at' => '1794071800', 'ae_stripe_auto_pay_gen' => '0'];
     foreach (ExtensionHelper::$agreements as &$row) $row['gateway_id'] = Gateway::where('extension', 'AeStripe')->firstOrFail()->id;
     unset($row);
     $onMail = fn ($row) => $row['kind'] === 'ae_stripe_auto_pay_mail:on:customer';
@@ -137,9 +137,9 @@ $run('checkout-auto-pay-opt-in', function ($invoice, $stripe) use ($gateway) {
     $response = submitElements($gateway, $invoice, ['save' => true, 'auto_pay' => true,
         'auto_pay_version' => \Paymenter\Extensions\Gateways\AeStripe\AeStripe::AUTO_PAY_CONSENT]);
     $intent = $stripe->intents[$response['data']['intent'] ?? ''] ?? null;
-    check(($response['data']['status'] ?? null) === 'succeeded' && ($intent->metadata->ae_stripe_auto_pay ?? null) === 'auto_pay_account_v3',
+    check(($response['data']['status'] ?? null) === 'succeeded' && ($intent->metadata->ae_stripe_auto_pay ?? null) === 'auto_pay_account_v4',
         'A checkout opt-in on the current terms puts the consent on its payment: ' . json_encode($response));
-    check(($gateway->autoPayDefault(User::$row)['version'] ?? null) === 'auto_pay_account_v3',
+    check(($gateway->autoPayDefault(User::$row)['version'] ?? null) === 'auto_pay_account_v4',
         'The paid checkout opt-in turns Auto Pay on with the terms shown');
     Service::$row = $service;
 });

@@ -33,11 +33,12 @@ final class Setup
         return route('verification.notice');
     }
 
-    public function createBillingAgreement($user)
+    public function createBillingAgreement($user, ?int $replaces = null)
     {
         if (!BundledGateway::takesPayments()) throw new DisplayException(Rules::PAUSED);
         abort_unless(Auth::id() == $user->id, 403);
         if (Rules::oneTimeOnly($user)) throw new DisplayException(Rules::ONE_TIME_ONLY);
+        if ($replaces !== null && !Account::autoPayCharges($user, $replaces)) throw new DisplayException(Index::CHANGED_RETRY);
         CardLimits::checkNewCard($user->id);
         if ($url = $this->verificationUrl($user)) return $url;
         // Create or fetch a Stripe customer for this user, use detailed info based on setting
@@ -62,7 +63,7 @@ final class Setup
             'currency' => strtolower((string) config('settings.default_currency', 'usd')),
             'linkDisplay' => $this->settings->stripeLinkDisplay(), 'businessName' => $this->settings->stripeBusinessName(),
             'saveConsentVersion' => Saving::SAVE_CONSENT,
-            'autoPayConsentVersion' => Account::AUTO_PAY_CONSENT, 'autoPayDefault' => Account::autoPayDefault($user)]);
+            'replaces' => $replaces, 'autoPay' => $replaces ? Account::autoPayConsent() : null]);
     }
 
     public function setupAgreement(Request $request)
@@ -100,10 +101,17 @@ final class Setup
             'intent' => 'required|string|regex:/^seti_[a-zA-Z0-9]+$/|max:255',
             'confirmation_token' => 'required|string|regex:/^ctoken_[a-zA-Z0-9]+$/|max:255',
             'consent' => 'required|accepted',
+            'replaces' => 'sometimes|integer|min:1',
         ]);
         abort_unless($request->boolean('consent') && $request->input('version') === Saving::SAVE_CONSENT, 422);
         $user = User::findOrFail(Auth::id());
         if (Rules::oneTimeOnly($user)) return response()->json(['message' => Rules::ONE_TIME_ONLY], 409);
+        $replaces = $request->input('replaces');
+        if ($replaces !== null && $request->input('auto_pay_version') !== Account::AUTO_PAY_CONSENT) {
+            return response()->json(['message' => Account::AUTO_PAY_TERMS_CHANGED], 409);
+        }
+        $autoPay = Account::autoPayIntentConsent($user, $replaces !== null);
+        if ($replaces !== null && !Account::autoPayCharges($user, (int) $replaces)) return response()->json(['message' => Index::CHANGED_RETRY], 409);
         if ($refusal = CardLimits::checkNewCard($user->id, $request)) return $refusal;
         if ($url = $this->verificationUrl($user)) return response()->json(['message' => self::VERIFY_EMAIL, 'redirect' => $url], 409);
         $intent = $this->client->request('get', '/setup_intents/' . $request->input('intent'));
@@ -116,9 +124,10 @@ final class Setup
             'ae_stripe_setup_consent' => Saving::SAVE_CONSENT,
             'ae_stripe_setup_consent_at' => (string) time(),
             'ae_stripe_setup_consent_user' => (string) Auth::id(),
-            // Always sent: an empty value clears the staff member of an earlier try.
+            // Add card may reuse a setup left at a bank check. Clear every earlier replacement field.
+            'ae_stripe_replaces' => (string) $replaces,
             'ae_stripe_setup_consent_staff' => (string) Account::actingStaff(),
-        ]]);
+        ] + $autoPay]);
         try {
             $intent = $this->client->request('post', '/setup_intents/' . $intent->id . '/confirm', [
                 'confirmation_token' => $request->input('confirmation_token'),

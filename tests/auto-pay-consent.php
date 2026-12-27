@@ -34,7 +34,7 @@ $existing->subscription_id = null;
 $existing->plan->type = 'recurring';
 $beforeCalls = count(Http::$calls);
 // The previous Auto Pay terms, and a value that is not a version at all.
-foreach (['auto_pay_new_services_v2', true] as $version) {
+foreach (['auto_pay_new_services_v2', 'auto_pay_account_v3', true] as $version) {
     $stale = $gateway->saveAutoPayDefault(new Request(array_replace($choice, ['version' => $version])));
     check($stale['status'] === 409 && $stale['data']['message'] === \Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account::AUTO_PAY_TERMS_CHANGED,
         'A switch sent with other Auto Pay terms asks for a reload');
@@ -140,6 +140,9 @@ $service = $newService(); Gateway::$enabled = false; $created($service);
 check($service->billing_agreement_id === null, 'Disabled gateway never enrolls a new service'); Gateway::$enabled = true;
 $service = $newService(); Gateway::$bundled = true; Gateway::$bundledEnabled = true; $created($service);
 check($service->billing_agreement_id === null, 'Bundled gateway ownership prevents default enrollment'); Gateway::$bundled = false; Gateway::$bundledEnabled = false;
+seedAutoPay($user, 91, columns: ['consent_version' => 'auto_pay_account_v3']);
+same('A wording change preserves existing account consent', 91, $gateway->autoPayDefault($user)['agreement_id']);
+same('The renewal consent names the selected card', 'Auto Pay charges :card at each renewal. Turn off anytime.', $gateway->autoPayConsent()['text']);
 // Consent of another scope, or with its acceptance time or count missing.
 foreach ([['consent_version' => 'auto_pay_new_services_v2'], ['consented_at' => 0], ['consent_generation' => null]] as $columns) {
     seedAutoPay($user, 91, columns: $columns);
@@ -379,8 +382,8 @@ $linked->status = Service::STATUS_CANCELLED;
 check($gateway->autoPayOffered($user) === true, 'A cancelled linked service leaves Auto Pay off');
 [$linked->billing_agreement_id, $linked->status, $linked->plan->type, $linked->subscription_id, $linked->user_id] = $saved;
 $gateway->saveAutoPayDefault(new Request($choice));
-check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account_v3' && count($mails()) === $mailCount + 1
-    && json_decode($mails()[$mailCount]['payload'], true)['user_id'] === 7, 'The switch stores the v2 record and queues one Auto Pay is on email');
+check(($gateway->autoPayDefault($user)['version'] ?? null) === 'auto_pay_account_v4' && count($mails()) === $mailCount + 1
+    && json_decode($mails()[$mailCount]['payload'], true)['user_id'] === 7, 'The switch stores the current consent and queues one Auto Pay is on email');
 check($gateway->autoPayOffered($user) === false, 'The pay dialog offers no Auto Pay box while it is on');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 check(count($mails()) === $mailCount + 1, 'Turning Auto Pay off sends no email');

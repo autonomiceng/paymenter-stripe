@@ -17,6 +17,8 @@ const formScript = readFileSync(`${root}extension/AeStripe/resources/js/stripe-f
 let view = readFileSync(`${root}extension/AeStripe/resources/views/billing-agreement.blade.php`, 'utf8')
     .replace(/\{\{--[\s\S]*?--\}\}/g, '')
     .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
+    .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/g, (_, box) => box.split('@else')[1] ?? '')
+    .replace('@js($replaces)', 'null').replace("@js($autoPay['version'] ?? null)", 'null')
     .replace('@js($linkDisplay)', "'above_card'")
     .replace('@js($businessName)', "'Fixture Hosting'")
     .replace('@js($saveConsentVersion)', "'off_session_v3'")

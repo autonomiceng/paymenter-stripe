@@ -15,9 +15,12 @@ the [migrations in this build](../extension/AeStripe/database/migrations).
 
 - **First install.** If this database has never run AE Stripe, upload the ZIP and configure the gateway.
 - **Repeat upload.** Check that the schema matches this build and that the `migrations` table
-  records both migration filenames without `.php`. Laravel skips recorded migrations and
+  records all migration filenames without `.php`. Laravel skips recorded migrations and
   attempts any missing ones, even if the tables already exist. If either check fails, stop.
   Keep the existing gateway row and settings.
+- **Upgrade from 0.1.2.** Check the two original migrations against the installed schema. The upgrade
+  adds a nullable, indexed `replaced_by` column to `ae_stripe_card_methods`. Existing cards and Auto Pay
+  choices stay in place.
 - **Earlier schema.** There is no upgrade from an incompatible earlier build. Keep writers
   paused and locate a backup taken before AE Stripe was installed. Preserve and reconcile all
   later changes, including users, services and payments, before restoring it. If you cannot
@@ -36,7 +39,7 @@ restore cannot reverse a payment. Verify held events and payment history before 
 3. Upload through Paymenter's native extension uploader. The archive has one
    `AeStripe/` directory, installed at `extensions/Gateways/AeStripe/`. For a compatible upgrade, upload over the
    existing directory. Paymenter replaces the files and runs the upgrade hook. Keep the gateway and its settings.
-   On either path, compare the two filenames in that directory's `database/migrations/` with
+   On either path, compare the filenames in that directory's `database/migrations/` with
    `SELECT migration FROM migrations WHERE migration LIKE '%ae_stripe%' ORDER BY migration;`
    and verify the tables, columns and keys before resuming work.
 4. On first install, create one **AE Stripe** gateway, configure keys, then enable it.

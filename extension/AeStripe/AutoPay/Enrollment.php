@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, Index, Removal, SavedCardCheck, Saving};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 
 use App\Exceptions\DisplayException;
@@ -82,6 +82,20 @@ final class Enrollment
             (int) ($metadata->ae_stripe_auto_pay_staff ?? 0) ?: null);
     }
 
+    /** Under the binding and user locks. Only the choice that was shown can authorize removing the old card. */
+    public static function replaceCard(User $user, int $replaces, BillingAgreement $next, Removal $removal, object $consent): ?array
+    {
+        if (($consent->ae_stripe_auto_pay ?? null) !== Account::AUTO_PAY_CONSENT || empty($consent->ae_stripe_auto_pay_at)
+            || (string) ($consent->ae_stripe_auto_pay_gen ?? '') !== (string) Account::autoPayGeneration($user)
+            || !Account::autoPayCharges($user, $replaces) || !BundledGateway::takesPayments() || Rules::oneTimeOnly($user)) return null;
+        $old = self::bindableCard($user, $replaces);
+        if ($old->id == $next->id) return null;
+        $services = self::enroll($user, $next, (int) $consent->ae_stripe_auto_pay_at, (int) ($consent->ae_stripe_auto_pay_staff ?? 0) ?: null);
+        $removal->afterReplacement($user, $old, $next->id);
+        $message = __('Your next renewal charges :card.', ['card' => self::cardInWords($next)]);
+        return compact('services', 'message');
+    }
+
     /**
      * Off for the account, by the customer's switch or an opened dispute: stops waiting renewal retries, keeps the card
      * choice, deletes the consent record and unlinks every service, including links set per service. $actorId turned it
@@ -113,13 +127,14 @@ final class Enrollment
      * way the switch stops any waiting renewal retry. TurnOn::turnOnAutoPayAndPay is the call that turns it on and pays
      * the open invoices the customer chose. Stripe subscriptions keep their own billing.
      */
-    public static function saveAutoPayDefault(Request $request)
+    public static function saveAutoPayDefault(Request $request, Saving $saving, Removal $removal)
     {
         $request->validate([
             'enabled' => 'sometimes|boolean',
             'agreement_id' => 'required_without:enabled|required_if:enabled,true|integer|min:1',
             'consent' => 'accepted_if:enabled,true',
             'version' => 'required_if:enabled,true|string',
+            'replaces' => 'sometimes|integer|min:1|different:agreement_id|prohibited_unless:enabled,true',
         ]);
         if ($request->input('enabled') !== null && !$request->boolean('enabled')) {
             self::turnOffAutoPay(User::where('id', Auth::id())->firstOrFail());
@@ -142,10 +157,31 @@ final class Enrollment
             return response()->json(['ok' => true, 'enabled' => true, 'services' => $services]);
         });
         try {
+            if ($request->input('replaces') !== null) {
+                $change = fn () => self::replaceSavedCard($request, $saving, $removal);
+            }
             return Index::withSavedMethodBindingLock((int) Auth::id(), $change);
         } catch (\Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException | DisplayException $e) {
             return response()->json(['message' => $e->getMessage()], 409);
         }
+    }
+
+    /** The saved-method lock spans verification at Stripe. A newer Auto Pay choice during that read wins. */
+    private static function replaceSavedCard(Request $request, Saving $saving, Removal $removal)
+    {
+        abort_unless($request->boolean('enabled') && $request->boolean('consent'), 422);
+        Account::assertConsentShown($request->input('version'));
+        $user = User::where('id', Auth::id())->firstOrFail();
+        $old = (int) $request->input('replaces');
+        $consent = (object) Account::autoPayIntentConsent($user, true);
+        $next = self::bindableCard($user, $request->input('agreement_id'));
+        if (!Account::autoPayCharges($user, $old) || $saving->checkSavedCard($user, $next) !== SavedCardCheck::Usable) {
+            throw new DisplayException(Index::CHANGED_RETRY);
+        }
+        $result = ExtensionLocks::user($user->id, fn () => self::replaceCard(User::findOrFail($user->id), $old,
+            self::bindableCard($user, $next->id), $removal, $consent));
+        if (!$result) throw new DisplayException(Index::CHANGED_RETRY);
+        return response()->json(['ok' => true, 'enabled' => true] + $result);
     }
 
     /**

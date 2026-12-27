@@ -45,7 +45,7 @@ require_once __DIR__ . '/Contracts/AccountPolicy.php';
 #[ExtensionMeta(
     name: 'AE Stripe',
     description: 'Stripe payments with saved cards.',
-    version: '0.1.2',
+    version: '0.1.3',
     author: 'Autonomic Engineering',
     icon: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj48cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0iIzUzM0FGRCIvPjxwYXRoIGQ9Ik0xMjAgMzkyTDM5MiAzMzRWMTEyTDEyMCAxNz hWMzk yWiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg=='
 )]
@@ -54,6 +54,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public const WEBHOOK_PATH = '/extensions/ae-stripe/webhook';
     // The Stripe form script Pay and Add card print inside their Livewire scripts.
     public const FORM_SCRIPT = __DIR__ . '/resources/js/stripe-form.js';
+    public const REPLACE_CARD = true;
     public const AUTO_PAY_CONSENT = Account::AUTO_PAY_CONSENT;
 
     private Stripe\Settings $settings;
@@ -91,8 +92,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->endpoint = new Stripe\Endpoint($this->settings);
         $this->fees = new Payments\Fees($this->client);
         $this->customers = new Cards\Customers($this->client);
-        $this->saving = new Cards\Saving($this->client);
         $this->removal = new Cards\Removal($this->client);
+        $this->saving = new Cards\Saving($this->client, $this->removal);
         $this->savedNotices = new Cards\SavedNotices($this->settings);
         $this->afterPayment = new Cards\AfterPayment($this->client, $this->saving, $this->savedNotices);
         $this->duplicates = new Cards\Duplicates($this->client);
@@ -160,6 +161,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
             $this->charges->retryChargeAttempts();
             $this->afterPayment->retrySavedMethodNotices();
+            $this->removal->retryReplacedCards();
         })
             ->name('ae-stripe:charge-attempts')->everyFiveMinutes()->onOneServer()->withoutOverlapping(60));
         app()->booted(fn () => \Illuminate\Support\Facades\Schedule::call(function () {
@@ -227,9 +229,9 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return BundledGateway::takesPayments();
     }
 
-    public function createBillingAgreement($user)
+    public function createBillingAgreement($user, ?int $replaces = null)
     {
-        return $this->setup->createBillingAgreement($user);
+        return $this->setup->createBillingAgreement($user, $replaces);
     }
 
     public function setupAgreement(Request $request)
@@ -290,7 +292,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
 
     public function saveAutoPayDefault(Request $request)
     {
-        return Enrollment::saveAutoPayDefault($request);
+        return Enrollment::saveAutoPayDefault($request, $this->saving, $this->removal);
     }
 
     /** Auto Pay off for the account, as the customer's Off does, with no Stripe call. Safe to repeat. */

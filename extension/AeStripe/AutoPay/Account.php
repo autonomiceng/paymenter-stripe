@@ -21,7 +21,7 @@ final class Account
     // Account scope: every recurring service, current and new. The sentence is in autoPayConsent(). A new version
     // keeps the recorded consents of this scope; words that ask for more need a new scope name (docs/auto-pay.md).
     private const SCOPE = 'auto_pay_account_';
-    public const AUTO_PAY_CONSENT = 'auto_pay_account_v3';
+    public const AUTO_PAY_CONSENT = 'auto_pay_account_v4';
     private const TABLE = 'ae_stripe_auto_pay';
     private const PENDING = 'ae_stripe_auto_pay_pending';
     private const NO_CONSENT = ['consent_version' => null, 'consented_at' => null, 'consent_generation' => null,
@@ -45,7 +45,7 @@ final class Account
         return [
             'version' => self::AUTO_PAY_CONSENT,
             'label' => __('Turn on Auto Pay'),
-            'text' => __('Charges :card for every renewal invoice. Turn off any time.',
+            'text' => __('Auto Pay charges :card at each renewal. Turn off anytime.',
                 ['card' => $card ?? __('this card')]),
             'terms_label' => __('Terms'),
             'terms_url' => $terms === '' ? null : $terms,
