@@ -96,14 +96,19 @@ $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $ren
     check(count(Notification::$rows) === 2 && count($stripe->confirms) === 2 && !$stripe->charges,
         'Replaying a scheduled renewal decline sends no extra notice and cannot confirm another debit');
 });
-foreach (['block' => 'high_risk', 'charge-advice' => 'do_not_try_again', 'error-advice' => 'do_not_try_again'] as $case => $reason) {
-    $run('renewal-' . $case, function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry, $case, $reason) {
+foreach ([
+    'block' => ['generic_decline', 'try_again_later', ['type' => 'blocked', 'risk_level' => 'highest'], 'high_risk'],
+    'charge-advice' => ['generic_decline', 'try_again_later', ['advice_code' => 'do_not_try_again'], 'do_not_try_again'],
+    'error-advice' => ['generic_decline', 'do_not_try_again', ['advice_code' => 'try_again_later'], 'do_not_try_again'],
+    'check-cvc' => ['incorrect_cvc', 'confirm_card_data', [], 'incorrect_cvc'],
+    'check-details' => ['generic_decline', null, ['advice_code' => 'confirm_card_data'], 'confirm_card_data'],
+] as $case => [$decline, $advice, $outcome, $reason]) {
+    $run('renewal-' . $case, function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry, $case, $decline, $advice, $outcome, $reason) {
         $renewalFixture($invoice, $stripe);
-        $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) ['code' => 'card_declined', 'decline_code' => 'generic_decline',
-            'advice_code' => $case === 'error-advice' ? 'do_not_try_again' : 'try_again_later'];
+        $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) [
+            'code' => 'card_declined', 'decline_code' => $decline, 'advice_code' => $advice,
+        ];
         $handler = Http::$handler;
-        $outcome = $case === 'block' ? ['type' => 'blocked', 'risk_level' => 'highest']
-            : ['advice_code' => $case === 'charge-advice' ? 'do_not_try_again' : 'try_again_later'];
         Http::$handler = fn ($verb, $path, $data) => $path === '/charges/ch_test1'
             ? ['id' => 'ch_test1', 'outcome' => $outcome] : $handler($verb, $path, $data);
         $initialRefusal($invoice);
