@@ -33,9 +33,14 @@ final class Refusals
         });
     }
 
-    /** Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. */
-    public function endAttempt($user, $invoice, bool $unfunded = false): void
+    /**
+     * Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. $closed is its
+     * payment at Stripe once that can bring the invoice no money. Its processing row, which a webhook can write until this
+     * lock is taken, fails in the same transaction: left behind, it would keep every later payment away.
+     */
+    public function endAttempt($user, $invoice, bool $unfunded = false, $closed = null): void
     {
+        if ($closed) Settlement::failProcessing($user, $invoice, $closed);
         $owed = Ledger::owed($invoice);
         $attempt = Attempt::find($user, $invoice);
         $renewal = Attempt::schedule($user, $invoice);
@@ -56,12 +61,12 @@ final class Refusals
             ]));
     }
 
-    /** Ends a row whose cancel Stripe confirmed with no funds. A send retired for lost authority tells the customer why. */
-    public function endCanceledAttempt($user, $invoice, object $attempt, ?string $notice = null): void
+    /** Ends a row whose cancel Stripe confirmed with no funds. $intent is null for one that never reached Stripe. A send retired for lost authority tells the customer why. */
+    public function endCanceledAttempt($user, $invoice, object $attempt, $intent, ?string $notice = null): void
     {
         $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
         if ($notice !== null && Ledger::owed($invoice)) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
-        $this->endAttempt($user, $invoice, unfunded: $notice === null);
+        $this->endAttempt($user, $invoice, unfunded: $notice === null, closed: $intent);
     }
 
     public function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void

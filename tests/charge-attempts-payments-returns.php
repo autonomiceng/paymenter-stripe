@@ -35,7 +35,7 @@ $run('redirect', function ($invoice, $stripe) use ($gateway) {
     check(!ExtensionHelper::$payments, 'A read-only successful return leaves settlement to the webhook or recovery');
     $gateway->webhook(eventRequest($intent));
     check(isset(ExtensionHelper::$payments['920:' . $intent->id]), 'The webhook settles a payment after an unbound read-only return');
-    check(str_contains($gateway->finishPayment(new Request(['payment_intent' => $intent->id, 'payment_intent_client_secret' => $intent->client_secret])), 'checkPayment=true')
+    check(str_contains($gateway->finishPayment(new Request(['payment_intent' => $intent->id, 'payment_intent_client_secret' => $intent->client_secret])), '/invoices/920')
         && count($stripe->confirms) === 1, 'An automatic redirect reads settlement without confirming again');
 });
 

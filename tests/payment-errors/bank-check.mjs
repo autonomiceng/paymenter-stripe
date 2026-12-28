@@ -7,7 +7,7 @@ export default async function ({page, openFixture, tick, views, formScript, bank
     // A saved-card Pay that needs the bank: Payments/Checkout.php sends this expression in the Livewire response, and
     // Livewire runs it with the component's $wire in scope, as below (the fixture page's $wire is window.wire).
     const bankScript = readFileSync(new URL('../js/bank-check.js', views), 'utf8');
-    const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12?checkPayment=true', card: '01CARD',
+    const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12', card: '01CARD',
         body: {invoice: 12, intent: 'fixture-intent', amount: 25000, save: false, auto_pay: false}};
     const runBankCheck = (page, check) => page.evaluate(expression => new (Object.getPrototypeOf(async function () {}).constructor)(['scope'],
         `with (scope) { let __result = ${expression}; return __result }`)({$wire: window.wire}),
@@ -21,7 +21,8 @@ export default async function ({page, openFixture, tick, views, formScript, bank
     const coreRows = `<div id="card" wire:click="$set('selectedMethod', '01CARD')">Visa 3155</div><div wire:click="$set('selectedMethod', '01OTHER')">Visa 4242</div>`;
     // moved: the customer picks 4242 while the server reads a declined payment; moved-core: the same in core's theme.
     const calls = [];
-    await openFixture({url: 'https://example.com/invoices/12', capture: {record: (...call) => calls.push(call)}});
+    // It starts at the address the open Pay dialog has, so a paid check has to leave it.
+    await openFixture({url: 'https://example.com/invoices/12?pay=true', capture: {record: (...call) => calls.push(call)}});
     // Draw the same dialog again between outcomes. Run the successful check last because it leaves for the invoice.
     for (const outcome of ['cancelled', 'unavailable', 'actionable', 'unchecked', 'moved', 'moved-core', 'paid']) {
         const core = ['unchecked', 'moved-core'].includes(outcome), moved = outcome.startsWith('moved');

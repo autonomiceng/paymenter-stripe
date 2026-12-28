@@ -9,11 +9,13 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Intent
 /** Payment checks, and the words for refused, pending and held payments: the customer's and the payment row's. */
 final class Rules
 {
-    private const SEND_ANSWER_SECONDS = 600;
+    public const SEND_ANSWER_SECONDS = 600;
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
     public const REVIEW = 'Open a ticket so we can review this payment.';
+    /** On the invoice itself while a sent payment is on hold. Staff already have its notice. */
+    public const UNDER_REVIEW = 'We are reviewing your last payment. Do not pay again.';
     public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
     public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
     public const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal.';
@@ -26,6 +28,10 @@ final class Rules
     public const CHECKING_EARLIER = 'We are checking the earlier payment. Refresh the invoice for its status.';
     public const BANK_DECLINED = 'Your bank declined this card. Try a different card, or contact your bank.';
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
+    /** Only for a payment Stripe reports with no funds taken. */
+    public const NOT_CHARGED = 'Your last payment was not completed. You were not charged.';
+    /** Stays true when another tab finishes the check. A new Pay reads that payment first, then cancels it. */
+    public const BANK_CHECK_OPEN = 'Your bank asked you to confirm your last payment. If you did not finish, pay again.';
     /** Refusals on a one-time-only account: paying an invoice, then adding a card or turning on Auto Pay. */
     public const ONE_TIME_PAYMENT = 'This account takes one-time payments only. Pay with a card without saving it.';
     public const ONE_TIME_ONLY = 'Saving cards and Auto Pay are off for this account. Pay each invoice once from its invoice page.';
@@ -181,11 +187,6 @@ final class Rules
     public static function needsReview(?object $attempt, bool $held): bool
     {
         return $attempt?->state === AttemptState::Hold || $held && !$attempt?->intent_id;
-    }
-
-    public static function processingPayment($invoice, string $intentId): bool
-    {
-        return $invoice->transactions()->where('transaction_id', $intentId)->where('status', 'processing')->exists();
     }
 
     public static function checkoutPaymentData($invoice, int $amount, string $customer): array

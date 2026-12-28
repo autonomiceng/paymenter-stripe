@@ -294,7 +294,7 @@ final class Attempt
             default => 'Stripe received part of this payment. Check the funds before replacing it.',
         });
         elseif ($directDecline && $outcome === Outcome::Declined && $row->agreement_id === null
-            && in_array($row->state, [AttemptState::Sent, AttemptState::Action], true)) self::move($invoice, ['state' => AttemptState::Declined->value]);
+            && in_array($row->state, [AttemptState::Sent, AttemptState::Action, AttemptState::Funds], true)) self::move($invoice, ['state' => AttemptState::Declined->value]);
         elseif ($outcome === Outcome::Pending && $row->state === AttemptState::Declined) self::move($invoice, ['state' => AttemptState::Sent->value]);
         elseif ($outcome === Outcome::Funds && $row->state !== AttemptState::Funds) self::move($invoice, ['state' => AttemptState::Funds->value, 'reason' => null]);
         elseif ($outcome === Outcome::Action && in_array($row->state, [AttemptState::Sent, AttemptState::Declined], true)) self::move($invoice, ['state' => AttemptState::Action->value]);

@@ -14,9 +14,11 @@ const views = new URL('../extension/AeStripe/resources/views/', import.meta.url)
 // The views print the shipped form script; the fixture prints the same file.
 const formScript = readFileSync(new URL('../js/stripe-form.js', views), 'utf8');
 function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hosting', amount = 2000, destination = 'https://example.com/return',
-    {autoPay = false} = {}) {
+    {autoPay = false, notice = ''} = {}) {
     let source = readFileSync(new URL(`${name}.blade.php`, views), 'utf8')
         .replace(/\{\{--[\s\S]*?--\}\}/g, '')
+        .replace(/@if\(\$notice\)([\s\S]*?)@endif/, notice ? '$1' : '')
+        .replace('{{ __($notice) }}', notice)
         // The Auto Pay box is drawn only while Auto Pay is off for the account.
         .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/g, (_, box) => box.split('@else')[autoPay ? 0 : 1] ?? '')
         .replace('@js($replaces)', autoPay ? '19' : 'null')
@@ -27,7 +29,6 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
         .replace(/@if\(config\('settings.tos'\)\)[\s\S]*?@endif/g, '')
         .replace(/@js\(route\('([^']+)'\)\)/g, (_, route) => JSON.stringify('/' + route))
-        .replace("@js(route('invoices.show', $invoice) . '?checkPayment=true')", "'/return'")
         .replace("@js(route('invoices.show', $invoice))", JSON.stringify(destination))
         .replace('@js(csrf_token())', "'fixture-csrf'")
         .replaceAll('@js($stripePublishableKey)', "'fixture-key'")
@@ -377,7 +378,7 @@ try {
                 await submitForm();
             }
             await page.waitForURL(url => url.origin === 'https://example.com' && url.pathname === '/return');
-            assert.equal(page.url(), 'https://example.com/return?checkPayment=true&saved_notice=' + 'a'.repeat(32),
+            assert.equal(page.url(), 'https://example.com/return?saved_notice=' + 'a'.repeat(32),
                 'The checkout-tab notice token reaches the invoice destination');
             assert.equal(new Set(requests.map(r => r.saved_notice)).size, 1, 'Authentication keeps the same checkout-tab token');
             assert.deepEqual(actions, [{clientSecret: 'fixture-secret'}]);
@@ -449,6 +450,37 @@ try {
         assert.equal((await page.locator('#submit').textContent()).trim(), "'Fixture'", 'Pay reads its amount again');
         assert.equal(await page.locator('#submit').isEnabled(), true, 'The form is ready for another card');
     }
+    // How the last payment stands stays beside every message of the form, until a new payment is sent and becomes the last one.
+    await openFixture();
+    await page.evaluate(() => { window.requests = 0; });
+    await installStripe(page, false);
+    await page.setContent(render('pay', 'above_card', 'Fixture Hosting', 2000, 'https://example.com/return', {notice: 'Fixture notice'}));
+    await formReady();
+    const noticeShown = () => page.getByText('Fixture notice').isVisible();
+    await page.evaluate(() => elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
+    assert(await noticeShown(), 'Entering a card keeps the notice');
+    await page.evaluate(() => { failure = 'updates'; });
+    await submitForm();
+    await alertShown();
+    assert(await noticeShown(), 'A Pay that sent nothing keeps the notice beside its error');
+    await page.evaluate(() => elementHandlers.payment.loaderror());
+    await until(() => shown('[role=alert]')?.textContent.includes('Try again'));
+    assert(await noticeShown(), 'A form that could not load keeps the notice');
+    await page.getByRole('button', {name: 'Try again'}).click();
+    await formReady();
+    assert(await noticeShown(), 'Loading the form again keeps the notice');
+    await page.evaluate(() => {
+        failure = 'server-decline';
+        elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}});
+        const answer = window.fetch;
+        window.fetch = async (...request) => { await new Promise(resolve => { window.release = resolve; }); return answer(...request); };
+    });
+    await submitForm();
+    await until(() => window.release);
+    assert(!await noticeShown(), 'The notice goes while the new payment is being sent');
+    await page.evaluate(() => release());
+    await alertShown();
+    assert(!await noticeShown(), 'Once a new payment is sent, only its own answer shows');
     // Refresh after a decline reloads checkout, even though Pay can also retry in place.
     await page.route('https://example.com/bank', route => route.fulfill({contentType: 'text/html', body: ''}));
     await Promise.all([page.waitForEvent('load'), page.locator('#refresh-payment').click()]);
@@ -521,7 +553,7 @@ try {
         await page.waitForFunction(() => !document.querySelector('#submit').disabled);
         await submitForm();
         const expected = new URL(destination);
-        expected.searchParams.set('checkPayment', 'true'); expected.searchParams.set('saved_notice', 'b'.repeat(32));
+        expected.searchParams.set('saved_notice', 'b'.repeat(32));
         await page.waitForURL(expected.toString());
     }
     await loading({page, until, openFixture, tick, forms, browser, render, installStripe});

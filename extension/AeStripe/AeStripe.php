@@ -78,6 +78,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     private Payments\Commands $commands;
     private Payments\Charges $charges;
     private Payments\Checkout $checkout;
+    private Payments\PaymentCheck $paymentCheck;
     private AutoPay\TurnOn $turnOn;
     private Webhook $webhook;
     private Move\Move $move;
@@ -105,7 +106,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
-        $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
+        $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands, $this->cancellation);
+        $this->paymentCheck = new Payments\PaymentCheck($this->client, $this->intents, $this->cancellation);
         $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout, $this->settings);
         $this->turnOn = new AutoPay\TurnOn($this->charges, $this->checkout);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
@@ -185,26 +187,35 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         });
     }
 
-    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, a bank check's toast dropped, and the saved method binding. */
+    /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, a bank check's toast dropped, a sent payment checked, and the saved method binding. */
     private function registerPageHooks(): void
     {
+        app(\Livewire\EventBus::class)->before('mount', fn ($component) => $this->paymentCheck->watch($component, loading: true));
         app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
+            $this->paymentCheck->hydrate($component, $memo);
             \Livewire\store($component)->set('aeStripePendingState', $memo['aeStripePendingState'] ?? null);
             \Livewire\store($component)->set('aeStripeSavedNotice', $memo['aeStripeSavedNotice'] ?? null);
             \Livewire\store($component)->set('aeStripeNoticeDone', $memo['aeStripeNoticeDone'] ?? false);
             \Livewire\store($component)->set('aeStripeNoticeDelay', $memo['aeStripeNoticeDelay'] ?? false);
         });
-        app(\Livewire\EventBus::class)->on('render', function ($component) {
-            return fn ($html, $replaceHtml) => $this->savedNotices->addNoticePoll($component, $html, $replaceHtml);
+        app(\Livewire\EventBus::class)->on('render', function ($component, $view) {
+            $this->paymentCheck->beforeRender($component, $view);
+            return function ($html, $replaceHtml) use ($component) {
+                $replaceHtml($html = $this->paymentCheck->words($component, $html));
+                $this->savedNotices->addNoticePoll($component, $html, $replaceHtml);
+            };
         });
         app(\Livewire\EventBus::class)->before('dehydrate', function ($component, $context) {
             $this->settings->hideInternalSettings($component);
+            $this->paymentCheck->dehydrate($component, $context);
             $this->savedNotices->deliverSavedMethodNotice($component, $context);
             $this->inheritance->deliverAutoPayPendingNotice($component, $context);
             Payments\Checkout::withoutBankCheckToast($component);
         });
         app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
             Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
+            if ($method === 'processPayment') $this->paymentCheck->watch($component, loading: false);
+            if ($method === 'checkPaymentStatus' && $this->paymentCheck->poll($component)) $returnEarly();
         });
     }
 

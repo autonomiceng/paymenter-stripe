@@ -69,6 +69,14 @@ final class Settlement
         return true;
     }
 
+    /** Fails the row of a processing payment whose caller proved, under this lock, that it brings the invoice no money. */
+    public static function failProcessing($user, $invoice, $intent): void
+    {
+        if (PaymentLock::lockedTransactions($invoice->transactions()->where('transaction_id', $intent->id), 'processing')) {
+            self::writeOutcome($user, $invoice, $intent, 'failed', Rules::assessFailure($intent));
+        }
+    }
+
     /** The guards every outcome of an intent passes before its row is written. True: nothing more is written for it. */
     private static function refused($user, $invoice, $intent, string $status, callable $returns): bool
     {
