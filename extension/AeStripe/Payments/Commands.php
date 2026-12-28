@@ -88,8 +88,6 @@ final class Commands
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) {
-                // First, because it ends the command in the same transaction: a broken write leaves both for recovery.
-                if ($outcome === Outcome::Released && Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
                 // A refused form keeps its slot until Stripe confirms the cancel: an open tab may still hold its secret.
                 if ($outcome === Outcome::Released || $attempt->agreement_id === null) $this->cancelPaymentCommand($invoice, $attempt, $intent, recovered: $resume !== null);
             }
@@ -189,7 +187,7 @@ final class Commands
                 $notice = (int) $stored->amount_minor !== Ledger::paymentBalance($current) || strtolower($answer->currency) !== strtolower($current->currency_code) ? self::AMOUNT_CHANGED
                     : ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id) ? self::AUTO_PAY_CARD_CHANGED : Rules::NOT_COMPLETED);
             }
-            $this->refusals->endCanceledAttempt($user, $current, $stored, $notice);
+            $this->refusals->endCanceledAttempt($user, $current, $stored, $answer, $notice);
         });
     }
 

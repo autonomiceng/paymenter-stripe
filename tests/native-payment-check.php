@@ -174,21 +174,63 @@ $webhook = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_k
 $held = fn ($invoice) => $invoice->transactions()->where('status', 'processing')->exists();
 $breaks = false;
 App\Models\InvoiceTransaction::updating(function () use (&$breaks) { if ($breaks) throw new RuntimeException('fixture write failure'); });
-foreach (['page', 'recovery'] as $look) {
+foreach (['page', 'recovery', 'credit'] as $look) {
     [$answer, $invoice] = ['processing', $bill()];
     $id = $pay($invoice)['intent'];
     $webhook->webhook(Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures::signedEvent('payment_intent.processing', $intents[$id], 'whsec_fixture'));
     $assert($held($invoice), 'Stripe told the shop that the payment is processing.');
     $page = $load($invoice)->call('checkPaymentStatus'); // Core waits for the processing row too, and its first look goes before ours.
     $apply($id, 'canceled');
-    $run = fn () => $look === 'page' ? $page->call('checkPaymentStatus') : $gateway->retryChargeAttempts();
+    $run = fn () => match ($look) {
+        'page' => $page->call('checkPaymentStatus'),
+        'recovery' => $gateway->retryChargeAttempts(),
+        'credit' => $gateway->cancelInvoicePayments($invoice), // As before account credit is applied: true once the invoice is free.
+    };
     $breaks = true;
-    try { $run(); } finally { $breaks = false; }
+    try { $run(); } catch (RuntimeException $e) { $assert($e->getMessage() === 'fixture write failure', $e->getMessage()); } finally { $breaks = false; }
     $assert(checkoutCommand($invoice) !== null && $held($invoice), "A broken write in the $look keeps the payment for the next look.");
     $assert(!$payShown($page) && !$words($page), "The page offers no Pay after a broken write in the $look.");
-    $run();
+    $assert($run() !== false, "The next look in the $look frees the invoice.");
     $assert(checkoutCommand($invoice) === null && !$held($invoice), "The next look in the $look ends the payment.");
     $opens($load($invoice), $invoice, "after a broken write in the $look");
+}
+
+// Stripe's late processing event arrives just before one of the locks this work takes. Whichever it is, the payment and its
+// processing row end together, or both stay for the next look.
+$arrive = null;
+Illuminate\Support\Facades\DB::listen(function ($query) use (&$arrive) {
+    if ($arrive && str_contains($query->sql, 'ae_stripe_locks') && str_starts_with($query->sql, 'insert') && Illuminate\Support\Facades\DB::transactionLevel() === 0) $arrive();
+});
+foreach (['page', 'recovery', 'credit', 'confirm'] as $look) for ($lock = 1; ; ++$lock) {
+    [$answer, $invoice] = ['processing', $bill()];
+    $page = $id = null;
+    $late = function () use (&$arrive, &$id, &$intents, $webhook, $lock) {
+        static $seen = [];
+        $seen[$lock] = ($seen[$lock] ?? 0) + 1;
+        if ($seen[$lock] !== $lock) return;
+        $arrive = null; // The webhook takes locks of its own.
+        $webhook->webhook(Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures::signedEvent('payment_intent.processing', ['status' => 'processing'] + $intents[$id], 'whsec_fixture'));
+    };
+    if ($look === 'confirm') {
+        // The Confirm itself is answered as cancelled.
+        $answer = 'canceled';
+        $pay($invoice, function () use (&$arrive, &$id, $late, $invoice) { $id = checkoutCommand($invoice)['intent_id']; $arrive = $late; });
+    } else {
+        $id = $pay($invoice)['intent'];
+        if ($look === 'page') $page = $load($invoice);
+        $apply($id, 'canceled');
+        $arrive = $late;
+        match ($look) {
+            'page' => $page->call('checkPaymentStatus'),
+            'recovery' => $gateway->retryChargeAttempts(),
+            'credit' => $gateway->cancelInvoicePayments($invoice),
+        };
+    }
+    [$arrived, $arrive] = [$arrive === null, null];
+    if (!$arrived) { $assert($lock > 1, "The $look takes a lock."); break; }
+    $assert(checkoutCommand($invoice) !== null || !$held($invoice), "A processing event before lock $lock of the $look leaves nothing stuck.");
+    if (checkoutCommand($invoice)) $gateway->cancelInvoicePayments($invoice);
+    $assert(checkoutCommand($invoice) === null && !$held($invoice), "The next look after lock $lock of the $look frees the invoice.");
 }
 
 // The answer is lost and Stripe charged the card.
@@ -251,15 +293,35 @@ try {
     $assert($still($page, Rules::CHECKING) && $reads === $asked, 'Its own 20 minutes end the asking.');
 } finally { Illuminate\Support\Carbon::setTestNow($clock); $lost = false; }
 
-// The payment that replaced another is on hold before its Confirm: staff look at it, and Stripe is not asked.
+// The payment that replaced another is on hold before its Confirm. Nothing was sent, so only the card waits for staff: account
+// credit still pays the invoice.
 [$answer, $lost, $invoice] = [null, true, $bill()];
 $pay($invoice);
 $lost = false;
-$page = $load($invoice);
+$open = $load($invoice);
 seedCheckoutCommand($invoice, ['key' => 'checkout_held', 'intent_id' => null, 'step' => null, 'sent_at' => null, 'state' => 'hold']);
-$asked = $reads;
-$page->call('checkPaymentStatus');
-$assert($reviewed($page) && !$words($page) && $reviewed($load($invoice)) && $reads === $asked, 'A replacement held before its Confirm is told as under review.');
+[$asked, $before] = [$reads, $confirms()];
+$open->call('checkPaymentStatus');
+$assert($words($open) === [Rules::REVIEW] && $payShown($open) && $reads === $asked, 'An open page says that the card payment needs a review, and offers Pay.');
+$assert($gateway->cardRefusals([$invoice->fresh()]) === [$invoice->id => Rules::REVIEW], 'A theme can show the review beside the card.');
+$user->credits()->create(['currency_code' => 'USD', 'amount' => 20]);
+foreach (['open' => $open, 'fresh' => $load($invoice)] as $name => $page) {
+    $page->set('showPayModal', true)->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment');
+    $assert($words($page) === [Rules::REVIEW] && $payShown($page) && $page->get('showPayModal'), "The $name page refuses the card for the review and keeps the other ways to pay.");
+}
+$page->set('selectedMethod', 'credit')->call('processPayment');
+$assert($invoice->fresh()->status === 'paid' && $payments($invoice) === 1 && $confirms() === $before, 'Account credit pays the invoice once, and the card is not charged.');
+
+// Staff account for the funds of a held payment. The processing row an earlier webhook wrote ends with it.
+[$answer, $invoice] = ['processing', $bill()];
+$id = $pay($invoice)['intent'];
+$webhook->webhook(Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures::signedEvent('payment_intent.processing', $intents[$id], 'whsec_fixture'));
+seedCheckoutCommand($invoice, ['state' => 'hold', 'reason' => 'Stripe received part of this payment. Check the funds before replacing it.']);
+$intents[$id] = ['status' => 'canceled', 'amount_received' => 500] + $intents[$id];
+$assert($held($invoice), 'The held payment has a processing row.');
+$gateway->resolveChargeAttempt($invoice, null, accountedEvidence: 'Refund re_fixture verified in Stripe');
+$assert(checkoutCommand($invoice) === null && !$held($invoice), 'Accounting for the funds ends the payment and its processing row.');
+$opens($load($invoice), $invoice, 'after staff accounted for the held payment');
 
 // Stripe reports part of the money: staff look at it, and the page does not say that nothing was charged.
 [$answer, $lost, $invoice] = [null, true, $bill()];

@@ -189,11 +189,6 @@ final class Rules
         return $attempt?->state === AttemptState::Hold || $held && !$attempt?->intent_id;
     }
 
-    public static function processingPayment($invoice, string $intentId): bool
-    {
-        return $invoice->transactions()->where('transaction_id', $intentId)->where('status', 'processing')->exists();
-    }
-
     public static function checkoutPaymentData($invoice, int $amount, string $customer): array
     {
         return [

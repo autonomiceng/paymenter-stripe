@@ -70,7 +70,7 @@ final class Cancellation
             // paused Pay too: creation never confirms, so it cannot have charged.
             if (!$attempt?->intent_id) {
                 // A retiring row that never reached Stripe still tells the customer its stored reason.
-                if ($attempt?->state === AttemptState::Retiring && $attempt->reason !== null) $this->refusals->endCanceledAttempt($user, $current, $attempt);
+                if ($attempt?->state === AttemptState::Retiring && $attempt->reason !== null) $this->refusals->endCanceledAttempt($user, $current, $attempt, null);
                 else $this->refusals->endAttempt($user, $current, unfunded: true);
                 return !$this->lockedPaymentOpen($user, $current);
             }
@@ -108,22 +108,14 @@ final class Cancellation
     }
 
     /** Ends the stored payment with this key once Stripe's own answer shows it canceled with no funds. Returns whether the invoice is free. */
-    private function endCanceled($invoice, string $key, $intent): bool
+    public function endCanceled($invoice, string $key, $intent): bool
     {
         return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($key, $intent) {
             $stored = Attempt::find($user, $current);
             if ($stored?->key !== $key || !Rules::verifiedPaymentCancellation($intent, $current, $stored)) return false;
-            $this->refusals->endCanceledAttempt($user, $current, $stored);
+            $this->refusals->endCanceledAttempt($user, $current, $stored, $intent);
             return !$this->lockedPaymentOpen($user, $current);
         });
-    }
-
-    /** The customer's page read a cancel before recovery did: Pay is free at once, and no processing row keeps it away. */
-    public function endReleased($invoice, string $key, $intent): void
-    {
-        // Marking the processing row failed ends its payment in the same transaction. If that breaks, the next look finds both.
-        if (Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
-        $this->endCanceled($invoice, $key, $intent);
     }
 
     /**
@@ -201,7 +193,7 @@ final class Cancellation
                 if ($attempt->intent_id !== $intent->id || !in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
                     || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
                 Reviews::accountFunds($current, $attempt);
-                $this->refusals->endAttempt($user, $current);
+                $this->refusals->endAttempt($user, $current, closed: $intent);
             } elseif (!$release) {
                 if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
                 abort_unless(($intent->metadata->invoice_id ?? null) == $current->id

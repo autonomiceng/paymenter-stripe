@@ -88,7 +88,7 @@ final class Checkout
         $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : null;
         $outcome = $fact ? $this->intents->observeIntent($invoice, $fact) : null;
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
-        if ($outcome === Outcome::Released) $this->cancellation->endReleased($invoice, $attempt->key, $intent);
+        if ($outcome === Outcome::Released) $this->cancellation->endCanceled($invoice, $attempt->key, $intent);
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : Rules::PROCESSING]);

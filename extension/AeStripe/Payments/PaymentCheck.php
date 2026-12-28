@@ -111,7 +111,7 @@ final class PaymentCheck
             try {
                 $intent = $this->client->request('get', '/payment_intents/' . $id);
                 $outcome = $this->intents->observeIntent($invoice, IntentFact::of($intent, $id));
-                if ($outcome === Outcome::Released) $this->cancellation->endReleased($invoice, $wait['key'], $intent);
+                if ($outcome === Outcome::Released) $this->cancellation->endCanceled($invoice, $wait['key'], $intent);
             } catch (RequestException | DisplayException) {
                 // Still unknown: the next poll asks again.
             } catch (\Throwable $e) {
@@ -119,6 +119,8 @@ final class PaymentCheck
             }
             $attempt = Attempt::find($invoice->user, $invoice);
         }
+        // A hold that was never sent refuses the card alone: account credit can still pay the invoice.
+        if ($attempt?->state === AttemptState::Hold && $attempt->sent_at === null) return [null, Rules::REVIEW];
         if ($attempt && $attempt->key !== $wait['key']) return [self::wait($attempt->key, $attempt->intent_id, time(), self::block($attempt) ?? 'checking'), null];
         $block = self::block($attempt) ?? match (true) {
             $outcome === Outcome::Funds => 'processing',
@@ -135,11 +137,11 @@ final class PaymentCheck
         }];
     }
 
-    /** What keeps Pay away. A payment on hold waits for staff, not for Stripe, also before its Confirm. */
+    /** What keeps Pay away. A sent payment on hold waits for staff, not for Stripe. */
     private static function block(?object $attempt): ?string
     {
-        if ($attempt?->state === AttemptState::Hold) return 'review';
-        return $attempt ? Attempt::paymentBlock($attempt) : null;
+        $block = $attempt ? Attempt::paymentBlock($attempt) : null;
+        return $block && $attempt->state === AttemptState::Hold ? 'review' : $block;
     }
 
     private static function wait(string $key, ?string $id, int $since, string $block): array
