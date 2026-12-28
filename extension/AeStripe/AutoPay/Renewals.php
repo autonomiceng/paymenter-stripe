@@ -16,7 +16,6 @@ use Illuminate\Support\Facades\DB;
 /** Whether a renewal may still charge the Auto Pay card: native and Domains authority, and its retries. */
 final class Renewals
 {
-    // Three retries two days apart let temporary card problems clear within a seven-day renewal window.
     public const RENEWAL_RETRIES = 3;
     public const RENEWAL_RETRY_DAYS = 2;
 
@@ -92,7 +91,8 @@ final class Renewals
      */
     public static function nextRetry(object $renewal, bool $temporary, int $now): array
     {
-        $due = $now + self::RENEWAL_RETRY_DAYS * 86400;
+        // Domains and native schedules saved before the setting keep their original 48 hours.
+        $due = $now + ($renewal->authority['retry_days'] ?? self::RENEWAL_RETRY_DAYS) * 86400;
         $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
         $stop = $renewal->authority['stop_at'] ?? $domains['cutoff'] ?? null;
         $limit = isset($domains['timing']) ? 1 : self::RENEWAL_RETRIES;
@@ -123,7 +123,7 @@ final class Renewals
     }
 
     /** Only native scheduled renewals. Account defaults never authorize an existing invoice. */
-    public static function nativeRenewal(User $user, $invoice, int $agreementId, array $services, ?int $scheduleAmount = null): ?object
+    public static function nativeRenewal(User $user, $invoice, int $agreementId, array $services, int $retryDays, ?int $scheduleAmount = null): ?object
     {
         $cutoff = $invoice->due_at?->format('Y-m-d');
         if (!$cutoff) return null;
@@ -131,7 +131,9 @@ final class Renewals
         $ids = self::nativeRenewalServices($invoice);
         if (!$ids) return null;
         $renewal = (object) ['state' => RenewalState::Active, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'cutoff' => $cutoff,
-            'agreement_id' => $agreementId, 'authority' => ['services' => $ids, 'generation' => Account::autoPayGeneration($user)]];
+            'agreement_id' => $agreementId, 'authority' => [
+                'services' => $ids, 'generation' => Account::autoPayGeneration($user), 'retry_days' => $retryDays,
+            ]];
         $calendar = self::calendar();
         $stop = PHP_INT_MAX;
         foreach ($ids as $id) {
@@ -144,8 +146,9 @@ final class Renewals
         }
         if ($scheduleAmount !== null) {
             $timing = self::timing($invoice);
-            $week = (new \DateTimeImmutable($cutoff, new \DateTimeZone($timing['zone'])))->modify('+7 days');
-            self::wait($renewal, $invoice, $timing, $scheduleAmount, min($week->getTimestamp(), $stop));
+            $days = self::RENEWAL_RETRIES * $retryDays + 1;
+            $until = (new \DateTimeImmutable($cutoff, new \DateTimeZone($timing['zone'])))->modify("+$days days");
+            self::wait($renewal, $invoice, $timing, $scheduleAmount, min($until->getTimestamp(), $stop));
         }
         if ($overdue) $renewal->authority['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
         return self::renewalAuthority($user, $invoice, $renewal, $services) ? $renewal : null;

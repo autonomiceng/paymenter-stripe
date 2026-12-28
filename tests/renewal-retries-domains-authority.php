@@ -160,20 +160,20 @@ $run('renewal-domains-confirm-cutoff', function ($invoice, $stripe) use ($gatewa
     } finally { unset($GLOBALS['fakeStripeTime']); TestDomainsAutoPay::$context = null; }
 });
 
-$run('renewal-domains-due', function ($invoice, $stripe) use ($gateway, $domainsFixture, $dueGateway) {
+$run('renewal-domains-due', function ($invoice, $stripe) use ($fiveDays, $domainsFixture, $dueGateway) {
     $domainsFixture($invoice, $stripe);
     TestDomainsAutoPay::bind();
     $timing = $dueGateway->autoPayTiming($invoice);
     TestDomainsAutoPay::$context['timing'] = $timing;
     TestDomainsAutoPay::$context['cutoff'] = $timing['first_at'] + 5 * 86400;
-    $gateway->chargeDomainsRenewal($invoice);
-    $gateway->chargeDomainsRenewal($invoice);
+    $fiveDays->chargeDomainsRenewal($invoice);
+    $fiveDays->chargeDomainsRenewal($invoice);
     check(!$stripe->intents && renewalSchedule($invoice)['due_at'] === $timing['first_at'], 'Domains keeps its issue-time timing after a setting change');
     $GLOBALS['fakeStripeTime'] = $timing['first_at'];
-    $gateway->retryChargeAttempts();
+    $fiveDays->retryChargeAttempts();
     same('A temporary domain refusal grants one retry two days later', time() + 2 * 86400, renewalSchedule($invoice)['due_at']);
     $GLOBALS['fakeStripeTime'] += 2 * 86400;
-    $gateway->retryChargeAttempts();
+    $fiveDays->retryChargeAttempts();
     same('A second refusal ends domain collection', RenewalState::Stopped, renewalSchedule($invoice)['state']);
     same('Only one domain retry', 2, count($stripe->confirms));
 });

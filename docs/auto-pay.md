@@ -179,7 +179,7 @@ is retried by the webhook or the saved-card notice retry.
 ## Renewal timing
 
 The default is collection at issue. With **On its due date**, only newly issued renewals
-wait for 9 a.m. on the invoice date. The five-minute worker catches up after downtime.
+wait for 9 a.m. on the due date. The five-minute worker catches up after downtime.
 An optional `Contracts/RenewalCalendar` supplies the zone and a service's due day.
 Without it the shop zone and service expiry day apply. The term end stays separate.
 `autoPayFirstCharge()` reports the card agreement, day, zone and first instant before
@@ -188,20 +188,26 @@ If a pause or outage outlasts the first charge window, invoice staff get one das
 Check for payments and contact the customer about any unpaid balance.
 Partial credit reduces the debit. A past printed card date does not block an attempt.
 
-Temporary refusals permit three native retries 48 hours apart, stopping at the start
-of day seven after the due date or earlier scheduled suspension. Compatible Domains
-issuers supply their own cutoff and allow one retry after 48 hours. Changing the
-setting leaves existing schedules alone. Keep the compatible worker installed until
-all these schedules have ended.
+For native renewals, **Days between tries** sets the wait after each temporary refusal
+in either collection mode. Choose 1 to 7 whole days. The default is 2 days (48 hours).
+Each schedule keeps the interval it started with. Older schedules without a saved
+interval keep 48 hours.
+
+With due-date collection, the window starts on the due date and lasts three intervals
+plus one day. It closes sooner if the service is scheduled for suspension.
+The default window is seven days. With a five-day interval and a first refusal on
+the due date, Auto Pay can try again on days 5, 10 and 15. The window closes as day 16 starts.
+
+Domains supplies its own cutoff. The gateway setting never changes its 48-hour wait.
+With due-date collection, Domains allows just one more try because the registrar
+deadline is close. Keep the compatible worker installed until all schedules have ended.
 
 ## Refused native renewal payments
 
-With collection at issue, native cron's first saved-method charge enrolls an eligible recurring renewal in
-bounded retries. A definite zero-money refusal permits at most three new attempts,
-each 48 hours after the preceding refusal, before the original renewal due date
-(start of that date in the billing calendar). This spacing lets temporary card
-problems clear within a seven-day renewal window; it is fixed, with no staff setting.
-Only temporary card refusals are retried. A Stripe block or no-retry advice on the PaymentIntent
+Auto Pay tries up to three more times only after a temporary refusal that took no money.
+With collection at issue, native cron's first saved-method charge starts the schedule,
+and every retry must fall before the start of the original due date in the billing calendar.
+A Stripe block or no-retry advice on the PaymentIntent
 error or Charge rules out another automatic try. If the Charge lookup fails, the payment error
 still decides. A later webhook can check that Charge again. A block or no-retry instruction
 then stops only the retry waiting on that failed payment.

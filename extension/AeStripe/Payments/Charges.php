@@ -231,7 +231,7 @@ class Charges
             if ($this->cancellation->lockedPaymentOpen($user, $current)) return true;
             $amount = Ledger::paymentBalance($current, $held);
             if ($held || $amount <= 0) return true;
-            $renewal = Renewals::nativeRenewal($user, $current, $agreementId, $services, $amount)
+            $renewal = Renewals::nativeRenewal($user, $current, $agreementId, $services, $this->settings->autoPayRetryDays(), $amount)
                 ?? throw new DisplayException(Rules::PAY_RENEWAL);
             Attempt::start($user, $current, $renewal);
             return true;
