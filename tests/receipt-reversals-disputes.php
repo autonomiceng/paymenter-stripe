@@ -96,6 +96,46 @@ $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
 };
 $run(); $run();
 same('Waiting cases rotate behind the refused case and the missing one is gone', ['du_1', ...$nextNine], $work);
+
+// A check that an older version finished, or left halfway, kept no reply date of a payment without a receipt here.
+$elsewhere = fn (string $id, string $status) => ['id' => $id, 'status' => $status, 'amount' => 500, 'currency' => 'usd', 'livemode' => false,
+    'evidence_details' => ['due_by' => 1794182399]];
+$due = fn () => array_column(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'dispute_reply_due'), 'key');
+foreach (['finished' => ['done' => 'live:acct_fixture'],
+    'halfway' => ['scope' => 'live:acct_fixture', 'since' => $since, 'after' => 'du_finished', 'more' => true, 'waiting' => ['du_kept' => true]]] as $left => $scan) {
+    $nativeGateway->settings()->where('key', 'ae_stripe_dispute_scan')->first()->update(['value' => json_encode($scan)]);
+    $GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => $path !== '/disputes' ? $elsewhere(basename($path), 'needs_response')
+        : ['has_more' => false, 'data' => isset($data['starting_after']) ? [] : [$elsewhere('du_' . $left, 'needs_response')]];
+    $run();
+    $calls = count($GLOBALS['stripeCalls']);
+    $run();
+    same("A check an older version left $left runs once more", [true, $calls], [in_array('du_' . $left, $due(), true), count($GLOBALS['stripeCalls'])]);
+}
+check(in_array('du_kept', $due(), true), 'A case that still waited is checked too');
+
+// Stripe answers a read, and before that answer is saved a later one says the dispute is over.
+$bankSays = 'needs_response';
+$GLOBALS['stripeHandler'] = function ($verb, $path) use ($elsewhere, &$bankSays) { return $elsewhere(basename($path), $bankSays); };
+/** Delivers an event whose answer from Stripe is still on its way while $meanwhile runs, a moment later. */
+$overtaken = function (object $dispute, callable $meanwhile) use ($gateway): void {
+    $handler = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = function ($verb, $path, ...$rest) use ($handler, $meanwhile) {
+        $answer = unserialize(serialize($handler($verb, $path, ...$rest)));
+        if (!str_starts_with($path, '/disputes/')) return $answer;
+        $GLOBALS['stripeHandler'] = $handler;
+        Carbon::setTestNow(now()->addMicrosecond());
+        $meanwhile();
+        return $answer;
+    };
+    $gateway->webhook(eventRequest($dispute, type: 'charge.dispute.updated'));
+};
+foreach (['never seen before' => 'du_new', 'already on the list' => 'du_kept'] as $what => $id) {
+    $bankSays = 'needs_response'; $told = count(notices());
+    $overtaken((object) $elsewhere($id, $bankSays), function () use ($gateway, $elsewhere, $id, &$bankSays) {
+        $bankSays = 'won'; $gateway->webhook(eventRequest((object) $elsewhere($id, $bankSays), type: 'charge.dispute.closed'));
+    });
+    same("An older answer puts no closed dispute on the staff list and alerts nobody: $what", [false, 0], [in_array($id, $due(), true), count(notices()) - $told]);
+}
 $continuity->delete();
 Carbon::setTestNow();
 
@@ -204,16 +244,27 @@ check(!str_contains(end($notices)['body'], 'cus_owner')
     'Staff reconciliation details stay in the invoice audit rather than the bell');
 $owed = fn () => array_map(fn (array $row): array => [$row['code'], $row['key'], $row['invoice_id'], $row['due'], $row['at_stripe']], $gateway::needsStaff());
 same('Staff see the dispute with its reply date', [['dispute_reply_due', $s->dispute->id, $i->id, 1794182399, false]], $owed());
-// Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue.
+// Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue. An
+// answer from before the reply, saved after it, brings no due date back.
+$sayLater = fn (string $status, int $due = 1794182399) => function () use ($gateway, $s, $status, $due) {
+    [$s->dispute->status, $s->dispute->evidence_details->due_by] = [$status, $due];
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
+};
+$overtaken($s->dispute, $sayLater('under_review'));
 $firstSeen = now();
-$s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
     && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
 same('A dispute with its evidence submitted needs nobody', [], $owed());
-Carbon::setTestNow($firstSeen->copy()->addMinute()); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
-Carbon::setTestNow($firstSeen);
+$disputeRow()->update(['sent_at' => $firstSeen = $firstSeen->getTimestamp() - 60]); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 same('Submitted evidence has the time it was first seen sent, which the next event keeps',
-    ['dispute_reason' => 'a_reason_stripe_adds_later', 'reply_sent_at' => $firstSeen->getTimestamp(), 'evidence_due' => null], $disputeFacts($i)[$s->dispute->id]);
+    ['dispute_reason' => 'a_reason_stripe_adds_later', 'reply_sent_at' => $firstSeen, 'evidence_due' => null], $disputeFacts($i)[$s->dispute->id]);
+// The bank asks once more on the same dispute, with an older answer on its way each time.
+$overtaken($s->dispute, $sayLater('needs_response', 1794268799));
+same('A second request for evidence keeps its due date', [1794268799], array_column($owed(), 3));
+$overtaken($s->dispute, $sayLater('needs_response', 1794355199));
+same('A moved due date is not moved back', [1794355199], array_column($owed(), 3));
+$overtaken($s->dispute, $sayLater('under_review'));
+same('The second reply needs nobody', [], $owed());
 same('An open dispute lists its invoice', [$i->id], $gateway::openDisputes());
 $s->dispute->status = 'lost';
 $s->dispute->created = 1793489520;

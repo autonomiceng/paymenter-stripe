@@ -93,9 +93,10 @@ final class Refusals
         Outbox::queuePaymentNotices($identity, $notices);
     }
 
-    /** Told once for each key: staff may have replaced the refused one since. */
+    /** The staff list has it whatever becomes of the notice, which is told once for each key: staff may have replaced the refused one since. */
     public function notifyPaymentAccessRefusal(RequestException $refused): void
     {
+        RefusedAccess::mark($refused);
         DB::afterCommit(function () use ($refused) {
             try {
                 ExtensionLocks::transaction('gateway', function () use ($refused) {
@@ -109,7 +110,6 @@ final class Refusals
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
                     ]));
                 });
-                RefusedAccess::mark($refused);
             } catch (\Throwable $e) { report($e); }
         });
     }

@@ -34,29 +34,47 @@ final class NeedsStaff
     public const OTHER_DISPUTE = 'ae_stripe_other_dispute';
     public const FRAUD_WARNING = 'ae_stripe_fraud_warning';
 
-    /** Keeps the latest facts of one report, on the gateway's audit. No facts: it needs nobody any more. */
-    public static function keep(string $event, string $id, array $facts): void
+    /**
+     * Keeps the latest facts of one report, on the gateway's audit, and runs $notify with them. No facts: it needs nobody any
+     * more, which is kept too. An answer Stripe was asked for before the kept one ($asked, epoch microseconds) does neither.
+     */
+    public static function keep(string $event, string $id, array $facts, int $asked, callable $notify): void
     {
         // The caller can hold a payment's locks, and one transaction takes one scope.
-        DB::afterCommit(fn () => ExtensionLocks::transaction('gateway', function () use ($event, $id, $facts): void {
-            if ((self::kept($event)[$id] ?? []) === $facts) return;
-            $gateway = Settings::gatewayQuery()->firstOrFail();
-            Audit::create(['event' => $event, 'auditable_type' => $gateway->getMorphClass(), 'auditable_id' => $gateway->id,
-                'old_values' => [], 'new_values' => ['stripe_id' => $id] + $facts]);
+        DB::afterCommit(fn () => ExtensionLocks::transaction('gateway', function () use ($event, $id, $facts, $asked, $notify): void {
+            $latest = self::latest($event)[$id] ?? null;
+            if ($latest && ($latest->new_values['asked'] ?? 0) > $asked) return;
+            $values = ['stripe_id' => $id, 'asked' => $asked] + $facts;
+            // The same facts again are no new event.
+            if ($latest && self::facts($latest) === $facts) $latest->update(['new_values' => $values]);
+            else {
+                $gateway = Settings::gatewayQuery()->firstOrFail();
+                Audit::create(['event' => $event, 'auditable_type' => $gateway->getMorphClass(), 'auditable_id' => $gateway->id,
+                    'old_values' => [], 'new_values' => $values]);
+            }
+            $notify();
         }));
     }
 
-    /** @return array<string, array<string, mixed>> the latest facts by Stripe id */
-    private static function kept(string $event, ?int $days = null): array
+    /** @return array<string, Audit> the latest report by Stripe id */
+    private static function latest(string $event, ?int $days = null): array
     {
         $gateway = Settings::gatewayQuery()->first();
         if (!$gateway) return [];
-        $facts = [];
-        foreach (Audit::where('auditable_type', $gateway->getMorphClass())->where('auditable_id', $gateway->id)->where('event', $event)
-            ->when($days, fn ($query) => $query->where('created_at', '>', now()->subDays($days)))->orderBy('id')->get(['id', 'new_values']) as $audit) {
-            $facts[$audit->new_values['stripe_id']] = array_diff_key($audit->new_values, ['stripe_id' => 0]);
-        }
-        return array_filter($facts);
+        return Audit::where('auditable_type', $gateway->getMorphClass())->where('auditable_id', $gateway->id)->where('event', $event)
+            ->when($days, fn ($query) => $query->where('created_at', '>', now()->subDays($days)))->orderBy('id')->get(['id', 'new_values'])
+            ->keyBy(fn (Audit $audit): string => $audit->new_values['stripe_id'])->all();
+    }
+
+    private static function facts(Audit $audit): array
+    {
+        return array_diff_key($audit->new_values, ['stripe_id' => 0, 'asked' => 0]);
+    }
+
+    /** @return array<string, array<string, mixed>> the reports that still need somebody */
+    private static function kept(string $event, int $days): array
+    {
+        return array_filter(array_map(self::facts(...), self::latest($event, $days)));
     }
 
     /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool}> */
@@ -104,7 +122,8 @@ final class NeedsStaff
         foreach ($held as $attempt) {
             $invoice = $invoices[$attempt->invoice_id] ?? null;
             if (!$invoice && !in_array($attempt->key, $recent, true)) continue;
-            $currency = $invoice?->currency_code ?? json_decode($attempt->request, true)['create']['currency'] ?? null;
+            // The amount is in the currency it was charged in. Staff can change the invoice's until it has a receipt.
+            $currency = json_decode($attempt->request, true)['create']['currency'] ?? $invoice?->currency_code;
             $rows[] = self::row(self::CHARGE, $attempt->key, $invoice, $attempt->amount_minor === null || $currency === null ? null
                 : Money::display((int) $attempt->amount_minor, $currency, $invoice), url: $invoice ? null : Staff::paymentUrl($attempt->intent_id));
         }
