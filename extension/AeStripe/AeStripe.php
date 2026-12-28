@@ -138,6 +138,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Stripe\Settings::firstVerificationPending($gateway);
     }
 
+    /** Whether a replaced webhook secret still works. Hosts offer to stop it only then, or with a new secret typed. */
+    public function oldWebhookSecretWorks(Extension $gateway): bool
+    {
+        return $this->endpoint->oldSecretWorks($gateway);
+    }
+
     public function boot()
     {
         NativeMoneyGuard::boot();

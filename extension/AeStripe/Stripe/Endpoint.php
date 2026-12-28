@@ -110,9 +110,20 @@ final class Endpoint
     private function signedByPrevious(array $state, $payload, $header): bool
     {
         foreach ($state['previous'] ?? [] as $entry) {
-            if (($entry['until'] === null || $entry['until'] > time()) && $this->isValidSignature($payload, $header, $entry['secret'])) return true;
+            if (self::works($entry) && $this->isValidSignature($payload, $header, $entry['secret'])) return true;
         }
         return false;
+    }
+
+    /** A replaced secret works until its overlap ends, and without a deadline until the new one signs a delivery. */
+    private static function works(array $previous): bool
+    {
+        return $previous['until'] === null || $previous['until'] > time();
+    }
+
+    public function oldSecretWorks(\App\Models\Extension $gateway): bool
+    {
+        return (bool) array_filter($this->settings->storedContinuityState($gateway)['previous'] ?? [], self::works(...));
     }
 
     /** The Stripe account a key belongs to. Stripe's refusal is thrown. */
@@ -302,7 +313,7 @@ final class Endpoint
                     $credentials['stripe_webhook_secret'] = $endpoint->secret;
                 }
                 $previous = array_values(array_filter($state['previous'] ?? [], fn ($entry) =>
-                    ($entry['until'] === null || $entry['until'] > time())
+                    self::works($entry)
                     && $entry['secret'] !== $credentials['stripe_webhook_secret']
                     && $entry['secret'] !== $old['stripe_webhook_secret']));
                 if ($old['stripe_webhook_secret'] !== '' && $old['stripe_webhook_secret'] !== $credentials['stripe_webhook_secret']) {
