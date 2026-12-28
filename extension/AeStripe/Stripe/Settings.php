@@ -92,6 +92,12 @@ final class Settings
         ]);
     }
 
+    // How long Paymenter leaves an unpaid service active after its term end.
+    public function suspendDays(): int
+    {
+        return max(0, (int) config('settings.cronjob_order_suspend', 2));
+    }
+
     // Only the Add card form reads it: the pay form always offers the separate Link button.
     public function stripeLinkDisplay(): string
     {

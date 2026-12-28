@@ -355,7 +355,8 @@ foreach (['card', 'date', 'currency', 'increase', 'settled', 'term', 'late'] as 
     });
 }
 
-$run('annual-renewal-credit-and-zone', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
+// A billing calendar in Los Angeles puts the invoice's due day a week before the term end.
+$chargeByCalendar = function ($gateway, $invoice, $stripe) use ($renewalFixture) {
     $service = $renewalFixture($invoice, $stripe);
     $service->expires_at = $invoice->due_at->modify('+7 days');
     $binding = \Paymenter\Extensions\Gateways\AeStripe\Contracts\RenewalCalendar::class;
@@ -364,8 +365,24 @@ $run('annual-renewal-credit-and-zone', function ($invoice, $stripe) use ($dueGat
         public function dueDay($service): ?string { return $service->expires_at->modify('-7 days')->format('Y-m-d'); }
     };
     $GLOBALS['fakeBindings'][$binding] = $calendar::class;
-    try { $dueGateway->charge($invoice, 20, new BillingAgreement); }
+    try { $gateway->charge($invoice, 20, new BillingAgreement); }
+    catch (\App\Exceptions\DisplayException) {}
     finally { unset($GLOBALS['fakeBindings'][$binding]); }
+};
+$sevenDays = new ($gateway::class)(['auto_pay_retry_days' => '7'] + $gateway->config);
+foreach (['before' => 2, 'at' => 1] as $when => $confirms) {
+    $run('renewal-issue-cutoff-zone-' . $when, function ($invoice, $stripe) use ($sevenDays, $chargeByCalendar, $when, $confirms) {
+        $chargeByCalendar($sevenDays, $invoice, $stripe);
+        $cutoff = strtotime('2026-11-07 08:00 UTC');
+        same('A retry fits before the due day starts in the calendar zone', time() + 7 * 86400, $sevenDays->autoPayRetryAt($invoice));
+        $GLOBALS['fakeStripeTime'] = $when === 'before' ? $cutoff - 1 : $cutoff;
+        $sevenDays->retryChargeAttempts();
+        same('The retry job stops when the due day starts there: ' . $when, $confirms, count($stripe->confirms));
+    });
+}
+
+$run('annual-renewal-credit-and-zone', function ($invoice, $stripe) use ($dueGateway, $chargeByCalendar) {
+    $chargeByCalendar($dueGateway, $invoice, $stripe);
     $due = strtotime('2026-11-07 17:00 UTC');
     same('The customer zone at the due day survives the daylight saving change', $due, renewalSchedule($invoice)['due_at']);
     DB::transaction(function () use ($invoice) {
@@ -406,6 +423,26 @@ $run('renewal-first-charge-missed', function ($invoice, $stripe) use ($dueGatewa
     check(!$stripe->intents && !$dueGateway->autoPayFirstCharge($invoice) && count(Notification::$rows) === 1
         && !$dueGateway->invoicePaymentOpen($invoice), 'Recovery sends no second alert, promises no charge and leaves Pay available');
 });
+foreach (['create', 'confirm'] as $lost) {
+    $run('renewal-first-charge-missed-after-' . $lost, function ($invoice, $stripe) use ($dueGateway, $renewalFixture, $lost) {
+        $renewalFixture($invoice, $stripe);
+        $dueGateway->charge($invoice, 20, new BillingAgreement);
+        $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'];
+        $outage = fn () => throw new ConnectionException('No answer from Stripe');
+        if ($lost === 'create') $stripe->beforeCreate = $outage;
+        else $stripe->beforeConfirm = $outage;
+        $dueGateway->retryChargeAttempts();
+        check(checkoutCommand($invoice) && !Notification::$rows, 'The first charge is reserved and nobody is told yet');
+        $stripe->beforeCreate = $stripe->beforeConfirm = null;
+        $GLOBALS['fakeStripeTime'] += 7 * 86400;
+        $dueGateway->retryChargeAttempts();
+        $dueGateway->retryChargeAttempts();
+        same('A reserved first charge that missed its window alerts invoice staff once', 1,
+            count(array_filter(Notification::$rows, fn ($row) => $row['user_id'] === 99)));
+        check(!$stripe->charges && !$stripe->confirms && !checkoutCommand($invoice) && end($stripe->intents)->status === 'canceled'
+            && renewalSchedule($invoice)['state'] === RenewalState::Stopped, 'Its payment is canceled at Stripe and Auto Pay stops');
+    });
+}
 
 $run('renewal-catch-up-display', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
     $renewalFixture($invoice, $stripe);
