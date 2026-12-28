@@ -21,6 +21,7 @@ $whilePaused = function (callable $work) use ($native) {
 };
 $createWaiting = fn ($extra = []) => $whilePaused(fn () => $create($extra));
 if (str_starts_with($case, 'followup-') || str_starts_with($case, 'final-')) { require __DIR__ . '/native-pending-followups.php'; return; }
+if ($case === 'payment-check') { require __DIR__ . '/native-payment-check.php'; return; }
 if (str_starts_with($case, 'polish-')) { require __DIR__ . '/native-pending-polish.php'; return; }
 if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
     $setDefault();

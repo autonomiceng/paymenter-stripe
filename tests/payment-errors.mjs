@@ -14,9 +14,10 @@ const views = new URL('../extension/AeStripe/resources/views/', import.meta.url)
 // The views print the shipped form script; the fixture prints the same file.
 const formScript = readFileSync(new URL('../js/stripe-form.js', views), 'utf8');
 function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hosting', amount = 2000, destination = 'https://example.com/return',
-    {autoPay = false} = {}) {
+    {autoPay = false, notice = ''} = {}) {
     let source = readFileSync(new URL(`${name}.blade.php`, views), 'utf8')
         .replace(/\{\{--[\s\S]*?--\}\}/g, '')
+        .replace(/@if\(\$notice\)[^\n]*?@endif/, notice ? `<p class="mb-2">${notice}</p>` : '')
         // The Auto Pay box is drawn only while Auto Pay is off for the account.
         .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/g, (_, box) => box.split('@else')[autoPay ? 0 : 1] ?? '')
         .replace('@js($replaces)', autoPay ? '19' : 'null')

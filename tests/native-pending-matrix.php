@@ -18,7 +18,7 @@ $cases = ['transaction', 'checkout', 'pending-removing', 'subscription', 'polish
     'paused-create-disabled-noconsent', 'followup-after-commit-gateway', 'followup-after-commit-state', 'followup-staff-race', 'followup-contention',
     'followup-ineligible-off', 'followup-ineligible-removed', 'followup-ineligible-cancelled', 'followup-ineligible-plan', 'followup-malformed',
     'followup-transfer', 'followup-transfer-rollback', 'followup-queue-outage-503', 'followup-retention', 'followup-webhook-complete', 'followup-webhook-save-failure', 'restricted-on', 'restricted-started', 'restricted-late', 'restricted-renewal',
-    'final-transfer-race', 'final-transfer-order', 'final-render-pcre'];
+    'final-transfer-race', 'final-transfer-order', 'final-render-pcre', 'payment-check'];
 // Every PHP child records the test files it loads (tests/entered.php) when CI asks for the evidence. With OPcache loaded,
 // the children also share one compile cache for the run; without it PHP ignores those settings.
 $php = getenv('PAYMENTER_TEST_PHP') ?: PHP_BINARY;

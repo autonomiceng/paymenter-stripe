@@ -1,5 +1,5 @@
 <form id="payment-form" class="ae-stripe-form mt-2">
-    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400"></div>
+    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400">@if($notice)<p class="mb-2">{{ __($notice) }}</p>@endif</div>
     <div id="payment-element" class="ae-stripe-element">
 
     </div>

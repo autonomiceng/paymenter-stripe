@@ -103,7 +103,7 @@
       "area": "native checkout cases, also driven by the browser matrix",
       "paths": [
         "tests/native-checkout-followups.php", "tests/native-pending-followups.php",
-        "tests/native-pending-matrix.php", "tests/native-saved-notices.php"
+        "tests/native-payment-check.php", "tests/native-pending-matrix.php", "tests/native-saved-notices.php"
       ],
       "offline": [],
       "jobs": ["native", "browser"]

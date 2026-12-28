@@ -1,0 +1,127 @@
+<?php
+// Copyright (c) 2026 Autonomic Engineering. MIT; see LICENSE.
+// The invoice page reloaded around one card payment: while Stripe answers, after it answered, and with the answer lost.
+use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
+
+app('router')->getRoutes()->refreshNameLookups(); // The gateway added its routes after boot.
+// This harness starts without the discovered listener that marks a funded invoice paid.
+foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {
+    if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
+}
+$intents = $sent = [];
+$answer = 'succeeded'; $lost = $down = false; $during = null;
+$apply = function (string $id, string $status) use (&$intents) {
+    $intents[$id] = ['status' => $status === 'declined' ? 'requires_payment_method' : $status, 'amount_received' => $status === 'succeeded' ? 2000 : 0,
+        'last_payment_error' => $status === 'declined' ? ['type' => 'card_error', 'code' => 'card_declined'] : null,
+        'payment_method' => 'pm_pay', 'latest_charge' => null] + $intents[$id];
+};
+Http::swap(new Factory); Http::preventStrayRequests();
+Http::fake(function ($request) use (&$intents, &$sent, &$answer, &$lost, &$down, &$during, $apply) {
+    $path = parse_url($request->url(), PHP_URL_PATH);
+    parse_str($request->body(), $data);
+    $error = fn (int $status) => Http::response(['error' => ['type' => 'api_error']], $status);
+    if ($request->method() === 'POST') $sent[] = $path;
+    if ($down) return $error(503);
+    if (str_starts_with($path, '/v1/customers/')) return Http::response(['id' => 'cus_fixture', 'metadata' => []]);
+    if ($path === '/v1/customer_sessions') return Http::response(['client_secret' => 'cuss_fixture']);
+    if ($path === '/v1/payment_intents') {
+        $id = 'pi_reload' . (count($intents) + 1);
+        $intents[$id] = ['id' => $id, 'status' => 'requires_payment_method', 'client_secret' => $id . '_secret', 'confirmation_method' => 'automatic',
+            'payment_method_types' => ['card', 'link'], 'amount' => (int) $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']),
+            'customer' => $data['customer'], 'metadata' => $data['metadata'], 'last_payment_error' => null, 'created' => time()];
+        return Http::response($intents[$id]);
+    }
+    if (!preg_match('#\A/v1/payment_intents/(\w+?)(?:/(confirm|cancel))?\z#', $path, $match)) throw new RuntimeException('Unexpected reload request: ' . $path);
+    [, $id, $action] = $match + [2 => null];
+    if ($action === 'cancel') $apply($id, 'canceled');
+    if ($action === 'confirm') {
+        if ($during) $during();
+        if ($answer !== null) $apply($id, $answer);
+        if ($lost) return $error(500);
+        if ($answer === 'declined') return Http::response(['error' => $intents[$id]['last_payment_error'] + ['payment_intent' => $intents[$id]]], 402);
+    }
+    return Http::response($intents[$id]);
+});
+$bill = function () use ($user) {
+    $invoice = App\Models\Invoice::create(['user_id' => $user->id, 'currency_code' => 'USD', 'due_at' => now()->addWeek(), 'status' => 'pending']);
+    $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Fixture']);
+    return $invoice->fresh();
+};
+$load = fn ($invoice) => Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+$confirms = function () use (&$sent) { return count(array_filter($sent, fn ($path) => str_ends_with($path, '/confirm'))); };
+$words = fn ($page) => array_map(fn ($event) => $event['params'][0]['message'], $delivered($page));
+$payments = fn ($invoice) => $invoice->transactions()->where('status', 'succeeded')->count();
+$payShown = fn ($page) => str_contains($page->html(), __('invoices.pay_now'));
+$waits = fn ($page) => $page->get('checkPayment') && str_contains($page->html(), 'Checking payment') && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
+$pay = function ($invoice, ?callable $meanwhile = null) use ($gateway, &$during) {
+    $during = $meanwhile;
+    try { return submitElements($gateway, $invoice)->getData(true); } finally { $during = null; }
+};
+
+// Reloaded before Stripe answered. The wait ends with the answer, and Pay comes back only with a payment that took nothing.
+foreach (['succeeded' => __('invoices.invoice_paid'), 'requires_action' => Rules::NOT_CHARGED, 'declined' => Rules::NOT_CHARGED] as $answer => $expected) {
+    [$invoice, $page, $before] = [$bill(), null, $confirms()];
+    $pay($invoice, function () use (&$page, $load, $invoice, $waits, $assert, $native) {
+        $page = $load($invoice);
+        $assert($waits($page), 'A page loaded during the send waits for its answer and offers no Pay.');
+        $page->call('checkPaymentStatus');
+        $assert($page->get('checkPayment'), 'The wait goes on while Stripe has not answered.');
+    });
+    $page->call('checkPaymentStatus');
+    $assert($words($page) === [$expected], "Answer $answer is told once: " . json_encode($words($page)));
+    $assert(!$page->get('checkPayment') && $payShown($page) === ($answer !== 'succeeded'), "Answer $answer ends the wait.");
+    $assert($payments($invoice) === (int) ($answer === 'succeeded') && $confirms() === $before + 1, "Answer $answer: checking sends nothing.");
+    if ($answer === 'succeeded') continue;
+    $form = $page->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment')->html();
+    $assert(str_contains($form, 'id="payment-form"') && str_contains($form, Rules::NOT_CHARGED), "Answer $answer: the next card form says the last payment took nothing.");
+}
+
+// Reloaded after Stripe asked for the bank check, which passed in the browser: the stored answer is older than the charge.
+[$answer, $invoice] = ['requires_action', $bill()];
+$id = $pay($invoice)['intent'];
+$page = $load($invoice);
+$assert($waits($page), 'A recent bank check is read again before the page says how it ended.');
+$apply($id, 'succeeded');
+$page->call('checkPaymentStatus');
+$assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1, 'A charge after the bank check is told as paid.');
+
+// The answer is lost and Stripe charged the card.
+[$answer, $lost, $invoice, $before] = ['succeeded', true, $bill(), $confirms()];
+$pay($invoice);
+$assert($invoice->fresh()->status === 'pending', 'The lost answer leaves the invoice unpaid.');
+$page = $load($invoice);
+$assert($waits($page), 'A lost answer keeps the page waiting.');
+$down = true; $page->call('checkPaymentStatus'); $down = false;
+$assert($page->get('checkPayment') && !$words($page), 'With Stripe unreachable the page keeps looking and claims nothing.');
+$page->call('checkPaymentStatus');
+$assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1 && $confirms() === $before + 1, 'The charge is found and recorded once, with no second send.');
+
+// The answer is lost and Stripe shows no outcome: no second payment until its cancel is verified.
+[$answer, $invoice, $before] = [null, $bill(), $confirms()];
+$pay($invoice);
+$page = $load($invoice);
+$page->call('checkPaymentStatus');
+$assert($page->get('checkPayment') && !$words($page), 'An unknown outcome keeps the page waiting.');
+$lost = false;
+$second = $load($invoice)->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment');
+$assert($waits($second) && $words($second) === [Rules::CHECKING_EARLIER], 'Pay is refused while the outcome is unknown.');
+$assert(($pay($invoice)['message'] ?? null) === Rules::CHECKING_EARLIER && $confirms() === $before + 1, 'A form open in another tab sends no second payment.');
+ageCheckoutSend($invoice);
+$gateway->retryChargeAttempts();
+$assert(checkoutCommand($invoice) === null, 'Recovery cancels the overdue send at Stripe.');
+$page->call('checkPaymentStatus');
+$assert($words($page) === [Rules::NOT_CHARGED] && $payShown($page) && $payments($invoice) === 0, 'The verified cancel ends the wait, and Pay is back.');
+
+// Stripe reports part of the money: staff look at it, and the page does not say that nothing was charged.
+[$answer, $lost, $invoice] = [null, true, $bill()];
+$pay($invoice);
+$page = $load($invoice);
+$held = checkoutCommand($invoice)['intent_id'];
+$intents[$held]['amount_received'] = 500;
+$page->call('checkPaymentStatus');
+$assert($words($page) === [Rules::REVIEW], 'A held payment is told as under review: ' . json_encode($words($page)));
+
+echo "PASS: $checks payment check checks ($theme)\n";

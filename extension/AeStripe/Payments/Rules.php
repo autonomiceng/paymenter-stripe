@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Intent
 /** Payment checks, and the words for refused, pending and held payments: the customer's and the payment row's. */
 final class Rules
 {
-    private const SEND_ANSWER_SECONDS = 600;
+    public const SEND_ANSWER_SECONDS = 600;
 
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
@@ -26,6 +26,8 @@ final class Rules
     public const CHECKING_EARLIER = 'We are checking the earlier payment. Refresh the invoice for its status.';
     public const BANK_DECLINED = 'Your bank declined this card. Try a different card, or contact your bank.';
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
+    /** Only for a payment Stripe reports with no funds taken. */
+    public const NOT_CHARGED = 'Your last payment was not completed. You were not charged.';
     /** Refusals on a one-time-only account: paying an invoice, then adding a card or turning on Auto Pay. */
     public const ONE_TIME_PAYMENT = 'This account takes one-time payments only. Pay with a card without saving it.';
     public const ONE_TIME_ONLY = 'Saving cards and Auto Pay are off for this account. Pay each invoice once from its invoice page.';
