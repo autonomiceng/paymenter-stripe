@@ -334,6 +334,16 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return Renewals::firstCharge($invoice);
     }
 
+    /**
+     * The days Auto Pay would try a renewal collected on its due date with the current Days between tries, for a page beside billing settings.
+     * No try lands at or after $cutoff (epoch seconds). Reads no invoice and calls no Stripe.
+     * @return list<string> Y-m-d in the first day's own zone, the first charge included
+     */
+    public function autoPayTryDays(\DateTimeInterface $firstDay, int $cutoff): array
+    {
+        return Renewals::tryDays($firstDay, $cutoff, $this->settings->autoPayRetryDays());
+    }
+
     public function autoPayRetryAt(Invoice $invoice): ?int
     {
         return Renewals::retryAt($invoice);

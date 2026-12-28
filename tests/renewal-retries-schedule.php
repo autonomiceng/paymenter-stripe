@@ -308,6 +308,8 @@ $run('renewal-collect-on-due-date', function ($invoice, $stripe) use ($gateway, 
         $fiveDaysDue->charge($invoice, 20, new BillingAgreement);
         $due = strtotime('2026-11-07 09:00');
         same('Three five-day intervals leave the last day to collect', strtotime('2026-11-23'), renewalSchedule($invoice)['authority']['stop_at']);
+        same('The plan for hosting names all four days', ['2026-11-07', '2026-11-12', '2026-11-17', '2026-11-22'],
+            $fiveDaysDue->autoPayTryDays($invoice->due_at, renewalSchedule($invoice)['authority']['stop_at']));
         $GLOBALS['fakeStripeTime'] = $due - 1;
         $gateway->retryChargeAttempts();
         check(!$stripe->intents && !$gateway->autoPayRetryAt($invoice)
@@ -327,6 +329,8 @@ $run('renewal-collect-on-due-date', function ($invoice, $stripe) use ($gateway, 
 $run('renewal-before-suspension', function ($invoice, $stripe) use ($fiveDaysDue, $renewalFixture) {
     $renewalFixture($invoice, $stripe);
     $fiveDaysDue->charge($invoice, 20, new BillingAgreement);
+    same('The plan stops at the planned suspension', ['2026-11-07'],
+        $fiveDaysDue->autoPayTryDays($invoice->due_at, renewalSchedule($invoice)['authority']['stop_at']));
     $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'];
     $fiveDaysDue->retryChargeAttempts();
     same('A retry after the planned suspension is never scheduled', [1, RenewalState::Stopped],

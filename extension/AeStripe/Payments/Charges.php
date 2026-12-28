@@ -108,7 +108,7 @@ class Charges
             $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
-                $renewal = Renewals::renewalEnrollment($agreementId, $domains);
+                $renewal = Renewals::renewalEnrollment($agreementId, $domains, $this->settings->autoPayRetryDays());
                 if (!$renewal || !Renewals::retainedRenewalInvoice($current)) return null;
                 $services = PaymentLock::lockPaymentServices([$domains['service_id']]);
                 // A started renewal keeps its row while the invoice is still owed, and its charge stays on the invoice below.

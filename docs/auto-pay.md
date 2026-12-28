@@ -188,19 +188,39 @@ If a pause or outage outlasts the first charge window, invoice staff get one das
 Check for payments and contact the customer about any unpaid balance.
 Partial credit reduces the debit. A past printed card date does not block an attempt.
 
-For native renewals, **Days between tries** sets the wait after each temporary refusal
-in either collection mode. Choose 1 to 7 whole days. The default is 2 days (48 hours).
+**Days between tries** sets the wait after each temporary refusal, for native renewals in
+either collection mode and for Domains renewals with due-date collection. Choose 1 to 7 whole days. The default is 2 days (48 hours).
 Each schedule keeps the interval it started with. Older schedules without a saved
 interval keep 48 hours.
 
-With due-date collection, the window starts on the due date and lasts three intervals
+For native renewals with due-date collection, the window starts on the due date and lasts three intervals
 plus one day. It closes sooner if the service is scheduled for suspension.
 The default window is seven days. With a five-day interval and a first refusal on
 the due date, Auto Pay can try again on days 5, 10 and 15. The window closes as day 16 starts.
 
-Domains supplies its own cutoff. The gateway setting never changes its 48-hour wait.
-With due-date collection, Domains allows just one more try because the registrar
-deadline is close. Keep the compatible worker installed until all schedules have ended.
+Domains supplies its own cutoff. With due-date collection it gets the same three more tries,
+each only if it lands before that cutoff. A domain due 14 days before expiry with a cutoff
+2 days before expiry is tried on days 0, 5 and 10 with a five-day interval, and on days
+0, 2, 4 and 6 with two. Domains renewals collected at issue keep 48 hours. A due-date
+Domains schedule saved without an interval keeps 48 hours and one more try. Keep the compatible worker installed until all schedules have ended.
+
+### Show the plan beside billing settings
+
+`autoPayTryDays(DateTimeInterface $firstDay, int $cutoff): array` lists the days Auto Pay would
+try the card with the current **Days between tries**, if every try had a temporary refusal.
+It is for renewals collected on the due date.
+It needs no invoice and never calls Stripe. Days are `Y-m-d` in the zone of `$firstDay`
+and include the first charge. `$cutoff` is in epoch seconds and no try lands at or after it.
+The first charge alone means there is no time for another try. An empty list means the
+cutoff comes before the first charge.
+
+| Renewal | `$firstDay` | `$cutoff` |
+| --- | --- | --- |
+| Domains, on its due date | The due day | The `cutoff` Domains puts in its context |
+| Native, on its due date | The due day | The start of the planned suspension day in the shop zone |
+
+The native window of three intervals plus one day always holds all three retries, so only
+suspension shortens that plan. Do not use this read for renewals collected at issue.
 
 ## Refused native renewal payments
 

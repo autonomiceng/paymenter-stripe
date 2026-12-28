@@ -29,8 +29,12 @@ final class Renewals
     {
         $zone = self::calendar()?->timeZone($invoice) ?? date_default_timezone_get();
         $day = $invoice->due_at->format('Y-m-d');
-        $first = new \DateTimeImmutable("$day 09:00", new \DateTimeZone($zone));
-        return ['first_at' => $first->getTimestamp(), 'zone' => $zone, 'day' => $day];
+        return ['first_at' => self::chargeTime($day, new \DateTimeZone($zone))->getTimestamp(), 'zone' => $zone, 'day' => $day];
+    }
+
+    private static function chargeTime(string $day, \DateTimeZone $zone): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable("$day 09:00", $zone);
     }
 
     public static function wait(object $renewal, Invoice $invoice, array $timing, int $amount, int $stop): void
@@ -91,13 +95,31 @@ final class Renewals
      */
     public static function nextRetry(object $renewal, bool $temporary, int $now): array
     {
-        // Domains and native schedules saved before the setting keep their original 48 hours.
-        $due = $now + ($renewal->authority['retry_days'] ?? self::RENEWAL_RETRY_DAYS) * 86400;
+        // A schedule without a saved spacing keeps its original 48 hours, and a due-date Domains one its single retry.
+        $spacing = $renewal->authority['retry_days'] ?? null;
+        $due = $now + ($spacing ?? self::RENEWAL_RETRY_DAYS) * 86400;
         $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
         $stop = $renewal->authority['stop_at'] ?? $domains['cutoff'] ?? null;
-        $limit = isset($domains['timing']) ? 1 : self::RENEWAL_RETRIES;
+        $limit = $spacing === null && isset($domains['timing']) ? 1 : self::RENEWAL_RETRIES;
         $retry = $temporary && $renewal->retries < $limit && ($stop ? $due < $stop : date('Y-m-d', $due) < $renewal->cutoff);
         return [$retry, $due];
+    }
+
+    /**
+     * The days, first charge included, when a renewal would be tried if every try were refused for a temporary reason.
+     * @return list<string> Y-m-d in the first day's own zone
+     */
+    public static function tryDays(\DateTimeInterface $firstDay, int $cutoff, int $retryDays): array
+    {
+        $try = self::chargeTime($firstDay->format('Y-m-d'), $firstDay->getTimezone());
+        $renewal = (object) ['retries' => 0, 'authority' => ['retry_days' => $retryDays, 'stop_at' => $cutoff]];
+        $days = [];
+        for ($more = $try->getTimestamp() < $cutoff; $more; ++$renewal->retries) {
+            $days[] = $try->format('Y-m-d');
+            [$more, $due] = self::nextRetry($renewal, true, $try->getTimestamp());
+            $try = $try->setTimestamp($due);
+        }
+        return $days;
     }
 
     public static function requireDomainsRenewalAttempt(?object $attempt, ?object $renewal, ?string $key): void
@@ -114,12 +136,13 @@ final class Renewals
         return count($rows) === 1 && $rows[0]->reference_type === null && $rows[0]->reference_id === null;
     }
 
-    public static function renewalEnrollment(int $agreementId, array $domains): ?object
+    public static function renewalEnrollment(int $agreementId, array $domains, int $retryDays): ?object
     {
         if (($domains['agreement_id'] ?? null) !== $agreementId || !is_int($domains['service_id'] ?? null)
             || !is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return null;
         return (object) ['state' => RenewalState::Active, 'retries' => 0, 'cutoff' => date('Y-m-d', $domains['cutoff']),
-            'agreement_id' => $agreementId, 'authority' => [DomainsRenewal::CONTEXT => $domains]];
+            'agreement_id' => $agreementId, 'authority' => [DomainsRenewal::CONTEXT => $domains]
+                + (isset($domains['timing']) ? ['retry_days' => $retryDays] : [])];
     }
 
     /** Only native scheduled renewals. Account defaults never authorize an existing invoice. */
