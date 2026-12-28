@@ -5,7 +5,7 @@
 // declares a trait; views are templates. Payments/Settlement.php is the only native money writer, and every
 // namespace that reads time() needs a fake clock in tests/fakes.php so fixtures never meet the wall clock. Epoch
 // deadlines read unqualified time(), never now()->timestamp or \time(), so one fake moves them all. Each owner below
-// is the one way AGENTS.md "Decisions" names.
+// is the one way docs/conventions.md "Decisions" names.
 $extension = realpath(__DIR__ . '/../extension/AeStripe');
 $moneyWriters = $clockReaders = [];
 $owners = [
