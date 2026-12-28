@@ -92,6 +92,11 @@ The five-minute recovery reads unresolved payments, settles an authentication or
 its batch while Stripe is unreachable. Lookup errors never prove a charge failed. A refused API key alerts staff once
 per key; only staff can restore access.
 
+The invoice page does the same read for its customer. While a sent payment has no answer, or its bank check started less
+than ten minutes ago, `Payments/PaymentCheck.php` starts core's own wait (`checkPayment`): the page hides Pay and polls
+`checkPaymentStatus`, and each poll reads the payment at Stripe and sends nothing. At a Paymenter upgrade, check that
+`Invoices\Show` still has both names and `showPayModal`, which the wait closes.
+
 A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
 after 24. A customer creation counts as abandoned only after 25 hours, because Stripe can finish a request after our
 client timeout. Only a Stripe delay of more than two hours could still create a second customer.

@@ -50,7 +50,8 @@ $bill = function () use ($user) {
     $invoice->items()->create(['quantity' => 1, 'price' => 20, 'description' => 'Fixture']);
     return $invoice->fresh();
 };
-$load = fn ($invoice) => Livewire::test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+// The address keeps ?pay after the customer opened the payment window, so a reload asks for that window again.
+$load = fn ($invoice) => Livewire::withQueryParams(['pay' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
 $confirms = function () use (&$sent) { return count(array_filter($sent, fn ($path) => str_ends_with($path, '/confirm'))); };
 $words = fn ($page) => array_map(fn ($event) => $event['params'][0]['message'], $delivered($page));
 $payments = fn ($invoice) => $invoice->transactions()->where('status', 'succeeded')->count();

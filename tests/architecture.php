@@ -38,7 +38,7 @@ $owners = [
     // Settings::gatewayQuery finds this gateway's row.
     'a gateway row lookup' => [['Stripe/Settings.php'], '/Gateway::where\(\s*[\x27"]extension[\x27"]\s*,\s*[\x27"]AeStripe[\x27"]/'],
     // Only code that records money Stripe already took runs beside bundled Stripe; anything else asks BundledGateway::takesPayments.
-    'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
+    'BundledGateway::recordsPayments' => [['Webhook.php', 'Payments/Fees.php', 'Payments/Checkout.php', 'Payments/PaymentCheck.php', 'Receipts/Returns.php'], '/\bBundledGateway::recordsPayments\s*\(/'],
 ];
 $storedLiterals = [];
 foreach (['Payments/AttemptState', 'Receipts/EntryKind', 'Receipts/CashStatus', 'Cards/CardNoticeState', 'Notices/OutboxState'] as $enum) {

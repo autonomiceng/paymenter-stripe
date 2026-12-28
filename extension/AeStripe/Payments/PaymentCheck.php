@@ -36,12 +36,14 @@ final class PaymentCheck
         if (!$watch || $component->invoice->status !== 'pending' || Auth::id() != $component->invoice->user_id) return;
         $attempt = Attempt::find($component->invoice->user, $component->invoice);
         if (!$attempt || !self::unanswered($attempt)
-            // The bank check can pass just before a reload, with Stripe charging the card. An open pay dialog reads that itself.
-            && !($watch === 'load' && $component->showPayModal === false && $attempt->state === AttemptState::Action
+            // The bank check can pass just before a reload, with Stripe charging the card.
+            && !($watch === 'load' && $attempt->state === AttemptState::Action
                 && $attempt->by_customer && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS)) return;
         \Livewire\store($component)->set(self::INTENT, $attempt->intent_id);
-        $component->checkPayment = true;
-        $view->with('checkPayment', true); // Livewire has already read the page's properties for this render.
+        // A reload keeps ?pay in the address, and the payment window it opens would offer a second payment.
+        [$component->checkPayment, $component->showPayModal] = [true, false];
+        // Livewire has already read the page's properties for this render.
+        $view->with(['checkPayment' => true, 'showPayModal' => false]);
     }
 
     /** Core's waiting state says the payment is processing. Until Stripe answers, that is not known. */
