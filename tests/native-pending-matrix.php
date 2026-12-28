@@ -42,9 +42,9 @@ if ($mode === 'browser') {
     $runs[] = ['notice-native', ['PAY_CLEANUP_CASE' => 'notice-native'], $runner];
     $runs[] = ['binding-native', ['PAY_BINDING_CASE' => 'native'], $runner];
     // An invoice payment (subscription, polish-select-invoice) runs as a web request, and the PCRE case replaces a
-    // function for good: each boots alone.
+    // function for good: each boots alone. The payment check is the longest case, so it gets its own time limit.
     // The other checkout cases share one boot that resets the fixture before each (tests/native-saved-notices.php).
-    $alone = ['subscription', 'polish-select-invoice', 'final-render-pcre'];
+    $alone = ['subscription', 'polish-select-invoice', 'final-render-pcre', 'payment-check'];
     foreach ($alone as $case) $runs[] = [$case, ['PAY_CHECKOUT_NATIVE' => $case], $runner];
     $runs[] = ['checkout-cases', ['PAY_CHECKOUT_NATIVE' => implode(',', array_diff($cases, $alone))], $runner];
 }
