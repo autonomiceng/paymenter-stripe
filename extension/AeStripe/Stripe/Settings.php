@@ -234,12 +234,12 @@ final class Settings
             ],
             [
                 'name' => 'stripe_revoke_previous_secrets',
-                'label' => 'Stop accepting the old secret on save',
+                'label' => 'Stop accepting old secrets on save',
                 'type' => 'checkbox',
                 // A secret typed over the current one starts a new wait.
                 'description' => fn ($get) => $oldSecretEnds && blank($get('settings.stripe_webhook_secret'))
-                    ? 'Otherwise it works until ' . date('M j, Y, g:i A T', $oldSecretEnds) . '.'
-                    : 'Otherwise it works for 72 hours after the new one is first used.',
+                    ? 'Otherwise they work until ' . date('M j, Y, g:i A T', $oldSecretEnds) . '.'
+                    : 'Otherwise they work for 72 hours after the new one is first used.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.

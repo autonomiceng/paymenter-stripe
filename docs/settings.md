@@ -35,10 +35,11 @@
   created when you save. If this shop's webhook already exists in Stripe, copy its secret from there. Never expose it in
   browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.
-- **Stop accepting the old secret on save**: off, and cleared after each save. If a secret leaked, save its replacement
+- **Stop accepting old secrets on save**: off, and cleared after each save. If a secret leaked, save its replacement
   with this checked to stop accepting every earlier secret at once instead of 72 hours
   after the new one is first used: the first delivery verified with it starts the [overlap](verification.md#webhook-continuity).
-  From then on the line under the checkbox names the time the old secret stops.
+  From then on the line under the checkbox names the time they stop. A secret that already has an end time keeps it when you
+  replace the secret again.
 - The gateway editor never sends a saved API key or signing secret to the page. Both fields
   are masked and show only the last four characters of the saved value. Leave a field blank
   to keep its saved value; type a new value to replace it.
