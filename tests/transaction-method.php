@@ -75,7 +75,7 @@ $methodIntent->latest_charge = 'py_fixture';
 Http::$handler = function ($verb, $path) use ($fixtures) {
     check($verb === 'get' && $path === '/charges/py_fixture', 'Only one charge retrieve');
     check(!DB::$locked, 'Optional method retrieval must not hold settlement locks');
-    return ['payment_method_details' => $fixtures['card']];
+    return ['id' => 'py_fixture', 'payment_method_details' => $fixtures['card'], 'outcome' => ['type' => 'blocked', 'reason' => 'highest_risk_level']];
 };
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.processing'));
@@ -94,6 +94,13 @@ check(count(Http::$calls) === $before + 1 && DB::$tables['ae_stripe_transaction_
 $before = count(Http::$calls);
 $gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.payment_failed'));
 check(count(Http::$calls) === $before && DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['label'] === 'Visa **** 4242', 'Failure redelivery retains its known card without optional I/O');
+check(str_starts_with(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['staff_failure'], 'high_risk:'),
+    'Replaying the failure keeps the Charge outcome for staff');
+$methodIntent->latest_charge = 'ch_noanswer';
+Http::$handler = fn () => throw new ConnectionException('No answer');
+foreach ([1, 2] as $delivery) $gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.payment_failed'));
+check(count(Http::$calls) === $before + 1 && str_starts_with(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['staff_failure'], 'generic_decline:'),
+    'A different charge with no answer gets one lookup and never inherits a Stripe block');
 // A legacy PaymentIntent can fail and then reuse its transaction for another card.
 $retryIntent = clone $methodIntent;
 $retryIntent->id = 'pi_labelretry';

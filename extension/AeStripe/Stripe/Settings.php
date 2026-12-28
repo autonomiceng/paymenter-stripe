@@ -238,7 +238,8 @@ final class Settings
             if ($count && $name === 'stripe_dispute_fee') $field->columnStart(1);
             if (!$count || !in_array($name, self::SECRET_SETTINGS, true)) return;
             $saved = fn ($record) => $record->settings()->where('key', $name)->first()?->value;
-            $field->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
+            // A browser offers to save a plain password field as this site's login. It leaves a one-time-code field alone.
+            $field->autocomplete('one-time-code')->afterStateHydrated(function ($component, $record) use ($isAeStripe, $saved) {
                 if ($isAeStripe($record) && filled($saved($record))) $component->state(null);
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
         });
