@@ -54,7 +54,9 @@ final class Renewals
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
         if ($renewal?->state !== RenewalState::Waiting || !self::firstTry($renewal) || !BundledGateway::takesPayments()
             || !DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false))) return null;
-        return $renewal->authority['timing'] + ['agreement_id' => (int) $renewal->agreement_id];
+        $timing = $renewal->authority['timing'];
+        $today = (new \DateTimeImmutable('@'.time()))->setTimezone(new \DateTimeZone($timing['zone']))->format('Y-m-d');
+        return $today > $timing['day'] ? null : $timing + ['agreement_id' => (int) $renewal->agreement_id];
     }
 
     public static function retryDue(object $renewal): bool

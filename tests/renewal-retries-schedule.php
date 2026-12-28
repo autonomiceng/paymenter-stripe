@@ -349,3 +349,11 @@ $run('renewal-first-charge-missed', function ($invoice, $stripe) use ($dueGatewa
     check(!$stripe->intents && !$dueGateway->autoPayFirstCharge($invoice) && count(Notification::$rows) === 1
         && !$dueGateway->invoicePaymentOpen($invoice), 'Recovery sends no second alert, promises no charge and leaves Pay available');
 });
+
+$run('renewal-catch-up-display', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
+    $renewalFixture($invoice, $stripe);
+    $dueGateway->charge($invoice, 20, new BillingAgreement);
+    $GLOBALS['fakeStripeTime'] = strtotime('2026-11-08 00:00');
+    same('A missed first charge cannot be promised for yesterday', null, $dueGateway->autoPayFirstCharge($invoice));
+    same('The read leaves catch-up to the worker', RenewalState::Waiting, renewalSchedule($invoice)['state']);
+});
