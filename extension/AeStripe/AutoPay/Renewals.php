@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\RenewalCalendar;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
@@ -37,7 +38,8 @@ final class Renewals
     {
         $renewal->state = RenewalState::Waiting;
         $renewal->due_at = $timing['first_at'];
-        $renewal->authority += ['timing' => $timing, 'stop_at' => $stop, 'ceiling' => $amount, 'currency' => $invoice->currency_code];
+        $renewal->authority += ['timing' => $timing, 'stop_at' => $stop, 'ceiling' => $amount,
+            'billed' => Money::toMinorUnits($invoice->total, $invoice->currency_code), 'currency' => $invoice->currency_code];
     }
 
     public static function firstTry(object $renewal): bool
@@ -205,7 +207,9 @@ final class Renewals
     private static function withinBalance($invoice, object $renewal, bool $lock): bool
     {
         $amount = Ledger::paymentBalance($invoice, locked: $lock);
-        return $amount > 0 && $amount <= ($renewal->authority['ceiling'] ?? PHP_INT_MAX);
+        return $amount > 0 && $amount <= ($renewal->authority['ceiling'] ?? PHP_INT_MAX)
+            && (!isset($renewal->authority['billed'])
+                || Money::toMinorUnits($invoice->total, $invoice->currency_code) <= $renewal->authority['billed']);
     }
 
     private static function services(array $ids, bool $lock): array

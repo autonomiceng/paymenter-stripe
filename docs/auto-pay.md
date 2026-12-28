@@ -183,7 +183,9 @@ wait for 9 a.m. on the invoice date. The five-minute worker catches up after dow
 An optional `Contracts/RenewalCalendar` supplies the zone and a service's due day.
 Without it the shop zone and service expiry day apply. The term end stays separate.
 `autoPayFirstCharge()` reports the card agreement, day, zone and first instant before
-collection. A changed due day, currency, paid term or increased balance stops collection.
+collection. A changed due day, currency, paid term or increase to the billed total or balance stops collection.
+If a pause or outage outlasts the first charge window, invoice staff get one dashboard notice.
+Check for payments and contact the customer about any unpaid balance.
 Partial credit reduces the debit. A past printed card date does not block an attempt.
 
 Temporary refusals permit three native retries 48 hours apart, stopping at the start

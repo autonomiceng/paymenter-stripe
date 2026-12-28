@@ -321,3 +321,31 @@ $run('annual-renewal-credit-and-zone', function ($invoice, $stripe) use ($dueGat
     $dueGateway->retryChargeAttempts();
     check($stripe->charges === [['pi_test1', 1500, 'pm_test']], 'First debit collects the balance after partial credit');
 });
+
+$run('renewal-debit-after-part-payment', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
+    $renewalFixture($invoice, $stripe);
+    $dueGateway->charge($invoice, 20, new BillingAgreement);
+    DB::transaction(function () use ($invoice) {
+        User::where('id', $invoice->user_id)->lockForUpdate()->firstOrFail();
+        \App\Models\Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
+        ExtensionHelper::addPayment($invoice, null, 8, null, 'partial', isCreditTransaction: true);
+    });
+    $invoice->total += 5; // Native total includes active debit notes.
+    $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'];
+    $dueGateway->retryChargeAttempts();
+    check(!$stripe->intents && renewalSchedule($invoice)['state'] === RenewalState::Stopped,
+        'A debit note stops collection even when a payment kept the balance below the original amount');
+});
+$run('renewal-first-charge-missed', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
+    $renewalFixture($invoice, $stripe);
+    $dueGateway->charge($invoice, 20, new BillingAgreement);
+    $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'] + 7 * 86400;
+    Gateway::$enabled = false;
+    try {
+        $dueGateway->retryChargeAttempts();
+        same('A first charge missed during a pause alerts invoice staff', [99], array_column(Notification::$rows, 'user_id'));
+    } finally { Gateway::$enabled = true; }
+    $dueGateway->retryChargeAttempts();
+    check(!$stripe->intents && !$dueGateway->autoPayFirstCharge($invoice) && count(Notification::$rows) === 1
+        && !$dueGateway->invoicePaymentOpen($invoice), 'Recovery sends no second alert, promises no charge and leaves Pay available');
+});

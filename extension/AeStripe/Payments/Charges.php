@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal;
 use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
@@ -37,6 +37,18 @@ class Charges
                     $attempt = Attempt::find($user, $current);
                     $schedule = Attempt::schedule($user, $current);
                     if (!$attempt && !$schedule) return null;
+                    // A pause can outlast the entire window. Report the missed debit even while collection is off.
+                    if (!$attempt && $schedule->state === RenewalState::Waiting && Renewals::firstTry($schedule)
+                        && $schedule->authority['stop_at'] <= time() && Ledger::owed($current)) {
+                        Attempt::moveSchedule($current, RenewalState::Stopped);
+                        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_missed_renewal', 'source' => (string) $current->id],
+                            Staff::staffPaymentNotices('invoice', [
+                                'title' => 'Auto Pay missed the first payment',
+                                'body' => 'The invoice is still unpaid and Auto Pay won’t try again. Check the invoice and contact the customer.',
+                                'url' => Staff::adminInvoiceUrl($current),
+                            ]));
+                        return null;
+                    }
                     return ['attempt' => $attempt, 'schedule' => $schedule, 'retire' => $this->cancellation->shouldRetireScannedAttempt($current, $attempt)];
                 });
                 if (!$scan) continue;
