@@ -16,6 +16,8 @@ final class Rules
     public const REVIEW = 'Open a ticket so we can review this payment.';
     public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
     public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
+    public const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal.';
+    public const PAY_RENEWAL = self::AUTO_PAY_STOPPED . ' Open the invoice to pay the amount due.';
     public const AUTO_PAY_CHARGING = 'Auto Pay is charging this invoice. Refresh the invoice to check its status.';
     public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
     public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
@@ -91,21 +93,39 @@ final class Rules
         'blocked' => ['Blocked by Stripe', 'Stripe blocked this payment. Ask for another payment method.'],
         'insufficient_funds' => ['Insufficient funds', 'Insufficient funds. Ask for another payment method.'],
         'expired_card' => ['Card expired', 'Card expired. Ask for another payment method.'],
+        'confirm_card_data' => [self::DECLINED, self::DECLINED],
+        'incorrect_number' => [self::DECLINED, self::DECLINED],
         'incorrect_cvc' => ['Incorrect security code', 'Ask the customer to check the card security code.'],
         'incorrect_zip' => ['Incorrect postal code', 'Ask the customer to check the billing postal code.'],
         'authentication_required' => ['Bank check incomplete', 'Ask the customer to complete the bank check on the invoice.'],
         'processing_error' => ['Processing error', 'Payment could not be processed. Try again later.'],
     ];
 
-    /** https://docs.stripe.com/declines/codes and https://docs.stripe.com/declines/how-declines-work */
-    public static function staffFailureCode(object $intent): string
+    /**
+     * Only a temporary decline can start a retry. A confirmed block or no-retry instruction also stops a waiting one.
+     * @return array{staff: string, reason: string, retry: bool, stop: bool}
+     */
+    public static function assessFailure(object $intent): array
     {
-        $outcome = $intent->latest_charge->outcome ?? null;
-        if (($outcome->type ?? null) === 'blocked') {
-            return ($outcome->reason ?? null) === 'highest_risk_level' || ($outcome->risk_level ?? null) === 'highest' ? 'high_risk' : 'blocked';
-        }
         $error = ErrorRead::ofPayment($intent->last_payment_error ?? null);
-        $stop = ($outcome->advice_code ?? $error->advice) === 'do_not_try_again';
+        $outcome = $intent->latest_charge->outcome ?? null;
+        $advice = [$error->advice, $outcome->advice_code ?? null];
+        $neverRetry = in_array('do_not_try_again', $advice, true);
+        $checkDetails = in_array('confirm_card_data', $advice, true);
+        $blocked = ($outcome->type ?? null) === 'blocked';
+        $stop = $blocked || $neverRetry || $checkDetails;
+        $retry = !$stop && in_array($error->code, ['card_declined', 'processing_error'], true)
+            && in_array($error->decline, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true);
+        if ($blocked) {
+            $highRisk = ($outcome->reason ?? null) === 'highest_risk_level' || ($outcome->risk_level ?? null) === 'highest';
+            $staff = $highRisk ? 'high_risk' : 'blocked';
+        } else $staff = self::staffFailureCode($error, $outcome, $neverRetry, $checkDetails);
+        return ['staff' => $staff, 'reason' => self::paymentRowLabel($error), 'retry' => $retry, 'stop' => $stop];
+    }
+
+    /** https://docs.stripe.com/declines/codes and https://docs.stripe.com/declines/how-declines-work */
+    private static function staffFailureCode(ErrorRead $error, $outcome, bool $neverRetry, bool $checkDetails): string
+    {
         foreach ([$error->decline, $outcome->reason ?? null, $error->code] as $code) {
             if (!is_string($code)) continue;
             $key = match ($code) {
@@ -113,16 +133,19 @@ final class Rules
                 'pickup_card' => 'restricted_card',
                 'not_permitted', 'service_not_allowed' => 'transaction_not_allowed',
                 'invalid_cvc' => 'incorrect_cvc',
+                'invalid_number' => 'incorrect_number',
                 'payment_intent_authentication_failure' => 'authentication_required',
                 'issuer_not_available', 'try_again_later' => 'processing_error',
                 'high_risk', 'blocked' => null,
                 default => $code,
             };
             if (!isset(self::STAFF_FAILURES[$key])) continue;
-            if ($stop && !in_array($key, ['lost_card', 'stolen_card', 'fraudulent', 'expired_card'], true)) return 'do_not_try_again';
+            if ($checkDetails && $key === 'generic_decline') continue;
+            if ($neverRetry && !in_array($key, ['lost_card', 'stolen_card', 'fraudulent', 'expired_card'], true)) return 'do_not_try_again';
             return $key;
         }
-        return $stop ? 'do_not_try_again' : 'generic_decline';
+        if ($neverRetry) return 'do_not_try_again';
+        return $checkDetails ? 'confirm_card_data' : 'generic_decline';
     }
 
     /** @return array{short: string, detail: string} */

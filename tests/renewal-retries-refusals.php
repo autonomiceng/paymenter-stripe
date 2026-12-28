@@ -96,6 +96,54 @@ $run('renewal-refusal-notices', function ($invoice, $stripe) use ($gateway, $ren
     check(count(Notification::$rows) === 2 && count($stripe->confirms) === 2 && !$stripe->charges,
         'Replaying a scheduled renewal decline sends no extra notice and cannot confirm another debit');
 });
+foreach ([
+    'block' => ['generic_decline', 'try_again_later', ['type' => 'blocked', 'risk_level' => 'highest'], 'high_risk'],
+    'charge-advice' => ['generic_decline', 'try_again_later', ['advice_code' => 'do_not_try_again'], 'do_not_try_again'],
+    'error-advice' => ['generic_decline', 'do_not_try_again', ['advice_code' => 'try_again_later'], 'do_not_try_again'],
+    'check-cvc' => ['incorrect_cvc', 'confirm_card_data', [], 'incorrect_cvc'],
+    'check-details' => ['generic_decline', null, ['advice_code' => 'confirm_card_data'], 'confirm_card_data'],
+] as $case => [$decline, $advice, $outcome, $reason]) {
+    $run('renewal-' . $case, function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry, $case, $decline, $advice, $outcome, $reason) {
+        $renewalFixture($invoice, $stripe);
+        $stripe->beforeConfirm = fn ($intent) => $intent->last_payment_error = (object) [
+            'code' => 'card_declined', 'decline_code' => $decline, 'advice_code' => $advice,
+        ];
+        $handler = Http::$handler;
+        Http::$handler = fn ($verb, $path, $data) => $path === '/charges/ch_test1'
+            ? ['id' => 'ch_test1', 'outcome' => $outcome] : $handler($verb, $path, $data);
+        $initialRefusal($invoice);
+        $dueRetry();
+        $gateway->retryChargeAttempts();
+        same('The staff reason and Auto Pay agree on ' . $case, [$reason, 1, 1],
+            [DB::$tables['ae_stripe_transaction_methods'][crc32('920:pi_test1')]['staff_failure'], count($stripe->confirms), count(Notification::$rows)]);
+    });
+}
+$run('renewal-late-block', function ($invoice, $stripe) use ($gateway, $renewalFixture, $initialRefusal, $dueRetry) {
+    $renewalFixture($invoice, $stripe);
+    $stripe->failure = function ($verb, $path) {
+        if (str_starts_with($path, '/charges/')) throw new ConnectionException('Charge unavailable');
+    };
+    $initialRefusal($invoice);
+    $dueRetry();
+    $gateway->retryChargeAttempts();
+    $handler = Http::$handler;
+    Http::$handler = fn ($verb, $path, $data) => str_starts_with($path, '/charges/')
+        ? ['id' => substr($path, 9), 'outcome' => ['type' => 'blocked']] : $handler($verb, $path, $data);
+    $deliver = fn ($intent) => $gateway->webhook(eventRequest($intent, type: 'payment_intent.payment_failed'));
+    $deliver($stripe->intents['pi_test1']);
+    check($gateway->autoPayRetryAt($invoice) !== null && count(Notification::$rows) === 2,
+        'A block on the previous payment leaves the new retry alone');
+    $deliver($stripe->intents['pi_test2']);
+    $deliver($stripe->intents['pi_test2']);
+    $dueRetry();
+    $gateway->retryChargeAttempts();
+    same('A late block stops the matching retry and tells the customer and staff once',
+        [RenewalState::Stopped, 2, [7, 99]],
+        [renewalSchedule($invoice)['state'], count($stripe->confirms), array_column(array_slice(Notification::$rows, 2), 'user_id')]);
+    $detail = invoke($gateway, 'staffFailureWords', 'blocked')['detail'];
+    check(Notification::$rows[3]['body'] === $detail && !str_contains(Notification::$rows[2]['body'], $detail),
+        'Only staff receive the block detail in the notice');
+});
 // A declined renewal due today or earlier: one native attempt, never an automatic retry.
 foreach (['2026-10-31', '2026-10-30'] as $date) {
     $run('renewal-overdue-once-' . $date, function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $date) {

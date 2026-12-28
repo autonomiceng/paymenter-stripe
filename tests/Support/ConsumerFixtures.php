@@ -45,6 +45,7 @@ final class ConsumerFixtures
         if (Schema::hasTable(self::METHODS)) return;
         (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/' . self::TABLES_MIGRATION . '.php')->createTransactionMethods();
         (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/2026_12_27_000004_add_staff_failure_to_ae_stripe_transaction_methods.php')->up();
+        (require dirname(__DIR__, 2) . '/extension/AeStripe/database/migrations/2026_12_27_000005_add_checked_charge_to_ae_stripe_transaction_methods.php')->up();
     }
 
     /**

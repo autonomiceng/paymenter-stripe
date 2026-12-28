@@ -183,11 +183,15 @@ bounded retries. A definite zero-money refusal permits at most three new attempt
 each 48 hours after the preceding refusal, before the original renewal due date
 (start of that date in the billing calendar). This spacing lets temporary card
 problems clear within a seven-day renewal window; it is fixed, with no staff setting.
-Only temporary card refusals are retried; hard declines, expired cards and explicit
-no-retry advice stop collection. A decline records a failed payment, and
-Paymenter's own "Payment failed" mail and bell tell the customer; AE Stripe adds none, so a
-customer who turned both off hears nothing. The panel names the next try with `autoPayRetryAt()`. A refusal that leaves no payment, such as Stripe
-rejecting the card before a charge, gets an AE Stripe notice with an invoice link instead.
+Only temporary card refusals are retried. A Stripe block or no-retry advice on the PaymentIntent
+error or Charge rules out another automatic try. If the Charge lookup fails, the payment error
+still decides. A later webhook can check that Charge again. A block or no-retry instruction
+then stops only the retry waiting on that failed payment.
+
+Paymenter's "Payment failed" mail and bell tell the customer about a decline, subject to their
+notification settings. The panel names the next try with `autoPayRetryAt()`. If a later check
+stops that try, AE Stripe notifies the customer and invoice staff once. Only staff get the
+detailed reason. A refusal that leaves no payment gets an AE Stripe notice with an invoice link.
 No old failed invoice is enrolled retrospectively. A newly issued renewal already due
 today or earlier gets one debit at that billing run and no retries. All other authorization
 checks still apply; a missing due date fails closed. Renewals first charged before their
@@ -202,7 +206,7 @@ never authorizes an open invoice. Changing or removing the card also stops this 
 pay the open invoice.
 A customer-initiated Pay takes over without the automatic retry policy.
 
-A due retry first proves the refused payment cancelled, then makes the next one; an interrupted try resumes the same
+Each due retry starts a new payment. An interrupted try resumes the same
 payment and never uses another retry. Full payment, cancellation and an explicit customer Pay end automatic
 collection. Processing, authentication and unknown outcomes go to recovery and review, never to the retry timer.
 A claimed send is the point of no return: a switch change that commits while its confirmation is already sending can

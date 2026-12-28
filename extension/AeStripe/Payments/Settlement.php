@@ -60,11 +60,12 @@ final class Settlement
      * Writes the processing or failed row of an intent. False when a guard left the invoice as it was; true hands the
      * attempt to the caller, which applies the outcome rule to it.
      */
-    public static function mark($user, $invoice, $intent, string $status, callable $returns): bool
+    public static function mark($user, $invoice, $intent, ?array $failure, callable $returns): bool
     {
+        $status = $failure ? 'failed' : 'processing';
         if (self::refused($user, $invoice, $intent, $status, $returns)) return false;
         if (ExtensionLocks::currentRead(Ledger::receiptHeaders()->where('intent_id', $intent->id)->where('closed_invoice', true))->exists()) return false;
-        self::writeOutcome($user, $invoice, $intent, $status);
+        self::writeOutcome($user, $invoice, $intent, $status, $failure);
         return true;
     }
 
@@ -104,7 +105,7 @@ final class Settlement
     }
 
     /** The intent's one native row, after a turn-on and pay's own success turned Auto Pay on, and before its card label. */
-    private static function writeOutcome($user, $invoice, $intent, string $status): void
+    private static function writeOutcome($user, $invoice, $intent, string $status, ?array $failure = null): void
     {
         $helper = match ($status) {
             'processing' => 'addProcessingPayment', 'failed' => 'addFailedPayment', default => 'addPayment',
@@ -119,7 +120,7 @@ final class Settlement
         // One send per intent, so its one outcome row is keyed by the intent.
         $transaction = self::write($invoice, fn () => ExtensionHelper::{$helper}(
             $invoice, 'AeStripe', Money::fromMinorUnits($amount, $intent->currency), null, $intent->id));
-        self::recordTransactionMethod($transaction, $intent, $status === 'succeeded', $status === 'failed');
+        self::recordTransactionMethod($transaction, $intent, $status === 'succeeded', $failure);
     }
 
     /** Native transaction events may settle the invoice. Only an open bill may enter paid processing, and never for a fee or a closed receipt's rows. */
@@ -128,28 +129,32 @@ final class Settlement
         return $silent || $invoice->status !== 'pending' ? InvoiceTransaction::withoutEvents($write) : $write();
     }
 
-    private static function recordTransactionMethod($transaction, $intent, bool $succeeded, bool $failed = false): void
+    private static function recordTransactionMethod($transaction, $intent, bool $succeeded, ?array $failure = null): void
     {
         $table = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $transaction->id);
-        $stored = $failed ? $table->first() : null;
+        $stored = $failure ? $table->first() : null;
         // Settlement holds the invoice lock that every writer here holds, so a plain read finds the row. A delete of a
         // missing row would lock the index gap that this payment and a neighbouring one then insert into: a deadlock.
-        $exists = $failed ? $stored !== null : $table->exists();
+        $exists = $failure ? $stored !== null : $table->exists();
         // The locked success guard permits only the first successful settlement here.
-        if ($succeeded || $failed) { if ($exists) $table->delete(); }
+        if ($succeeded || $failure) { if ($exists) $table->delete(); }
         elseif ($exists) return;
         $charge = $intent->latest_charge ?? null;
         $details = is_object($charge) ? ($charge->payment_method_details ?? null) : null;
-        if ($failed) $details ??= $intent->last_payment_error->payment_method ?? null;
+        if ($failure) $details ??= $intent->last_payment_error->payment_method ?? null;
         $label = Details::transactionMethodLabel($details);
-        if ($failed && !empty($stored->failure_reason)) $label ??= $stored->label;
-        if ($label === null && !$failed) return;
-        $reason = !empty($intent->last_payment_error) ? Details::transactionFailureReason($intent)
-            : ($stored->failure_reason ?? Details::transactionFailureReason($intent));
-        DB::table('ae_stripe_transaction_methods')->insertOrIgnore([
-            'invoice_transaction_id' => $transaction->id, 'label' => $label ?? '',
-        ] + ($failed ? ['failure_reason' => $reason,
-            'staff_failure' => TransactionMethods::staffFailureRecord($intent, $stored->staff_failure ?? null)] : []));
+        if ($label === null && !$failure) return;
+        $row = ['invoice_transaction_id' => $transaction->id];
+        if ($failure) {
+            $id = is_string($charge) ? $charge : ($charge->id ?? null);
+            // Another delivery may have checked this Charge while our lookup was in flight.
+            $same = is_string($id) && TransactionMethods::checkedCharge($stored, $id) ? $stored : null;
+            $label ??= $same->label ?? null;
+            $row['failure_reason'] = empty($intent->last_payment_error) && $same ? $same->failure_reason : $failure['reason'];
+            $row['staff_failure'] = is_string($charge) && $same && !$failure['stop'] ? $same->staff_failure : $failure['staff'];
+            $row['checked_charge_sha256'] = is_string($charge->id ?? null) ? hash('sha256', $id) : ($same->checked_charge_sha256 ?? null);
+        }
+        DB::table('ae_stripe_transaction_methods')->insertOrIgnore($row + ['label' => $label ?? '']);
     }
 
     /**

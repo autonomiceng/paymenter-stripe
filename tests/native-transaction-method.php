@@ -62,7 +62,8 @@ verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));
 $gateway->upgraded('0.1.0');
 verifyNative(DB::table('migrations')->count() === count(glob(__DIR__ . '/../extension/AeStripe/database/migrations/*.php')));
 verifyNative(Schema::hasTable('ae_stripe_receipts') && Schema::hasTable('ae_stripe_receipt_entries'));
-$record = fn (...$args) => invoke($gateway, 'recordTransactionMethod', ...$args);
+$record = fn ($row, $intent, $success, $failed = false) => invoke($gateway, 'recordTransactionMethod', $row, $intent, $success,
+    $failed ? invoke($gateway, 'assessFailure', $intent) : null);
 $intent = json_decode('{"latest_charge":{"payment_method_details":{"type":"card","card":{"brand":"visa","last4":"4242","fingerprint":"never-store"}}}}');
 DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
@@ -70,7 +71,15 @@ $intent->latest_charge->payment_method_details->card->last4 = '5555';
 DB::transaction(fn () => $record((object) ['id' => 1, 'invoice_id' => 12], $intent, false));
 verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 1);
 verifyNative(DB::table('ae_stripe_transaction_methods')->value('label') === 'Visa **** 4242');
-verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure']);
+verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure', 'checked_charge_sha256']);
+// A digest from before the upgrade did not prove the lookup succeeded.
+$upgrade = require __DIR__ . '/../extension/AeStripe/database/migrations/2026_12_27_000005_add_checked_charge_to_ae_stripe_transaction_methods.php';
+$upgrade->down();
+DB::table('ae_stripe_transaction_methods')->insert(['invoice_transaction_id' => 2, 'label' => '', 'staff_failure' => 'blocked:' . hash('sha256', 'ch_old')]);
+$upgrade->up();
+$old = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', 2)->first();
+verifyNative($old->staff_failure === 'blocked' && $old->checked_charge_sha256 === null);
+DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', 2)->delete();
 // Consumers read what settlement recorded through TransactionMethods and seed the same records through the fixture.
 $transaction = fn (int $id) => (new App\Models\InvoiceTransaction)->newFromBuilder(['id' => $id]);
 verifyNative(TransactionMethods::recorded($transaction(1)) === ['label' => 'Visa **** 4242', 'failure_reason' => null]
@@ -166,7 +175,7 @@ verifyNative(DB::table('ae_stripe_transaction_methods')->count() === 0);
 $container->make(Migrator::class)->rollback([__DIR__ . '/../extension/AeStripe/database/migrations']);
 verifyNative(!Schema::hasTable('ae_stripe_transaction_methods') && TransactionMethods::recorded($transaction(2)) === null);
 ConsumerFixtures::installTransactionMethods();
-verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure']);
+verifyNative(Schema::getColumnListing('ae_stripe_transaction_methods') === ['invoice_transaction_id', 'label', 'failure_reason', 'staff_failure', 'checked_charge_sha256']);
 Schema::drop('ae_stripe_transaction_methods');
 $gateway->upgraded('0.1.0');
 verifyNative(Schema::hasTable('ae_stripe_transaction_methods'));

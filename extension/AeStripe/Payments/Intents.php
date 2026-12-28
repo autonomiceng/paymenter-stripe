@@ -67,16 +67,20 @@ final class Intents
                 Settlement::capture($user, $current, $intent, $returns);
                 return;
             }
-            if (!Settlement::mark($user, $current, $intent, $status, $returns)) return;
+            $failure = $status === 'failed' ? Rules::assessFailure($intent) : null;
+            if (!Settlement::mark($user, $current, $intent, $failure, $returns)) return;
             $attempt = Attempt::find($user, $current);
-            if ($attempt?->intent_id !== $intent->id) return;
+            if ($attempt?->intent_id !== $intent->id) {
+                if ($failure['stop'] ?? false) $this->refusals->stopRetry($user, $current, $intent->id, $failure['staff']);
+                return;
+            }
             $fact = IntentFact::of($intent, refused: $status === 'failed');
             $outcome = Attempt::observe($user, $current, $fact, $directDecline);
             if ($outcome === Outcome::Hold) Reviews::sendAttemptReview($current);
             // A failure is the intent's own outcome: it ends the command, and that intent is never confirmed again. A refused
             // form keeps its slot until verified cancellation: an earlier Stripe.js tab may still have this intent's secret.
             if ($outcome === Outcome::Declined && $attempt->agreement_id !== null) {
-                $this->refusals->renewalRefused($user, $current, $intent);
+                $this->refusals->renewalRefused($user, $current, $intent->id, $failure['retry'] ?? false);
                 $this->refusals->endAttempt($user, $current);
             } elseif ($outcome === Outcome::Released && Rules::paymentMatchesAttempt($intent, $current, $attempt)) {
                 $this->refusals->endAttempt($user, $current, unfunded: true);
@@ -101,18 +105,14 @@ final class Intents
             $method = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id);
             if ($status === 'processing') {
                 if ($method->exists()) return $intent;
-            } else {
-                $stored = $method->first();
-                if (TransactionMethods::checkedCharge($stored->staff_failure ?? null, $charge)) return $intent;
-            }
+            } elseif (TransactionMethods::checkedCharge($method->first(), $charge)) return $intent;
         }
         if (preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
             try {
                 $charge = $this->client->request('get', '/charges/' . $charge);
             } catch (RequestException $e) {
                 Log::warning('AeStripe transaction method lookup failed', ['invoice_id' => $invoice->id]);
-                if ($status !== 'failed') return $intent;
-                $charge = (object) ['id' => $charge];
+                return $intent;
             }
         }
         $prepared = clone $intent;
