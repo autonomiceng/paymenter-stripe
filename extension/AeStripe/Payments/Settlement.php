@@ -151,7 +151,9 @@ final class Settlement
             $same = is_string($id) && TransactionMethods::checkedCharge($stored, $id) ? $stored : null;
             $label ??= $same->label ?? null;
             $row['failure_reason'] = empty($intent->last_payment_error) && $same ? $same->failure_reason : $failure['reason'];
-            $row['staff_failure'] = is_string($charge) && $same && !$failure['stop'] ? $same->staff_failure : $failure['staff'];
+            $row['staff_failure'] = is_string($charge) && isset($same->staff_failure)
+                && (!$failure['stop'] || in_array($same->staff_failure, ['high_risk', 'blocked', 'do_not_try_again', 'confirm_card_data'], true))
+                ? $same->staff_failure : $failure['staff'];
             $row['checked_charge_sha256'] = is_string($charge->id ?? null) ? hash('sha256', $id) : ($same->checked_charge_sha256 ?? null);
         }
         DB::table('ae_stripe_transaction_methods')->insertOrIgnore($row + ['label' => $label ?? '']);

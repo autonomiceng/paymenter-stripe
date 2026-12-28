@@ -81,7 +81,9 @@ final class Attempt
         $due = [];
         foreach ([DB::table(self::TABLE)->orderBy('tried_at')->orderByRaw('state in (?, ?)', [AttemptState::Action->value, AttemptState::Hold->value])
                 ->orderBy('created_at'),
-            DB::table(self::RENEWALS)->orderBy('tried_at')->orderByDesc('state')->orderBy('due_at')] as $rows) {
+            DB::table(self::RENEWALS)->orderByRaw('case when state = ? and due_at <= ? and tried_at < ? then 0 else 1 end',
+                [RenewalState::Waiting->value, time(), time() - 300])
+                ->orderBy('tried_at')->orderByDesc('state')->orderBy('due_at')] as $rows) {
             foreach ($rows->limit($limit)->get(['invoice_id', 'tried_at']) as $row) $due[] = $row;
         }
         usort($due, fn ($a, $b) => $a->tried_at <=> $b->tried_at);
@@ -114,7 +116,7 @@ final class Attempt
     public static function start($user, $invoice, object $schedule): void
     {
         DB::table(self::RENEWALS)->insert(['invoice_id' => $invoice->id, 'user_id' => $user->id,
-            'state' => $schedule->state->value, 'retries' => $schedule->retries, 'cutoff' => $schedule->cutoff,
+            'due_at' => $schedule->due_at ?? null, 'state' => $schedule->state->value, 'retries' => $schedule->retries, 'cutoff' => $schedule->cutoff,
             'agreement_id' => $schedule->agreement_id, 'authority' => json_encode($schedule->authority, JSON_THROW_ON_ERROR)]);
     }
 
@@ -235,7 +237,7 @@ final class Attempt
             DB::table(self::RENEWALS)->where('invoice_id', $invoice->id)->delete();
         } elseif ($schedule->state === RenewalState::Active) {
             $again = $unfunded && $debit?->step === null && $schedule->due_at !== null;
-            self::moveSchedule($invoice, $again ? RenewalState::Waiting : RenewalState::Stopped, $schedule->retries - (int) $again);
+            self::moveSchedule($invoice, $again ? RenewalState::Waiting : RenewalState::Stopped, max(0, $schedule->retries - (int) $again));
         }
     }
 

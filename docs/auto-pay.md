@@ -176,14 +176,58 @@ A payment or card setup started earlier still settles and shows its result, but 
 even when the account changes while Stripe checks the card: the card Stripe attached is detached, and a failed detach
 is retried by the webhook or the saved-card notice retry.
 
+## Renewal timing
+
+The default is collection at issue. With **On its due date**, only newly issued renewals
+wait for 9 a.m. on the due date. The five-minute worker catches up after downtime.
+An optional `Contracts/RenewalCalendar` supplies the zone and a service's due day.
+Without it the shop zone and service expiry day apply. The term end stays separate.
+`autoPayFirstCharge()` reports the card agreement, day, zone and first instant before
+collection. A changed due day, currency, paid term or increase to the billed total or balance stops collection.
+If a pause or outage outlasts the first charge window, invoice staff get one dashboard notice.
+Check for payments and contact the customer about any unpaid balance.
+Partial credit reduces the debit. A past printed card date does not block an attempt.
+
+**Days between tries** sets the wait after each temporary refusal, for native renewals in
+either collection mode and for Domains renewals with due-date collection. Choose 1 to 7 whole days. The default is 2 days (48 hours).
+Each schedule keeps the interval it started with. Older schedules without a saved
+interval keep 48 hours.
+
+For native renewals with due-date collection, the window starts on the due date and lasts three intervals
+plus one day. It closes sooner if the service is scheduled for suspension.
+The default window is seven days. With a five-day interval and a first refusal on
+the due date, Auto Pay can try again on days 5, 10 and 15. The window closes as day 16 starts.
+
+Domains supplies its own cutoff. With due-date collection it gets the same three more tries,
+each only if it lands before that cutoff. A domain due 14 days before expiry with a cutoff
+2 days before expiry is tried on days 0, 5 and 10 with a five-day interval, and on days
+0, 2, 4 and 6 with two. Domains renewals collected at issue keep 48 hours. A due-date
+Domains schedule saved without an interval keeps 48 hours and one more try. Keep the compatible worker installed until all schedules have ended.
+
+### Show the plan beside billing settings
+
+`autoPayTryDays(DateTimeInterface $firstDay, int $cutoff): array` lists the days Auto Pay would
+try the card with the current **Days between tries**, if every try had a temporary refusal.
+It is for renewals collected on the due date.
+It needs no invoice and never calls Stripe. Days are `Y-m-d` in the zone of `$firstDay`
+and include the first charge. `$cutoff` is in epoch seconds and no try lands at or after it.
+The first charge alone means there is no time for another try. An empty list means the
+cutoff comes before the first charge.
+
+| Renewal | `$firstDay` | `$cutoff` |
+| --- | --- | --- |
+| Domains, on its due date | The due day | The `cutoff` Domains puts in its context |
+| Native, on its due date | The due day | The start of the planned suspension day in the shop zone |
+
+The native window of three intervals plus one day always holds all three retries, so only
+suspension shortens that plan. Do not use this read for renewals collected at issue.
+
 ## Refused native renewal payments
 
-Native cron's first saved-method charge enrolls an eligible recurring renewal in
-bounded retries. A definite zero-money refusal permits at most three new attempts,
-each 48 hours after the preceding refusal, before the original renewal due date
-(start of that date in the billing calendar). This spacing lets temporary card
-problems clear within a seven-day renewal window; it is fixed, with no staff setting.
-Only temporary card refusals are retried. A Stripe block or no-retry advice on the PaymentIntent
+Auto Pay tries up to three more times only after a temporary refusal that took no money.
+With collection at issue, native cron's first saved-method charge starts the schedule,
+and every retry must fall before the start of the original due date in the billing calendar.
+A Stripe block or no-retry advice on the PaymentIntent
 error or Charge rules out another automatic try. If the Charge lookup fails, the payment error
 still decides. A later webhook can check that Charge again. A block or no-retry instruction
 then stops only the retry waiting on that failed payment.

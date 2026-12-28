@@ -101,6 +101,10 @@ check(count(Http::$calls) === $before && DB::$tables['ae_stripe_transaction_meth
 unset($methodIntent->last_payment_error);
 $deliverFailure($methodIntent);
 $replay = DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')];
+$methodIntent->last_payment_error = (object) ['code' => 'card_declined', 'advice_code' => 'do_not_try_again'];
+$deliverFailure($methodIntent);
+same('A sparse stop on the same Charge keeps the confirmed block reason', 'high_risk', $staffFailure());
+unset($methodIntent->last_payment_error);
 $otherCharge = clone $methodIntent;
 $otherCharge->latest_charge = (object) ['id' => 'ch_other'];
 $deliverFailure($otherCharge);

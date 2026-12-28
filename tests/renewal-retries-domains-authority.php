@@ -159,3 +159,37 @@ $run('renewal-domains-confirm-cutoff', function ($invoice, $stripe) use ($gatewa
             'A Domains retry reserved before cutoff cannot confirm after time passes its frozen cutoff');
     } finally { unset($GLOBALS['fakeStripeTime']); TestDomainsAutoPay::$context = null; }
 });
+
+// Due 14 days before expiry, a cutoff 2 days before expiry leaves 12 days. An issuer without timing charges at once.
+foreach (['five-days' => [$fiveDays, 12, [0, 5, 10]], 'two-days' => [$gateway, 12, [0, 2, 4, 6]], 'closing' => [$fiveDays, 1, [0]],
+    'unsaved' => [$fiveDays, 12, [0, 2]], 'old-issuer' => [$fiveDays, 12, [0, 2, 4, 6]]] as $case => [$issuing, $window, $expected]) {
+    $run('renewal-domains-due-' . $case, function ($invoice, $stripe) use ($case, $issuing, $window, $expected, $gateway, $fiveDays, $domainsFixture, $dueGateway) {
+        $domainsFixture($invoice, $stripe);
+        TestDomainsAutoPay::bind();
+        $timing = $case === 'old-issuer' ? null : $dueGateway->autoPayTiming($invoice);
+        $first = $timing['first_at'] ?? time();
+        if ($timing) TestDomainsAutoPay::$context['timing'] = $timing;
+        $cutoff = TestDomainsAutoPay::$context['cutoff'] = $timing ? $invoice->due_at->modify("+$window days")->getTimestamp() : $first + $window * 86400;
+        $tries = [];
+        $refuse = $stripe->beforeConfirm;
+        $stripe->beforeConfirm = function ($intent) use (&$tries, $refuse, $first) { $tries[] = (time() - $first) / 86400; $refuse($intent); };
+        try {
+            $issuing->chargeDomainsRenewal($invoice);
+            $issuing->chargeDomainsRenewal($invoice);
+            same('Domains keeps its issue-time timing', $timing ? [] : [0], $tries);
+            if ($case === 'unsaved') {
+                $authority = renewalSchedule($invoice)['authority'];
+                unset($authority['retry_days']);
+                seedRenewalSchedule($invoice, ['authority' => $authority]);
+            }
+            $worker = $issuing === $fiveDays ? $gateway : $fiveDays; // The setting changes after issue.
+            for ($i = 0; $i < 5 && renewalSchedule($invoice)['state'] === RenewalState::Waiting; ++$i) {
+                $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'];
+                $worker->retryChargeAttempts();
+            }
+            same('Domain tries by day: ' . $case, [$expected, RenewalState::Stopped], [$tries, renewalSchedule($invoice)['state']]);
+            if ($timing && $case !== 'unsaved') same('The plan names the days the worker tries: ' . $case,
+                array_map(fn ($day) => $invoice->due_at->modify("+$day days")->format('Y-m-d'), $expected), $issuing->autoPayTryDays($invoice->due_at, $cutoff));
+        } finally { TestDomainsAutoPay::$context = null; }
+    });
+}

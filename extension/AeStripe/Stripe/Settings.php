@@ -3,6 +3,7 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
 use App\Exceptions\DisplayException;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
 /**
  * The gateway's settings: the form fields, the saved values, and the account-checked API credentials that replace them
@@ -79,6 +80,18 @@ final class Settings
         return $name === '' ? null : $name;
     }
 
+    public function chargeOnDueDate(): bool
+    {
+        return $this->config('auto_pay_timing') === 'due';
+    }
+
+    public function autoPayRetryDays(): int
+    {
+        return filter_var($this->config('auto_pay_retry_days'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1, 'max_range' => 7, 'default' => Renewals::RENEWAL_RETRY_DAYS],
+        ]);
+    }
+
     // Only the Add card form reads it: the pay form always offers the separate Link button.
     public function stripeLinkDisplay(): string
     {
@@ -137,6 +150,24 @@ final class Settings
                 'type' => 'checkbox',
                 'description' => 'Only when creating a customer in Stripe.',
                 'required' => false,
+            ],
+            [
+                'name' => 'auto_pay_timing',
+                'label' => 'Charge Auto Pay',
+                'type' => 'select',
+                'options' => ['issue' => 'When the invoice is issued', 'due' => 'On its due date'],
+                'default' => 'issue',
+                'required' => false,
+            ],
+            [
+                'name' => 'auto_pay_retry_days',
+                'label' => 'Days between tries',
+                'type' => 'number',
+                'min_value' => 1,
+                'max_value' => 7,
+                'default' => Renewals::RENEWAL_RETRY_DAYS,
+                'description' => 'Only temporary refusals get up to three more tries.',
+                'required' => true,
             ],
             [
                 'name' => 'stripe_link_display',
@@ -231,6 +262,10 @@ final class Settings
         \Filament\Forms\Components\TextInput::configureUsing(function ($field) {
             $name = preg_replace('/^settings\./', '', $field->getName(), 1, $count);
             $isAeStripe = fn ($record) => $record instanceof \App\Models\Gateway && $record->extension === 'AeStripe';
+            if ($count && $name === 'auto_pay_retry_days') {
+                self::showDefaultWhenBlank($field, (string) Renewals::RENEWAL_RETRY_DAYS)->integer()
+                    ->validationMessages(array_fill_keys(['required', 'numeric', 'integer', 'min', 'max'], 'Enter a whole number from 1 to 7.'));
+            }
             // Kept while hidden, so the amount is still there when its choice is picked again.
             if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenBlank($field, self::THREE_D_SECURE_OVER)
                 ->visible(fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments')->dehydratedWhenHidden();
@@ -244,7 +279,7 @@ final class Settings
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
         });
         \Filament\Forms\Components\Select::configureUsing(function ($field) {
-            $default = ['settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
+            $default = ['settings.auto_pay_timing' => 'issue', 'settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
             if ($default) self::showDefaultWhenBlank($field, $default)->selectablePlaceholder(false);
             // The amount may hide with this choice, and a hidden field with no valid amount would stop the save without a visible reason.
             if ($field->getName() === 'settings.stripe_3ds_when') $field->afterStateUpdated(fn ($get, $set) => $get('settings.stripe_3ds_over') >= 1

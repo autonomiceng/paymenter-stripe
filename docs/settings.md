@@ -6,6 +6,13 @@
 - **Send address, phone and company name to Stripe**: off by default. Sent only when AE Stripe creates the
   customer in Stripe; the company name becomes the customer's description. Stripe Tax can use the address. Customer creation failures stop checkout
   rather than falling back to an anonymous PaymentIntent.
+- **Charge Auto Pay** defaults to **When the invoice is issued**. **On its due date** schedules new
+  renewals for 9 a.m. in the host calendar's customer zone or shop time. Install a compatible Domains
+  issuer before enabling it for domain renewals. See [timing and cutoffs](auto-pay.md#renewal-timing).
+- **Days between tries** sets the wait after a temporary Auto Pay refusal for new hosting renewals and
+  for domain renewals collected on their due date. Choose 1 to 7 whole days. The default is 2. Auto Pay tries up to
+  three more times before the [cutoff](auto-pay.md#renewal-timing). Existing schedules keep their interval. Domain
+  renewals collected at issue keep 48 hours.
 - **Request 3D Secure for customer payments**: which payments a customer makes set
   `payment_method_options[card][request_three_d_secure]=any` on the PaymentIntent. Automatic charges and staff payments
   never do, since no customer is there to answer.
