@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\{DB, Http};
     $audits = Audit::$rows; $notices = Notification::$rows; $enabled = Gateway::$enabled;
     $receiptTables = ['ae_stripe_auto_pay' => []] + array_intersect_key(DB::$tables, array_flip(['ae_stripe_receipts', 'ae_stripe_receipt_entries', 'ae_stripe_auto_pay']));
     foreach (['ae_stripe_card_methods', 'ae_stripe_card_saves', 'ae_stripe_card_reservations', 'ae_stripe_card_removals',
-        'ae_stripe_customer_claims', 'ae_stripe_setup_claims'] as $table) $receiptTables[$table] = DB::$tables[$table] ?? [];
+        'ae_stripe_customer_claims', 'ae_stripe_setup_claims', 'ae_stripe_transaction_methods'] as $table) $receiptTables[$table] = DB::$tables[$table] ?? [];
     $receiptTables['ae_stripe_payment_reviews'] = DB::$tables['ae_stripe_payment_reviews'] ?? [];
     $receiptTables['ae_stripe_attempts'] = DB::$tables['ae_stripe_attempts'] ?? []; // A case's open payment stays in its case.
     $run = function ($name, $test) use ($gateway) {
@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\{DB, Http};
         User::$row = new User(new Properties('cus_owner'));
         clearCardRecords(User::$row);
         $invoice = new Invoice(User::$row); $invoice->id = 920; Invoice::$rows[920] = $invoice;
-        DB::$tables['ae_stripe_payment_reviews'] = [];
+        DB::$tables['ae_stripe_payment_reviews'] = DB::$tables['ae_stripe_transaction_methods'] = [];
         ExtensionHelper::$payments = []; DB::$tables['ae_stripe_receipts'] = []; DB::$tables['ae_stripe_outbox'] = []; Audit::$rows = []; Notification::$rows = []; Gateway::$enabled = true; DB::$tables['ae_stripe_receipt_entries'] = []; DB::$tables['ae_stripe_attempts'] = DB::$tables['ae_stripe_renewals'] = DB::$tables['ae_stripe_card_notices'] = DB::$tables['ae_stripe_auto_pay'] = [];
         ExtensionHelper::$agreements = ['pm_test' => ['id' => 4, 'user_id' => 7, 'gateway_id' => 3],
             'pm_other' => ['id' => 5, 'user_id' => 7, 'gateway_id' => 3]];

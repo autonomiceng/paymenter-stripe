@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\{Auth, DB};
 /** The debit command of one invoice: reserved under the payment lock, created once on Stripe, confirmed once, and canceled when it ends unpaid. */
 final class Commands
 {
-    private const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal. Open the invoice to pay the amount due.';
     private const AMOUNT_CHANGED = 'The amount due changed. Refresh the invoice before paying.';
     private const AUTO_PAY_CARD_CHANGED = 'The Auto Pay card changed. Refresh Payment methods before paying.';
     private const METHOD_REMOVED = 'This payment method was removed. Choose another payment method.';
@@ -156,7 +155,7 @@ final class Commands
                 && $renewalServices !== null && !$renewal) {
                 // A renewal without authority is refused here, before a row is written or Stripe is called.
                 $renewal = Renewals::nativeRenewal($user, $current, (int) $request->agreementId, $renewalServices)
-                    ?? throw new DisplayException(self::AUTO_PAY_STOPPED);
+                    ?? throw new DisplayException(Rules::PAY_RENEWAL);
                 Attempt::start($user, $current, $renewal);
             }
             // A bank can require a check even when Create did not request one. Freeze how the owner can answer it.
@@ -350,7 +349,7 @@ final class Commands
         if (Attempt::automatic($stored, $renewal)) {
             $authority = $renewal->state === RenewalState::Active ? Renewals::renewalAuthority($user, $current, $renewal) : false;
             if ($authority === null) Rules::paymentPending();
-            if (!$authority) $revoked = self::AUTO_PAY_STOPPED;
+            if (!$authority) $revoked = Rules::PAY_RENEWAL;
             if (!$authority && !$replay) Attempt::moveSchedule($current, RenewalState::Stopped);
         }
         if ($stored->needs_auto_pay && !Account::autoPayCharges($user, $stored->agreement_id)) $revoked ??= self::AUTO_PAY_CARD_CHANGED;

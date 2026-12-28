@@ -119,11 +119,12 @@ final class Attempt
     }
 
     /** Changes the state, keeping the retry count and due time unless supplied. */
-    public static function moveSchedule($invoice, RenewalState $state, ?int $retries = null, ?int $due = null): void
+    public static function moveSchedule($invoice, RenewalState $state, ?int $retries = null, ?int $due = null, ?array $authority = null): void
     {
         $values = ['state' => $state->value];
         if ($retries !== null) $values['retries'] = $retries;
         if ($due !== null) $values['due_at'] = $due;
+        if ($authority !== null) $values['authority'] = json_encode($authority, JSON_THROW_ON_ERROR);
         DB::table(self::RENEWALS)->where('invoice_id', $invoice->id)->update($values);
     }
 

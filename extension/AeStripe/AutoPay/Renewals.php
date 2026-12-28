@@ -49,14 +49,11 @@ final class Renewals
      * temporary decline retries, while retries remain and the next try falls before the cutoff. The caller still checks
      * Auto Pay authority before it schedules the retry.
      */
-    public static function nextRetry(object $renewal, object $error, int $now): array
+    public static function nextRetry(object $renewal, bool $temporary, int $now): array
     {
         $due = $now + self::RENEWAL_RETRY_DAYS * 86400;
         $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
-        $retry = in_array($error->code, ['card_declined', 'processing_error'], true)
-            && in_array($error->decline, [null, 'generic_decline', 'insufficient_funds', 'issuer_not_available', 'processing_error', 'try_again_later'], true)
-            && !in_array($error->advice, ['do_not_try_again', 'confirm_card_data'], true)
-            && $renewal->retries < self::RENEWAL_RETRIES
+        $retry = $temporary && $renewal->retries < self::RENEWAL_RETRIES
             && ($domains ? $due < $domains['cutoff'] : date('Y-m-d', $due) < $renewal->cutoff);
         return [$retry, $due];
     }

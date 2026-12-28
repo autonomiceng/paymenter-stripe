@@ -6,15 +6,15 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
 use App\Models\Audit;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Ending a refused or canceled debit and telling the customer, or staff when Stripe refuses access. A declined debit
- * records a Failed payment, and core tells the customer about that row; a notice here is for a debit that leaves none.
+ * Core tells the customer about a Failed payment. We notify them when no row was recorded or a later
+ * check stops a retry. Staff also hear about a stopped retry or refused Stripe access.
  */
 final class Refusals
 {
@@ -59,13 +59,17 @@ final class Refusals
         } catch (\Throwable $e) { report($e); }
     }
 
-    private function queueRefusalNotice($invoice, string $reason, string $eventKey): void
+    private function queueRefusalNotice($invoice, string $reason, string $eventKey, ?string $staffReason = null): void
     {
         $identity = ['kind' => 'ae_stripe_payment_refused', 'source' => $eventKey];
         if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
             'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => hash('sha256', $eventKey . ':' . $reason), 'notice_source' => $eventKey]]);
-        Outbox::queuePaymentNotices($identity, [['user_id' => $invoice->user_id, 'invoice_id' => $invoice->id, 'title' => 'Payment not completed',
-            'body' => $reason, 'url' => route('invoices.show', $invoice)]]);
+        $notices = [['user_id' => $invoice->user_id, 'invoice_id' => $invoice->id, 'title' => 'Payment not completed',
+            'body' => $reason, 'url' => route('invoices.show', $invoice)]];
+        if ($staffReason !== null) array_push($notices, ...Staff::staffPaymentNotices('invoice', [
+            'title' => Rules::AUTO_PAY_STOPPED, 'body' => Rules::staffFailureWords($staffReason)['detail'], 'url' => Staff::adminInvoiceUrl($invoice),
+        ]));
+        Outbox::queuePaymentNotices($identity, $notices);
     }
 
     /** $key is the key Stripe refused. Without it the notice takes the saved key, which staff may have replaced since. */
@@ -90,13 +94,25 @@ final class Refusals
     }
 
     /** Called for a declined read only: a fresh, definite zero-money failure alone arms a new debit; repeated webhooks cannot move its date. */
-    public function renewalRefused($user, $invoice, $intent): void
+    public function renewalRefused($user, $invoice, string $intentId, bool $temporary): void
     {
         $renewal = Attempt::schedule($user, $invoice);
         if ($renewal?->state !== RenewalState::Active) return;
-        [$retry, $due] = Renewals::nextRetry($renewal, ErrorRead::ofPayment($intent->last_payment_error ?? null), time());
+        [$retry, $due] = Renewals::nextRetry($renewal, $temporary, time());
         // Schedule a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
         $willRetry = $retry && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;
-        Attempt::moveSchedule($invoice, $willRetry ? RenewalState::Waiting : RenewalState::Stopped, due: $due);
+        if ($willRetry) $renewal->authority['failed_intent_sha256'] = hash('sha256', $intentId);
+        Attempt::moveSchedule($invoice, $willRetry ? RenewalState::Waiting : RenewalState::Stopped, due: $due,
+            authority: $willRetry ? $renewal->authority : null);
+    }
+
+    /** A later Charge check can veto only the retry scheduled by this payment, under the same invoice lock. */
+    public function stopRetry($user, $invoice, string $intentId, string $staffReason): void
+    {
+        $renewal = Attempt::schedule($user, $invoice);
+        $digest = hash('sha256', $intentId);
+        if ($renewal?->state !== RenewalState::Waiting || ($renewal->authority['failed_intent_sha256'] ?? null) !== $digest) return;
+        Attempt::moveSchedule($invoice, RenewalState::Stopped);
+        if (Ledger::owed($invoice)) $this->queueRefusalNotice($invoice, Rules::PAY_RENEWAL, $digest, $staffReason);
     }
 }

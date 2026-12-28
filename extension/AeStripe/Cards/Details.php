@@ -2,12 +2,9 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead;
-
 use Carbon\Carbon;
 
-/** What a payment method is called: a saved method's name, type and expiry, a payment row's label and its decline reason. */
+/** What a payment method is called: a saved method's name, type and expiry, and a payment row's label. */
 final class Details
 {
     public static function getPaymentDetails($paymentMethod)
@@ -84,11 +81,6 @@ final class Details
         if ($type === 'sofort' && !isset($details->sofort->country)) return null;
         $label = self::getPaymentDetails($details)['name'];
         return strlen($label) <= 255 ? $label : null;
-    }
-
-    public static function transactionFailureReason($intent): string
-    {
-        return Rules::paymentRowLabel(ErrorRead::ofPayment($intent->last_payment_error ?? null));
     }
 
     public static function savedMethodIdentity($method): ?string
