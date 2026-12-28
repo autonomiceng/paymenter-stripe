@@ -191,6 +191,7 @@ namespace {
         }
     }
     class TransactionMethodQuery {
+        public function eachById($callback, $column) {} // Fresh install. The native migration test covers existing rows.
         private $id;
         public function where($key, $value) { $this->id = $value; return $this; }
         public function exists() { return isset(\Illuminate\Support\Facades\DB::$tables['ae_stripe_transaction_methods'][$this->id]); }

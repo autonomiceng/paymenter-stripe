@@ -101,10 +101,7 @@ final class Intents
             $method = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id);
             if ($status === 'processing') {
                 if ($method->exists()) return $intent;
-            } else {
-                $stored = $method->first();
-                if (TransactionMethods::checkedCharge($stored->staff_failure ?? null, $charge)) return $intent;
-            }
+            } elseif (TransactionMethods::checkedCharge($method->first(), $charge)) return $intent;
         }
         if (preg_match('/^(?:ch|py)_[a-zA-Z0-9]+$/D', $charge)) {
             try {

@@ -142,14 +142,18 @@ final class Settlement
         $details = is_object($charge) ? ($charge->payment_method_details ?? null) : null;
         if ($failed) $details ??= $intent->last_payment_error->payment_method ?? null;
         $label = Details::transactionMethodLabel($details);
-        if ($failed && !empty($stored->failure_reason)) $label ??= $stored->label;
         if ($label === null && !$failed) return;
-        $reason = !empty($intent->last_payment_error) ? Details::transactionFailureReason($intent)
-            : ($stored->failure_reason ?? Details::transactionFailureReason($intent));
-        DB::table('ae_stripe_transaction_methods')->insertOrIgnore([
-            'invoice_transaction_id' => $transaction->id, 'label' => $label ?? '',
-        ] + ($failed ? ['failure_reason' => $reason,
-            'staff_failure' => TransactionMethods::staffFailureRecord($intent, $stored->staff_failure ?? null)] : []));
+        $row = ['invoice_transaction_id' => $transaction->id];
+        if ($failed) {
+            $id = is_string($charge) ? $charge : ($charge->id ?? null);
+            // Another delivery may have checked this Charge while our lookup was in flight.
+            $same = is_string($id) && TransactionMethods::checkedCharge($stored, $id) ? $stored : null;
+            $label ??= $same->label ?? null;
+            $row['failure_reason'] = empty($intent->last_payment_error) && $same ? $same->failure_reason : Details::transactionFailureReason($intent);
+            $row['staff_failure'] = is_string($charge) && $same ? $same->staff_failure : Rules::staffFailureCode($intent);
+            $row['checked_charge_sha256'] = is_string($charge->id ?? null) ? hash('sha256', $id) : ($same->checked_charge_sha256 ?? null);
+        }
+        DB::table('ae_stripe_transaction_methods')->insertOrIgnore($row + ['label' => $label ?? '']);
     }
 
     /**

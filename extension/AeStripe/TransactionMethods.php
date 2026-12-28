@@ -37,20 +37,9 @@ final class TransactionMethods
     }
 
     /** The same intent can fail on another card. Skip a lookup only for a Charge we already read. */
-    public static function checkedCharge(?string $stored, string $charge): bool
+    public static function checkedCharge(?object $stored, string $charge): bool
     {
-        return $stored !== null && str_ends_with($stored, ':' . hash('sha256', $charge));
-    }
-
-    /** Save only a known reason key and, for a checked Charge, its digest. */
-    public static function staffFailureRecord(object $intent, ?string $stored): string
-    {
-        $charge = $intent->latest_charge ?? null;
-        // Another delivery may have recorded this Charge while our lookup was in flight.
-        if (is_string($charge) && self::checkedCharge($stored, $charge)) return $stored;
-        if (!$charge && empty($intent->last_payment_error) && $stored) return $stored;
-        $key = Rules::staffFailureCode($intent);
-        return is_string($charge->id ?? null) ? $key . ':' . hash('sha256', $charge->id) : $key;
+        return ($stored->checked_charge_sha256 ?? null) === hash('sha256', $charge);
     }
 
     /**
@@ -64,6 +53,6 @@ final class TransactionMethods
         if ($ids->isEmpty() || !Schema::hasColumn('ae_stripe_transaction_methods', 'staff_failure')) return [];
         return DB::table('ae_stripe_transaction_methods')->whereIntegerInRaw('invoice_transaction_id', $ids)
             ->whereNotNull('staff_failure')->pluck('staff_failure', 'invoice_transaction_id')
-            ->map(fn ($value) => Rules::staffFailureWords(explode(':', $value, 2)[0]))->all();
+            ->map(Rules::staffFailureWords(...))->all();
     }
 }
