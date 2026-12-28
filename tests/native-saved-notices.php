@@ -25,6 +25,8 @@ if ($themeRoot) $loader->addPsr4('Paymenter\\Extensions\\Others\\', dirname($the
 $app = require $root . '/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 require_once $release . '/app/Classes/helpers.php';
+require_once __DIR__ . '/Support/after-response.php';
+runAfterResponseJobsOnce($app);
 config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disable' => true, 'settings.default_currency' => 'USD',
     'settings.tax_enabled' => false, 'settings.theme' => $theme, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');

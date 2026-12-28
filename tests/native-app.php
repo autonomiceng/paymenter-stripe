@@ -28,15 +28,8 @@ try { $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); }
 catch (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); }
 set_exception_handler(function (Throwable $e) { fwrite(STDERR, $e . "\n"); exit(1); });
 require_once $release . '/app/Classes/helpers.php';
-// A web server boots one application per request, so a job queued for after the response runs once. This process serves
-// many requests with one application, which would run every earlier job again after each of them.
-$terminating = new ReflectionProperty(Illuminate\Foundation\Application::class, 'terminatingCallbacks');
-$booted = $terminating->getValue($app);
-Illuminate\Support\Facades\Event::listen(Illuminate\Foundation\Events\Terminating::class, function () use ($app, $terminating, $booted) {
-    $jobs = array_slice($terminating->getValue($app), count($booted));
-    $terminating->setValue($app, $booted);
-    foreach ($jobs as $job) $app->call($job);
-});
+require_once __DIR__ . '/Support/after-response.php';
+runAfterResponseJobsOnce($app);
 config(['hashing.bcrypt.rounds' => 4, 'audit.enabled' => false, 'settings.mail_disable' => true, 'settings.default_currency' => 'USD',
     'settings.tax_enabled' => false, 'app.version' => 'development']);
 if (config('database.default') !== 'sqlite' || config('database.connections.sqlite.database') !== ':memory:') throw new RuntimeException('In-memory fixture required.');
