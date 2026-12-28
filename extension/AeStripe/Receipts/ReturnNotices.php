@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Cards\Details;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{Outbox, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
 
-use App\Models\{Audit, Invoice, InvoiceTransaction};
+use App\Models\{Audit, Invoice, InvoiceTransaction, Service};
 
 /** What a recorded return says, once per outcome: its audit, the customer's notice and email, and the staff notice. `Returns` decides the outcome. */
 final class ReturnNotices
@@ -39,7 +39,7 @@ final class ReturnNotices
         $issued = 0; $named = [];
         foreach ($invoice->items as $item) {
             $issued += Money::toMinorUnits($item->price, $receipt['currency']) * (int) $item->quantity;
-            if ($item->price > 0 && trim((string) $item->description) !== '') $named[] = rtrim(trim($item->description), '.');
+            if ($item->price > 0 && ($name = self::itemName($item)) !== '') $named[] = $name;
         }
         // Only a return of everything this payment received, when that payment was exactly the items, covers every item.
         if ($key === 'excess' || !$named || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']
@@ -49,22 +49,25 @@ final class ReturnNotices
             . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
     }
 
+    /** "Gold Web Hosting (example.com)" for a service, which the line's own text repeats with its term; else that text. */
+    private static function itemName($item): string
+    {
+        return $item->reference instanceof Service ? Disputes::serviceName($item->reference) : rtrim(trim((string) $item->description), '.');
+    }
+
     /**
-     * The customer's words for a refund Stripe confirmed. Its invoice is in the sentence, because an inbox shows no more.
+     * The customer's words for a refund Stripe confirmed: the amount in the title, and where it went and for what in the text.
      * $order: what the cancelled order it returns was for, when known. $items: what was billed, when all of it is returned.
      */
     private static function refundSent($user, $current, array $receipt, int $minor, ?string $order = null, ?string $items = null): array
     {
         $payment = InvoiceTransaction::where('transaction_id', $receipt['payment_intent_id'])->where('invoice_id', $current->id)->first();
-        $card = Details::endingIn($payment ? TransactionMethods::recorded($payment)['label'] ?? null : null) ?? 'the payment method';
+        $card = Details::endingIn($payment ? TransactionMethods::recorded($payment)['label'] ?? null : null) ?? 'your payment method';
         $amount = Money::display($minor, $receipt['currency'], $current);
         $invoice = self::invoiceInWords($current);
-        return ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current), 'title' => 'Refund sent',
-            'body' => match (true) {
-                $order !== null => 'The order for ' . $order . ' on ' . $invoice . ' was cancelled and ' . $amount . ' was refunded to ' . $card . '.',
-                $items !== null => 'We refunded ' . $amount . ' to ' . $card . ' for ' . $invoice . ': ' . $items . '.',
-                default => $amount . ' for ' . $invoice . ' was refunded to ' . $card . '.',
-            }];
+        return ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current), 'title' => 'Refund sent: ' . $amount,
+            'body' => 'Refunded to ' . $card . ' for ' . (($for = $order ?? $items) === null ? '' : $for . ', ') . $invoice . '.'
+                . ($order === null ? '' : ' The order was cancelled.')];
     }
 
     /**
@@ -73,25 +76,18 @@ final class ReturnNotices
      */
     public static function queueOutsideRefundMail($user, $current, array $receipt, string $refundId, int $minor): void
     {
-        self::queueReturnMail('refunded', $refundId, $current, self::refundSent($user, $current, $receipt, $minor));
+        self::queueReturnMail('refunded', $refundId, self::refundSent($user, $current, $receipt, $minor));
     }
 
-    /** "INV-179", or "#179" where the number is digits only. */
-    private static function invoiceNumber($invoice): string
+    /** "invoice INV-179", or "invoice #179" where the number is digits only. */
+    public static function invoiceInWords($invoice): string
     {
         $number = (string) ($invoice->number ?: $invoice->id);
-        return preg_match('/^[0-9]+$/D', $number) ? '#' . $number : $number;
+        return 'invoice ' . (preg_match('/^[0-9]+$/D', $number) ? '#' : '') . $number;
     }
 
-    /** "INV-179" as a sentence names it, or "invoice #179". */
-    private static function invoiceInWords($invoice): string
+    private static function queueReturnMail(string $state, string $source, array $notice): void
     {
-        return preg_replace('/^#/', 'invoice #', self::invoiceNumber($invoice));
-    }
-
-    private static function queueReturnMail(string $state, string $source, $current, array $notice): void
-    {
-        $notice['link_label'] = __('Open invoice :number', ['number' => self::invoiceNumber($current)]);
         Outbox::queueMail(['kind' => 'ae_stripe_return_mail:' . $state, 'source' => $source], $notice);
     }
 
@@ -127,12 +123,12 @@ final class ReturnNotices
             $invoice = self::invoiceInWords($current);
             $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order, $whole)
                 : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
-                'credited' => ['title' => 'Added to account credit', 'body' => 'Your payment method could not receive the ' . $amount . ' refund for ' . ($whole === null ? '' : $whole . ' on ') . $invoice . '.'],
+                'credited' => ['title' => $amount . ' added to account credit', 'body' => 'Your payment method didn\'t accept the refund for ' . ($whole === null ? '' : $whole . ', ') . $invoice . '.'],
                 'pending' => ['title' => 'Refund pending', 'body' => $amount . ' for ' . $invoice . ' should reach your payment method in 5 to 10 business days.'],
                 default => ['title' => 'Refund needs review', 'body' => 'We\'re reviewing your ' . $amount . ' refund for ' . $invoice . '.'],
             };
             Outbox::queuePaymentNotices(['kind' => 'ae_stripe_receipt_return:' . $said, 'source' => $source], [$notice]);
-            if (in_array($a['state'], ['refunded', 'credited'], true)) self::queueReturnMail($a['state'], $source, $current, $notice);
+            if (in_array($a['state'], ['refunded', 'credited'], true)) self::queueReturnMail($a['state'], $source, $notice);
         }
         if ($a['state'] === 'review' || $needsAction) {
             $identity = ['kind' => $kind . ':detail:' . hash('sha256', $a['reason'] ?? ''), 'source' => $source];

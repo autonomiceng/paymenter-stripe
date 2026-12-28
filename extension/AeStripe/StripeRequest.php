@@ -7,7 +7,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\{ApiRequestor, Stripe, Stripe
 use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\{ApiErrorException, InvalidArgumentException, UnexpectedValueException};
 use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\HttpClient\CurlClient;
 use Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Util\Util;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, HttpClient, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, HttpClient, RefusedAccess, RequestException};
 
 final class StripeRequest
 {
@@ -27,6 +27,7 @@ final class StripeRequest
         #[\SensitiveParameter] ?string $idempotencyKey = null,
     ): object {
         self::configureHttp();
+        $request = RefusedAccess::resource($method, $path);
         $path = '/v1' . $path;
         if ($method !== 'post' && $data !== []) $path .= '?' . Util::encodeParameters($data);
         $options = $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey];
@@ -43,7 +44,7 @@ final class StripeRequest
             $error = ErrorRead::ofReply(null);
         }
 
-        throw new RequestException($error);
+        throw new RequestException($error, $request, RefusedAccess::fingerprint($key));
     }
 
     private static function configureHttp(): void

@@ -132,6 +132,54 @@ foreach ([
         [55, (int) ceil(count($extended) / 50) * $queries], [count($batch), $reads]);
 }
 
+// What needs staff takes the same reads whatever its number of rows, and a refused key is on it until the key changes.
+$held = fn (int $id) => seedCheckoutCommand(nativeInvoice($id, 60), ['state' => 'hold', 'amount_minor' => 6000]);
+$held(951);
+[, $few] = $measure(fn () => $gateway::needsStaff(), null);
+$held(952); nativeInvoice(953); $pay(953, 2000, 'pi_953'); $dispute('pi_953', 2000, 'needs_response');
+[$needs, $more] = $measure(fn () => $gateway::needsStaff(), null);
+same('Staff see each payment on hold with its amount', [['checkout_951', 951, '$60.00'], ['checkout_952', 952, '$60.00']],
+    array_values(array_map(fn (array $row): array => [$row['key'], $row['invoice_id'], $row['amount']], array_filter($needs, fn (array $row): bool => $row['code'] === 'charge_unknown'))));
+same('More rows need no more reads', $few, $more);
+$handler = $GLOBALS['stripeHandler'] ?? null;
+$GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(401);
+try { $gateway->webhook(eventRequest((object) ['id' => 'du_953x', 'payment_intent' => 'pi_953', 'status' => 'needs_response'], type: 'charge.dispute.updated')); } catch (Throwable) {}
+$GLOBALS['stripeHandler'] = $handler;
+$access = Paymenter\Extensions\Gateways\AeStripe\Stripe\RefusedAccess::class;
+$refuse = fn (string $key, int $status, string $request) => $access::mark(new Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException(
+    Paymenter\Extensions\Gateways\AeStripe\Stripe\ErrorRead::ofReply(
+        Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Exception\PermissionException::factory('Refused', $status, null, ['error' => ['type' => 'invalid_request_error']])), $request, $access::fingerprint($key)));
+$refusals = fn () => array_values(array_map(fn (array $row): array => [$row['key'], $row['requests']], array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'access_refused')));
+same('Staff see that Stripe refuses the whole key', [['key', []]], $refusals());
+$access::forget();
+same('Saving the gateway ends it', [], $refusals());
+$refuse('rk_test_replaced', 401, 'get payment_intents');
+same('A late refusal of a replaced key says nothing about the new one', [], $refusals());
+$saved = Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings::savedSecretKey();
+$refuse($saved, 403, 'post refunds');
+$access::worked('post refunds', 'rk_test_replaced');
+same('What a replaced key may do ends no refusal of the new one', [['permission', ['post refunds']]], $refusals());
+$access::worked('post refunds', $saved);
+same('The refused request working again ends it', [], $refusals());
+
+// An invoice without a receipt can be deleted while its debit is on hold.
+$charges = fn () => array_values(array_map(fn (array $row): array => [$row['key'], $row['invoice_id'], $row['amount'], $row['url']],
+    array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'charge_unknown')));
+$kept = $charges()[1];
+DB::table('ae_stripe_attempts')->where('invoice_id', 951)->update(['intent_id' => 'pi_951', 'request' => '{"create":{"currency":"usd"}}']);
+Invoice::find(951)->delete();
+same('A payment on hold whose invoice was deleted leads to Stripe and hides no other row',
+    [['checkout_951', null, '60.00 USD', 'https://dashboard.stripe.com/payments/pi_951'], $kept], $charges());
+// The week starts when it was deleted, however old the charge was by then.
+DB::table('ae_stripe_attempts')->where('invoice_id', 951)->update(['created_at' => time() - 30 * 86400]);
+same('An old charge without a recorded deletion has ended', [$kept], $charges());
+foreach (['invoice' => [Invoice::class, 951], 'customer' => [App\Models\User::class, DB::table('ae_stripe_attempts')->where('invoice_id', 951)->value('user_id')]] as $what => [$model, $id]) {
+    $audit = DB::transaction(fn () => DB::table('audits')->insertGetId(['event' => 'deleted', 'auditable_type' => (new $model)->getMorphClass(), 'auditable_id' => $id, 'old_values' => '[]', 'new_values' => '[]', 'created_at' => now()]));
+    same("An old charge stays when its $what was just deleted", ['checkout_951', 'checkout_952'], array_column($charges(), 0));
+    DB::table('audits')->where('id', $audit)->update(['created_at' => now()->subDays(8)]);
+    same("It ends a week after its $what was deleted, since nobody can release it here", [$kept], $charges());
+}
+
 nativeInvoice(960, 20, 'USD');
 $pay(960, 800, 'pi_960b'); $refund(100, 'pending');
 $pay(960, 1200, 'pi_960'); $refund(500, 'pending');

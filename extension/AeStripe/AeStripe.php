@@ -9,6 +9,7 @@ use App\Classes\Extension\Gateway;
 use App\Models\BillingAgreement;
 use App\Models\Extension;
 use App\Models\Invoice;
+use App\Models\InvoiceTransaction;
 use App\Models\Service;
 use App\Models\User;
 use Filament\Support\Facades\FilamentView;
@@ -240,6 +241,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function updated(Extension $gateway)
     {
         $this->endpoint->updateWebhookContinuity($gateway);
+        Stripe\RefusedAccess::forget();
     }
 
     public function supportsBillingAgreements(): bool
@@ -364,6 +366,16 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function autoPayRetryAt(Invoice $invoice): ?int
     {
         return Renewals::retryAt($invoice);
+    }
+
+    /**
+     * Whether the customer started this payment on a page. Ask while its payment event runs: once the outcome is saved the
+     * answer is no. An automatic or staff charge is always no. It doesn't say that they saw the result: a webhook can report
+     * it after they closed the page.
+     */
+    public static function startedByCustomer(InvoiceTransaction $transaction): bool
+    {
+        return Payments\Attempt::startedByOwner((string) $transaction->transaction_id);
     }
 
     public function turnOnAutoPayAndPay(User $user, BillingAgreement $agreement, array $invoices, string $version, ?string $intent = null): array
@@ -501,6 +513,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public static function evidenceDue(): array
     {
         return Disputes::evidenceDue();
+    }
+
+    /** What needs staff now, from saved records only (Notices/NeedsStaff.php). @return list<array<string, mixed>> */
+    public static function needsStaff(): array
+    {
+        return Notices\NeedsStaff::read();
     }
 
     public static function openDisputes(): array

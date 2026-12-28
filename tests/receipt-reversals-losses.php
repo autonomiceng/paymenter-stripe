@@ -16,7 +16,7 @@ $gateway->webhook(eventRequest($s->refunds['full'], type: 'refund.created'));
 $s->dispute = (object) ['id' => 'du_again', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 12000, 'status' => 'needs_response',
     'balance_transactions' => [disputeEntry(-12000, 1500)]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
-$disputeMail = fn ($hosting) => str_replace($hosting->label, '', array_column($noticesTo(7), 'body', 'title')['Payment disputed']);
+$disputeMail = fn ($hosting) => str_replace($hosting->label, '', collect($noticesTo(7))->sole(fn ($notice) => str_starts_with($notice['title'], 'Payment disputed'))['body']);
 $refundedMail = $disputeMail($hosting);
 $receipt = fn () => $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
 same('A dispute opened after a full refund holds its full amount', ['refunded' => 120.0, 'open_disputes' => 120.0, 'lost_disputes' => 0.0, 'net_received' => -120.0],

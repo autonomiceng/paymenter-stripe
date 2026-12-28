@@ -17,7 +17,17 @@ $sent = array_slice(notices(), $shown);
 check(count($sent) === 1 && $sent[0]['user_id'] === 99 && $sent[0]['url'] === url('/admin/invoice/invoices/' . $i->id . '/edit')
     && str_contains($sent[0]['body'], 'INV-12') && str_contains($sent[0]['body'], '$120.00'),
     'A redelivered fraud warning is one staff notice that names the payment and opens its invoice');
-same('A fraud warning changes nothing about the payment', $settled, $recorded());
+same('A fraud warning changes nothing about the payment', $settled, array_replace($recorded(), [3 => $settled[3]]));
+$warned = fn () => array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'fraud_warning'));
+same('Staff see the warned payment once, until they refund it', [['code' => 'fraud_warning', 'key' => 'issfr_first', 'invoice_id' => $i->id, 'amount' => '$120.00', 'due' => null, 'url' => url('/admin/invoice/invoices/' . $i->id . '/edit')]], $warned());
+$today = now(); Illuminate\Support\Carbon::setTestNow($today->copy()->addDays(8));
+same('After a week staff have decided to keep the payment', [], $warned());
+Illuminate\Support\Carbon::setTestNow($today);
+foreach ([['re_part', 500, 'succeeded', 1], ['re_failed', 11500, 'failed', 1], ['re_rest', 11500, 'succeeded', 0]] as [$warnedRefund, $minor, $ended, $left]) {
+    $s->refunds['foreign'] = (object) (['id' => $warnedRefund, 'amount' => $minor, 'status' => $ended] + (array) $foreign);
+    $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created'));
+    same("A warned payment stays with staff until all of it is refunded: $warnedRefund", $left, count($warned()));
+}
 $before = count(notices()); $warn(['id' => 'issfr_closed', 'actionable' => false]);
 same('A closed warning tells staff nothing', $before, count(notices()));
 
@@ -67,12 +77,16 @@ foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
 [$i, $s] = $setup(2000, 20);
 $i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'refunded_amount' => 5, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
 $s->intent->metadata = (object) ['invoice_id' => '810'];
-$s->dispute = (object) ['id' => 'dp_premove', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1500, 'status' => 'needs_response'];
+$s->dispute = (object) ['id' => 'dp_premove', 'livemode' => false, 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 1500, 'status' => 'needs_response',
+    'evidence_details' => (object) ['due_by' => 1794182399]];
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 $openingRecipients = array_column(notices(), 'user_id');
+$owed = array_map(fn (array $row): array => [$row['code'], $row['key'], $row['amount'], $row['invoice_id'], $row['at_stripe'], str_contains($row['url'], 'dashboard.stripe.com')], $gateway::needsStaff());
 $s->dispute->status = 'lost';
 foreach (['charge.dispute.closed', 'charge.dispute.closed', 'charge.dispute.updated'] as $type) $gateway->webhook(eventRequest($s->dispute, type: $type));
 check($openingRecipients === [99] && array_column(notices(), 'user_id') === [99, 99]
-    && payments()['810:pi_return']['gateway'] === null && $refunded() === 5.0 && !audits() && !$returns() && !DB::table('ae_stripe_receipts')->exists(),
+    && payments()['810:pi_return']['gateway'] === null && $refunded() === 5.0 && !$returns()
+    && array_unique(array_column(audits(), 'event')) === ['ae_stripe_other_dispute'] && !DB::table('ae_stripe_receipts')->exists(),
     'A lost dispute on an unclaimed pre-move payment tells staff apart from its opening, once across retries, and records nothing');
+same('A dispute without a receipt waits for a reply until it is decided', [[['dispute_reply_due', 'dp_premove', '$15.00', $i->id, true, true]], []], [$owed, $gateway::needsStaff()]);
 $bundled->forceDelete();

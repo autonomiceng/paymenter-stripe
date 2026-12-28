@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
-use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
+use Paymenter\Extensions\Gateways\AeStripe\Notices\{NeedsStaff, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
@@ -153,20 +153,29 @@ final class Observations
         // A bundled payment is already known even while the move prevents us from claiming it.
         if (InvoiceTransaction::whereIn('transaction_id', $refs)->whereNotNull('gateway_id')->exists()) return;
         $state = DisputeRead::classify($dispute);
+        $invoice = is_object($dispute->charge ?? null) ? self::importedInvoice($dispute->charge) : null;
+        $due = self::keepReplyDue($dispute, $invoice);
         if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
 
+        $amount = Money::display($dispute->amount, $dispute->currency, $invoice);
         $identity = ['kind' => 'ae_stripe_other_dispute:' . $state->value, 'source' => $id];
         if (Outbox::queued($identity)) return;
-        $invoice = is_object($dispute->charge ?? null) ? self::importedInvoice($dispute->charge) : null;
         $title = self::disputeTitle($state->value, $dispute);
-        $amount = Money::display($dispute->amount, $dispute->currency, $invoice);
         // Without a receipt, staff have no live evidence deadline on the invoice.
-        $due = DisputeRead::due($dispute);
         $body = self::disputeBody($state->value, $amount, $invoice ? Staff::invoiceLabel($invoice) : null,
             $due ? ' by ' . gmdate('M j, Y, H:i', $due) . ' UTC.' : null);
         $url = Staff::disputeUrl($dispute);
         $notices = Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url'));
         DB::transaction(fn () => Outbox::queuePaymentNotices($identity, $notices));
+    }
+
+    /** A dispute without a receipt here has no entry of its own that says a reply is due, and is answered at Stripe. Null: none is. */
+    private static function keepReplyDue(object $dispute, ?Invoice $invoice): ?int
+    {
+        $due = in_array(DisputeRead::classify($dispute)->value, Disputes::UNDECIDED, true) ? DisputeRead::due($dispute) : null;
+        NeedsStaff::keep(NeedsStaff::OTHER_DISPUTE, $dispute->id, $due ? ['due' => $due, 'amount' => Money::display($dispute->amount, $dispute->currency, $invoice),
+            'invoice_id' => $invoice?->id, 'url' => Staff::disputeUrl($dispute)] : []);
+        return $due;
     }
 
     /** A partial dispute still identifies the original payment by the full charge. A match only names the invoice. */
@@ -190,6 +199,7 @@ final class Observations
         abort_unless($payment && is_string($warning->id ?? null), 409);
         // The whole payment, even after a partial refund: a bank can still dispute the full amount.
         $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
+        NeedsStaff::keep(NeedsStaff::FRAUD_WARNING, $warning->id, ['payment_id' => $payment->transaction_id, 'amount' => $amount, 'invoice_id' => $invoice->id]);
         Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
             'title' => 'Early fraud warning', 'url' => Staff::adminInvoiceUrl($invoice),
             'body' => 'The bank flagged the ' . $amount . ' payment on ' . Staff::invoiceLabel($invoice) . '. Review it, then refund or keep it.',
@@ -241,6 +251,7 @@ final class Observations
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         $lost = $kind === EntryKind::Dispute && DisputeRead::classify($latest) === DisputeRead::Lost;
+        if ($kind === EntryKind::Dispute) self::keepReplyDue($latest, $invoice);
         $what = $lost ? 'lost dispute' : $kind->value;
         Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
             Staff::staffPaymentNotices('invoice', [

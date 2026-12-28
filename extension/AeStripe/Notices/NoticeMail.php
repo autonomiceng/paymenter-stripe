@@ -5,12 +5,14 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 use App\Mail\SystemMail;
 use Illuminate\Mail\Mailables\Content;
 
-/** A customer notice as an email with one link. The shared mail footer names the sender, so core's automated message line is left out. */
+/** A customer notice as an email: its title as the heading, the words, one button. $more is what only the email has room for. $held: a dispute holds the account, which a host's view can read. */
 final class NoticeMail extends SystemMail
 {
-    public function __construct(string $title, string $body, string $url, string $linkLabel)
+    public function __construct(string $title, string $body, string $url, string $linkLabel, string $more = '', private bool $held = false)
     {
-        parent::__construct(['subject' => $title, 'body' => '<p>' . self::escaped($body) . '</p><p><a href="' . e($url) . '">' . self::escaped($linkLabel) . '</a></p>']);
+        $lines = array_filter([$body, $more], fn (string $line): bool => $line !== '');
+        parent::__construct(['subject' => $title, 'body' => '<h1>' . self::escaped($title) . "</h1>\n\n" . implode("\n\n", array_map(fn (string $line): string => '<p>' . self::escaped($line) . '</p>', $lines))
+            . "\n\n" . '<div class="notice action"><a class="button button-blue" href="' . e($url) . '">' . self::escaped($linkLabel) . '</a></div>']);
     }
 
     /** Core compiles the body as a Blade template, and a notice can hold names the customer chose. */
@@ -19,8 +21,9 @@ final class NoticeMail extends SystemMail
         return strtr(e($words), ['{' => '&#123;', '@' => '&#64;']);
     }
 
+    /** The view of Paymenter's customer emails. Its system view is for staff. */
     public function content(): Content
     {
-        return new Content(html: 'components.mail.system', with: ['body' => "<p>Hi,</p>\n\n" . $this->mail['body']]);
+        return new Content(html: 'components.mail.base', with: ['body' => $this->mail['body'], 'data' => [], 'held' => $this->held]);
     }
 }

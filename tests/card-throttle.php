@@ -69,8 +69,22 @@ $GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => $path === '/payment_inte
 
 // A failed bank check on Pay happens in Stripe.js. Stripe reports it by webhook, and it counts once, however often delivered.
 Cache::store('array')->flush();
+// A listener that writes to customers can ask who started the payment, also when only the webhook reports its end.
+$paying = [];
+Illuminate\Support\Facades\Event::listen(App\Events\InvoiceTransaction\Created::class, function ($event) use (&$paying) {
+    $paying[$event->invoiceTransaction->transaction_id] = Paymenter\Extensions\Gateways\AeStripe\AeStripe::startedByCustomer($event->invoiceTransaction);
+});
 $payReport = fn () => $gateway->webhook(eventRequest($checkFailed, type: 'payment_intent.payment_failed', id: 'evt_pay_check'))->getStatusCode();
 same('Stripe\'s report of the failed Pay bank check, and its redelivery, are acknowledged', [200, 200], [$payReport(), $payReport()]);
+same('The decline of a payment the customer started says so', ['pi_throttleDecline' => true], $paying);
+$isPaying = fn (string $intentId) => Paymenter\Extensions\Gateways\AeStripe\AeStripe::startedByCustomer(
+    new App\Models\InvoiceTransaction(['transaction_id' => $intentId]));
+seedCheckoutCommand(nativeInvoice(9981), ['intent_id' => 'pi_automatic', 'agreement_id' => 1, 'by_customer' => false]);
+seedCheckoutCommand(nativeInvoice(9982), ['intent_id' => 'pi_staff', 'agreement_id' => 1, 'by_customer' => true, 'request' => ['confirm' => ['off_session' => 'true']]]);
+seedCheckoutCommand(nativeInvoice(9983), ['intent_id' => 'pi_savedCard', 'agreement_id' => 1, 'by_customer' => true, 'request' => ['confirm' => ['return_url' => '/return']]]);
+same('An automatic charge, a staff charge and an ended payment have no customer on the page; a saved card they chose has', [false, false, false, true],
+    array_map($isPaying, ['pi_automatic', 'pi_staff', 'pi_ended', 'pi_savedCard']));
+Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->whereIn('invoice_id', [9981, 9982, 9983])->delete();
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Pay bank check is answered");
 same('The failed Pay bank check counted toward the limit', 429, $addCard()->getStatusCode());
 

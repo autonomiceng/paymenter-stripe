@@ -69,6 +69,7 @@ $continuity->update(['value' => json_encode(['account' => 'acct_fixture', 'mode'
 $batch = array_map(fn ($n) => ['id' => 'du_' . $n, 'status' => 'under_review'], range(1, 10));
 $nextNine = array_column(array_slice($batch, 1), 'id');
 $work = []; $refused = false;
+$refusals = fn () => array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'access_refused'));
 $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($batch, &$work, &$refused) {
     if ($path === '/disputes') {
         $work[] = $data['limit'];
@@ -83,9 +84,11 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($batch, &$work, 
 };
 $run();
 same('Live mode gets its own check and the first permission refusal stops it', [10, 'du_1'], $work);
+same('Staff see what the key may not do', [['get disputes']], array_column($refusals(), 'requests'));
 $work = [];
 $run();
 same('List one new case before checking the nine waiting cases', [1, ...$nextNine, 'du_gone'], $work);
+same('The same request working again ends it', [], $refusals());
 $work = [];
 $GLOBALS['stripeHandler'] = function ($verb, $path) use (&$work) {
     $work[] = basename($path);
@@ -199,11 +202,14 @@ check(($audit['stripe_id'] ?? null) === $s->dispute->id && !array_key_exists('id
 check(!str_contains(end($notices)['body'], 'cus_owner')
     && $audit['credited_minor'] === 1000,
     'Staff reconciliation details stay in the invoice audit rather than the bell');
+$owed = fn () => array_map(fn (array $row): array => [$row['code'], $row['key'], $row['invoice_id'], $row['due'], $row['at_stripe']], $gateway::needsStaff());
+same('Staff see the dispute with its reply date', [['dispute_reply_due', $s->dispute->id, $i->id, 1794182399, false]], $owed());
 // Submitted evidence keeps the dispute open with its money held, but nothing is due, so it leaves the staff queue.
 $firstSeen = now();
 $s->dispute->status = 'under_review'; $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 check($gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'open' && !isset($gateway::evidenceDue()[$i->id])
     && $gateway->invoiceReversalSummary($i)['evidence_due'] === null, 'A dispute with its evidence submitted stays open and has no evidence due');
+same('A dispute with its evidence submitted needs nobody', [], $owed());
 Carbon::setTestNow($firstSeen->copy()->addMinute()); $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.updated'));
 Carbon::setTestNow($firstSeen);
 same('Submitted evidence has the time it was first seen sent, which the next event keeps',

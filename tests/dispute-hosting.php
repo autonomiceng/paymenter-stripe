@@ -103,6 +103,40 @@ same('A service its host keeps off is neither recorded as unsuspended nor sent t
     [[$kept->fresh()->status, $off->fresh()->status], end($audits)['new_values']['unsuspended'] ?? null, DB::table('jobs')->where('payload->displayName', UnsuspendJob::class)->count()]);
 DB::table('jobs')->delete();
 
+// What the dispute email promises follows what happened: only hosting is suspended, and only an open dispute can be withdrawn.
+foreach (['open' => 'needs_response', 'prevented' => 'prevented'] as $kind => $status) foreach ([true, false] as $hosts) {
+    [$i, $s] = $withPayment(2000, 20);
+    $kept = $hosts ? nativeService([$i]) : null;
+    $s->dispute = (object) ['id' => 'du_words', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => $status,
+        'payment_method_details' => (object) ['type' => 'card', 'card' => (object) ['case_type' => 'resolution']]];
+    config(['queue.default' => 'database']);
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    config(['queue.default' => 'sync']);
+    $words = json_decode(DB::table('ae_stripe_outbox')->where('kind', "ae_stripe_dispute_mail:$kind:customer")->value('payload'), true);
+    check(str_contains($words['title'], '$20.00') && str_contains($words['title'], (string) $i->number), "The $kind dispute email gives the amount and the invoice in its subject");
+    check($words['body'] !== '' && str_contains($words['body'], ' is suspended while the payment is disputed') === ($hosts && $kind === 'open')
+        && ($kept === null || str_contains($words['body'], $kept->label)), "The $kind dispute email names suspended hosting, and says something without any");
+    same("The $kind dispute email tells the host's view whether the account is held", $kind === 'open', $words['held']);
+    same("The $kind dispute email offers a new invoice only for suspended hosting", $kind === 'prevented' && $hosts, str_contains($words['more'], 'new invoice'));
+    same("The $kind dispute email mentions the bank only while the dispute is open", $kind === 'open', str_contains($words['more'], 'withdraw the dispute'));
+    DB::table('jobs')->delete();
+}
+// Hosting that is off already, by an earlier dispute, an unpaid bill or staff, stays off. The email never says that nothing is suspended.
+foreach (['suspended' => true, 'active' => false] as $before => $off) {
+    [$i, $s] = $withPayment(2000, 20);
+    $kept = nativeService([$i]);
+    $kept->update(['status' => $before]);
+    $s->dispute = (object) ['id' => 'du_already', 'payment_intent' => 'pi_return', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response',
+        'payment_method_details' => (object) ['type' => 'card', 'card' => (object) ['case_type' => 'resolution']]];
+    config(['queue.default' => 'database']);
+    $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    config(['queue.default' => 'sync']);
+    $body = json_decode(DB::table('ae_stripe_outbox')->where('kind', 'ae_stripe_dispute_mail:open:customer')->latest('id')->value('payload'), true)['body'];
+    check($kept->fresh()->status === 'suspended' && str_contains($body, $kept->label) && !str_contains($body, 'No service')
+        && str_contains($body, 'stays suspended') === $off, "A dispute on $before hosting tells its customer: $body");
+    DB::table('jobs')->delete();
+}
+
 // Lost with no open recorded: staff cancel the bill or credit all of it, which closes the dispute, so nothing holds the service any more.
 foreach (['cancelled', 'paid'] as $closed) {
     [$i, $s] = $withPayment(2000, 20);

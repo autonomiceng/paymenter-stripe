@@ -71,6 +71,9 @@ namespace Illuminate\Support\Facades {
             if (array_key_exists($key, self::$values) && (self::$expiresAt[$key] ?? PHP_INT_MAX) > self::$clock) return false;
             self::$values[$key] = $value; self::$expiresAt[$key] = self::$clock + $seconds; return true;
         }
+        public static function get($key, $default = null) { return self::$values[$key] ?? $default; }
+        public static function put($key, $value, $until) { self::$values[$key] = $value; }
+        public static function forget($key) { unset(self::$values[$key]); }
         public static $beforeBlock = null;
         public static function lock($key, $seconds) { return new class($key) {
             public function __construct(private string $key) {}
