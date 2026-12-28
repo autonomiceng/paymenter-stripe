@@ -1,5 +1,9 @@
 <form id="payment-form" class="ae-stripe-form mt-2">
-    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400">@if($notice)<p class="mb-2">{{ __($notice) }}</p>@endif</div>
+    {{-- How the last payment stands. The form's own messages replace each other below it. --}}
+    @if($notice)
+    <p id="payment-notice" role="status" class="ae-stripe-notice mb-2 text-red-600 dark:text-red-400">{{ __($notice) }}</p>
+    @endif
+    <div id="error-message" role="alert" class="ae-stripe-error text-red-600 dark:text-red-400"></div>
     <div id="payment-element" class="ae-stripe-element">
 
     </div>
@@ -218,6 +222,8 @@ async function initializePaymentForm() {
                     // the next server call reads its result. Native manual payments may need reconfirmation.
                     for (let step = 0; step < 3; step++) {
                         sent = true;
+                        // The notice is about the payment before this one.
+                        form.querySelector('#payment-notice')?.remove();
                         const response = await fetch(@js(route('extensions.gateways.ae-stripe.confirm')), {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json', 'Accept': 'application/json',

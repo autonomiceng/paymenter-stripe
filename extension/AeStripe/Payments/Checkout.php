@@ -26,7 +26,7 @@ final class Checkout
     private const BANK_CHECK = 'Your bank needs you to confirm this payment.';
     private const BANK_CHECK_SCRIPT = __DIR__ . '/../resources/js/bank-check.js';
 
-    public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands) {}
+    public function __construct(private Settings $settings, private Client $client, private Customers $customers, private Intents $intents, private AfterPayment $afterPayment, private Commands $commands, private Cancellation $cancellation) {}
 
     /**
      * A saved-card Pay whose bank asks the customer to confirm it. Only the invoice's customer paying now gets the check
@@ -88,6 +88,7 @@ final class Checkout
         $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : null;
         $outcome = $fact ? $this->intents->observeIntent($invoice, $fact) : null;
         if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
+        if ($outcome === Outcome::Released) $this->cancellation->endReleased($invoice, $attempt->key, $intent);
         if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) {
             return view('gateways.ae-stripe::payment-status', ['message' => $outcome === Outcome::Paid
                 ? 'Payment received. Refresh the invoice to check its status.' : Rules::PROCESSING]);

@@ -21,7 +21,8 @@ export default async function ({page, openFixture, tick, views, formScript, bank
     const coreRows = `<div id="card" wire:click="$set('selectedMethod', '01CARD')">Visa 3155</div><div wire:click="$set('selectedMethod', '01OTHER')">Visa 4242</div>`;
     // moved: the customer picks 4242 while the server reads a declined payment; moved-core: the same in core's theme.
     const calls = [];
-    await openFixture({url: 'https://example.com/invoices/12', capture: {record: (...call) => calls.push(call)}});
+    // It starts at the address the open Pay dialog has, so a paid check has to leave it.
+    await openFixture({url: 'https://example.com/invoices/12?pay=true', capture: {record: (...call) => calls.push(call)}});
     // Draw the same dialog again between outcomes. Run the successful check last because it leaves for the invoice.
     for (const outcome of ['cancelled', 'unavailable', 'actionable', 'unchecked', 'moved', 'moved-core', 'paid']) {
         const core = ['unchecked', 'moved-core'].includes(outcome), moved = outcome.startsWith('moved');

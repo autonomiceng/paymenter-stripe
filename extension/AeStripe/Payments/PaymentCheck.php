@@ -20,10 +20,10 @@ final class PaymentCheck
     /** Recovery cancels an unanswered send after half of this, on its next five-minute run. A page left open asks no longer. */
     private const WATCH_SECONDS = 2 * Rules::SEND_ANSWER_SECONDS;
     private const WATCH = 'aeStripeWatchPayment';
-    /** The payment the page waits for: its id, since when, its block and whether the page still asks. */
+    /** The payment the page waits for: its stored key and id, since when, its block and whether the page still asks. */
     private const WAIT = 'aeStripePaymentWait';
 
-    public function __construct(private Client $client, private Intents $intents) {}
+    public function __construct(private Client $client, private Intents $intents, private Cancellation $cancellation) {}
 
     /**
      * The next render looks for a payment that blocks Pay: a page load ($loading) and a Pay on the page ask for it. Other renders
@@ -43,7 +43,7 @@ final class PaymentCheck
             $checked = $watch === 'load' && $attempt?->state === AttemptState::Action && $attempt->by_customer
                 && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS;
             if ($block = self::block($attempt) ?? ($checked ? 'checking' : null)) {
-                $store->set(self::WAIT, self::wait($attempt->intent_id, time(), $block));
+                $store->set(self::WAIT, self::wait($attempt->key, $attempt->intent_id, time(), $block));
                 // A reload keeps ?pay in the address, and the payment window it opens would offer a second payment.
                 $component->showPayModal = false;
             }
@@ -95,18 +95,23 @@ final class PaymentCheck
         return true;
     }
 
-    /** The wait after one look at the stored payment and Stripe, or null with what to tell the customer once Pay is allowed. */
+    /**
+     * The wait after one look at the stored payment and Stripe, or null with what to tell the customer once Pay is allowed.
+     * The stored key says which payment the page waits for. Another tab may replace it, also during the read: the page then
+     * waits for the new one, and nothing learned about the old one counts for it.
+     */
     private function check($invoice, array $wait): array
     {
-        $attempt = Attempt::find($invoice->user, $invoice);
-        // Another tab may have replaced the payment: the wait then follows the new one.
-        $id = $attempt->intent_id ?? $wait['id'];
-        $since = $id === $wait['id'] ? $wait['since'] : time();
         if ($invoice->status !== 'pending') return [null, null];
         $outcome = null;
-        if (self::wait($id, $since, self::block($attempt) ?? 'checking')['asks'] && BundledGateway::recordsPayments()) {
+        $attempt = Attempt::find($invoice->user, $invoice);
+        $id = $attempt->intent_id ?? $wait['id'];
+        if (($attempt->key ?? $wait['key']) === $wait['key'] && $id !== null && BundledGateway::recordsPayments()
+            && self::wait($wait['key'], $id, $wait['since'], self::block($attempt) ?? 'checking')['asks']) {
             try {
-                $outcome = $this->intents->observeIntent($invoice, IntentFact::of($this->client->request('get', '/payment_intents/' . $id), $id));
+                $intent = $this->client->request('get', '/payment_intents/' . $id);
+                $outcome = $this->intents->observeIntent($invoice, IntentFact::of($intent, $id));
+                if ($outcome === Outcome::Released) $this->cancellation->endReleased($invoice, $wait['key'], $intent);
             } catch (RequestException | DisplayException) {
                 // Still unknown: the next poll asks again.
             } catch (\Throwable $e) {
@@ -114,15 +119,20 @@ final class PaymentCheck
             }
             $attempt = Attempt::find($invoice->user, $invoice);
         }
-        if (in_array($outcome, [Outcome::Declined, Outcome::Released], true) && ($attempt->intent_id ?? $id) === $id) return [null, Rules::NOT_CHARGED];
+        if ($attempt && $attempt->key !== $wait['key']) return [self::wait($attempt->key, $attempt->intent_id, time(), self::block($attempt) ?? 'checking'), null];
         $block = self::block($attempt) ?? match (true) {
             $outcome === Outcome::Funds => 'processing',
-            $outcome === null && $attempt !== null => 'checking',
+            $attempt && ($outcome === null || $attempt->sent_at === null) => 'checking',
             default => null,
         };
-        if ($block) return [self::wait($attempt->intent_id ?? $id, $since, $block), null];
-        // The tab that opened a bank check can still finish it.
-        return [null, $outcome === Outcome::Hold ? Rules::REVIEW : ($attempt?->state === AttemptState::Action ? Rules::BANK_CHECK_OPEN : null)];
+        if ($block) return [self::wait($wait['key'], $id, $wait['since'], $block), null];
+        return [null, match (true) {
+            in_array($outcome, [Outcome::Declined, Outcome::Released], true) => Rules::NOT_CHARGED,
+            $outcome === Outcome::Hold => Rules::REVIEW,
+            // The tab that opened a bank check can still finish it.
+            $attempt?->state === AttemptState::Action => Rules::BANK_CHECK_OPEN,
+            default => null,
+        }];
     }
 
     /** What keeps Pay away. A sent payment on hold waits for staff, not for Stripe. */
@@ -132,8 +142,8 @@ final class PaymentCheck
         return $block && $attempt->state === AttemptState::Hold ? 'review' : $block;
     }
 
-    private static function wait(string $id, int $since, string $block): array
+    private static function wait(string $key, ?string $id, int $since, string $block): array
     {
-        return ['id' => $id, 'since' => $since, 'block' => $block, 'asks' => $block !== 'review' && $since > time() - self::WATCH_SECONDS];
+        return ['key' => $key, 'id' => $id, 'since' => $since, 'block' => $block, 'asks' => $block !== 'review' && $since > time() - self::WATCH_SECONDS];
     }
 }

@@ -104,12 +104,25 @@ final class Cancellation
         $outcome = $this->intents->observeIntent($invoice, $fact);
         if ($refusal && in_array($outcome, [Outcome::Action, Outcome::Pending, Outcome::Declined], true)) throw $refusal;
         if ($outcome !== Outcome::Released) return false;
-        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($attempt, $fact) {
+        return $this->endCanceled($invoice, $attempt->key, $fact->intent);
+    }
+
+    /** Ends the stored payment with this key once Stripe's own answer shows it canceled with no funds. Returns whether the invoice is free. */
+    private function endCanceled($invoice, string $key, $intent): bool
+    {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($key, $intent) {
             $stored = Attempt::find($user, $current);
-            if ($stored?->key !== $attempt->key || !Rules::verifiedPaymentCancellation($fact->intent, $current, $stored)) return false;
+            if ($stored?->key !== $key || !Rules::verifiedPaymentCancellation($intent, $current, $stored)) return false;
             $this->refusals->endCanceledAttempt($user, $current, $stored);
             return !$this->lockedPaymentOpen($user, $current);
         });
+    }
+
+    /** The customer's page read a cancel before recovery did: Pay is free at once, and no processing row keeps it away. */
+    public function endReleased($invoice, string $key, $intent): void
+    {
+        $this->endCanceled($invoice, $key, $intent);
+        if (Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
     }
 
     /**

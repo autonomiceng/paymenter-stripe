@@ -17,7 +17,8 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
     {autoPay = false, notice = ''} = {}) {
     let source = readFileSync(new URL(`${name}.blade.php`, views), 'utf8')
         .replace(/\{\{--[\s\S]*?--\}\}/g, '')
-        .replace(/@if\(\$notice\)[^\n]*?@endif/, notice ? `<p class="mb-2">${notice}</p>` : '')
+        .replace(/@if\(\$notice\)([\s\S]*?)@endif/, notice ? '$1' : '')
+        .replace('{{ __($notice) }}', notice)
         // The Auto Pay box is drawn only while Auto Pay is off for the account.
         .replace(/@if\(\$autoPay\)([\s\S]*?)@endif/g, (_, box) => box.split('@else')[autoPay ? 0 : 1] ?? '')
         .replace('@js($replaces)', autoPay ? '19' : 'null')
@@ -449,6 +450,29 @@ try {
         assert.equal((await page.locator('#submit').textContent()).trim(), "'Fixture'", 'Pay reads its amount again');
         assert.equal(await page.locator('#submit').isEnabled(), true, 'The form is ready for another card');
     }
+    // How the last payment stands stays beside every message of the form, until a new payment is sent and becomes the last one.
+    await openFixture();
+    await page.evaluate(() => { window.requests = 0; });
+    await installStripe(page, false);
+    await page.setContent(render('pay', 'above_card', 'Fixture Hosting', 2000, 'https://example.com/return', {notice: 'Fixture notice'}));
+    await formReady();
+    const noticeShown = () => page.getByText('Fixture notice').isVisible();
+    await page.evaluate(() => elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}}));
+    assert(await noticeShown(), 'Entering a card keeps the notice');
+    await page.evaluate(() => { failure = 'updates'; });
+    await submitForm();
+    await alertShown();
+    assert(await noticeShown(), 'A Pay that sent nothing keeps the notice beside its error');
+    await page.evaluate(() => elementHandlers.payment.loaderror());
+    await until(() => shown('[role=alert]')?.textContent.includes('Try again'));
+    assert(await noticeShown(), 'A form that could not load keeps the notice');
+    await page.getByRole('button', {name: 'Try again'}).click();
+    await formReady();
+    assert(await noticeShown(), 'Loading the form again keeps the notice');
+    await page.evaluate(() => { failure = 'server-decline'; elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}}); });
+    await submitForm();
+    await alertShown();
+    assert(!await noticeShown(), 'Once a new payment is sent, only its own answer shows');
     // Refresh after a decline reloads checkout, even though Pay can also retry in place.
     await page.route('https://example.com/bank', route => route.fulfill({contentType: 'text/html', body: ''}));
     await Promise.all([page.waitForEvent('load'), page.locator('#refresh-payment').click()]);
