@@ -36,16 +36,32 @@ final class Refusals
     /** Ends the stored debit, if any; the invoice's renewal schedule stays while a balance is still owed. */
     public function endAttempt($user, $invoice, bool $unfunded = false): void
     {
-        Attempt::end($user, $invoice, Ledger::owed($invoice), $unfunded);
+        $owed = Ledger::owed($invoice);
+        $attempt = Attempt::find($user, $invoice);
+        $renewal = Attempt::schedule($user, $invoice);
+        // A first due-date debit reserved before an outage is canceled when its time to collect has passed.
+        if ($owed && $attempt?->state === AttemptState::Retiring && Attempt::automatic($attempt, $renewal)
+            && Renewals::missedFirstTry($renewal)) self::queueMissedRenewalNotice($invoice);
+        Attempt::end($user, $invoice, $owed, $unfunded);
+    }
+
+    /** One staff notice per invoice, whether or not the missed first debit was reserved. */
+    public static function queueMissedRenewalNotice($invoice): void
+    {
+        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_missed_renewal', 'source' => (string) $invoice->id],
+            Staff::staffPaymentNotices('invoice', [
+                'title' => 'Auto Pay missed the first payment',
+                'body' => 'The invoice is still unpaid and Auto Pay won’t try again. Check the invoice and contact the customer.',
+                'url' => Staff::adminInvoiceUrl($invoice),
+            ]));
     }
 
     /** Ends a row whose cancel Stripe confirmed with no funds. A send retired for lost authority tells the customer why. */
     public function endCanceledAttempt($user, $invoice, object $attempt, ?string $notice = null): void
     {
         $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
-        $owed = Ledger::owed($invoice);
-        if ($notice !== null && $owed) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
-        Attempt::end($user, $invoice, $owed, unfunded: $notice === null);
+        if ($notice !== null && Ledger::owed($invoice)) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
+        $this->endAttempt($user, $invoice, unfunded: $notice === null);
     }
 
     public function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void

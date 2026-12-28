@@ -70,7 +70,8 @@ in flight finish.
 To rotate the signing secret, roll it in Stripe and save it on the gateway. The old secret stays accepted until a
 delivery validates with the new one; that delivery starts a 72-hour overlap, which later saves do not extend. This
 covers Stripe's [three-day retry window](https://docs.stripe.com/webhooks#automatic-retries), and a typo cannot time
-out the secret Stripe still uses. Signatures keep Stripe's five-minute timestamp check. Never log, copy or screenshot
+out the secret Stripe still uses. `oldWebhookSecretWorks(Extension $gateway)` tells a host whether an old secret
+still works. Signatures keep Stripe's five-minute timestamp check. Never log, copy or screenshot
 signing secrets or API keys.
 
 In test mode, a saved signing secret with no matching endpoint is treated as Stripe CLI forwarding and says so beside

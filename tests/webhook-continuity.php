@@ -268,6 +268,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check($gateway->webhook($oldRequest)['status'] === 200, 'A delivery signed before rotation remains verifiable');
         $pending = json_decode($extension->settingValues->values[$stateKey], true);
         check($pending['previous'][0]['until'] === null, 'The outgoing secret has no expiry until a delivery proves the replacement');
+        check($gateway->oldWebhookSecretWorks($extension), 'A host can offer to stop a replaced secret while it works');
         $freshGateway = new AeStripe($config); // A request that started before the edit.
         $body = $oldRequest->body; $at = time();
         $newRequest = new Request(body: $body, signature: 't=' . $at . ',v1=' . hash_hmac('sha256', $at . '.' . $body, 'whsec_rotated'));
@@ -282,6 +283,7 @@ use Paymenter\Extensions\Gateways\AeStripe\StripeRequest;
         check(json_decode($extension->settingValues->values[$stateKey], true)['previous'][0]['until'] === $deadline, 'Later deliveries and ordinary edits do not extend the old secret deadline');
         $state['previous'][0]['until'] = time() - 1; $extension->settingValues->values[$stateKey] = json_encode($state);
         check($gateway->webhook($oldRequest)['status'] === 400 && $gateway->webhook($newRequest)['status'] === 200, 'Expired old secrets stop authenticating while the current secret keeps working');
+        check(!$gateway->oldWebhookSecretWorks($extension), 'An expired secret leaves a host nothing to stop');
         // A mistyped nonempty secret must never time out the secret Stripe actually uses.
         $extension->settingValues->values['stripe_webhook_secret'] = 'whsec_typo';
         $gateway->updated($extension);

@@ -154,7 +154,8 @@ final class Commands
             } elseif ($request->payer === Payer::Renewal && !$command['by_customer']
                 && $renewalServices !== null && !$renewal) {
                 // A renewal without authority is refused here, before a row is written or Stripe is called.
-                $renewal = Renewals::nativeRenewal($user, $current, (int) $request->agreementId, $renewalServices, $this->settings->autoPayRetryDays())
+                $renewal = Renewals::nativeRenewal($user, $current, (int) $request->agreementId, $renewalServices,
+                    $this->settings->autoPayRetryDays(), $this->settings->suspendDays())
                     ?? throw new DisplayException(Rules::PAY_RENEWAL);
                 Attempt::start($user, $current, $renewal);
             }

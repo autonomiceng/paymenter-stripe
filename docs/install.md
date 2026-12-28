@@ -26,6 +26,8 @@ the [migrations in this build](../extension/AeStripe/database/migrations).
   later changes, including users, services and payments, before restoring it. If you cannot
   recover those changes or verify the schema and backup, do not restore or upload.
 
+Going back to an older release is supported only with the database backup taken before the update.
+
 Paymenter's uploader can report success even if a migration failed. Check that migrations
 completed before enabling collection. If a migration failed, keep writers paused. Check for
 payments and other changes since the backup. Restore only if no later changes would be lost.
