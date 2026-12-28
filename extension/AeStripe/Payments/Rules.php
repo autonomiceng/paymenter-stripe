@@ -14,6 +14,8 @@ final class Rules
     private const DECLINED = 'This payment was declined.';
     public const PAUSED = 'Payments are paused. Try again later or open a ticket.';
     public const REVIEW = 'Open a ticket so we can review this payment.';
+    /** On the invoice itself while a sent payment is on hold. Staff already have its notice. */
+    public const UNDER_REVIEW = 'We are reviewing your last payment. Do not pay again.';
     public const PENDING = 'Checking payment. Refresh the invoice to check its status.';
     public const PROCESSING = 'Payment processing. Refresh the invoice to check its status.';
     public const AUTO_PAY_STOPPED = 'Auto Pay stopped for this renewal.';

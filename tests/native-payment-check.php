@@ -11,19 +11,19 @@ app('router')->getRoutes()->refreshNameLookups(); // The gateway added its route
 foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransaction\Updated::class] as $event) {
     if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
 }
-$intents = $sent = [];
-$answer = 'succeeded'; $lost = $down = false; $during = null;
+$intents = $sent = []; $reads = 0;
+$answer = 'succeeded'; $lost = $down = false; $during = $missing = null;
 $apply = function (string $id, string $status) use (&$intents) {
     $intents[$id] = ['status' => $status === 'declined' ? 'requires_payment_method' : $status, 'amount_received' => $status === 'succeeded' ? 2000 : 0,
         'last_payment_error' => $status === 'declined' ? ['type' => 'card_error', 'code' => 'card_declined'] : null,
         'payment_method' => 'pm_pay', 'latest_charge' => null] + $intents[$id];
 };
 Http::swap(new Factory); Http::preventStrayRequests();
-Http::fake(function ($request) use (&$intents, &$sent, &$answer, &$lost, &$down, &$during, $apply) {
+Http::fake(function ($request) use (&$intents, &$sent, &$reads, &$answer, &$lost, &$down, &$during, &$missing, $apply) {
     $path = parse_url($request->url(), PHP_URL_PATH);
     parse_str($request->body(), $data);
     $error = fn (int $status) => Http::response(['error' => ['type' => 'api_error']], $status);
-    if ($request->method() === 'POST') $sent[] = $path;
+    if ($request->method() === 'POST') $sent[] = $path; else $reads++;
     if ($down) return $error(503);
     if (str_starts_with($path, '/v1/customers/')) return Http::response(['id' => 'cus_fixture', 'metadata' => []]);
     if ($path === '/v1/customer_sessions') return Http::response(['client_secret' => 'cuss_fixture']);
@@ -34,6 +34,7 @@ Http::fake(function ($request) use (&$intents, &$sent, &$answer, &$lost, &$down,
             'customer' => $data['customer'], 'metadata' => $data['metadata'], 'last_payment_error' => null, 'created' => time()];
         return Http::response($intents[$id]);
     }
+    if ($path === '/v1/payment_intents/' . $missing) return Http::response(['error' => ['type' => 'invalid_request_error', 'code' => 'resource_missing']], 404);
     if (!preg_match('#\A/v1/payment_intents/(\w+?)(?:/(confirm|cancel))?\z#', $path, $match)) throw new RuntimeException('Unexpected reload request: ' . $path);
     [, $id, $action] = $match + [2 => null];
     if ($action === 'cancel') $apply($id, 'canceled');
@@ -57,6 +58,9 @@ $words = fn ($page) => array_map(fn ($event) => $event['params'][0]['message'], 
 $payments = fn ($invoice) => $invoice->transactions()->where('status', 'succeeded')->count();
 $payShown = fn ($page) => str_contains($page->html(), __('invoices.pay_now'));
 $waits = fn ($page, $as = 'Checking payment') => $page->get('checkPayment') && str_contains($page->html(), $as) && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
+$still = fn ($page, $words) => str_contains($page->html(), e($words)) && !str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page)
+    && !preg_match('~' . preg_quote(e($words), '~') . '\s*<svg~', $page->html());
+$reviewed = fn ($page) => $still($page, Rules::UNDER_REVIEW);
 $pay = function ($invoice, ?callable $meanwhile = null) use ($gateway, &$during) {
     $during = $meanwhile;
     try { return submitElements($gateway, $invoice)->getData(true); } finally { $during = null; }
@@ -168,6 +172,67 @@ $page = $load($invoice);
 $held = checkoutCommand($invoice)['intent_id'];
 $intents[$held]['amount_received'] = 500;
 $page->call('checkPaymentStatus');
-$assert($words($page) === [Rules::REVIEW], 'A held payment is told as under review: ' . json_encode($words($page)));
+$assert($reviewed($page) && !$words($page), 'A held payment is told as under review.');
+
+// Stripe does not know the payment. The page waits until recovery hands it to staff, then says so and asks Stripe no more.
+[$answer, $lost, $invoice, $before] = [null, true, $bill(), $confirms()];
+$pay($invoice);
+[$lost, $missing] = [false, checkoutCommand($invoice)['intent_id']];
+$page = $load($invoice);
+$page->call('checkPaymentStatus');
+$assert($waits($page), 'A payment Stripe cannot find is still being checked until recovery has ruled on it.');
+$gateway->retryChargeAttempts();
+$asked = $reads;
+$page->call('checkPaymentStatus');
+$assert($reviewed($page), 'An open page says the held payment is under review and stops polling.');
+$page->call('checkPaymentStatus');
+$assert($reviewed($load($invoice)) && $reads === $asked, 'A held payment is told on every load, and Stripe is not asked again.');
+$assert(($pay($invoice)['message'] ?? null) === Rules::REVIEW && $confirms() === $before + 1, 'A form open in another tab sends nothing over a held payment.');
+$missing = null;
+
+// A tab left open while Stripe or recovery is down asks for 20 minutes, then says how to look again. Pay stays away.
+foreach ([[null, 'Checking payment', Rules::CHECKING], ['processing', __('invoices.payment_processing'), Rules::PROCESSING]] as [$answer, $waiting, $stopped]) {
+    [$lost, $invoice, $clock] = [$answer === null, $bill(), Illuminate\Support\Carbon::getTestNow()];
+    $pay($invoice);
+    $page = $load($invoice);
+    [$lost, $down] = [false, true];
+    try {
+        Illuminate\Support\Carbon::setTestNow(now()->addMinutes(19));
+        $page->call('checkPaymentStatus');
+        $assert($waits($page, $waiting), "The wait outlasts recovery's cutoff: $waiting.");
+        Illuminate\Support\Carbon::setTestNow(now()->addMinutes(2));
+        $asked = $reads;
+        $page->call('checkPaymentStatus');
+        $assert($still($page, $stopped) && $reads === $asked, "An old wait stops asking and offers no Pay: $stopped");
+        $page->call('$refresh');
+        $assert($still($page, $stopped), 'It stays stopped when the page is drawn again.');
+        $assert($waits($load($invoice), $waiting), 'A reload looks again.');
+    } finally { Illuminate\Support\Carbon::setTestNow($clock); $down = false; }
+}
+
+// An invoice closed meanwhile ends the wait without asking Stripe.
+[$answer, $lost, $invoice] = [null, true, $bill()];
+$pay($invoice);
+$page = $load($invoice);
+$lost = false;
+App\Models\Invoice::withoutEvents(fn () => $invoice->fresh()->update(['status' => 'cancelled']));
+$asked = $reads;
+$page->call('checkPaymentStatus');
+$assert(!$page->get('checkPayment') && !$words($page) && $reads === $asked, 'A cancelled invoice ends the wait.');
+
+// Core waits by itself on ?checkPayment, which other gateways use too. An open bank check here leaves that wait alone.
+[$answer, $invoice] = ['requires_action', $bill()];
+$pay($invoice);
+$page = Livewire::withQueryParams(['checkPayment' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+$asked = $reads;
+$page->call('checkPaymentStatus');
+$assert($page->get('checkPayment') && !$words($page) && $reads === $asked, "Another gateway's wait is not ended by a bank check here.");
+// A processing payment opens that address itself. Once it failed, the address no longer starts a wait.
+[$answer, $invoice] = ['processing', $bill()];
+$id = $pay($invoice)['intent'];
+$page = Livewire::withQueryParams(['checkPayment' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+$apply($id, 'declined');
+$page->call('checkPaymentStatus');
+$assert($payShown($page) && str_contains(json_encode($page->effects['xjs'] ?? []), "delete('checkPayment')"), 'A failed payment takes ?checkPayment out of the address.');
 
 echo "PASS: $checks payment check checks ($theme)\n";

@@ -94,8 +94,9 @@ per key; only staff can restore access.
 
 The invoice page does the same read for its customer. While a sent payment has no answer, its money is on the way or its
 bank check started less than ten minutes ago, `Payments/PaymentCheck.php` starts core's own wait (`checkPayment`): the
-page hides Pay and polls `checkPaymentStatus`. Each poll reads the payment at Stripe and sends no charge; recording a
-succeeded one can return an excess, as anywhere. At a Paymenter upgrade, check that
+page hides Pay and polls `checkPaymentStatus`. Each poll reads our own record first, then the payment at Stripe while its
+answer can still change. It sends no charge; recording a succeeded one can return an excess, as anywhere. A payment on
+hold shows that we are reviewing it, and any other wait stops asking after 20 minutes. At a Paymenter upgrade, check that
 `Invoices\Show` still has both names and `showPayModal`, which the wait closes.
 
 A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
