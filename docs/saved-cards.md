@@ -33,6 +33,13 @@ earlier payments are not backfilled. Native Paymenter has no transaction attribu
 `Paymenter\Extensions\Gateways\AeStripe\TransactionMethods::recorded($transaction)` rather than reading the table.
 A list of payments calls `recordedFor($transactions)`, which answers by payment ID from one read.
 
+A theme that emails customers about failed payments can ask `AeStripe::startedByCustomer($transaction)` inside the
+payment's created or updated event. It is true for a payment the invoice's owner started on a page, and false for an
+automatic charge and for one staff made. Once the outcome is saved it is always false, so ask during the event. It
+doesn't tell that they saw the result: an answer can get lost, and a webhook can report a failed bank check after they
+left. So wait a while, then email if the invoice is still unpaid. A bank payment that was processing can also fail days
+later: check whether the payment's status changed.
+
 ## Contract for other extensions
 
 Other extensions and themes read saved-card state through the configured AE Stripe gateway, which implements

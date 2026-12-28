@@ -206,7 +206,7 @@ $i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -12.41, 'descript
 $domain->fresh()->update(['status' => 'cancelled']);
 foreach (['domains:part' => 500, 'domains:line' => 1241] as $key => $minor) $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', $key, $minor);
 $drainReturnMail();
-// The sentence without its link, as an inbox shows it.
+// The title and the sentence without the button, as an inbox shows them.
 $sentences = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
 $told = array_map(fn ($sentence) => str_contains($sentence, 'returned.example'), $sentences);
 same('Only the refund of exactly the cancelled domain\'s share names the domain', [false, true], $told);
@@ -232,7 +232,7 @@ $drainReturnMail();
 $told = $noticesTo($owner->id);
 $mailed = Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => strstr($mail->mail['body'], '<a ', true))->all();
 same('Pending, review, sent and credited are each told once, and the last two by email', [4, 2], [count($told), count($mailed)]);
-foreach ([...array_column($told, 'body'), ...$mailed] as $sentence) check(str_contains($sentence, '$20.00') && str_contains($sentence, $i->number),
+foreach ([...array_map(fn ($notice) => $notice['title'] . ' ' . $notice['body'], $told), ...$mailed] as $sentence) check(str_contains($sentence, '$20.00') && str_contains($sentence, $i->number),
     'Every refund notice names its amount and invoice: ' . $sentence);
 $item = rtrim($i->items()->first()->description, '.');
 check(str_contains($mailed[0], '4242') && str_contains($mailed[0], e($item)) && str_contains($mailed[1], e($item)),

@@ -204,7 +204,7 @@ final class Returns
         } catch (\Throwable $e) {
             $this->receiptStripeUnavailable = $e instanceof RequestException && $e->error->stopsRun();
             // The refund is sent inside the payment transaction, whose rollback drops the notice Client queued.
-            if ($e instanceof RequestException && $e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal();
+            if ($e instanceof RequestException && $e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal($e);
             PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($id, $key, $refundEvent) {
                 $receipt = Ledger::readReceipt($user, $id);
                 $a = &$receipt['allocations'][$key];

@@ -38,12 +38,8 @@ final class PaymentCheck
     {
         $store = \Livewire\store($component);
         if (($watch = $store->get(self::WATCH)) && $component->invoice->status === 'pending' && Auth::id() == $component->invoice->user_id) {
-            $attempt = Attempt::find($component->invoice->user, $component->invoice);
-            // The bank check can pass just before a reload, with Stripe charging the card.
-            $checked = $watch === 'load' && $attempt?->state === AttemptState::Action && $attempt->by_customer
-                && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS;
-            if ($block = self::block($attempt) ?? ($checked ? 'checking' : null)) {
-                $store->set(self::WAIT, self::wait($attempt->key, $attempt->intent_id, time(), $block));
+            if ($wait = self::newWait(Attempt::find($component->invoice->user, $component->invoice), loading: $watch === 'load')) {
+                $store->set(self::WAIT, $wait);
                 // A reload keeps ?pay in the address, and the payment window it opens would offer a second payment.
                 $component->showPayModal = false;
             }
@@ -98,7 +94,7 @@ final class PaymentCheck
     /**
      * The wait after one look at the stored payment and Stripe, or null with what to tell the customer once Pay is allowed.
      * The stored key says which payment the page waits for. Another tab may replace it, also during the read: the page then
-     * waits for the new one, and nothing learned about the old one counts for it.
+     * treats the new one as a fresh page would, and nothing learned about the old one counts for it.
      */
     private function check($invoice, array $wait): array
     {
@@ -121,10 +117,11 @@ final class PaymentCheck
         }
         // A hold that was never sent refuses the card alone: account credit can still pay the invoice.
         if ($attempt?->state === AttemptState::Hold && $attempt->sent_at === null) return [null, Rules::REVIEW];
-        if ($attempt && $attempt->key !== $wait['key']) return [self::wait($attempt->key, $attempt->intent_id, time(), self::block($attempt) ?? 'checking'), null];
+        if ($attempt && $attempt->key !== $wait['key']) return [self::newWait($attempt, loading: true), null];
         $block = self::block($attempt) ?? match (true) {
             $outcome === Outcome::Funds => 'processing',
-            $attempt && ($outcome === null || $attempt->sent_at === null) => 'checking',
+            // A cancelled payment is told once it is gone: while it is still stored, the next look ends it.
+            $attempt && in_array($outcome, [null, Outcome::Released], true) => 'checking',
             default => null,
         };
         if ($block) return [self::wait($wait['key'], $id, $wait['since'], $block), null];
@@ -135,6 +132,16 @@ final class PaymentCheck
             $attempt?->state === AttemptState::Action => Rules::BANK_CHECK_OPEN,
             default => null,
         }];
+    }
+
+    /** A new wait for the stored payment, or null when Pay is free. */
+    private static function newWait(?object $attempt, bool $loading): ?array
+    {
+        // The bank check can pass just before a reload, with Stripe charging the card.
+        $checked = $loading && $attempt?->state === AttemptState::Action && $attempt->by_customer
+            && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS;
+        $block = self::block($attempt) ?? ($checked ? 'checking' : null);
+        return $block ? self::wait($attempt->key, $attempt->intent_id, time(), $block) : null;
     }
 
     /** What keeps Pay away. A sent payment on hold waits for staff, not for Stripe. */

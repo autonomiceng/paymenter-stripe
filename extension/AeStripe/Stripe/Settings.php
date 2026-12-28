@@ -54,7 +54,7 @@ final class Settings
     }
 
     /** The continuity record saved on this gateway's row, or null while it has none. */
-    public function storedContinuityState($gateway): ?array
+    public static function storedContinuityState($gateway): ?array
     {
         $stored = $gateway?->settings()->where('key', self::WEBHOOK_STATE)->first()?->value;
         return $stored ? json_decode($stored, true, flags: JSON_THROW_ON_ERROR) : null;
@@ -65,6 +65,13 @@ final class Settings
         // Runtime uses account-checked API credentials, including while an admin save is being checked.
         if (!in_array($key, ['stripe_secret_key', 'stripe_publishable_key', 'stripe_webhook_secret'], true)) return $this->coreConfig($key);
         return $this->savedContinuityState()['credentials'][$key] ?? $this->coreConfig($key);
+    }
+
+    /** The key config() gives a request that starts now, for a reader without the gateway object. */
+    public static function savedSecretKey(): ?string
+    {
+        $gateway = self::gatewayQuery()->first();
+        return self::storedContinuityState($gateway)['credentials']['stripe_secret_key'] ?? $gateway?->settings()->where('key', 'stripe_secret_key')->first()?->value;
     }
 
     public function stripeKeyMode(string $key): string

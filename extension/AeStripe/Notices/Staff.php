@@ -19,6 +19,12 @@ final class Staff
         return 'https://dashboard.stripe.com/' . ($dispute->livemode ? '' : 'test/') . 'disputes/' . $dispute->id;
     }
 
+    /** For a payment whose invoice was deleted. */
+    public static function paymentUrl(?string $paymentId): string
+    {
+        return 'https://dashboard.stripe.com/payments' . ($paymentId === null ? '' : '/' . $paymentId);
+    }
+
     public static function invoiceLabel(Invoice $invoice): string
     {
         return $invoice->number ? (string) $invoice->number : __('invoices.proforma_invoice', ['id' => $invoice->id]);

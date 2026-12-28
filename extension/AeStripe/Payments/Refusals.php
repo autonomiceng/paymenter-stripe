@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{RefusedAccess, RequestException, Settings};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 
 use App\Models\Audit;
@@ -93,23 +93,23 @@ final class Refusals
         Outbox::queuePaymentNotices($identity, $notices);
     }
 
-    /** $key is the key Stripe refused. Without it the notice takes the saved key, which staff may have replaced since. */
-    public function notifyPaymentAccessRefusal(#[\SensitiveParameter] ?string $key = null): void
+    /** Told once for each key: staff may have replaced the refused one since. */
+    public function notifyPaymentAccessRefusal(RequestException $refused): void
     {
-        DB::afterCommit(function () use ($key) {
+        DB::afterCommit(function () use ($refused) {
             try {
-                ExtensionLocks::transaction('gateway', function () use ($key) {
+                ExtensionLocks::transaction('gateway', function () use ($refused) {
                     $gateway = Settings::gatewayQuery()->firstOrFail();
-                    $fingerprint = hash('sha256', $key ?? $this->settings->config('stripe_secret_key'));
-                    $identity = ['kind' => 'ae_stripe_access_refused', 'source' => $fingerprint];
+                    $identity = ['kind' => 'ae_stripe_access_refused', 'source' => $refused->key];
                     if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_access_refused', 'auditable_type' => $gateway->getMorphClass(),
-                        'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $fingerprint]]);
+                        'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $refused->key]]);
                     Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', [
                         'title' => 'Stripe access needs attention',
                         'body' => 'Stripe refused a request. Check the API key and its permissions.',
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
                     ]));
                 });
+                RefusedAccess::mark($refused);
             } catch (\Throwable $e) { report($e); }
         });
     }

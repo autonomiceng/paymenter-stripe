@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\DB;
 
 require __DIR__ . '/Support/receipt-return-fixture.php';
+$nativeGateway->settings()->create(['key' => 'stripe_secret_key', 'value' => $gateway->config('stripe_secret_key')]); // As core has it.
 
 // batch3-click/stripe-replay-open.json: invoice 47 received 1099, external refund 100 USD cents.
 [$i, $s] = $withPayment(1099, 10.99);

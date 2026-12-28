@@ -38,7 +38,7 @@ final class Outbox
         self::queuePaymentNotices($identity, [$notice]);
     }
 
-    /** The same words on the dashboard and by email. Each is its own entry, so one can fail without the other. */
+    /** The same words on the dashboard and by email, which alone has room for `more`. Each is its own entry, so one can fail without the other. */
     public static function queueNoticeAndMail(array $identity, array $notice): void
     {
         self::queuePaymentNotices(['kind' => str_replace('_mail:', '_notice:', $identity['kind'])] + $identity, [$notice]);
@@ -56,7 +56,7 @@ final class Outbox
      */
     private static function mail(User $recipient, array $notice, array $status = []): array
     {
-        $mail = new NoticeMail($notice['title'], $notice['body'], $notice['url'], $notice['link_label'] ?? 'Open invoice');
+        $mail = new NoticeMail($notice['title'], $notice['body'], $notice['url'], $notice['link_label'] ?? 'View invoice', $notice['more'] ?? '', $notice['held'] ?? false);
         $log = EmailLog::create($status + ['user_id' => $recipient->id, 'subject' => $notice['title'],
             'to' => $recipient->email, 'body' => $status ? rescue(fn () => $mail->render(), $mail->mail['body']) : $mail->render()]);
         $mail->email_log_id = $log->id;
@@ -121,7 +121,7 @@ final class Outbox
                         // This already runs in a queued job. Do not create a second deferred mail job.
                         Mail::to($recipient->email)->send($mail);
                         $log->update(['status' => 'sent', 'sent_at' => now()]);
-                    } else Notification::create(array_diff_key($notice, ['staff_scope' => true, 'invoice_id' => true, 'link_label' => true]));
+                    } else Notification::create(array_diff_key($notice, ['staff_scope' => true, 'invoice_id' => true, 'link_label' => true, 'more' => true, 'held' => true]));
                 }
                 DB::table('ae_stripe_outbox')->where('id', $id)->update([
                     'state' => ($live ? OutboxState::Sent : OutboxState::Skipped)->value, 'sent_at' => time(), 'payload' => '{}',

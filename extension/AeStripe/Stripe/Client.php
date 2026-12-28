@@ -15,9 +15,11 @@ final class Client
     {
         $key = $this->settings->config('stripe_secret_key');
         try {
-            return StripeRequest::send($key, $method, $url, $data, $idempotencyKey);
+            $reply = StripeRequest::send($key, $method, $url, $data, $idempotencyKey);
+            RefusedAccess::worked(RefusedAccess::resource($method, $url), $key);
+            return $reply;
         } catch (RequestException $e) {
-            if ($e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal($key);
+            if ($e->error->accessRefused()) $this->refusals->notifyPaymentAccessRefusal($e);
             throw $e;
         }
     }

@@ -90,6 +90,12 @@ final class Attempt
         return array_values(array_unique(array_map(fn ($row) => (int) $row->invoice_id, $due)));
     }
 
+    /** The debits on hold for staff, oldest first: nobody knows whether they took money. */
+    public static function held(): \Illuminate\Support\Collection
+    {
+        return DB::table(self::TABLE)->where('state', AttemptState::Hold->value)->orderBy('created_at')->get(['key', 'invoice_id', 'user_id', 'amount_minor', 'intent_id', 'request', 'created_at']);
+    }
+
     /** The scan is about to try this invoice, so it goes behind every other one, whatever comes of it. */
     public static function tried(int $invoiceId): void
     {
@@ -110,6 +116,16 @@ final class Attempt
     public static function automatic(?object $attempt, ?object $schedule): bool
     {
         return $attempt && $schedule && !$attempt->by_customer;
+    }
+
+    /**
+     * Whether the invoice's owner started this payment on a page: a payment form, or a saved card they chose. A saved card
+     * staff charged has no return address, and an ended debit answers no.
+     */
+    public static function startedByOwner(string $intentId): bool
+    {
+        $row = DB::table(self::TABLE)->where('intent_id', $intentId)->where('by_customer', true)->first(['agreement_id', 'request']);
+        return $row && ($row->agreement_id === null || isset(json_decode($row->request, true)['confirm']['return_url']));
     }
 
     /** Records the automatic renewal a new debit belongs to. */

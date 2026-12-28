@@ -245,16 +245,20 @@ final class Enrollment
     {
         // One source per choice, so the outbox keeps one email even if the turn-on is retried.
         self::queueAutoPayMail($user, 'on', $generation, $changed ? __('Auto Pay card changed') : __('Auto Pay is on'),
-            __('Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
-                ['card' => self::cardInWords($agreement)]));
+            self::autoPayInWords($agreement));
     }
 
     /** Staff moved Auto Pay to another card. One email per change. */
     private static function queueAutoPayCardMail(User $user, BillingAgreement $agreement, int $generation): void
     {
         self::queueAutoPayMail($user, 'card', $generation, __('Auto Pay card changed'),
-            __('Our team changed the card. Auto Pay now charges :card for every renewal invoice. To stop, turn off Auto Pay in Payment methods.',
-                ['card' => self::cardInWords($agreement)]));
+            __('Our team changed it.') . ' ' . self::autoPayInWords($agreement));
+    }
+
+    private static function autoPayInWords(BillingAgreement $agreement): string
+    {
+        return __('Every renewal invoice is now charged to :card. You can turn Auto Pay off in Payment methods.',
+            ['card' => self::cardInWords($agreement)]);
     }
 
     private static function cardInWords(BillingAgreement $agreement): string

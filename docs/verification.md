@@ -96,13 +96,14 @@ The invoice page does the same read for its customer. While a sent payment has n
 bank check started less than ten minutes ago, `Payments/PaymentCheck.php` draws the page as core's own wait: Pay is
 hidden and `checkPaymentStatus` polls. Each poll reads our own record first, then the payment at Stripe while its answer
 can still change. It sends no charge; recording a succeeded one can return an excess, as anywhere. The stored key says
-which payment the page waits for: when another tab replaces it, the page waits for the new one, for its own 20 minutes,
-and drops what it read about the old one. A cancel Stripe verified with no funds ends the stored payment at once, there
-and when Pay opens, because until it is gone it keeps Pay away. A sent payment on hold shows that we are reviewing it.
-One held before it was sent refuses only the card, so account credit can still pay. Any other wait stops asking after 20
-minutes. Core's `checkPayment` flag and address belong to core and other gateways: we never write them, and our own
-returns open the plain invoice address. At a Paymenter upgrade, check that `Invoices\Show` still has
-`checkPaymentStatus` and `showPayModal`, and that its view still hides Pay on `$checkPayment`.
+which payment the page waits for: when another tab replaces it, the page drops what it read about the old one and treats
+the new one as a fresh load does. One that keeps Pay away gets its own 20 minutes; one that was not sent leaves Pay
+open. A cancel Stripe verified with no funds ends the stored payment at once, there and when Pay opens, because until it
+is gone it keeps Pay away. A sent payment on hold shows that we are reviewing it. One held before it was sent refuses
+only the card, so account credit can still pay. Any other wait stops asking after 20 minutes. Core's `checkPayment` flag
+and address belong to core and other gateways: we never write them, and our own returns open the plain invoice address.
+At a Paymenter upgrade, check that `Invoices\Show` still has `checkPaymentStatus` and `showPayModal`, and that its view
+still hides Pay on `$checkPayment`.
 
 A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
 after 24. A customer creation counts as abandoned only after 25 hours, because Stripe can finish a request after our

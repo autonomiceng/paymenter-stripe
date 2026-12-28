@@ -4,7 +4,8 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Stripe;
 
 final class RequestException extends \RuntimeException
 {
-    public function __construct(public readonly ErrorRead $error)
+    /** $request and $key say what was asked, and with which key: RefusedAccess::resource() and fingerprint(). */
+    public function __construct(public readonly ErrorRead $error, public readonly string $request, public readonly string $key)
     {
         parent::__construct('Stripe request failed');
     }

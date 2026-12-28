@@ -86,10 +86,13 @@ final class Disputes
     {
         $hold = $state !== 'prevented';
         $kept = $hold ? [] : self::release($services);
-        $suspended = [];
+        $suspended = $already = [];
         foreach ($services as $service) {
             // Suspending a domain does nothing at the registrar, and unsuspending one registers it again.
-            if ($service->status !== Service::STATUS_ACTIVE || DomainsRenewal::isService($service)) continue;
+            if (DomainsRenewal::isService($service)) continue;
+            // An earlier dispute, an unpaid bill or staff stopped it.
+            if ($service->status === Service::STATUS_SUSPENDED) $already[] = self::serviceName($service);
+            if ($service->status !== Service::STATUS_ACTIVE) continue;
             if ($hold) {
                 // With no expiry, core's cron neither bills, suspends again nor terminates it while the dispute is open.
                 // Core casts expires_at to a date. Read the stored timestamp to keep the paid hours.
@@ -106,21 +109,29 @@ final class Disputes
         }
         $autoPay = Account::autoPayOn($user);
         Enrollment::disableAutoPay($user, null, Account::DISPUTED);
-        $words = [Money::display((int) $dispute->amount, $current->currency_code, $current) . ' on ' . Staff::invoiceLabel($current) . '.'];
+        $payment = Money::display((int) $dispute->amount, $current->currency_code, $current) . ' on ' . ReturnNotices::invoiceInWords($current);
+        $words = [];
         // Only an open dispute says what the suspension waits for: one first seen lost is over, and none restarts a refunded service.
         $waits = $state === 'open' && !self::returnedInFull($current);
         if ($suspended) $words[] = implode(', ', $suspended) . (count($suspended) > 1 ? ' are' : ' is') . ' suspended' . ($waits ? ' while the payment is disputed.' : '.');
-        if ($kept) $words[] = implode(', ', $kept) . (count($kept) > 1 ? ' stay' : ' stays') . ' suspended.';
+        if ($stays = array_values(array_unique([...$kept, ...$already]))) $words[] = implode(', ', $stays) . (count($stays) > 1 ? ' stay' : ' stays') . ' suspended.';
         if ($autoPay) $words[] = 'Auto Pay is off.';
+        // Neither when only a domain was paid for and Auto Pay was off. Another cause may still hold a service this payment did not buy.
+        if (!$words) $words[] = 'No service is suspended because of it.';
+        $more = match (true) {
+            $hold && $state === 'open' => "If this is a mistake, ask your bank to withdraw the dispute, then open a ticket.",
+            !$hold && ($suspended || $kept) => "To keep the service, open a ticket and we'll send a new invoice.",
+            default => '',
+        };
         Outbox::queueNoticeAndMail(['kind' => 'ae_stripe_dispute_mail:' . ($hold ? 'open' : 'prevented'), 'source' => $key], [
-            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => $hold ? 'Payment disputed' : 'Disputed payment refunded',
-            'body' => implode(' ', $words), 'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
+            'user_id' => (int) $user->id, 'invoice_id' => (int) $current->id, 'title' => ($hold ? 'Payment disputed: ' : 'Disputed payment refunded: ') . $payment,
+            'body' => implode(' ', $words), 'more' => $more, 'held' => $hold, 'url' => route('tickets.create'), 'link_label' => 'Open a ticket']);
         return ['suspended' => implode(', ', $suspended) ?: 'None', 'auto_pay' => $autoPay ? 'Turned off' : 'Already off']
             + ($kept ? ['kept_suspended' => implode(', ', $kept)] : []);
     }
 
     /** "Gold Web Hosting (example.com)": hosting by its domain, a domain by its name, anything else by its own label. */
-    private static function serviceName(Service $service): string
+    public static function serviceName(Service $service): string
     {
         $domain = DomainsRenewal::domain($service);
         return $domain === null || DomainsRenewal::isService($service) ? $domain ?? $service->label : $service->product?->name . ' (' . $domain . ')';
@@ -327,9 +338,14 @@ final class Disputes
     /** Read-only: each invoice with an open dispute or inquiry that still needs a reply => its earliest due date (epoch seconds). */
     public static function evidenceDue(): array
     {
-        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', self::UNDECIDED)->whereNotNull('evidence_due_at')
-            ->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
+        return self::unanswered()->groupBy('ae_stripe_receipts.invoice_id')->selectRaw('ae_stripe_receipts.invoice_id, min(evidence_due_at) as due')
             ->pluck('due', 'invoice_id')->map(fn ($due): int => (int) $due)->all();
+    }
+
+    /** The open disputes and inquiries that still need a reply, one row each. */
+    public static function unanswered()
+    {
+        return Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->whereIn('state', self::UNDECIDED)->whereNotNull('evidence_due_at');
     }
 
     /** Read-only: the invoices with a dispute or a bank inquiry still open, so a list can tell them from paid ones in one read. @return list<int> */
