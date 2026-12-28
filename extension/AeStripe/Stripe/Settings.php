@@ -127,8 +127,11 @@ final class Settings
         $secrets = collect($gateway?->settings()->whereIn('key', self::SECRET_SETTINGS)->get())->pluck('value', 'key');
         $savedKey = (string) ($secrets['stripe_secret_key'] ?? '');
         $savedWebhookSecret = (string) ($secrets['stripe_webhook_secret'] ?? '');
-        $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
-            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Proves that payment updates come from Stripe. Change it here only after changing it in Stripe.';
+        $webhookDescription = match (true) {
+            ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli' => 'Webhooks: Stripe CLI forwarding (test mode)',
+            $savedWebhookSecret === '' => 'Proves that payment updates come from Stripe. If this shop’s webhook already exists in Stripe, copy its secret from there.',
+            default => 'Proves that payment updates come from Stripe. Change it here only after changing it in Stripe.',
+        };
         return [
             [
                 'name' => 'stripe_secret_key',
@@ -179,7 +182,7 @@ final class Settings
                 'name' => 'stripe_link_display',
                 'label' => 'Link wallet',
                 'type' => 'select',
-                'description' => 'Stripe’s saved cards, on the Add card form. The payment page always offers Link.',
+                'description' => 'Where Link appears on the Add card form.',
                 'options' => ['above_card' => 'Button above the card fields', 'inside_card' => 'Inside the card fields',
                     'inside_card_with_email' => 'In the card fields, email prefilled'],
                 'default' => 'above_card',
@@ -190,7 +193,7 @@ final class Settings
                 'label' => '3D Secure',
                 'type' => 'select',
                 'options' => ['domain_and_large_payments' => 'Domains or large payments',
-                    'every_payment' => 'Every payment', 'bank_decides' => 'Let Stripe and the bank decide'],
+                    'every_payment' => 'Every customer payment', 'bank_decides' => 'Let Stripe and the bank decide'],
                 'default' => 'domain_and_large_payments',
                 'live' => true,
                 'description' => fn ($get) => match ($get('settings.stripe_3ds_when')) {
@@ -232,7 +235,7 @@ final class Settings
                 'name' => 'stripe_revoke_previous_secrets',
                 'label' => 'Stop accepting the old secret on save',
                 'type' => 'checkbox',
-                'description' => 'Otherwise it works for 72 hours after Stripe starts using the new one.',
+                'description' => 'Otherwise it works for 72 hours after the new one is first used.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.

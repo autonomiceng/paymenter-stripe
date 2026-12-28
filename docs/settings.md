@@ -19,7 +19,7 @@
   - *Domains or large payments*, the default: an invoice for a domain registration or transfer, or any payment
     for more than the **Large payments are over** amount (200 by default, at least 1). The amount is compared in the
     invoice's own currency, with no conversion, and shows only with this choice.
-  - *Every payment* the customer makes.
+  - *Every customer payment*: any amount.
   - *Let Stripe and the bank decide*: AE Stripe never asks; the bank, Stripe or your Radar rules still can.
 
   A saved-card payment that asks confirms with
@@ -31,12 +31,13 @@
   charged a fee for it, the new invoice that bills the loss gets a second line, Dispute fee, for this amount in the
   invoice's own currency, with no conversion. See
   [refund and dispute observations](receipt-returns.md#refund-and-dispute-observations) for when none is added.
-- **Webhook secret**: the endpoint's signing secret in Stripe, stored encrypted; never expose it
-  in browser markup. CustomerSession and intent client secrets are user-scoped
+- **Webhook secret**: the endpoint's signing secret in Stripe, stored encrypted. Leave it blank for a new endpoint, which is
+  created when you save. If this shop's webhook already exists in Stripe, copy its secret from there. Never expose it in
+  browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.
 - **Stop accepting the old secret on save**: off, and cleared after each save. If a secret leaked, save its replacement
-  with this checked to stop accepting every earlier secret at once instead of after the
-  [overlap](verification.md#webhook-continuity).
+  with this checked to stop accepting every earlier secret at once instead of 72 hours
+  after the new one is first used: the first delivery verified with it starts the [overlap](verification.md#webhook-continuity).
 - The gateway editor never sends a saved API key or signing secret to the page. Both fields
   are masked and show only the last four characters of the saved value. Leave a field blank
   to keep its saved value; type a new value to replace it.

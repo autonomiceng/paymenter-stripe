@@ -7,6 +7,7 @@ use App\Models\{BillingAgreement, Gateway, Notification, Service, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
 use Illuminate\Support\Facades\{DB, Http};
 use function fakeStripeClock as time;
+use Paymenter\Extensions\Gateways\AeStripe\Contracts\AccountPolicy;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Payer, PaymentRequest, RenewalState};
 
 $run('renewal-confirmation-claim', function ($invoice, $stripe) use ($gateway, $renewalFixture, $dueRetry, $initialRefusal) {
@@ -284,6 +285,11 @@ $run('renewal-issue-spacing', function ($invoice, $stripe) use ($fiveDays, $gate
     try { $fiveDays->charge($invoice, 20, new BillingAgreement); }
     catch (\App\Exceptions\DisplayException $e) {}
     same('Collection at issue waits five days after a refusal', time() + 5 * 86400, $gateway->autoPayRetryAt($invoice));
+    $GLOBALS['fakeBindings'][AccountPolicy::class] = (new class implements AccountPolicy {
+        public function oneTimeOnly(User $user): bool { return true; }
+    })::class;
+    same('A one-time-only account is promised no retry', null, $gateway->autoPayRetryAt($invoice));
+    unset($GLOBALS['fakeBindings'][AccountPolicy::class]);
     $GLOBALS['fakeStripeTime'] += 5 * 86400;
     $gateway->retryChargeAttempts();
     same('The next interval would cross the original due day', [2, RenewalState::Stopped],

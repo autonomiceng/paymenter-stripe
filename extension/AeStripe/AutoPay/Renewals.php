@@ -75,15 +75,16 @@ final class Renewals
 
     /**
      * When (epoch seconds) the retry job charges this renewal invoice's card again, or null when no try will come, payments
-     * are paused or its time has passed. A cancelled or relinked service, Auto-renew off at Domains and a payment made another
-     * way all leave the schedule waiting until the job looks, so this asks the job's own authority too. An unknown Domains
-     * answer keeps the time.
+     * are paused, the account is one-time only or its time has passed. A cancelled or relinked service, Auto-renew off at
+     * Domains and a payment made another way all leave the schedule waiting until the job looks, so this asks the job's own
+     * authority too. An unknown Domains answer keeps the time.
      */
     public static function retryAt(Invoice $invoice): ?int
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
-        if ($renewal?->state !== RenewalState::Waiting || self::firstTry($renewal) || !BundledGateway::takesPayments() || self::retryRefused($user, $invoice, $renewal)) return null;
+        if ($renewal?->state !== RenewalState::Waiting || self::firstTry($renewal) || !BundledGateway::takesPayments() || Rules::oneTimeOnly($user)
+            || self::retryRefused($user, $invoice, $renewal)) return null;
         return $renewal->due_at > time() ? (int) $renewal->due_at : null; // A payment hold can keep the job from trying.
     }
 
