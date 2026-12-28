@@ -38,6 +38,7 @@
 - **Stop accepting the old secret on save**: off, and cleared after each save. If a secret leaked, save its replacement
   with this checked to stop accepting every earlier secret at once instead of 72 hours
   after the new one is first used: the first delivery verified with it starts the [overlap](verification.md#webhook-continuity).
+  From then on the line under the checkbox names the time the old secret stops.
 - The gateway editor never sends a saved API key or signing secret to the page. Both fields
   are masked and show only the last four characters of the saved value. Leave a field blank
   to keep its saved value; type a new value to replace it.

@@ -121,6 +121,16 @@ final class Endpoint
         return $previous['until'] === null || $previous['until'] > time();
     }
 
+    /**
+     * When (epoch seconds) the last replaced secret stops working, or null while one still waits for the new secret's
+     * first delivery or none works.
+     */
+    public static function oldSecretEnds(array $state): ?int
+    {
+        $ends = array_column(array_filter($state['previous'] ?? [], self::works(...)), 'until');
+        return $ends && !in_array(null, $ends, true) ? max($ends) : null;
+    }
+
     public function oldSecretWorks(\App\Models\Extension $gateway): bool
     {
         return (bool) array_filter($this->settings->storedContinuityState($gateway)['previous'] ?? [], self::works(...));

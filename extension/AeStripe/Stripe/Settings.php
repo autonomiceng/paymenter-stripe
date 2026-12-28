@@ -132,6 +132,7 @@ final class Settings
             $savedWebhookSecret === '' => 'Proves that payment updates come from Stripe. If this shop’s webhook already exists in Stripe, copy its secret from there.',
             default => 'Proves that payment updates come from Stripe. Change it here only after changing it in Stripe.',
         };
+        $oldSecretEnds = Endpoint::oldSecretEnds($state);
         return [
             [
                 'name' => 'stripe_secret_key',
@@ -235,7 +236,10 @@ final class Settings
                 'name' => 'stripe_revoke_previous_secrets',
                 'label' => 'Stop accepting the old secret on save',
                 'type' => 'checkbox',
-                'description' => 'Otherwise it works for 72 hours after the new one is first used.',
+                // A secret typed over the current one starts a new wait.
+                'description' => fn ($get) => $oldSecretEnds && blank($get('settings.stripe_webhook_secret'))
+                    ? 'Otherwise it works until ' . date('M j, Y, g:i A T', $oldSecretEnds) . '.'
+                    : 'Otherwise it works for 72 hours after the new one is first used.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.
@@ -282,6 +286,7 @@ final class Settings
             }
             // Kept while hidden, so the amount is still there when its choice is picked again.
             if ($count && $name === 'stripe_3ds_over') self::showDefaultWhenBlank($field, self::THREE_D_SECURE_OVER)
+                ->validationMessages(array_fill_keys(['required', 'numeric', 'min'], 'Enter 1 or more.'))
                 ->visible(fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments')->dehydratedWhenHidden();
             // Starts a row, so it stays put when the amount above it hides.
             if ($count && $name === 'stripe_dispute_fee') $field->columnStart(1);
