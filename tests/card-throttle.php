@@ -82,8 +82,9 @@ $isPaying = fn (string $intentId) => Paymenter\Extensions\Gateways\AeStripe\AeSt
 seedCheckoutCommand(nativeInvoice(9981), ['intent_id' => 'pi_automatic', 'agreement_id' => 1, 'by_customer' => false]);
 seedCheckoutCommand(nativeInvoice(9982), ['intent_id' => 'pi_staff', 'agreement_id' => 1, 'by_customer' => true, 'request' => ['confirm' => ['off_session' => 'true']]]);
 seedCheckoutCommand(nativeInvoice(9983), ['intent_id' => 'pi_savedCard', 'agreement_id' => 1, 'by_customer' => true, 'request' => ['confirm' => ['return_url' => '/return']]]);
-same('An automatic charge, a staff charge and an ended payment have no customer on the page; a saved card they chose has', [false, false, false, true],
-    array_map($isPaying, ['pi_automatic', 'pi_staff', 'pi_ended', 'pi_savedCard']));
+same('An automatic charge and a staff charge have no customer on the page; a saved card they chose has', [false, false, true],
+    array_map($isPaying, ['pi_automatic', 'pi_staff', 'pi_savedCard']));
+same('After a declined form the customer can try the same payment again, so it is still theirs', true, $isPaying('pi_throttleDecline'));
 Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->whereIn('invoice_id', [9981, 9982, 9983])->delete();
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Pay bank check is answered");
 same('The failed Pay bank check counted toward the limit', 429, $addCard()->getStatusCode());
@@ -176,3 +177,13 @@ $declinedAnswer($addCard(), 'An active service still permits a card update');
 $service->update(['status' => 'suspended']);
 $owner->markEmailAsVerified();
 $declinedAnswer($addCard(), 'Verifying the email permits a card update');
+
+// The customer's payment ends: a listener still learns whose it was, a later question does not.
+seedCheckoutCommand(nativeInvoice(9984), ['key' => 'throttle_paid', 'intent_id' => 'pi_ended', 'amount_minor' => 2000, 'card' => 'pm_new',
+    'by_customer' => true, 'state' => 'sent', 'step' => 1, 'sent_at' => time()]);
+$ended = (object) ['id' => 'pi_ended', 'status' => 'succeeded', 'amount_received' => 2000, 'last_payment_error' => null,
+    'metadata' => (object) ['invoice_id' => '9984', 'ae_stripe_gateway' => '1', 'ae_stripe_attempt' => 'throttle_paid']];
+$ended = (object) ((array) $ended + (array) $checkFailed);
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data) => $path === '/payment_intents/pi_ended' ? $ended : $addCardStripe($verb, $path, $data);
+$gateway->webhook(eventRequest($ended));
+same('A payment is the customer\'s while its success is saved, and no longer after that', [true, false], [$paying['pi_ended'] ?? null, $isPaying('pi_ended')]);

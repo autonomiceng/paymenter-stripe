@@ -35,10 +35,11 @@ A list of payments calls `recordedFor($transactions)`, which answers by payment 
 
 A theme that emails customers about failed payments can ask `AeStripe::startedByCustomer($transaction)` inside the
 payment's created or updated event. It is true for a payment the invoice's owner started on a page, and false for an
-automatic charge and for one staff made. Once the outcome is saved it is always false, so ask during the event. It
-doesn't tell that they saw the result: an answer can get lost, and a webhook can report a failed bank check after they
-left. So wait a while, then email if the invoice is still unpaid. A bank payment that was processing can also fail days
-later: check whether the payment's status changed.
+automatic charge and for one staff made. Ask during the event: once the payment succeeded or was canceled it is always
+false. After a declined card form it stays true while the customer can try that payment again; a declined saved card
+ends its payment, so it is false. It doesn't tell that they saw the result: an answer can get lost, and a webhook can
+report a failed bank check after they left. So wait a while, then email if the invoice is still unpaid. A bank payment
+that was processing can also fail days later: check whether the payment's status changed.
 
 ## Contract for other extensions
 
