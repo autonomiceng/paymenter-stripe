@@ -16,8 +16,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * A dispute is its ledger row: Stripe's id in dispute_id, the bank's reason as Stripe words it in dispute_reason (the
  * row's reason is our next step for staff), the date its reply is due in evidence_due_at and when that reply was first
- * seen sent in sent_at (epoch seconds), the fee Stripe took for it, which a win does not return, in fee_minor, and
- * once lost, its bill's invoice id in bill_invoice_id.
+ * seen sent in sent_at (epoch seconds), when Stripe was asked for all this in asked_at (epoch microseconds), the fee
+ * Stripe took for it, which a win does not return, in fee_minor, and once lost, its bill's invoice id in
+ * bill_invoice_id.
  * What a dispute does to the account. It runs once per new dispute state or amount, inside the locked recording, so a replay
  * changes nothing. Open, or lost when open was never recorded, suspends what the payment bought and holds its paid
  * term, turns Auto Pay off and emails the customer once. The hold is the account's: see settle(); Auto Pay stays off.

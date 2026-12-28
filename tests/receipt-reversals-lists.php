@@ -143,7 +143,9 @@ same('Staff see each payment on hold with its amount', [['checkout_951', 951, '$
 same('More rows need no more reads', $few, $more);
 $handler = $GLOBALS['stripeHandler'] ?? null;
 $GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(401);
+beforeWrite('audits', fn () => throw new RuntimeException('Audit unavailable')); // The notice fails; what Stripe refused is still known.
 try { $gateway->webhook(eventRequest((object) ['id' => 'du_953x', 'payment_intent' => 'pi_953', 'status' => 'needs_response'], type: 'charge.dispute.updated')); } catch (Throwable) {}
+beforeWrite('audits', null);
 $GLOBALS['stripeHandler'] = $handler;
 $access = Paymenter\Extensions\Gateways\AeStripe\Stripe\RefusedAccess::class;
 $refuse = fn (string $key, int $status, string $request) => $access::mark(new Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException(
@@ -161,12 +163,26 @@ $access::worked('post refunds', 'rk_test_replaced');
 same('What a replaced key may do ends no refusal of the new one', [['permission', ['post refunds']]], $refusals());
 $access::worked('post refunds', $saved);
 same('The refused request working again ends it', [], $refusals());
+// Stripe refuses another request just after a success read the refusals.
+$refuse($saved, 403, 'post refunds');
+$late = fn () => $refuse($saved, 403, 'get disputes');
+Illuminate\Support\Facades\Event::listen(Illuminate\Cache\Events\CacheHit::class, function () use (&$late) {
+    [$run, $late] = [$late, null];
+    if ($run) $run();
+});
+$access::worked('post refunds', $saved);
+same('A success ends only its own refusal, not one that came meanwhile', [['permission', ['get disputes']]], $refusals());
+$access::forget();
 
 // An invoice without a receipt can be deleted while its debit is on hold.
 $charges = fn () => array_values(array_map(fn (array $row): array => [$row['key'], $row['invoice_id'], $row['amount'], $row['url']],
     array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'charge_unknown')));
 $kept = $charges()[1];
 DB::table('ae_stripe_attempts')->where('invoice_id', 951)->update(['intent_id' => 'pi_951', 'request' => '{"create":{"currency":"usd"}}']);
+same('A payment on hold keeps the store\'s price style', '$60.00', $charges()[0][2]);
+// Staff can change the currency of an invoice that has no receipt yet.
+DB::table('invoices')->where('id', 951)->update(['currency_code' => 'JPY']);
+same('It keeps the currency it was charged in', '60.00 USD', $charges()[0][2]);
 Invoice::find(951)->delete();
 same('A payment on hold whose invoice was deleted leads to Stripe and hides no other row',
     [['checkout_951', null, '60.00 USD', 'https://dashboard.stripe.com/payments/pi_951'], $kept], $charges());

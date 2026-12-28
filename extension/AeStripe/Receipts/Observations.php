@@ -25,6 +25,9 @@ final class Observations
         DisputeRead::Lost->value => 'Match the payment to this invoice. Check how much the bank took and any earlier refunds before adjusting the invoice.',
     ];
 
+    /** What a finished check has kept. 2: also the reply dates NeedsStaff lists. A shop that finished an earlier one checks once more. */
+    private const SCAN = 2;
+
     public function __construct(private Client $client, private Fees $fees, private Returns $returns, private Settings $settings) {}
 
     /** One page per scheduled run. A case waiting for local settlement must not hold up later pages. */
@@ -36,9 +39,10 @@ final class Observations
         $scope = $state['mode'] . ':' . $state['account'];
         $stored = self::disputeScan($gateway);
         $scan = json_decode($stored ?? '{}', true, flags: JSON_THROW_ON_ERROR);
-        if (($scan['done'] ?? null) === $scope || !BundledGateway::takesPayments()) return;
-        if (($scan['scope'] ?? null) !== $scope || !isset($scan['since'])) {
-            $scan = ['scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true,
+        $current = ($scan['version'] ?? null) === self::SCAN;
+        if ($current && ($scan['done'] ?? null) === $scope || !BundledGateway::takesPayments()) return;
+        if (!$current || ($scan['scope'] ?? null) !== $scope || !isset($scan['since'])) {
+            $scan = ['version' => self::SCAN, 'scope' => $scope, 'since' => now()->subMonthsNoOverflow(12)->getTimestamp(), 'after' => null, 'more' => true,
                 'waiting' => ($scan['scope'] ?? null) === $scope ? $scan['waiting'] : []];
         }
 
@@ -66,7 +70,7 @@ final class Observations
             }
         }
         $this->checkDisputeIds($scan['waiting'], array_keys($cases), $until);
-        if (!$scan['more'] && !$scan['waiting']) $scan = ['done' => $scope];
+        if (!$scan['more'] && !$scan['waiting']) $scan = ['version' => self::SCAN, 'done' => $scope];
         // A Move may have restarted the check while Stripe answered. Its marker wins.
         ExtensionLocks::transaction('gateway', fn () => self::disputeScan($gateway) === $stored ? self::saveDisputeScan($gateway, $scan) : null);
     }
@@ -105,11 +109,21 @@ final class Observations
         }
     }
 
+    /**
+     * Two answers from Stripe can be saved in the other order. Every event is read again after its change, so the answer
+     * asked for last knows all of them: a dispute keeps that time, and an answer asked for earlier changes and tells nothing.
+     */
+    private static function askedNow(): int
+    {
+        return (int) now()->getPreciseTimestamp();
+    }
+
     public function recordReceiptReversalEvent($object, EntryKind $kind, bool $scanning = false): void
     {
         $id = $object->id ?? '';
         // The event type selects the resource; its opaque ID must be a safe path segment.
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id), 409);
+        $asked = self::askedNow();
         // Neither a list page nor a webhook can tell us whether staff have since submitted evidence.
         if ($kind === EntryKind::Dispute) {
             try {
@@ -123,30 +137,30 @@ final class Observations
         }
         $paymentId = $this->paymentIntentOf($object);
         if (!$owned = $this->ownedPayment($paymentId)) {
-            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($object, $paymentId);
+            if ($kind === EntryKind::Dispute) $this->noticeOtherDispute($object, $paymentId, $asked);
             return;
         }
         [$invoice, , $bundled] = $owned;
         $intent = $this->client->request('get', '/payment_intents/' . $paymentId);
         $latest = $kind === EntryKind::Refund ? $this->client->request('get', '/refunds/' . $id) : $object;
         $latestPayment = $kind === EntryKind::Refund ? $this->paymentIntentOf($latest) : $paymentId;
-        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, ?Credit $credit) use ($id, $kind, $paymentId, $intent, $latest, $latestPayment, $bundled, $asked) {
             abort_unless(($latest->id ?? null) === $id, 409);
-            if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest)) return;
+            if ($bundled && !$this->claimBundled($user, $current, $paymentId, $intent, $kind, $latest, $asked)) return;
             $receipt = Ledger::readReceipt($user, $paymentId) ?? Ledger::refuseMissingReceipt();
             Ledger::lockedReceiptPayment($current, $receipt);
             abort_unless(($intent->id ?? null) === $paymentId && IntentRead::classify($intent) === IntentRead::Succeeded
                 && !empty($intent->customer) && $receipt['customer'] === $intent->customer
                 && $receipt['currency'] === strtolower($intent->currency ?? '')
                 && $receipt['received_minor'] === ($intent->amount_received ?? null) && $intent->amount_received > 0, 409);
-            if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment, $this->settings->disputeFee())) {
+            if (self::recordReceiptReversal($this->returns, $user, $current, $credit, $receipt, $latest, $kind, $latestPayment, $this->settings->disputeFee(), $asked)) {
                 Settlement::release($current);
             }
         }, withCredit: true);
     }
 
     /** A shared Stripe account can take payments elsewhere. Tell staff without claiming the payment. */
-    private function noticeOtherDispute(object $dispute, ?string $paymentId): void
+    private function noticeOtherDispute(object $dispute, ?string $paymentId, int $asked): void
     {
         $id = $dispute->id;
         $refs = array_filter([$paymentId, $dispute->charge->id ?? $dispute->charge ?? null]);
@@ -154,28 +168,28 @@ final class Observations
         if (InvoiceTransaction::whereIn('transaction_id', $refs)->whereNotNull('gateway_id')->exists()) return;
         $state = DisputeRead::classify($dispute);
         $invoice = is_object($dispute->charge ?? null) ? self::importedInvoice($dispute->charge) : null;
-        $due = self::keepReplyDue($dispute, $invoice);
-        if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
-
-        $amount = Money::display($dispute->amount, $dispute->currency, $invoice);
-        $identity = ['kind' => 'ae_stripe_other_dispute:' . $state->value, 'source' => $id];
-        if (Outbox::queued($identity)) return;
-        $title = self::disputeTitle($state->value, $dispute);
-        // Without a receipt, staff have no live evidence deadline on the invoice.
-        $body = self::disputeBody($state->value, $amount, $invoice ? Staff::invoiceLabel($invoice) : null,
-            $due ? ' by ' . gmdate('M j, Y, H:i', $due) . ' UTC.' : null);
-        $url = Staff::disputeUrl($dispute);
-        $notices = Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url'));
-        DB::transaction(fn () => Outbox::queuePaymentNotices($identity, $notices));
+        self::keepReplyDue($dispute, $invoice, $asked, function (?int $due) use ($dispute, $invoice, $state, $id): void {
+            if (in_array($state->value, Disputes::CLOSED_WITHOUT_LOSS, true)) return;
+            $identity = ['kind' => 'ae_stripe_other_dispute:' . $state->value, 'source' => $id];
+            if (Outbox::queued($identity)) return;
+            $title = self::disputeTitle($state->value, $dispute);
+            // Without a receipt, staff have no live evidence deadline on the invoice.
+            $body = self::disputeBody($state->value, Money::display($dispute->amount, $dispute->currency, $invoice), $invoice ? Staff::invoiceLabel($invoice) : null,
+                $due ? ' by ' . gmdate('M j, Y, H:i', $due) . ' UTC.' : null);
+            $url = Staff::disputeUrl($dispute);
+            Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', compact('title', 'body', 'url')));
+        });
     }
 
-    /** A dispute without a receipt here has no entry of its own that says a reply is due, and is answered at Stripe. Null: none is. */
-    private static function keepReplyDue(object $dispute, ?Invoice $invoice): ?int
+    /**
+     * A dispute without a receipt here has no entry of its own that says a reply is due, and is answered at Stripe. $notify
+     * gets the date, or null when none is due, unless a newer answer is already kept.
+     */
+    private static function keepReplyDue(object $dispute, ?Invoice $invoice, int $asked, callable $notify): void
     {
         $due = in_array(DisputeRead::classify($dispute)->value, Disputes::UNDECIDED, true) ? DisputeRead::due($dispute) : null;
         NeedsStaff::keep(NeedsStaff::OTHER_DISPUTE, $dispute->id, $due ? ['due' => $due, 'amount' => Money::display($dispute->amount, $dispute->currency, $invoice),
-            'invoice_id' => $invoice?->id, 'url' => Staff::disputeUrl($dispute)] : []);
-        return $due;
+            'invoice_id' => $invoice?->id, 'url' => Staff::disputeUrl($dispute)] : [], $asked, fn () => $notify($due));
     }
 
     /** A partial dispute still identifies the original payment by the full charge. A match only names the invoice. */
@@ -199,11 +213,10 @@ final class Observations
         abort_unless($payment && is_string($warning->id ?? null), 409);
         // The whole payment, even after a partial refund: a bank can still dispute the full amount.
         $amount = Money::display(Money::toMinorUnits($payment->amount, $invoice->currency_code), $invoice->currency_code, $invoice);
-        NeedsStaff::keep(NeedsStaff::FRAUD_WARNING, $warning->id, ['payment_id' => $payment->transaction_id, 'amount' => $amount, 'invoice_id' => $invoice->id]);
-        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
+        NeedsStaff::keep(NeedsStaff::FRAUD_WARNING, $warning->id, ['payment_id' => $payment->transaction_id, 'amount' => $amount, 'invoice_id' => $invoice->id], self::askedNow(), fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_fraud_warning', 'source' => $warning->id], Staff::staffPaymentNotices('invoice', [
             'title' => 'Early fraud warning', 'url' => Staff::adminInvoiceUrl($invoice),
             'body' => 'The bank flagged the ' . $amount . ' payment on ' . Staff::invoiceLabel($invoice) . '. Review it, then refund or keep it.',
-        ]));
+        ])));
     }
 
     /** The PaymentIntent a Stripe refund, dispute or fraud warning is about. Some name only its charge. */
@@ -242,7 +255,7 @@ final class Observations
      * Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing
      * was recorded, and once more when Stripe's copy of that dispute reads lost.
      */
-    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, object $latest): bool
+    private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, object $latest, int $asked): bool
     {
         $payments = PaymentLock::lockedTransactions(InvoiceTransaction::where('transaction_id', $paymentId), 'succeeded');
         $payment = count($payments) === 1 ? $payments[0] : null;
@@ -251,18 +264,19 @@ final class Observations
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         $lost = $kind === EntryKind::Dispute && DisputeRead::classify($latest) === DisputeRead::Lost;
-        if ($kind === EntryKind::Dispute) self::keepReplyDue($latest, $invoice);
         $what = $lost ? 'lost dispute' : $kind->value;
-        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
+        $notify = fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
             Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
                 'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $kind->value]),
             ]));
+        if ($kind === EntryKind::Dispute) self::keepReplyDue($latest, $invoice, $asked, $notify);
+        else $notify();
         return false;
     }
 
-    /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. */
-    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, EntryKind $kind, $latestPayment, ?float $disputeFee = null): bool
+    /** Webhooks and complete refund lists record the same observation under the payment lock; a terminal outcome never reverts. $asked: for a dispute, when Stripe was asked. */
+    public static function recordReceiptReversal(Returns $returns, $user, $current, ?Credit $credit, array $receipt, object $latest, EntryKind $kind, $latestPayment, ?float $disputeFee = null, int $asked = 0): bool
     {
         $id = $latest->id ?? ''; $paymentId = $receipt['payment_intent_id'];
         abort_unless(is_string($id) && preg_match('/^[a-zA-Z0-9_]+$/D', $id) && $latestPayment === $paymentId
@@ -272,13 +286,15 @@ final class Observations
         $key = 'stripe:' . $kind->value . ':' . $id;
         $entry = Ledger::receiptEntry($paymentId, $kind, $key);
         $previous = ExtensionLocks::currentRead($entry)->first();
+        if ($kind === EntryKind::Dispute && ($previous->asked_at ?? 0) > $asked) return false;
         $billId = $state === 'won' ? (int) ($previous->bill_invoice_id ?? 0) : 0;
         $created = !empty($previous->provider_created_at) ? (int) $previous->provider_created_at : Ledger::providerCreatedAt($latest);
-        $returned = self::reversalMove($previous, $entry, $current, $latest, $kind, $state, $minor, $created, $billId, $key);
+        $returned = self::reversalMove($previous, $entry, $current, $latest, $kind, $state, $minor, $created, $billId, $key, $asked);
         if ($returned === false) return false;
         $values = ['payment_intent_id' => $paymentId, 'allocation_key' => $key, 'kind' => $kind->value,
             'amount_minor' => $minor, 'state' => $state, 'updated_at' => time(),
-            'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null];
+            'provider_created_at' => $created, 'refund_id' => $kind === EntryKind::Refund ? $id : null, 'dispute_id' => $kind === EntryKind::Dispute ? $id : null,
+            'asked_at' => $kind === EntryKind::Dispute ? $asked : null];
         [$bill, $plan] = [[], null];
         if ($billId) {
             $values['bill_invoice_id'] = $billId;
@@ -336,7 +352,7 @@ final class Observations
     }
 
     /** False when the stored outcome stays as it is (it may still gain facts), otherwise what Stripe gave back since an earlier loss. */
-    private static function reversalMove(?object $previous, $entry, $current, object $latest, EntryKind $kind, string $state, int $minor, $created, int $billId, string $key): int|false
+    private static function reversalMove(?object $previous, $entry, $current, object $latest, EntryKind $kind, string $state, int $minor, $created, int $billId, string $key, int $asked): int|false
     {
         $returned = 0;
         if ($previous) {
@@ -353,7 +369,10 @@ final class Observations
             if ($previous->state === 'lost' && $state === 'lost') $returned = max(0, (int) $previous->amount_minor - $minor);
             // Older wins kept the bill link but never reconciled the bill. Repair one on its next verified delivery.
             if ($previous->state === $state && ($state === 'lost' ? !$returned : (int) $previous->amount_minor === $minor) && (!$billId || $previous->notice_key)) {
-                if ($kind === EntryKind::Dispute) Disputes::storeFacts($current, $latest, $key, $state);
+                if ($kind === EntryKind::Dispute) {
+                    $entry->update(['asked_at' => $asked]);
+                    Disputes::storeFacts($current, $latest, $key, $state);
+                }
                 return false;
             }
         }

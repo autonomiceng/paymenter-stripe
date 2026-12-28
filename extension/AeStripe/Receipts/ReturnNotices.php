@@ -35,24 +35,26 @@ final class ReturnNotices
      */
     private static function wholeInvoice(Invoice $invoice, array $receipt, string $key): ?string
     {
-        // The items' total: the invoice total also counts the credit note this refund has already posted.
-        $issued = 0; $named = [];
-        foreach ($invoice->items as $item) {
-            $issued += Money::toMinorUnits($item->price, $receipt['currency']) * (int) $item->quantity;
-            if ($item->price > 0 && ($name = self::itemName($item)) !== '') $named[] = $name;
-        }
         // Only a return of everything this payment received, when that payment was exactly the items, covers every item.
-        if ($key === 'excess' || !$named || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']
-            || $receipt['received_minor'] !== $issued) return null;
+        if ($key === 'excess' || $receipt['allocations'][$key]['amount_minor'] !== $receipt['received_minor']) return null;
+        // The items' total: the invoice total also counts the credit note this refund has already posted.
+        if ($receipt['received_minor'] !== $invoice->items->sum(fn ($item) => Money::toMinorUnits($item->price, $receipt['currency']) * (int) $item->quantity)) return null;
+        $named = $invoice->items->filter(fn ($item) => $item->price > 0)->map(fn ($item) => self::itemName($item, $invoice))->filter()->values();
+        if ($named->isEmpty()) return null;
         $others = count($named) - 1;
         return $named[0]
             . match ($others) { 0 => '', 1 => ' and 1 other item', default => ' and ' . $others . ' other items' };
     }
 
-    /** "Gold Web Hosting (example.com)" for a service, which the line's own text repeats with its term; else that text. */
-    private static function itemName($item): string
+    /**
+     * "Gold Web Hosting (example.com)" for a service, which the line's own text repeats with its term; else that text. Also
+     * once staff moved the service to another customer: its present name can be their domain.
+     */
+    private static function itemName($item, Invoice $invoice): string
     {
-        return $item->reference instanceof Service ? Disputes::serviceName($item->reference) : rtrim(trim((string) $item->description), '.');
+        $service = $item->reference;
+        return $service instanceof Service && (int) $service->user_id === (int) $invoice->user_id
+            ? Disputes::serviceName($service) : rtrim(trim((string) $item->description), '.');
     }
 
     /**
@@ -118,8 +120,11 @@ final class ReturnNotices
             $whole = self::wholeInvoice($current, $receipt, $key);
             // The invoice's owner returns money only for an order it closed (docs/receipt-returns.md), so its return means the
             // order was cancelled. Excess and staff refunds have other reasons. A renewal line has no service to name it.
-            $order = $key === 'excess' || Ledger::isStaffReturn($key) ? null
-                : DomainsRenewal::cancelledOrder($current, $a['amount_minor'], $receipt['currency']) ?? $whole;
+            $order = null;
+            if ($key !== 'excess' && !Ledger::isStaffReturn($key)) {
+                $line = DomainsRenewal::cancelledOrder($current, $a['amount_minor'], $receipt['currency']);
+                $order = ($line ? self::itemName($line, $current) : '') ?: $whole;
+            }
             $invoice = self::invoiceInWords($current);
             $notice = $said === 'refunded' ? self::refundSent($user, $current, $receipt, $a['amount_minor'], $order, $whole)
                 : ['user_id' => $user->id, 'invoice_id' => $current->id, 'url' => route('invoices.show', $current)] + match ($said) {
