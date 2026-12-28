@@ -178,7 +178,7 @@ is retried by the webhook or the saved-card notice retry.
 
 ## Renewal timing
 
-The default is collection at issue. With **On its due date**, only newly issued renewals
+The default is collection at issue. With **On the invoice due date**, only newly issued renewals
 wait for 9 a.m. on the due date. The five-minute worker catches up after downtime.
 An optional `Contracts/RenewalCalendar` supplies the zone and a service's due day.
 Without it the shop zone and service expiry day apply. The term end stays separate.

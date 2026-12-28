@@ -1,25 +1,25 @@
 # Settings and behavior
 
-- **Stripe restricted API key**: encrypted server key. Grant the resource permissions
+- **Restricted key**: encrypted server key. Grant the resource permissions
   below and confirm access in a test account. This fork pins `2026-12-16.endive`.
-- **Stripe publishable key**: same account and test/live mode as the server key.
+- **Publishable key**: same account and test/live mode as the server key.
 - **Send address, phone and company name to Stripe**: off by default. Sent only when AE Stripe creates the
   customer in Stripe; the company name becomes the customer's description. Stripe Tax can use the address. Customer creation failures stop checkout
   rather than falling back to an anonymous PaymentIntent.
-- **Charge Auto Pay** defaults to **When the invoice is issued**. **On its due date** schedules new
-  renewals for 9 a.m. in the host calendar's customer zone or shop time. Install a compatible Domains
+- **Charge saved cards** sets when Auto Pay charges. The default is **When the invoice is issued**. **On the invoice
+  due date** schedules new renewals for 9 a.m. in the host calendar's customer zone or shop time. Install a compatible Domains
   issuer before enabling it for domain renewals. See [timing and cutoffs](auto-pay.md#renewal-timing).
 - **Days between tries** sets the wait after a temporary Auto Pay refusal for new hosting renewals and
   for domain renewals collected on their due date. Choose 1 to 7 whole days. The default is 2. Auto Pay tries up to
   three more times before the [cutoff](auto-pay.md#renewal-timing). Existing schedules keep their interval. Domain
   renewals collected at issue keep 48 hours.
-- **Request 3D Secure for customer payments**: which payments a customer makes set
+- **3D Secure**: which payments a customer makes set
   `payment_method_options[card][request_three_d_secure]=any` on the PaymentIntent. Automatic charges and staff payments
   never do, since no customer is there to answer.
   - *Domains or large payments*, the default: an invoice for a domain registration or transfer, or any payment
-    for more than **Large payments are those over** (200 by default, at least 1). The amount is compared in the
+    for more than the **Large payments are over** amount (200 by default, at least 1). The amount is compared in the
     invoice's own currency, with no conversion, and shows only with this choice.
-  - *Every payment the customer makes*.
+  - *Every payment* the customer makes.
   - *Let Stripe and the bank decide*: AE Stripe never asks; the bank, Stripe or your Radar rules still can.
 
   A saved-card payment that asks confirms with
@@ -27,14 +27,14 @@
   than in notices. Their Pay of the same payment (same card, the balance still due, the same Auto Pay choice) opens an
   unfinished step again, or finishes one that passed; any other Pay of theirs cancels it first, and one quoting a balance
   no longer due is refused. A staff payment waits until it ends.
-- **Customer fee for a lost dispute (invoice currency)**: blank by default. Blank or 0 adds nothing. When a dispute is lost and Stripe
+- **Lost dispute fee**: blank by default. Blank or 0 adds nothing. When a dispute is lost and Stripe
   charged a fee for it, the new invoice that bills the loss gets a second line, Dispute fee, for this amount in the
   invoice's own currency, with no conversion. See
   [refund and dispute observations](receipt-returns.md#refund-and-dispute-observations) for when none is added.
-- **Stripe webhook signing secret**: encrypted endpoint signing secret; never expose it
+- **Webhook secret**: the endpoint's signing secret in Stripe, stored encrypted; never expose it
   in browser markup. CustomerSession and intent client secrets are user-scoped
   capabilities supplied only to the invoice owner.
-- **Revoke previous signing secrets**: off, and cleared after each save. If a secret leaked, save its replacement
+- **Stop accepting the old secret on save**: off, and cleared after each save. If a secret leaked, save its replacement
   with this checked to stop accepting every earlier secret at once instead of after the
   [overlap](verification.md#webhook-continuity).
 - The gateway editor never sends a saved API key or signing secret to the page. Both fields
@@ -69,7 +69,7 @@ installed Stripe Gateway key against AE Stripe's saved account.
 The Payment Element and account setup offer only a new card and Link, the methods saved payments
 and Auto Pay can charge later. Link must stay on in the Stripe Dashboard (it is on by default).
 Link shows as a small button with only its mark, so the main button stays the obvious action. On the
-invoice it always sits below Pay. **Link wallet on the Add card form** decides where it sits in account setup. By default
+invoice it always sits below Pay. **Link wallet** decides where it sits in account setup. By default
 that form offers two choices: the Link wallet first, then "or add a card" and the card fields with Save card. The
 other choices put Link inside the card fields, with or without the customer's email filled in.
 Stripe's card terms are hidden because the form's own consent line covers saving.

@@ -128,12 +128,12 @@ final class Settings
         $savedKey = (string) ($secrets['stripe_secret_key'] ?? '');
         $savedWebhookSecret = (string) ($secrets['stripe_webhook_secret'] ?? '');
         $webhookDescription = ($state['mode'] ?? null) === 'test' && ($state['delivery'] ?? null) === 'stripe_cli'
-            ? 'Webhooks: Stripe CLI forwarding (test mode)' : ($savedWebhookSecret === '' ? 'Created automatically for a new webhook.' : '');
+            ? 'Webhooks: Stripe CLI forwarding (test mode)' : 'Proves that payment updates come from Stripe. Change it here only after changing it in Stripe.';
         return [
             [
                 'name' => 'stripe_secret_key',
-                'label' => 'Stripe restricted API key',
-                'placeholder' => $savedKey === '' ? 'Enter your restricted API key' : $this->savedSecretPlaceholder($savedKey),
+                'label' => 'Restricted key',
+                'placeholder' => $savedKey === '' ? 'rk_…' : $this->savedSecretPlaceholder($savedKey),
                 'type' => 'password',
                 'encrypted' => true,
                 // One link for both keys: they sit side by side and come from the same Stripe page. Lazy, like a hint.
@@ -145,8 +145,8 @@ final class Settings
             ],
             [
                 'name' => 'stripe_publishable_key',
-                'label' => 'Stripe publishable key',
-                'placeholder' => 'Enter your publishable key',
+                'label' => 'Publishable key',
+                'placeholder' => 'pk_…',
                 'type' => 'text',
                 'required' => true,
             ],
@@ -154,14 +154,14 @@ final class Settings
                 'name' => 'stripe_send_address',
                 'label' => 'Send address, phone and company name to Stripe',
                 'type' => 'checkbox',
-                'description' => 'Only when creating a customer in Stripe.',
+                'description' => 'For customers new to Stripe. Name and email always go.',
                 'required' => false,
             ],
             [
                 'name' => 'auto_pay_timing',
-                'label' => 'Charge Auto Pay',
+                'label' => 'Charge saved cards',
                 'type' => 'select',
-                'options' => ['issue' => 'When the invoice is issued', 'due' => 'On its due date'],
+                'options' => ['issue' => 'When the invoice is issued', 'due' => 'On the invoice due date'],
                 'default' => 'issue',
                 'required' => false,
             ],
@@ -172,13 +172,14 @@ final class Settings
                 'min_value' => 1,
                 'max_value' => 7,
                 'default' => Renewals::RENEWAL_RETRY_DAYS,
-                'description' => 'Only temporary refusals get up to three more tries.',
+                'description' => 'Auto Pay tries up to 3 more times, only after a temporary decline.',
                 'required' => true,
             ],
             [
                 'name' => 'stripe_link_display',
-                'label' => 'Link wallet on the Add card form',
+                'label' => 'Link wallet',
                 'type' => 'select',
+                'description' => 'Stripe’s saved cards, on the Add card form. The payment page always offers Link.',
                 'options' => ['above_card' => 'Button above the card fields', 'inside_card' => 'Inside the card fields',
                     'inside_card_with_email' => 'In the card fields, email prefilled'],
                 'default' => 'above_card',
@@ -186,38 +187,42 @@ final class Settings
             ],
             [
                 'name' => 'stripe_3ds_when',
-                'label' => 'Request 3D Secure for customer payments',
+                'label' => '3D Secure',
                 'type' => 'select',
-                'options' => ['domain_and_large_payments' => 'Domains or large payments (default)',
-                    'every_payment' => 'Every payment the customer makes', 'bank_decides' => 'Let Stripe and the bank decide'],
+                'options' => ['domain_and_large_payments' => 'Domains or large payments',
+                    'every_payment' => 'Every payment', 'bank_decides' => 'Let Stripe and the bank decide'],
                 'default' => 'domain_and_large_payments',
                 'live' => true,
-                'description' => fn ($get) => $get('settings.stripe_3ds_when') === 'domain_and_large_payments'
-                    ? 'Domain registrations and transfers qualify at any amount.' : null,
+                'description' => fn ($get) => match ($get('settings.stripe_3ds_when')) {
+                    'domain_and_large_payments' => 'The customer’s bank can ask them to confirm. Domain registrations and transfers count at any amount.',
+                    'every_payment' => 'The customer’s bank can ask them to confirm.',
+                    default => null,
+                },
                 'required' => false,
             ],
             // Shown only for the choice that reads it (configureFields).
             [
                 'name' => 'stripe_3ds_over',
-                'label' => 'Large payments are those over',
+                'label' => 'Large payments are over',
                 'type' => 'number',
                 'min_value' => 1,
                 'default' => self::THREE_D_SECURE_OVER,
-                'description' => 'In the invoice currency, without conversion.',
+                'description' => 'In the invoice currency.',
                 'required' => true,
             ],
             [
                 'name' => 'stripe_dispute_fee',
-                'label' => 'Customer fee for a lost dispute (invoice currency)',
+                'label' => 'Lost dispute fee',
+                'placeholder' => '0',
                 'type' => 'number',
                 'min_value' => 0,
-                'description' => 'New invoices only, if Stripe charged a fee. Blank or 0 adds nothing.',
+                'description' => 'The customer pays it on the invoice for a lost dispute, if Stripe charged a fee. In the invoice currency.',
                 'required' => false,
             ],
             [
                 'name' => 'stripe_webhook_secret',
-                'label' => 'Stripe webhook signing secret',
-                'placeholder' => $savedWebhookSecret === '' ? null : $this->savedSecretPlaceholder($savedWebhookSecret),
+                'label' => 'Webhook secret',
+                'placeholder' => $savedWebhookSecret === '' ? 'Created when you save' : $this->savedSecretPlaceholder($savedWebhookSecret),
                 'type' => 'password',
                 'encrypted' => true,
                 'description' => $webhookDescription,
@@ -225,9 +230,9 @@ final class Settings
             ],
             [
                 'name' => 'stripe_revoke_previous_secrets',
-                'label' => 'Revoke previous signing secrets',
+                'label' => 'Stop accepting the old secret on save',
                 'type' => 'checkbox',
-                'description' => 'Stops accepting old secrets on save. Resets after saving.',
+                'description' => 'Otherwise it works for 72 hours after Stripe starts using the new one.',
                 'required' => false,
             ],
             // Read only: core shows a placeholder's label as its text. Lazy, like the key hint.
@@ -239,7 +244,7 @@ final class Settings
     public static function libraryLine(): \Illuminate\Support\HtmlString
     {
         $version = \Paymenter\Extensions\Gateways\AeStripe\Sdk\Lib\Stripe::VERSION;
-        return new \Illuminate\Support\HtmlString('stripe-php ' . e($version) . ' with Stripe API version '
+        return new \Illuminate\Support\HtmlString('stripe-php ' . e($version) . ', Stripe API '
             . e(\Paymenter\Extensions\Gateways\AeStripe\StripeRequest::API_VERSION) . '. '
             . self::externalLink('https://github.com/stripe/stripe-php/releases/tag/v' . rawurlencode($version), 'Release notes', arrow: false));
     }
