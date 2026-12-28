@@ -128,21 +128,39 @@ $pay($invoice, function () use (&$intents, $id, $page, $waits, $assert, $words) 
 });
 $assert($confirms() === $before + 2, 'The replacement is sent once.');
 
-// The page looks between the new payment's row and its id at Stripe: the old payment's end is no news of the new one.
+// The page looks between the new payment's row and its send. As on a fresh page, a payment that was not sent keeps nothing away,
+// and the old payment's end is no news of it.
 [$invoice, $before] = [$bill(), $confirms()];
 $pay($invoice);
 $page = $load($invoice);
-[$answer, $creating] = ['succeeded', function () use ($page, $invoice, $waits, $assert, $words) {
-    $assert(array_key_exists('intent_id', $row = checkoutCommand($invoice)) && $row['intent_id'] === null, 'The new payment has no id yet.');
-    foreach ([1, 2] as $look) {
-        $page->call('checkPaymentStatus');
-        $assert($waits($page) && !$words($page), "Look $look: a new payment without an id is not told as the old one: " . json_encode($words($page)));
-    }
+[$answer, $creating] = ['succeeded', function () use ($page, $load, $invoice, $payShown, $assert, $words) {
+    $assert(array_key_exists('sent_at', $row = checkoutCommand($invoice)) && $row['sent_at'] === null, 'The new payment is not sent yet.');
+    $page->call('checkPaymentStatus');
+    $assert($payShown($page) && !str_contains($page->html(), 'checkPaymentStatus') && $payShown($load($invoice)), 'An older tab offers Pay beside an unsent payment, as a fresh page does.');
+    $assert(!$words($page), 'A new payment is not told as the old one: ' . json_encode($words($page)));
 }];
 $pay($invoice);
 $creating = null;
+$assert($payments($invoice) === 1 && $confirms() === $before + 2, 'The new payment is sent once.');
+
+// The new payment is already at its bank check. A fresh page looks once more before it offers Pay, and so does the older tab.
+[$answer, $invoice] = ['requires_action', $bill()];
+$pay($invoice);
+$page = $load($invoice);
+seedCheckoutCommand($invoice, ['key' => 'checkout_other_tab']);
 $page->call('checkPaymentStatus');
-$assert($words($page) === [__('invoices.invoice_paid')] && $confirms() === $before + 2, 'The page then tells the new payment as paid.');
+$assert($waits($page) && !$words($page) && $waits($load($invoice)), 'An older tab waits for a recent bank check, as a fresh page does.');
+
+// Stripe cancelled the payment at its bank check, and removing it here breaks once. The page says nothing until it is gone.
+[$answer, $invoice] = ['requires_action', $bill()];
+$id = $pay($invoice)['intent'];
+$page = $load($invoice);
+$apply($id, 'canceled');
+Illuminate\Support\Facades\DB::unprepared("CREATE TRIGGER fixture_keep BEFORE DELETE ON ae_stripe_attempts BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END");
+try { $page->call('checkPaymentStatus'); } finally { Illuminate\Support\Facades\DB::unprepared('DROP TRIGGER fixture_keep'); }
+$assert(checkoutCommand($invoice) !== null && $waits($page) && !$words($page), 'A cancelled payment that is still stored keeps the page waiting: ' . json_encode($words($page)));
+$page->call('checkPaymentStatus');
+$assert(checkoutCommand($invoice) === null && $words($page) === [Rules::NOT_CHARGED] && $payShown($page), 'The next look ends it, says so and brings Pay back.');
 
 // The money is on its way and no webhook has said so: Pay stays away, before and after Stripe's answer reaches the page.
 [$answer, $invoice, $before, $page] = ['processing', $bill(), $confirms(), null];
