@@ -213,6 +213,21 @@ same('Only the refund of exactly the cancelled domain\'s share names the domain'
 check(str_contains($sentences[0], e($i->number)), 'A refund that names no order names its invoice in the sentence');
 check(!array_filter(['$12.41', 'returned.example', e($i->number)], fn ($fact) => !str_contains($sentences[1], $fact)),
     'The refund of a cancelled order names its amount, domain and invoice in the sentence');
+// Staff moved the service to another customer. Its present domain is that customer's, so the invoice's own words name it.
+foreach (['hosting' => true, 'a cancelled domain' => false] as $what => $isHosting) {
+    Illuminate\Support\Facades\Mail::fake();
+    [$i, $s] = $withPayment(2000, 20);
+    $moved = nativeService();
+    if (!$isHosting) $moved->update(['product_id' => $domain->product_id]);
+    $moved->properties()->create(['key' => 'domain', 'value' => 'private.example']);
+    $i->items()->first()->update(['description' => 'As it was billed', 'reference_type' => App\Models\Service::class, 'reference_id' => $moved->id]);
+    $moved->fresh()->update(['user_id' => 99] + ($isHosting ? [] : ['status' => 'cancelled']));
+    $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', 'domains:moved', 2000);
+    $drainReturnMail();
+    $told = implode(' ', [...array_column($noticesTo($owner->id), 'body'), ...Illuminate\Support\Facades\Mail::sent(App\Mail\SystemMail::class)->map(fn ($mail) => $mail->mail['body'])]);
+    same("A refund of $what that another customer has now says what was billed", [true, false],
+        [substr_count($told, 'As it was billed') >= 2, str_contains($told, 'private.example')]);
+}
 // A staff refund of the whole invoice in every state it can reach: each notice says the amount and the invoice.
 Illuminate\Support\Facades\Mail::fake();
 [$i, $s] = $withPayment(2000, 20);

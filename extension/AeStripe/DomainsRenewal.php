@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use App\Models\Service;
+use App\Models\{InvoiceItem, Service};
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Money;
@@ -38,12 +38,12 @@ final class DomainsRenewal
     }
 
     /**
-     * The domain whose cancelled order a return of $minor gave back: the invoice's only cancelled domain, when it was all the
+     * The line whose cancelled order a return of $minor gave back: the invoice's only cancelled domain, when it was all the
      * invoice charged for or the return is exactly the line's share. The share is the credit note Domains puts on the invoice
      * for the line, after any earlier notes, before it returns the money. Null otherwise. Why it was cancelled is not known
      * here: Domains cancels a refused registration, a refused transfer and an order staff closed the same way.
      */
-    public static function cancelledOrder($invoice, int $minor, string $currency): ?string
+    public static function cancelledOrder($invoice, int $minor, string $currency): ?InvoiceItem
     {
         $cancelled = self::domainServices($invoice)->whereStrict('status', Service::STATUS_CANCELLED)->values();
         if (count($cancelled) !== 1) return null;
@@ -51,7 +51,7 @@ final class DomainsRenewal
         $line = $priced->first(fn ($item) => $item->reference_type === (new Service)->getMorphClass() && $item->reference_id == $cancelled[0]->id);
         if (!$line) return null;
         $share = $invoice->adjustmentNotes()->where('type', 'credit')->where('status', 'active')->where('description', 'Waived domain line #' . $line->id)->value('amount');
-        return $priced->count() === 1 || Money::toMinorUnits($share ?? 0, $currency) === -$minor ? self::domain($cancelled[0]) : null;
+        return $priced->count() === 1 || Money::toMinorUnits($share ?? 0, $currency) === -$minor ? $line : null;
     }
 
     /** Keep line order and repeated references. Two cancelled lines cannot identify a single cancelled order. */
