@@ -28,7 +28,6 @@ function render(name, linkDisplay = 'above_card', businessName = 'Fixture Hostin
         .replace('{!! file_get_contents(\\Paymenter\\Extensions\\Gateways\\AeStripe\\AeStripe::FORM_SCRIPT) !!}', () => formScript)
         .replace(/@if\(config\('settings.tos'\)\)[\s\S]*?@endif/g, '')
         .replace(/@js\(route\('([^']+)'\)\)/g, (_, route) => JSON.stringify('/' + route))
-        .replace("@js(route('invoices.show', $invoice) . '?checkPayment=true')", "'/return'")
         .replace("@js(route('invoices.show', $invoice))", JSON.stringify(destination))
         .replace('@js(csrf_token())', "'fixture-csrf'")
         .replaceAll('@js($stripePublishableKey)', "'fixture-key'")
@@ -378,7 +377,7 @@ try {
                 await submitForm();
             }
             await page.waitForURL(url => url.origin === 'https://example.com' && url.pathname === '/return');
-            assert.equal(page.url(), 'https://example.com/return?checkPayment=true&saved_notice=' + 'a'.repeat(32),
+            assert.equal(page.url(), 'https://example.com/return?saved_notice=' + 'a'.repeat(32),
                 'The checkout-tab notice token reaches the invoice destination');
             assert.equal(new Set(requests.map(r => r.saved_notice)).size, 1, 'Authentication keeps the same checkout-tab token');
             assert.deepEqual(actions, [{clientSecret: 'fixture-secret'}]);
@@ -522,7 +521,7 @@ try {
         await page.waitForFunction(() => !document.querySelector('#submit').disabled);
         await submitForm();
         const expected = new URL(destination);
-        expected.searchParams.set('checkPayment', 'true'); expected.searchParams.set('saved_notice', 'b'.repeat(32));
+        expected.searchParams.set('saved_notice', 'b'.repeat(32));
         await page.waitForURL(expected.toString());
     }
     await loading({page, until, openFixture, tick, forms, browser, render, installStripe});

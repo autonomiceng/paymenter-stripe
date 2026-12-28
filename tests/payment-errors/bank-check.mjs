@@ -7,7 +7,7 @@ export default async function ({page, openFixture, tick, views, formScript, bank
     // A saved-card Pay that needs the bank: Payments/Checkout.php sends this expression in the Livewire response, and
     // Livewire runs it with the component's $wire in scope, as below (the fixture page's $wire is window.wire).
     const bankScript = readFileSync(new URL('../js/bank-check.js', views), 'utf8');
-    const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12?checkPayment=true', card: '01CARD',
+    const check = {key: 'pk_fixture', secret: 'fixture-secret', url: '/confirm', csrf: 'fixture-csrf', paid: 'https://example.com/invoices/12', card: '01CARD',
         body: {invoice: 12, intent: 'fixture-intent', amount: 25000, save: false, auto_pay: false}};
     const runBankCheck = (page, check) => page.evaluate(expression => new (Object.getPrototypeOf(async function () {}).constructor)(['scope'],
         `with (scope) { let __result = ${expression}; return __result }`)({$wire: window.wire}),

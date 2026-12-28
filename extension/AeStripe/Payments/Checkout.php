@@ -40,7 +40,7 @@ final class Checkout
         if (!Commands::ownerPays($invoice, $request)) return new BankCheckException(self::BANK_CHECK);
         $check = ['key' => $this->settings->config('stripe_publishable_key'), 'secret' => $intent->client_secret,
             'url' => route('extensions.gateways.ae-stripe.confirm'), 'csrf' => csrf_token(),
-            'paid' => route('invoices.show', $invoice) . '?checkPayment=true', 'card' => $card->ulid,
+            'paid' => route('invoices.show', $invoice), 'card' => $card->ulid,
             // This Pay's own saving and Auto Pay choice: the confirm route refuses one the payment did not start with.
             'body' => ['invoice' => (int) $invoice->id, 'intent' => $intent->id, 'amount' => (int) $intent->amount,
                 'save' => ($request->metadata['ae_stripe_consent'] ?? null) === '1', 'auto_pay' => Account::autoPayOptIn($request->metadata)]];

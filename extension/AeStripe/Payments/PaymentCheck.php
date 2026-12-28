@@ -10,17 +10,17 @@ use App\Livewire\Invoices\Show;
 use Illuminate\Support\Facades\Auth;
 
 /**
- * The invoice page while a sent payment waits for its answer or its money, as after a reload during Pay. It uses core's
- * own waiting state, which hides Pay and polls checkPaymentStatus. Each poll reads the stored payment, then asks Stripe
- * only while the answer can still change, and sends no charge. The wait ends when Pay is allowed again
- * (Attempt::paymentBlock), when staff must review the payment, or after WATCH_SECONDS.
+ * The invoice page while a sent payment waits for its answer or its money, as after a reload during Pay. The stored
+ * payment alone decides whether that wait hides Pay (Attempt::paymentBlock). The page is drawn as core's own wait and
+ * polls checkPaymentStatus with it, but core's checkPayment flag is only read here: it may be another gateway's wait.
+ * Each poll asks Stripe while the answer can still change, and sends no charge.
  */
 final class PaymentCheck
 {
     /** Recovery cancels an unanswered send after half of this, on its next five-minute run. A page left open asks no longer. */
     private const WATCH_SECONDS = 2 * Rules::SEND_ANSWER_SECONDS;
     private const WATCH = 'aeStripeWatchPayment';
-    /** The payment the page asks about (id, null once it stopped asking), since when, and its words in place of core's. */
+    /** The payment the page waits for: its id, since when, its block and whether the page still asks. */
     private const WAIT = 'aeStripePaymentWait';
 
     public function __construct(private Client $client, private Intents $intents) {}
@@ -36,31 +36,36 @@ final class PaymentCheck
 
     public function beforeRender(object $component, $view): void
     {
-        $watch = \Livewire\store($component)->get(self::WATCH);
-        if (!$watch || $component->invoice->status !== 'pending' || Auth::id() != $component->invoice->user_id) return;
-        $attempt = Attempt::find($component->invoice->user, $component->invoice);
-        // The bank check can pass just before a reload, with Stripe charging the card. A page core already keeps waiting
-        // may wait for another gateway, whose payment a finished check here says nothing about.
-        $checked = $watch === 'load' && !$component->checkPayment && $attempt?->state === AttemptState::Action && $attempt->by_customer
-            && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS;
-        $block = self::block($attempt) ?? ($checked ? 'checking' : null);
-        if (!$block) return;
-        \Livewire\store($component)->set(self::WAIT, self::wait($block, $attempt->intent_id, time()));
-        // A reload keeps ?pay in the address, and the payment window it opens would offer a second payment.
-        [$component->checkPayment, $component->showPayModal] = [true, false];
-        // Livewire has already read the page's properties for this render.
-        $view->with(['checkPayment' => true, 'showPayModal' => false]);
+        $store = \Livewire\store($component);
+        if (($watch = $store->get(self::WATCH)) && $component->invoice->status === 'pending' && Auth::id() == $component->invoice->user_id) {
+            $attempt = Attempt::find($component->invoice->user, $component->invoice);
+            // The bank check can pass just before a reload, with Stripe charging the card.
+            $checked = $watch === 'load' && $attempt?->state === AttemptState::Action && $attempt->by_customer
+                && $attempt->sent_at > time() - Rules::SEND_ANSWER_SECONDS;
+            if ($block = self::block($attempt) ?? ($checked ? 'checking' : null)) {
+                $store->set(self::WAIT, self::wait($attempt->intent_id, time(), $block));
+                // A reload keeps ?pay in the address, and the payment window it opens would offer a second payment.
+                $component->showPayModal = false;
+            }
+        }
+        if ($store->get(self::WAIT)) $view->with(['checkPayment' => true, 'showPayModal' => false]);
     }
 
-    /** Core's waiting state always says the payment is processing, and always polls. A wait that ended drops the poll and the spinner beside its words. */
+    /** Core's wait always says the payment is processing. One that stopped asking drops the spinner beside its words, and the poll unless core waits too. */
     public function words(object $component, string $html): string
     {
         if (!$wait = \Livewire\store($component)->get(self::WAIT)) return $html;
-        if ($wait['words']) $html = str_replace(e(__('invoices.payment_processing')), e(__($wait['words'])), $html);
-        if ($wait['id']) return $html;
+        $words = e(__(match ($wait['block']) {
+            'review' => Rules::UNDER_REVIEW,
+            'processing' => $wait['asks'] ? 'invoices.payment_processing' : Rules::PROCESSING,
+            default => $wait['asks'] ? 'Checking payment' : Rules::CHECKING,
+        }));
+        $html = str_replace(e(__('invoices.payment_processing')), $words, $html);
+        if ($wait['asks']) return $html;
+        if (!$component->checkPayment) $html = preg_replace('~\swire:poll[\w.-]*="checkPaymentStatus"~', '', $html) ?? $html;
         $spinner = '<svg\b[^>]*\banimate-spin\b[^>]*>(?:(?!</svg>).)*</svg>';
-        $words = preg_quote(e(__($wait['words'])), '~');
-        return preg_replace(['~\swire:poll[\w.-]*="checkPaymentStatus"~', "~$spinner(\s*(?:<p>\s*)?$words)~s", "~($words\s*)$spinner~s"], ['', '$1', '$1'], $html) ?? $html;
+        $words = preg_quote($words, '~');
+        return preg_replace(["~$spinner(\s*(?:<p>\s*)?$words)~s", "~($words\s*)$spinner~s"], '$1', $html) ?? $html;
     }
 
     public function hydrate(object $component, array $memo): void
@@ -73,21 +78,33 @@ final class PaymentCheck
         if ($wait = \Livewire\store($component)->get(self::WAIT)) $context->addMemo(self::WAIT, $wait);
     }
 
-    /**
-     * Runs before core's poll reads the invoice; core itself announces a paid one. True when the page must draw its wait
-     * again, which core's poll skips.
-     */
+    /** Before core's own check. True when core must not run now: the wait is only ours, or its words changed and core would skip the redraw. */
     public function poll(object $component): bool
     {
         $wait = \Livewire\store($component)->get(self::WAIT);
-        if (!isset($wait['id']) || !$component instanceof Show || Auth::id() != $component->invoice->user_id) return false;
-        $invoice = $component->invoice->fresh();
+        if (!$wait || !$component instanceof Show || Auth::id() != $component->invoice->user_id) return false;
+        $alone = !$component->checkPayment;
+        if (!$wait['asks']) return $alone;
+        // Core sees only failures after its first check, so that one comes before a failure recorded here.
+        if (!$alone && !$component->lastChecked) return false;
+        [$next, $told] = $this->check($component->invoice->refresh(), $wait);
+        \Livewire\store($component)->set(self::WAIT, $next);
+        if ($next) return $alone || $next !== $wait;
+        if ($component->invoice->refresh()->status !== 'pending') return false; // Core announces a paid invoice.
+        if ($alone && $told) $component->notify($told, $told === Rules::BANK_CHECK_OPEN ? 'info' : 'error');
+        return true;
+    }
+
+    /** The wait after one look at the stored payment and Stripe, or null with what to tell the customer once Pay is allowed. */
+    private function check($invoice, array $wait): array
+    {
         $attempt = Attempt::find($invoice->user, $invoice);
         // Another tab may have replaced the payment: the wait then follows the new one.
         $id = $attempt->intent_id ?? $wait['id'];
         $since = $id === $wait['id'] ? $wait['since'] : time();
+        if ($invoice->status !== 'pending') return [null, null];
         $outcome = null;
-        if ($invoice->status === 'pending' && self::block($attempt) !== 'review' && !self::late($since) && BundledGateway::recordsPayments()) {
+        if (self::wait($id, $since, self::block($attempt) ?? 'checking')['asks'] && BundledGateway::recordsPayments()) {
             try {
                 $outcome = $this->intents->observeIntent($invoice, IntentFact::of($this->client->request('get', '/payment_intents/' . $id), $id));
             } catch (RequestException | DisplayException) {
@@ -97,30 +114,15 @@ final class PaymentCheck
             }
             $attempt = Attempt::find($invoice->user, $invoice);
         }
-        $ended = in_array($outcome, [Outcome::Declined, Outcome::Released], true) && ($attempt->intent_id ?? $id) === $id;
-        $block = $ended ? null : self::block($attempt) ?? match (true) {
+        if (in_array($outcome, [Outcome::Declined, Outcome::Released], true) && ($attempt->intent_id ?? $id) === $id) return [null, Rules::NOT_CHARGED];
+        $block = self::block($attempt) ?? match (true) {
             $outcome === Outcome::Funds => 'processing',
             $outcome === null && $attempt !== null => 'checking',
             default => null,
         };
-        $status = $invoice->fresh()->status;
-        if ($block && $status === 'pending') {
-            $next = self::wait($block, $attempt->intent_id ?? $id, $since);
-            \Livewire\store($component)->set(self::WAIT, $next);
-            return $next['words'] !== $wait['words'];
-        }
-        \Livewire\store($component)->set(self::WAIT, null);
-        if ($status === 'paid') return false;
-        // Core would add its own words for a failed payment seen since its last check.
-        [$component->checkPayment, $component->lastChecked] = [false, null];
-        if ($status !== 'pending') return false;
-        // Core waits again, with no end, on a reload that still has ?checkPayment.
-        $component->js("const url = new URL(location.href); url.searchParams.delete('checkPayment'); history.replaceState(history.state, '', url)");
-        if ($outcome === Outcome::Hold) $component->notify(Rules::REVIEW, 'error');
-        // The tab that opened the bank check can still finish it.
-        elseif ($attempt?->state === AttemptState::Action) $component->notify(Rules::BANK_CHECK_OPEN, 'info');
-        elseif ($ended) $component->notify(Rules::NOT_CHARGED, 'error');
-        return false;
+        if ($block) return [self::wait($attempt->intent_id ?? $id, $since, $block), null];
+        // The tab that opened a bank check can still finish it.
+        return [null, $outcome === Outcome::Hold ? Rules::REVIEW : ($attempt?->state === AttemptState::Action ? Rules::BANK_CHECK_OPEN : null)];
     }
 
     /** What keeps Pay away. A sent payment on hold waits for staff, not for Stripe. */
@@ -130,18 +132,8 @@ final class PaymentCheck
         return $block && $attempt->state === AttemptState::Hold ? 'review' : $block;
     }
 
-    private static function wait(string $block, string $id, int $since): array
+    private static function wait(string $id, int $since, string $block): array
     {
-        $late = self::late($since);
-        return ['id' => $late || $block === 'review' ? null : $id, 'since' => $since, 'words' => match ($block) {
-            'review' => Rules::UNDER_REVIEW,
-            'processing' => $late ? Rules::PROCESSING : null,
-            default => $late ? Rules::CHECKING : 'Checking payment',
-        }];
-    }
-
-    private static function late(int $since): bool
-    {
-        return $since <= time() - self::WATCH_SECONDS;
+        return ['id' => $id, 'since' => $since, 'block' => $block, 'asks' => $block !== 'review' && $since > time() - self::WATCH_SECONDS];
     }
 }

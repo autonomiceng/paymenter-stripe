@@ -45,7 +45,7 @@ final class AfterPayment
     public function savedMethodDestination($invoice, ?string $token): string
     {
         $url = route('invoices.show', $invoice);
-        return $url . (str_contains($url, '?') ? '&' : '?') . http_build_query(['checkPayment' => 'true', 'saved_notice' => $token]);
+        return $token ? $url . (str_contains($url, '?') ? '&' : '?') . http_build_query(['saved_notice' => $token]) : $url;
     }
 
     public function savePaidMethod($intent, $recoveryNotice = null)

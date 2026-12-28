@@ -250,7 +250,6 @@ async function initializePaymentForm() {
                         }
                         if (['succeeded', 'processing', 'requires_capture'].includes(result.status)) {
                             const destination = new URL(@js(route('invoices.show', $invoice)), window.location.href);
-                            destination.searchParams.set('checkPayment', 'true');
                             if (result.saved_notice) destination.searchParams.set('saved_notice', result.saved_notice);
                             window.location.assign(destination.toString());
                             return;

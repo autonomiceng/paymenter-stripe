@@ -93,11 +93,13 @@ its batch while Stripe is unreachable. Lookup errors never prove a charge failed
 per key; only staff can restore access.
 
 The invoice page does the same read for its customer. While a sent payment has no answer, its money is on the way or its
-bank check started less than ten minutes ago, `Payments/PaymentCheck.php` starts core's own wait (`checkPayment`): the
-page hides Pay and polls `checkPaymentStatus`. Each poll reads our own record first, then the payment at Stripe while its
-answer can still change. It sends no charge; recording a succeeded one can return an excess, as anywhere. A payment on
-hold shows that we are reviewing it, and any other wait stops asking after 20 minutes. At a Paymenter upgrade, check that
-`Invoices\Show` still has both names and `showPayModal`, which the wait closes.
+bank check started less than ten minutes ago, `Payments/PaymentCheck.php` draws the page as core's own wait: Pay is
+hidden and `checkPaymentStatus` polls. Each poll reads our own record first, then the payment at Stripe while its answer
+can still change. It sends no charge; recording a succeeded one can return an excess, as anywhere. A payment on hold
+shows that we are reviewing it, and any other wait stops asking after 20 minutes. Core's `checkPayment` flag and address
+belong to core and other gateways: we never write them, and our own returns open the plain invoice address. At a
+Paymenter upgrade, check that `Invoices\Show` still has `checkPaymentStatus` and `showPayModal`, and that its view still
+hides Pay on `$checkPayment`.
 
 A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
 after 24. A customer creation counts as abandoned only after 25 hours, because Stripe can finish a request after our

@@ -57,7 +57,8 @@ $confirms = function () use (&$sent) { return count(array_filter($sent, fn ($pat
 $words = fn ($page) => array_map(fn ($event) => $event['params'][0]['message'], $delivered($page));
 $payments = fn ($invoice) => $invoice->transactions()->where('status', 'succeeded')->count();
 $payShown = fn ($page) => str_contains($page->html(), __('invoices.pay_now'));
-$waits = fn ($page, $as = 'Checking payment') => $page->get('checkPayment') && str_contains($page->html(), $as) && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
+// Core's own flag stays off: the wait is drawn from the stored payment.
+$waits = fn ($page, $as = 'Checking payment') => !$page->get('checkPayment') && str_contains($page->html(), $as) && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
 $still = fn ($page, $words) => str_contains($page->html(), e($words)) && !str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page)
     && !preg_match('~' . preg_quote(e($words), '~') . '\s*<svg~', $page->html());
 $reviewed = fn ($page) => $still($page, Rules::UNDER_REVIEW);
@@ -73,11 +74,11 @@ foreach (['succeeded' => __('invoices.invoice_paid'), 'requires_action' => Rules
         $page = $load($invoice);
         $assert($waits($page), 'A page loaded during the send waits for its answer and offers no Pay.');
         $page->call('checkPaymentStatus');
-        $assert($page->get('checkPayment'), 'The wait goes on while Stripe has not answered.');
+        $assert($waits($page), 'The wait goes on while Stripe has not answered.');
     });
     $page->call('checkPaymentStatus');
     $assert($words($page) === [$expected], "Answer $answer is told once: " . json_encode($words($page)));
-    $assert(!$page->get('checkPayment') && $payShown($page) === ($answer !== 'succeeded'), "Answer $answer ends the wait.");
+    $assert(!str_contains($page->html(), 'checkPaymentStatus') && $payShown($page) === ($answer !== 'succeeded'), "Answer $answer ends the wait.");
     $assert($payments($invoice) === (int) ($answer === 'succeeded') && $confirms() === $before + 1, "Answer $answer: checking sends nothing.");
     if ($answer === 'succeeded') continue;
     $form = $page->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment')->html();
@@ -111,7 +112,7 @@ $page = $load($invoice);
 $pay($invoice, function () use (&$intents, $id, $page, $waits, $assert, $words) {
     $assert($intents[$id]['status'] === 'canceled', 'A new Pay cancels the open bank check first.');
     $page->call('checkPaymentStatus');
-    $assert($page->get('checkPayment') && !$words($page), 'A page waiting for the replaced payment waits for the new one.');
+    $assert($waits($page) && !$words($page), 'A page waiting for the replaced payment waits for the new one.');
 });
 $assert($confirms() === $before + 2, 'The replacement is sent once.');
 
@@ -125,7 +126,7 @@ $id = checkoutCommand($invoice)['intent_id'];
 $page = $load($invoice);
 $assert($waits($page, __('invoices.payment_processing')) && !str_contains($page->html(), 'Checking payment'), 'A page loaded while the money is on its way says so and offers no Pay.');
 $page->call('checkPaymentStatus');
-$assert($page->get('checkPayment') && !$words($page), 'The wait goes on while the money is on its way.');
+$assert($waits($page, __('invoices.payment_processing')) && !$words($page), 'The wait goes on while the money is on its way.');
 $apply($id, 'succeeded');
 $page->call('checkPaymentStatus');
 $assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1 && $confirms() === $before + 1, 'Money that arrived is told as paid.');
@@ -145,7 +146,7 @@ $assert($invoice->fresh()->status === 'pending', 'The lost answer leaves the inv
 $page = $load($invoice);
 $assert($waits($page), 'A lost answer keeps the page waiting.');
 $down = true; $page->call('checkPaymentStatus'); $down = false;
-$assert($page->get('checkPayment') && !$words($page), 'With Stripe unreachable the page keeps looking and claims nothing.');
+$assert($waits($page) && !$words($page), 'With Stripe unreachable the page keeps looking and claims nothing.');
 $page->call('checkPaymentStatus');
 $assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1 && $confirms() === $before + 1, 'The charge is found and recorded once, with no second send.');
 
@@ -154,7 +155,7 @@ $assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) =
 $pay($invoice);
 $page = $load($invoice);
 $page->call('checkPaymentStatus');
-$assert($page->get('checkPayment') && !$words($page), 'An unknown outcome keeps the page waiting.');
+$assert($waits($page) && !$words($page), 'An unknown outcome keeps the page waiting.');
 $lost = false;
 $second = $load($invoice)->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment');
 $assert($waits($second) && $words($second) === [Rules::CHECKING_EARLIER], 'Pay is refused while the outcome is unknown.');
@@ -218,21 +219,62 @@ $lost = false;
 App\Models\Invoice::withoutEvents(fn () => $invoice->fresh()->update(['status' => 'cancelled']));
 $asked = $reads;
 $page->call('checkPaymentStatus');
-$assert(!$page->get('checkPayment') && !$words($page) && $reads === $asked, 'A cancelled invoice ends the wait.');
+$assert(!str_contains($page->html(), 'checkPaymentStatus') && !$words($page) && $reads === $asked, 'A cancelled invoice ends the wait.');
 
-// Core waits by itself on ?checkPayment, which other gateways use too. An open bank check here leaves that wait alone.
-[$answer, $invoice] = ['requires_action', $bill()];
+// The first try is declined, the second is sent and has no answer yet. Any news of the declined one leaves this wait alone.
+[$answer, $invoice, $before] = ['declined', $bill(), $confirms()];
 $pay($invoice);
-$page = Livewire::withQueryParams(['checkPayment' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
-$asked = $reads;
-$page->call('checkPaymentStatus');
-$assert($page->get('checkPayment') && !$words($page) && $reads === $asked, "Another gateway's wait is not ended by a bank check here.");
-// A processing payment opens that address itself. Once it failed, the address no longer starts a wait.
+$failed = $invoice->transactions()->where('status', 'failed')->sole();
+[$answer, $lost] = [null, true];
+$pay($invoice);
+$id = checkoutCommand($invoice)['intent_id'];
+$clock = Illuminate\Support\Carbon::getTestNow();
+try {
+    $page = $load($invoice);
+    $assert($waits($page), 'A page loaded after the second try waits for it.');
+    foreach ([5, 10] as $seconds) {
+        Illuminate\Support\Carbon::setTestNow(now()->addSeconds(5));
+        Illuminate\Support\Facades\DB::table('invoice_transactions')->where('id', $failed->id)->update(['updated_at' => now()]); // Stripe's late webhook.
+        $page->call('checkPaymentStatus');
+        $assert($waits($page) && !$words($page), "After $seconds seconds the declined try has not ended the wait for the second.");
+    }
+    $lost = false;
+    $apply($id, 'succeeded');
+    $page->call('checkPaymentStatus');
+    $assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1 && $confirms() === $before + 2, 'The second try is told as paid, sent once.');
+} finally { Illuminate\Support\Carbon::setTestNow($clock); }
+
+// ?checkPayment is core's or another gateway's wait. It may end before ours or after it, and neither ends the other.
+$other = fn ($invoice) => Livewire::withQueryParams(['checkPayment' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
+$clock = Illuminate\Support\Carbon::getTestNow();
+try {
+    foreach (['requires_action', 'declined'] as $ends) {
+        [$answer, $lost, $invoice] = [null, true, $bill()];
+        $pay($invoice);
+        $lost = false;
+        $page = $other($invoice);
+        $page->call('checkPaymentStatus');
+        $apply(checkoutCommand($invoice)['intent_id'], $ends);
+        $page->call('checkPaymentStatus');
+        $assert($page->get('checkPayment') && !$words($page) && !$payShown($page) && str_contains($page->html(), 'checkPaymentStatus')
+            && !isset($page->effects['xjs']), "Our payment ended with $ends and left the other wait and its address alone.");
+    }
+    [$answer, $lost, $invoice] = [null, true, $bill()];
+    $pay($invoice);
+    $lost = false;
+    $page = $other($invoice);
+    $page->call('checkPaymentStatus');
+    Illuminate\Support\Carbon::setTestNow(now()->addSeconds(5));
+    $invoice->transactions()->create(['transaction_id' => 'other_1', 'amount' => 20, 'status' => 'failed']);
+    $page->call('checkPaymentStatus');
+    $assert($waits($page), 'Core ended its own wait on a failure, and ours still keeps Pay away.');
+} finally { Illuminate\Support\Carbon::setTestNow($clock); }
+
+// Our own return opens the invoice with no ?checkPayment: the stored payment starts the wait.
 [$answer, $invoice] = ['processing', $bill()];
 $id = $pay($invoice)['intent'];
-$page = Livewire::withQueryParams(['checkPayment' => 'true'])->test(App\Livewire\Invoices\Show::class, ['invoice' => $invoice->fresh()]);
-$apply($id, 'declined');
-$page->call('checkPaymentStatus');
-$assert($payShown($page) && str_contains(json_encode($page->effects['xjs'] ?? []), "delete('checkPayment')"), 'A failed payment takes ?checkPayment out of the address.');
+$return = $gateway->finishPayment(new Illuminate\Http\Request(['invoice' => $invoice->id, 'payment_intent' => $id, 'payment_intent_client_secret' => $id . '_secret']));
+$assert($return->getTargetUrl() === route('invoices.show', $invoice), 'A return from the bank opens the plain invoice address.');
+$assert($waits($load($invoice), __('invoices.payment_processing')), 'The invoice it opens waits for the money.');
 
 echo "PASS: $checks payment check checks ($theme)\n";
