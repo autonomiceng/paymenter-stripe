@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money, Turn};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
@@ -21,7 +21,7 @@ use App\Models\BillingAgreement;
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
 class Charges
 {
-    public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout) {}
+    public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout, private Settings $settings) {}
 
     public function retryChargeAttempts(): void
     {
@@ -91,8 +91,8 @@ class Charges
     public function chargeDomainsRenewal(Invoice $invoice): bool
     {
         abort_unless(DB::transactionLevel() === 0, 409);
-        if (BundledGateway::takesPayments() && Renewals::retainedRenewalInvoice($invoice)
-            && ($domains = DomainsRenewal::context($invoice))) {
+        if (Renewals::retainedRenewalInvoice($invoice) && ($domains = DomainsRenewal::context($invoice))
+            && (isset($domains['timing']) || BundledGateway::takesPayments())) {
             $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($domains) {
                 $agreementId = $domains['agreement_id'] ?? null;
                 if (!is_int($agreementId)) return null;
@@ -109,6 +109,11 @@ class Charges
                 if (!$customer) return null;
                 $amount = Ledger::paymentBalance($current, $held);
                 if ($held) return null;
+                if (isset($domains['timing'])) {
+                    Renewals::wait($renewal, $current, $domains['timing'], $amount, $domains['cutoff']);
+                    Attempt::start($user, $current, $renewal);
+                    return null;
+                }
                 $attempt = Attempt::admit($user, $current, $this->commands->newCommand($current, new PaymentRequest(Payer::Renewal, agreementId: $agreementId), $customer, $amount));
                 Attempt::start($user, $current, $renewal);
                 return $attempt;
@@ -152,7 +157,7 @@ class Charges
             $retry = new PaymentRequest(Payer::Retry, Customers::id($user)
                 ?? throw new \UnexpectedValueException('No Stripe customer for this renewal retry.'), $renewal->agreement_id);
             $next = $this->commands->reserveCommand($current, $retry)->command;
-            Attempt::moveSchedule($current, RenewalState::Active, retries: $renewal->retries + 1);
+            Attempt::moveSchedule($current, RenewalState::Active, retries: $renewal->retries + (int) !Renewals::firstTry($renewal));
             return $next;
         });
     }
@@ -204,6 +209,23 @@ class Charges
         return $this->chargeAccepted($invoice, $amount, $billingAgreement, true);
     }
 
+    /** Record the first debit without creating a Stripe intent or taking over a customer payment. */
+    private function scheduleNative(Invoice $invoice, int $agreementId): bool
+    {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($agreementId) {
+            if ($current->status !== 'pending' || Attempt::schedule($user, $current)) return true;
+            $ids = Renewals::nativeRenewalServices($current) ?? throw new DisplayException(Rules::PAY_RENEWAL);
+            $services = PaymentLock::lockPaymentServices($ids);
+            if ($this->cancellation->lockedPaymentOpen($user, $current)) return true;
+            $amount = Ledger::paymentBalance($current, $held);
+            if ($held || $amount <= 0) return true;
+            $renewal = Renewals::nativeRenewal($user, $current, $agreementId, $services, $amount)
+                ?? throw new DisplayException(Rules::PAY_RENEWAL);
+            Attempt::start($user, $current, $renewal);
+            return true;
+        });
+    }
+
     private static function chargePayer(?int $acceptedAmount): Payer
     {
         if ($acceptedAmount !== null) return Payer::SavedCard;
@@ -220,6 +242,9 @@ class Charges
         $customer = Customers::id($invoice->user);
         if (!$customer) {
             throw new DisplayException('Could not find your saved payment details. Add a new payment method.');
+        }
+        if ($payer === Payer::Renewal && $this->settings->chargeOnDueDate()) {
+            return $this->scheduleNative($invoice, (int) $billingAgreement->id);
         }
         try {
             // The consent is kept with the payment attempt, so every confirmation of it, recovered or not, carries it.

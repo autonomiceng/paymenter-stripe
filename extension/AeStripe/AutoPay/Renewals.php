@@ -5,6 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\AutoPay;
 use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, AttemptState, PaymentLock, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
+use Paymenter\Extensions\Gateways\AeStripe\Contracts\RenewalCalendar;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
 
 use App\Models\{BillingAgreement, Invoice, Service, User};
@@ -17,6 +18,42 @@ final class Renewals
     // Three retries two days apart let temporary card problems clear within a seven-day renewal window.
     public const RENEWAL_RETRIES = 3;
     public const RENEWAL_RETRY_DAYS = 2;
+
+    private static function calendar(): ?RenewalCalendar
+    {
+        return app()->bound(RenewalCalendar::class) ? app(RenewalCalendar::class) : null;
+    }
+
+    /** @return array{first_at:int,zone:string,day:string} */
+    public static function timing(Invoice $invoice): array
+    {
+        $zone = self::calendar()?->timeZone($invoice) ?? date_default_timezone_get();
+        $day = $invoice->due_at->format('Y-m-d');
+        $first = new \DateTimeImmutable("$day 09:00", new \DateTimeZone($zone));
+        return ['first_at' => $first->getTimestamp(), 'zone' => $zone, 'day' => $day];
+    }
+
+    public static function wait(object $renewal, Invoice $invoice, array $timing, int $amount, int $stop): void
+    {
+        $renewal->state = RenewalState::Waiting;
+        $renewal->due_at = $timing['first_at'];
+        $renewal->authority += ['timing' => $timing, 'stop_at' => $stop, 'ceiling' => $amount, 'currency' => $invoice->currency_code];
+    }
+
+    public static function firstTry(object $renewal): bool
+    {
+        return isset($renewal->authority['timing']) && (int) $renewal->due_at === $renewal->authority['timing']['first_at'];
+    }
+
+    /** Only advertise a confirmed schedule before the first attempt. */
+    public static function firstCharge(Invoice $invoice): ?array
+    {
+        $user = $invoice->user;
+        $renewal = $user ? Attempt::schedule($user, $invoice) : null;
+        if ($renewal?->state !== RenewalState::Waiting || !self::firstTry($renewal) || !BundledGateway::takesPayments()
+            || !DB::transaction(fn () => self::renewalAuthority($user, $invoice, $renewal, lock: false))) return null;
+        return $renewal->authority['timing'] + ['agreement_id' => (int) $renewal->agreement_id];
+    }
 
     public static function retryDue(object $renewal): bool
     {
@@ -33,7 +70,7 @@ final class Renewals
     {
         $user = $invoice->user;
         $renewal = $user ? Attempt::schedule($user, $invoice) : null;
-        if ($renewal?->state !== RenewalState::Waiting || !BundledGateway::takesPayments() || self::retryRefused($user, $invoice, $renewal)) return null;
+        if ($renewal?->state !== RenewalState::Waiting || self::firstTry($renewal) || !BundledGateway::takesPayments() || self::retryRefused($user, $invoice, $renewal)) return null;
         return $renewal->due_at > time() ? (int) $renewal->due_at : null; // A payment hold can keep the job from trying.
     }
 
@@ -53,8 +90,9 @@ final class Renewals
     {
         $due = $now + self::RENEWAL_RETRY_DAYS * 86400;
         $domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
-        $retry = $temporary && $renewal->retries < self::RENEWAL_RETRIES
-            && ($domains ? $due < $domains['cutoff'] : date('Y-m-d', $due) < $renewal->cutoff);
+        $stop = $renewal->authority['stop_at'] ?? $domains['cutoff'] ?? null;
+        $limit = isset($domains['timing']) ? 1 : self::RENEWAL_RETRIES;
+        $retry = $temporary && $renewal->retries < $limit && ($stop ? $due < $stop : date('Y-m-d', $due) < $renewal->cutoff);
         return [$retry, $due];
     }
 
@@ -81,15 +119,30 @@ final class Renewals
     }
 
     /** Only native scheduled renewals. Account defaults never authorize an existing invoice. */
-    public static function nativeRenewal(User $user, $invoice, int $agreementId, array $services): ?object
+    public static function nativeRenewal(User $user, $invoice, int $agreementId, array $services, ?int $scheduleAmount = null): ?object
     {
         $cutoff = $invoice->due_at?->format('Y-m-d');
         if (!$cutoff) return null;
-        $overdue = $cutoff <= now()->format('Y-m-d');
+        $overdue = $scheduleAmount === null && $cutoff <= now()->format('Y-m-d');
         $ids = self::nativeRenewalServices($invoice);
         if (!$ids) return null;
         $renewal = (object) ['state' => RenewalState::Active, 'retries' => $overdue ? self::RENEWAL_RETRIES : 0, 'cutoff' => $cutoff,
             'agreement_id' => $agreementId, 'authority' => ['services' => $ids, 'generation' => Account::autoPayGeneration($user)]];
+        $calendar = self::calendar();
+        $stop = PHP_INT_MAX;
+        foreach ($ids as $id) {
+            $service = $services[$id] ?? null;
+            $end = $service?->expires_at?->format('Y-m-d');
+            if (!$end || ($calendar ? $calendar->dueDay($service) : $end) !== $cutoff) return null;
+            $renewal->authority['ends'][$id] = $end;
+            $suspend = max(0, (int) config('settings.cronjob_order_suspend', 2));
+            $stop = min($stop, strtotime("$end +$suspend days"));
+        }
+        if ($scheduleAmount !== null) {
+            $timing = self::timing($invoice);
+            $week = (new \DateTimeImmutable($cutoff, new \DateTimeZone($timing['zone'])))->modify('+7 days');
+            self::wait($renewal, $invoice, $timing, $scheduleAmount, min($week->getTimestamp(), $stop));
+        }
         if ($overdue) $renewal->authority['overdue_once'] = true; // Native cron still owns one first debit after a missed billing run.
         return self::renewalAuthority($user, $invoice, $renewal, $services) ? $renewal : null;
     }
@@ -112,6 +165,10 @@ final class Renewals
     public static function renewalAuthority(User $user, $invoice, object $renewal, ?array $services = null, bool $lock = true): ?bool
     {
         if ($invoice->status !== 'pending') return false;
+        $scheduled = isset($renewal->authority['timing']);
+        if ($scheduled && ($renewal->authority['stop_at'] <= time()
+            || $renewal->authority['timing']['day'] !== $invoice->due_at?->format('Y-m-d')
+            || $renewal->authority['currency'] !== $invoice->currency_code)) return false;
         if ($domains = $renewal->authority[DomainsRenewal::CONTEXT] ?? null) {
             try {
                 if (!is_int($domains['cutoff'] ?? null) || $domains['cutoff'] <= time()) return false;
@@ -120,7 +177,7 @@ final class Renewals
                 $service = $services[$id] ?? null;
                 if (!$service || $service->user_id != $invoice->user_id
                     || $service->billing_agreement_id != $renewal->agreement_id) return false;
-                if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
+                if (!self::withinBalance($invoice, $renewal, $lock)) return false;
                 if (!self::cardHolds($renewal, $invoice, $lock)) return false;
                 // Revocation during an in-flight confirm may lose that race; normal refunds apply.
                 return DomainsRenewal::stillAllowed((int) $invoice->id, $domains);
@@ -128,21 +185,27 @@ final class Renewals
             catch (\Throwable $e) { report($e); return null; }
         }
         if (($renewal->authority['generation'] ?? null) !== Account::autoPayGeneration($user)) return false;
-        if ((empty($renewal->authority['overdue_once']) && $renewal->cutoff <= now()->format('Y-m-d'))
+        if ((!$scheduled && empty($renewal->authority['overdue_once']) && $renewal->cutoff <= now()->format('Y-m-d'))
             || $invoice->due_at?->format('Y-m-d') !== $renewal->cutoff) return false;
         if (self::nativeRenewalServices($invoice) !== $renewal->authority['services']) return false;
         $services ??= self::services($renewal->authority['services'], $lock);
-        if (Ledger::paymentBalance($invoice, locked: $lock) <= 0) return false;
+        if (!self::withinBalance($invoice, $renewal, $lock)) return false;
         if (count($services) > 1) (new Collection($services))->load(['plan', 'cancellation', 'product.server']);
         foreach ($renewal->authority['services'] as $id) {
             $service = $services[$id] ?? null;
             if (!$service || $service->user_id != $invoice->user_id || $service->status !== 'active'
                 || ($service->plan?->type ?? null) !== 'recurring' || $service->subscription_id
                 || $service->cancellation || $service->billing_agreement_id != $renewal->agreement_id
-                || $service->expires_at?->format('Y-m-d') !== $renewal->cutoff
+                || $service->expires_at?->format('Y-m-d') !== ($renewal->authority['ends'][$id] ?? $renewal->cutoff)
                 || DomainsRenewal::isService($service)) return false;
         }
         return self::cardHolds($renewal, $invoice, $lock);
+    }
+
+    private static function withinBalance($invoice, object $renewal, bool $lock): bool
+    {
+        $amount = Ledger::paymentBalance($invoice, locked: $lock);
+        return $amount > 0 && $amount <= ($renewal->authority['ceiling'] ?? PHP_INT_MAX);
     }
 
     private static function services(array $ids, bool $lock): array

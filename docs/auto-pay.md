@@ -176,9 +176,25 @@ A payment or card setup started earlier still settles and shows its result, but 
 even when the account changes while Stripe checks the card: the card Stripe attached is detached, and a failed detach
 is retried by the webhook or the saved-card notice retry.
 
+## Renewal timing
+
+The default is collection at issue. With **On its due date**, only newly issued renewals
+wait for 9 a.m. on the invoice date. The five-minute worker catches up after downtime.
+An optional `Contracts/RenewalCalendar` supplies the zone and a service's due day.
+Without it the shop zone and service expiry day apply. The term end stays separate.
+`autoPayFirstCharge()` reports the card agreement, day, zone and first instant before
+collection. A changed due day, currency, paid term or increased balance stops collection.
+Partial credit reduces the debit. A past printed card date does not block an attempt.
+
+Temporary refusals permit three native retries 48 hours apart, stopping at the start
+of day seven after the due date or earlier scheduled suspension. Compatible Domains
+issuers supply their own cutoff and allow one retry after 48 hours. Changing the
+setting leaves existing schedules alone. Keep the compatible worker installed until
+all these schedules have ended.
+
 ## Refused native renewal payments
 
-Native cron's first saved-method charge enrolls an eligible recurring renewal in
+With collection at issue, native cron's first saved-method charge enrolls an eligible recurring renewal in
 bounded retries. A definite zero-money refusal permits at most three new attempts,
 each 48 hours after the preceding refusal, before the original renewal due date
 (start of that date in the billing calendar). This spacing lets temporary card

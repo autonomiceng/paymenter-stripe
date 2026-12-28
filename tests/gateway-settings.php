@@ -90,8 +90,10 @@ check(!$page->instance()->getErrorBag()->any(), 'A save with blank secret fields
 foreach ($credentials as $key => $value) check($saved($key) === $value, "A blank save keeps the saved $key");
 check($saved('ae_stripe_webhook_continuity') === $continuity, 'A blank save keeps webhook continuity byte-for-byte');
 same('Keeping the saved credentials needs no Stripe verification', $calls, count($GLOBALS['stripeCalls']));
-same('An unrelated save keeps the choices in use when they were never saved', ['domain_and_large_payments', '200', 'above_card'],
-    [$saved('stripe_3ds_when'), $saved('stripe_3ds_over'), $saved('stripe_link_display')]);
+same('An unrelated save keeps the choices in use when they were never saved', ['domain_and_large_payments', '200', 'above_card', 'issue'],
+    [$saved('stripe_3ds_when'), $saved('stripe_3ds_over'), $saved('stripe_link_display'), $saved('auto_pay_timing')]);
+$page->set('data.settings.auto_pay_timing', 'due')->call('save');
+same('Staff can schedule new renewals for their due date', 'due', $saved('auto_pay_timing'));
 foreach (['', '0'] as $amount) {
     $page->set('data.settings.stripe_3ds_over', $amount)->call('save');
     check($page->instance()->getErrorBag()->has('data.settings.stripe_3ds_over') && $saved('stripe_3ds_over') === '200', "A 3D Secure amount of '$amount' is refused");

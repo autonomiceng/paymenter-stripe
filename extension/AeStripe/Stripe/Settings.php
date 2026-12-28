@@ -79,6 +79,11 @@ final class Settings
         return $name === '' ? null : $name;
     }
 
+    public function chargeOnDueDate(): bool
+    {
+        return $this->config('auto_pay_timing') === 'due';
+    }
+
     // Only the Add card form reads it: the pay form always offers the separate Link button.
     public function stripeLinkDisplay(): string
     {
@@ -136,6 +141,14 @@ final class Settings
                 'label' => 'Send address, phone and company name to Stripe',
                 'type' => 'checkbox',
                 'description' => 'Only when creating a customer in Stripe.',
+                'required' => false,
+            ],
+            [
+                'name' => 'auto_pay_timing',
+                'label' => 'Charge Auto Pay',
+                'type' => 'select',
+                'options' => ['issue' => 'When the invoice is issued', 'due' => 'On its due date'],
+                'default' => 'issue',
                 'required' => false,
             ],
             [
@@ -244,7 +257,7 @@ final class Settings
             })->dehydrateStateUsing(fn ($state, $record) => $isAeStripe($record) && blank($state) ? $saved($record) : $state);
         });
         \Filament\Forms\Components\Select::configureUsing(function ($field) {
-            $default = ['settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
+            $default = ['settings.auto_pay_timing' => 'issue', 'settings.stripe_link_display' => 'above_card', 'settings.stripe_3ds_when' => 'domain_and_large_payments'][$field->getName()] ?? null;
             if ($default) self::showDefaultWhenBlank($field, $default)->selectablePlaceholder(false);
             // The amount may hide with this choice, and a hidden field with no valid amount would stop the save without a visible reason.
             if ($field->getName() === 'settings.stripe_3ds_when') $field->afterStateUpdated(fn ($get, $set) => $get('settings.stripe_3ds_over') >= 1

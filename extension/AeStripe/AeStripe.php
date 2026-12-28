@@ -41,6 +41,7 @@ spl_autoload_register(function (string $class): void {
 require_once __DIR__ . '/Contracts/ReceiptOwner.php';
 require_once __DIR__ . '/Contracts/SavedCardOwner.php';
 require_once __DIR__ . '/Contracts/AccountPolicy.php';
+require_once __DIR__ . '/Contracts/RenewalCalendar.php';
 
 #[ExtensionMeta(
     name: 'AE Stripe',
@@ -105,7 +106,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands);
-        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout);
+        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout, $this->settings);
         $this->turnOn = new AutoPay\TurnOn($this->charges, $this->checkout);
         $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
         $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
@@ -320,6 +321,17 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function autoPayCoversInvoice(Invoice $invoice): ?bool
     {
         return Account::autoPayCoversInvoice($invoice);
+    }
+
+    /** For a renewal issuer to freeze when it issues the invoice. */
+    public function autoPayTiming(Invoice $invoice): ?array
+    {
+        return $this->settings->chargeOnDueDate() ? Renewals::timing($invoice) : null;
+    }
+
+    public function autoPayFirstCharge(Invoice $invoice): ?array
+    {
+        return Renewals::firstCharge($invoice);
     }
 
     public function autoPayRetryAt(Invoice $invoice): ?int

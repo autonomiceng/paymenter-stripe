@@ -256,3 +256,68 @@ $run('renewal-customer-pay', function ($invoice, $stripe) use ($gateway, $renewa
     same('A domain purchase the customer pays asks for 3D Secure; an automatic charge does not', [null, 'any'], $suffixes($calls, '3ds'));
     same('The customer confirms a domain purchase present, so the bank can ask for its step; the automatic charge confirms off session', ['absent', 'present'], array_map(fn ($confirm) => isset($confirm[1]['off_session']) ? 'absent' : (isset($confirm[1]['return_url'], $confirm[1]['use_stripe_sdk']) ? 'present' : null), $stripe->confirms));
 });
+
+$dueGateway = new ($gateway::class)(['auto_pay_timing' => 'due'] + $gateway->config);
+$run('renewal-collect-on-due-date', function ($invoice, $stripe) use ($gateway, $dueGateway, $renewalFixture) {
+    $renewalFixture($invoice, $stripe);
+    $GLOBALS['fakeConfig']['settings.cronjob_order_suspend'] = 21;
+    try {
+        $dueGateway->charge($invoice, 20, new BillingAgreement);
+        $dueGateway->charge($invoice, 20, new BillingAgreement);
+        $due = strtotime('2026-11-07 09:00');
+        $GLOBALS['fakeStripeTime'] = $due - 1;
+        $gateway->retryChargeAttempts();
+        check(!$stripe->intents && !$gateway->autoPayRetryAt($invoice)
+            && $gateway->autoPayFirstCharge($invoice)['first_at'] === $due, 'The first charge waits until due even after a setting change');
+        for ($i = 0; $i < 4; ++$i) {
+            $GLOBALS['fakeStripeTime'] = $due + 2 * $i * 86400;
+            $gateway->retryChargeAttempts();
+            $gateway->retryChargeAttempts();
+            check(count($stripe->confirms) === $i + 1 && renewalSchedule($invoice)['retries'] === $i,
+                'Each due charge counts once and the first takes no retry');
+        }
+        same('Three hosting retries exhaust the schedule', RenewalState::Stopped, renewalSchedule($invoice)['state']);
+    } finally { unset($GLOBALS['fakeConfig']['settings.cronjob_order_suspend']); }
+});
+foreach (['card', 'date', 'currency', 'increase', 'settled', 'term', 'late'] as $change) {
+    $run('renewal-due-changed-' . $change, function ($invoice, $stripe) use ($dueGateway, $renewalFixture, $change) {
+        $service = $renewalFixture($invoice, $stripe);
+        $dueGateway->charge($invoice, 20, new BillingAgreement);
+        $GLOBALS['fakeStripeTime'] = renewalSchedule($invoice)['due_at'];
+        match ($change) {
+            'card' => $service->billing_agreement_id = null,
+            'date' => $invoice->due_at = $invoice->due_at->modify('+1 day'),
+            'currency' => $invoice->currency_code = 'CAD',
+            'increase' => $invoice->total = 25,
+            'settled' => $invoice->status = 'paid',
+            'term' => $service->expires_at = $service->expires_at->modify('+1 day'),
+            'late' => $GLOBALS['fakeStripeTime'] += 7 * 86400,
+        };
+        $dueGateway->retryChargeAttempts();
+        check(!$stripe->intents && !$dueGateway->autoPayFirstCharge($invoice), 'Changed renewal cannot debit the card: ' . $change);
+    });
+}
+
+$run('annual-renewal-credit-and-zone', function ($invoice, $stripe) use ($dueGateway, $renewalFixture) {
+    $service = $renewalFixture($invoice, $stripe);
+    $service->expires_at = $invoice->due_at->modify('+7 days');
+    $binding = \Paymenter\Extensions\Gateways\AeStripe\Contracts\RenewalCalendar::class;
+    $calendar = new class implements \Paymenter\Extensions\Gateways\AeStripe\Contracts\RenewalCalendar {
+        public function timeZone($invoice): string { return 'America/Los_Angeles'; }
+        public function dueDay($service): ?string { return $service->expires_at->modify('-7 days')->format('Y-m-d'); }
+    };
+    $GLOBALS['fakeBindings'][$binding] = $calendar::class;
+    try { $dueGateway->charge($invoice, 20, new BillingAgreement); }
+    finally { unset($GLOBALS['fakeBindings'][$binding]); }
+    $due = strtotime('2026-11-07 17:00 UTC');
+    same('The customer zone at the due day survives the daylight saving change', $due, renewalSchedule($invoice)['due_at']);
+    DB::transaction(function () use ($invoice) {
+        User::where('id', $invoice->user_id)->lockForUpdate()->firstOrFail();
+        \App\Models\Invoice::where('id', $invoice->id)->lockForUpdate()->firstOrFail();
+        ExtensionHelper::addPayment($invoice, null, 5, null, 'credit', isCreditTransaction: true);
+    });
+    $GLOBALS['fakeStripeTime'] = $due;
+    $stripe->status = 'succeeded'; $stripe->beforeConfirm = null;
+    $dueGateway->retryChargeAttempts();
+    check($stripe->charges === [['pi_test1', 1500, 'pm_test']], 'First debit collects the balance after partial credit');
+});
