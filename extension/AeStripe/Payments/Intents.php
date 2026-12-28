@@ -111,8 +111,7 @@ final class Intents
                 $charge = $this->client->request('get', '/charges/' . $charge);
             } catch (RequestException $e) {
                 Log::warning('AeStripe transaction method lookup failed', ['invoice_id' => $invoice->id]);
-                if ($status !== 'failed') return $intent;
-                $charge = (object) ['id' => $charge];
+                return $intent;
             }
         }
         $prepared = clone $intent;

@@ -87,20 +87,35 @@ $gateway->webhook(eventRequest($methodIntent));
 check(count(Http::$calls) === $before + 1, 'Unexpanded charge retrieves once across processing and success');
 check(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_retrieved')]['label'] === $expected['link'], 'The successful charge replaces its processing label and survives replay');
 $methodIntent->id = 'pi_failedlabel';
+$deliverFailure = fn ($intent) => $gateway->webhook(eventRequest($intent, type: 'payment_intent.payment_failed'));
+$staffFailure = fn () => DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['staff_failure'];
 $methodIntent->latest_charge = 'py_fixture';
 $before = count(Http::$calls);
-$gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.payment_failed'));
+$deliverFailure($methodIntent);
 check(count(Http::$calls) === $before + 1 && DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['label'] === 'Visa **** 4242', 'Failed payment retrieves and retains its card');
 $before = count(Http::$calls);
-$gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.payment_failed'));
+$deliverFailure($methodIntent);
 check(count(Http::$calls) === $before && DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['label'] === 'Visa **** 4242', 'Failure redelivery retains its known card without optional I/O');
-check(str_starts_with(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['staff_failure'], 'high_risk:'),
+check(str_starts_with($staffFailure(), 'high_risk:'),
     'Replaying the failure keeps the Charge outcome for staff');
+$methodIntent->latest_charge = 'ch_race';
+Http::$handler = function () use ($deliverFailure, $methodIntent) {
+    $confirmed = clone $methodIntent;
+    $confirmed->latest_charge = (object) ['id' => 'ch_race', 'outcome' => (object) ['type' => 'blocked']];
+    $deliverFailure($confirmed);
+    throw new ConnectionException('No answer');
+};
+$deliverFailure($methodIntent);
+check(str_starts_with($staffFailure(), 'blocked:'), 'A failed lookup preserves the block recorded by a concurrent delivery');
+$before = count(Http::$calls);
 $methodIntent->latest_charge = 'ch_noanswer';
 Http::$handler = fn () => throw new ConnectionException('No answer');
-foreach ([1, 2] as $delivery) $gateway->webhook(eventRequest($methodIntent, type: 'payment_intent.payment_failed'));
-check(count(Http::$calls) === $before + 1 && str_starts_with(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_failedlabel')]['staff_failure'], 'generic_decline:'),
-    'A different charge with no answer gets one lookup and never inherits a Stripe block');
+same('A failed Charge lookup still acknowledges the decline', 200, $deliverFailure($methodIntent)['status']);
+check(count(Http::$calls) === $before + 1 && $staffFailure() === 'generic_decline',
+    'A different Charge gets its own lookup and never inherits the previous block');
+Http::$handler = fn () => ['id' => 'ch_noanswer', 'outcome' => ['type' => 'blocked']];
+$deliverFailure($methodIntent);
+check(str_starts_with($staffFailure(), 'blocked:'), 'Redelivery recovers the block after the first lookup failed');
 // A legacy PaymentIntent can fail and then reuse its transaction for another card.
 $retryIntent = clone $methodIntent;
 $retryIntent->id = 'pi_labelretry';

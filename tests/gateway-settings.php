@@ -78,7 +78,7 @@ foreach (['stripe_secret_key', 'stripe_webhook_secret'] as $key) {
     check($field->isPassword() && str_ends_with($field->getPlaceholder(), '••••' . substr($credentials[$key], -4)),
         "The $key field is masked and says a saved value stays");
     check($field->isPasswordRevealable() && $field->getAutocomplete() === 'one-time-code',
-        "Staff can show the $key they type, and the browser does not save it as a login");
+        "The $key field allows password reveal and sets autocomplete to one-time-code");
 }
 check($page->get('data.settings.stripe_publishable_key') === $credentials['stripe_publishable_key'], 'The publishable key still shows');
 

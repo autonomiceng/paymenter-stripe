@@ -36,10 +36,7 @@ final class TransactionMethods
                 'label' => trim((string) $row->label) ?: null, 'failure_reason' => $row->failure_reason ?: null]])->all();
     }
 
-    /**
-     * The same intent can fail on another card. Remember which Charge we already looked up, even if the lookup failed.
-     * A failure recorded under a lock without that lookup can get its outcome when the webhook arrives.
-     */
+    /** The same intent can fail on another card. Skip a lookup only for a Charge we already read. */
     public static function checkedCharge(?string $stored, string $charge): bool
     {
         return $stored !== null && str_ends_with($stored, ':' . hash('sha256', $charge));
@@ -49,6 +46,7 @@ final class TransactionMethods
     public static function staffFailureRecord(object $intent, ?string $stored): string
     {
         $charge = $intent->latest_charge ?? null;
+        // Another delivery may have recorded this Charge while our lookup was in flight.
         if (is_string($charge) && self::checkedCharge($stored, $charge)) return $stored;
         if (!$charge && empty($intent->last_payment_error) && $stored) return $stored;
         $key = Rules::staffFailureCode($intent);
