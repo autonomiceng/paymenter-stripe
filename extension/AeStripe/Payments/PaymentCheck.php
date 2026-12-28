@@ -135,11 +135,11 @@ final class PaymentCheck
         }];
     }
 
-    /** What keeps Pay away. A sent payment on hold waits for staff, not for Stripe. */
+    /** What keeps Pay away. A payment on hold waits for staff, not for Stripe, also before its Confirm. */
     private static function block(?object $attempt): ?string
     {
-        $block = $attempt ? Attempt::paymentBlock($attempt) : null;
-        return $block && $attempt->state === AttemptState::Hold ? 'review' : $block;
+        if ($attempt?->state === AttemptState::Hold) return 'review';
+        return $attempt ? Attempt::paymentBlock($attempt) : null;
     }
 
     private static function wait(string $key, ?string $id, int $since, string $block): array

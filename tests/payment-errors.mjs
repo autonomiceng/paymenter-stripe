@@ -469,8 +469,16 @@ try {
     await page.getByRole('button', {name: 'Try again'}).click();
     await formReady();
     assert(await noticeShown(), 'Loading the form again keeps the notice');
-    await page.evaluate(() => { failure = 'server-decline'; elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}}); });
+    await page.evaluate(() => {
+        failure = 'server-decline';
+        elementHandlers.payment.change({empty: false, complete: true, value: {type: 'card'}});
+        const answer = window.fetch;
+        window.fetch = async (...request) => { await new Promise(resolve => { window.release = resolve; }); return answer(...request); };
+    });
     await submitForm();
+    await until(() => window.release);
+    assert(!await noticeShown(), 'The notice goes while the new payment is being sent');
+    await page.evaluate(() => release());
     await alertShown();
     assert(!await noticeShown(), 'Once a new payment is sent, only its own answer shows');
     // Refresh after a decline reloads checkout, even though Pay can also retry in place.

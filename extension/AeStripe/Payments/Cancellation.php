@@ -121,8 +121,9 @@ final class Cancellation
     /** The customer's page read a cancel before recovery did: Pay is free at once, and no processing row keeps it away. */
     public function endReleased($invoice, string $key, $intent): void
     {
-        $this->endCanceled($invoice, $key, $intent);
+        // Marking the processing row failed ends its payment in the same transaction. If that breaks, the next look finds both.
         if (Rules::processingPayment($invoice, $intent->id)) $this->intents->recordIntentPayment($intent, 'failed');
+        $this->endCanceled($invoice, $key, $intent);
     }
 
     /**

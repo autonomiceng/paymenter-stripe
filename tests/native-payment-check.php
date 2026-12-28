@@ -168,6 +168,29 @@ $page->call('checkPaymentStatus');
 $assert($words($page) === [Rules::NOT_CHARGED] && $payShown($page), 'A processing payment that failed brings Pay back.');
 $opens($page, $invoice, 'after a processing payment failed');
 
+// Stripe cancelled a processing payment, and marking it failed breaks once. The next look still finds the payment and ends it.
+require_once __DIR__ . '/Support/ConsumerFixtures.php';
+$webhook = new Paymenter\Extensions\Gateways\AeStripe\AeStripe(['stripe_secret_key' => 'rk_test_fixture', 'stripe_webhook_secret' => 'whsec_fixture']);
+$held = fn ($invoice) => $invoice->transactions()->where('status', 'processing')->exists();
+$breaks = false;
+App\Models\InvoiceTransaction::updating(function () use (&$breaks) { if ($breaks) throw new RuntimeException('fixture write failure'); });
+foreach (['page', 'recovery'] as $look) {
+    [$answer, $invoice] = ['processing', $bill()];
+    $id = $pay($invoice)['intent'];
+    $webhook->webhook(Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures::signedEvent('payment_intent.processing', $intents[$id], 'whsec_fixture'));
+    $assert($held($invoice), 'Stripe told the shop that the payment is processing.');
+    $page = $load($invoice)->call('checkPaymentStatus'); // Core waits for the processing row too, and its first look goes before ours.
+    $apply($id, 'canceled');
+    $run = fn () => $look === 'page' ? $page->call('checkPaymentStatus') : $gateway->retryChargeAttempts();
+    $breaks = true;
+    try { $run(); } finally { $breaks = false; }
+    $assert(checkoutCommand($invoice) !== null && $held($invoice), "A broken write in the $look keeps the payment for the next look.");
+    $assert(!$payShown($page) && !$words($page), "The page offers no Pay after a broken write in the $look.");
+    $run();
+    $assert(checkoutCommand($invoice) === null && !$held($invoice), "The next look in the $look ends the payment.");
+    $opens($load($invoice), $invoice, "after a broken write in the $look");
+}
+
 // The answer is lost and Stripe charged the card.
 [$answer, $lost, $invoice, $before] = ['succeeded', true, $bill(), $confirms()];
 $pay($invoice);
@@ -227,6 +250,16 @@ try {
     $page->call('checkPaymentStatus');
     $assert($still($page, Rules::CHECKING) && $reads === $asked, 'Its own 20 minutes end the asking.');
 } finally { Illuminate\Support\Carbon::setTestNow($clock); $lost = false; }
+
+// The payment that replaced another is on hold before its Confirm: staff look at it, and Stripe is not asked.
+[$answer, $lost, $invoice] = [null, true, $bill()];
+$pay($invoice);
+$lost = false;
+$page = $load($invoice);
+seedCheckoutCommand($invoice, ['key' => 'checkout_held', 'intent_id' => null, 'step' => null, 'sent_at' => null, 'state' => 'hold']);
+$asked = $reads;
+$page->call('checkPaymentStatus');
+$assert($reviewed($page) && !$words($page) && $reviewed($load($invoice)) && $reads === $asked, 'A replacement held before its Confirm is told as under review.');
 
 // Stripe reports part of the money: staff look at it, and the page does not say that nothing was charged.
 [$answer, $lost, $invoice] = [null, true, $bill()];
