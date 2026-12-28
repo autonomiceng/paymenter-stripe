@@ -28,6 +28,8 @@ final class Rules
     public const NOT_COMPLETED = 'This payment was not completed. Refresh the invoice to try another payment.';
     /** Only for a payment Stripe reports with no funds taken. */
     public const NOT_CHARGED = 'Your last payment was not completed. You were not charged.';
+    /** Stays true when another tab finishes the check. A new Pay reads that payment first, then cancels it. */
+    public const BANK_CHECK_OPEN = 'Your bank asked you to confirm your last payment. If you did not finish, pay again.';
     /** Refusals on a one-time-only account: paying an invoice, then adding a card or turning on Auto Pay. */
     public const ONE_TIME_PAYMENT = 'This account takes one-time payments only. Pay with a card without saving it.';
     public const ONE_TIME_ONLY = 'Saving cards and Auto Pay are off for this account. Pay each invoice once from its invoice page.';

@@ -215,7 +215,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         app(\Livewire\EventBus::class)->before('call', function ($component, $method, $params, $context, $returnEarly) {
             Bindings::bindNativeSavedMethod($component, $method, $returnEarly);
             if ($method === 'processPayment') $this->paymentCheck->watch($component, loading: false);
-            if ($method === 'checkPaymentStatus') $this->paymentCheck->poll($component);
+            if ($method === 'checkPaymentStatus' && $this->paymentCheck->poll($component)) $returnEarly();
         });
     }
 

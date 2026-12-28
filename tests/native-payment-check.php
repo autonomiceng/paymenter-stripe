@@ -56,14 +56,14 @@ $confirms = function () use (&$sent) { return count(array_filter($sent, fn ($pat
 $words = fn ($page) => array_map(fn ($event) => $event['params'][0]['message'], $delivered($page));
 $payments = fn ($invoice) => $invoice->transactions()->where('status', 'succeeded')->count();
 $payShown = fn ($page) => str_contains($page->html(), __('invoices.pay_now'));
-$waits = fn ($page) => $page->get('checkPayment') && str_contains($page->html(), 'Checking payment') && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
+$waits = fn ($page, $as = 'Checking payment') => $page->get('checkPayment') && str_contains($page->html(), $as) && str_contains($page->html(), 'checkPaymentStatus') && !$payShown($page);
 $pay = function ($invoice, ?callable $meanwhile = null) use ($gateway, &$during) {
     $during = $meanwhile;
     try { return submitElements($gateway, $invoice)->getData(true); } finally { $during = null; }
 };
 
 // Reloaded before Stripe answered. The wait ends with the answer, and Pay comes back only with a payment that took nothing.
-foreach (['succeeded' => __('invoices.invoice_paid'), 'requires_action' => Rules::NOT_CHARGED, 'declined' => Rules::NOT_CHARGED] as $answer => $expected) {
+foreach (['succeeded' => __('invoices.invoice_paid'), 'requires_action' => Rules::BANK_CHECK_OPEN, 'declined' => Rules::NOT_CHARGED] as $answer => $expected) {
     [$invoice, $page, $before] = [$bill(), null, $confirms()];
     $pay($invoice, function () use (&$page, $load, $invoice, $waits, $assert, $native) {
         $page = $load($invoice);
@@ -77,7 +77,7 @@ foreach (['succeeded' => __('invoices.invoice_paid'), 'requires_action' => Rules
     $assert($payments($invoice) === (int) ($answer === 'succeeded') && $confirms() === $before + 1, "Answer $answer: checking sends nothing.");
     if ($answer === 'succeeded') continue;
     $form = $page->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment')->html();
-    $assert(str_contains($form, 'id="payment-form"') && str_contains($form, Rules::NOT_CHARGED), "Answer $answer: the next card form says the last payment took nothing.");
+    $assert(str_contains($form, 'id="payment-form"') && str_contains($form, $expected), "Answer $answer: the next card form says how the last payment stands.");
 }
 
 // Reloaded after Stripe asked for the bank check, which passed in the browser: the stored answer is older than the charge.
@@ -88,6 +88,51 @@ $assert($waits($page), 'A recent bank check is read again before the page says h
 $apply($id, 'succeeded');
 $page->call('checkPaymentStatus');
 $assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1, 'A charge after the bank check is told as paid.');
+
+// The first tab still has its bank check open. This page brings Pay back without claiming that nothing was or will be charged.
+[$answer, $invoice, $before] = ['requires_action', $bill(), $confirms()];
+$id = $pay($invoice)['intent'];
+$page = $load($invoice);
+$page->call('checkPaymentStatus');
+$assert($words($page) === [Rules::BANK_CHECK_OPEN] && $payShown($page), 'An open bank check is told as unfinished.');
+$form = $page->set('selectedMethod', 'gateway-' . $native->id)->call('processPayment')->html();
+$assert(!str_contains($form, 'not charged'), 'The next card form does not say that an open bank check took nothing.');
+$apply($id, 'succeeded');
+$pay($invoice);
+$assert($payments($invoice) === 1 && $confirms() === $before + 1, 'Pay after the other tab finished finds that payment and sends none.');
+// Unfinished, the check is cancelled at Stripe before the new payment is sent, and a page still waiting for it follows the new one.
+[$invoice, $before] = [$bill(), $confirms()];
+$id = $pay($invoice)['intent'];
+$page = $load($invoice);
+$pay($invoice, function () use (&$intents, $id, $page, $waits, $assert, $words) {
+    $assert($intents[$id]['status'] === 'canceled', 'A new Pay cancels the open bank check first.');
+    $page->call('checkPaymentStatus');
+    $assert($page->get('checkPayment') && !$words($page), 'A page waiting for the replaced payment waits for the new one.');
+});
+$assert($confirms() === $before + 2, 'The replacement is sent once.');
+
+// The money is on its way and no webhook has said so: Pay stays away, before and after Stripe's answer reaches the page.
+[$answer, $invoice, $before, $page] = ['processing', $bill(), $confirms(), null];
+$pay($invoice, function () use (&$page, $load, $invoice) { $page = $load($invoice); });
+$page->call('checkPaymentStatus');
+$assert($waits($page, __('invoices.payment_processing')) && !str_contains($page->html(), 'Checking payment'), 'A page that was checking says the payment is processing.');
+$invoice->transactions()->where('status', 'processing')->delete();
+$id = checkoutCommand($invoice)['intent_id'];
+$page = $load($invoice);
+$assert($waits($page, __('invoices.payment_processing')) && !str_contains($page->html(), 'Checking payment'), 'A page loaded while the money is on its way says so and offers no Pay.');
+$page->call('checkPaymentStatus');
+$assert($page->get('checkPayment') && !$words($page), 'The wait goes on while the money is on its way.');
+$apply($id, 'succeeded');
+$page->call('checkPaymentStatus');
+$assert($words($page) === [__('invoices.invoice_paid')] && $payments($invoice) === 1 && $confirms() === $before + 1, 'Money that arrived is told as paid.');
+// Money on its way can still fail.
+$invoice = $bill();
+$id = $pay($invoice)['intent'];
+$invoice->transactions()->where('status', 'processing')->delete();
+$page = $load($invoice);
+$apply($id, 'declined');
+$page->call('checkPaymentStatus');
+$assert($words($page) === [Rules::NOT_CHARGED] && $payShown($page), 'A processing payment that failed brings Pay back.');
 
 // The answer is lost and Stripe charged the card.
 [$answer, $lost, $invoice, $before] = ['succeeded', true, $bill(), $confirms()];

@@ -136,7 +136,11 @@ final class Checkout
             'businessName' => $this->settings->stripeBusinessName(),
             'autoPay' => Account::autoPayOffered($invoice->user) ? Account::autoPayConsent() : null,
             'saveOffered' => !Rules::oneTimeOnly($invoice->user),
-            'notice' => in_array($outcome, [Outcome::Action, Outcome::Declined, Outcome::Released], true) ? Rules::NOT_CHARGED : null,
+            'notice' => match ($outcome) {
+                Outcome::Action => Rules::BANK_CHECK_OPEN,
+                Outcome::Declined, Outcome::Released => Rules::NOT_CHARGED,
+                default => null,
+            },
         ]);
     }
 
