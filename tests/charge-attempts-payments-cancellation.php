@@ -311,9 +311,20 @@ $run('accounted-funds', function ($invoice, $stripe) use ($gateway) {
     legacyElementsIntent($gateway, $invoice); $intent = $stripe->intents['pi_test1']; $intent->amount_received = 500;
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     rejects(fn () => $gateway->resolveChargeAttempt($invoice, null, '', 'Refund or credit checked by staff'),
-        'Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
+        'A final payment and a verified refund or account credit for the full amount are required.');
     $intent->status = 'canceled';
+    $intent->latest_charge = 'ch_returned';
+    $stripe->refunds['return'] = (object) ['id' => 're_verified', 'payment_intent' => $intent->id, 'charge' => 'ch_returned',
+        'amount' => 500, 'currency' => 'usd', 'status' => 'succeeded'];
+    $handler = Http::$handler;
+    Http::$handler = function ($verb, $url, $data) use ($handler, $intent) {
+        if (str_ends_with($url, '/charges/ch_returned')) return (object) ['id' => 'ch_returned', 'payment_intent' => $intent->id,
+            'amount_captured' => 500, 'amount_refunded' => 500, 'paid' => true, 'disputed' => false, 'currency' => 'usd'];
+        if (str_ends_with($url, '/disputes')) return (object) ['data' => [], 'has_more' => false];
+        return $handler($verb, $url, $data);
+    };
     $gateway->resolveChargeAttempt($invoice, null, '', 'Stripe refund re_verified accounts for the received funds');
+    Http::$handler = $handler;
     Audit::$rows = [];
     $intent->status = 'succeeded';
     $gateway->webhook(eventRequest($intent));

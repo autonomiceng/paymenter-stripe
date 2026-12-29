@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Log;
 /** One Stripe payment read applied to its invoice: observed, then recorded as paid, processing or failed. */
 final class Intents
 {
-    public function __construct(private Client $client, private Returns $returns, private Refusals $refusals) {}
+    public function __construct(private Client $client, private Returns $returns, private Refusals $refusals, private HeldFunds $heldFunds) {}
 
     /**
      * One Stripe read, observed for this invoice: the owner applies the outcome rule and moves the row, a hold tells
@@ -51,7 +51,7 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, ?array $funds = null)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
@@ -59,11 +59,20 @@ final class Intents
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $directDecline));
             return;
         }
-        if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline) {
+        $confirmed = $funds !== null;
+        if ($status === 'succeeded' && !$owned && HeldFunds::applies(Attempt::find($invoice->user, $invoice), $intent))
+            $funds = $this->heldFunds->read($intent);
+        if (isset($funds['charge'])) $intent = (object) (['latest_charge' => $funds['charge']] + (array) $intent);
+        elseif ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline, $funds, $confirmed) {
             // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
+                $held = Attempt::find($user, $current);
+                if (HeldFunds::applies($held, $intent)) {
+                    $decision = HeldFunds::decision($current, $held, $intent, $funds ?? []);
+                    if ($decision['result'] !== 'paid' || $decision['excess'] && !$confirmed) return;
+                }
                 Settlement::capture($user, $current, $intent, $returns);
                 return;
             }

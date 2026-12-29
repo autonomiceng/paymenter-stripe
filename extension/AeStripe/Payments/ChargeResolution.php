@@ -6,7 +6,7 @@ use App\Exceptions\DisplayException;
 use App\Models\{Audit, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, IntentFact, IntentRead, RequestException};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, IntentFact, IntentRead, RequestException};
 
 /** Staff and the console resolve the same hold. Never return a payment to the queue for confirmation. */
 final class ChargeResolution
@@ -14,7 +14,8 @@ final class ChargeResolution
     private const CHANGED = 'The payment changed. Refresh the invoice and check Stripe again.';
     private const MISMATCH = 'The payment does not match this charge. Check the original Stripe account.';
 
-    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation) {}
+    public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation,
+        private HeldFunds $funds, private Fees $fees) {}
 
     /** An exact reference to the hold, without its private request or card details. */
     public static function reference(object $attempt): array
@@ -37,6 +38,7 @@ final class ChargeResolution
         $matches = $this->client->request('get', '/payment_intents/search', [
             'query' => "metadata['ae_stripe_attempt']:'{$held->key}'", 'limit' => 2,
         ]);
+        if ($matches->has_more ?? false) throw new DisplayException(self::MISMATCH);
         if (($matches->data ?? null) === []) return null;
         if (!is_array($matches->data ?? null) || count($matches->data) !== 1 || !isset($matches->data[0]->id))
             throw new DisplayException(self::MISMATCH);
@@ -64,39 +66,45 @@ final class ChargeResolution
         if (!Rules::paymentMatchesAttempt($intent, $invoice, $candidate)
             || ($named !== null || !$held->intent_id) && $named !== $held->key) throw new DisplayException(self::MISMATCH);
         $fact = IntentFact::of($intent);
-        if ($fact->read === IntentRead::Succeeded) {
-            if (!Customers::owns($invoice->user, $intent) || ($intent->metadata->ae_stripe_gateway ?? null) !== '1'
+        if (!$held->intent_id || $fact->received > 0) {
+            if (!$held->intent_id && ($intent->amount ?? null) !== (int) $held->amount_minor
+                || !Customers::owns($invoice->user, $intent) || ($intent->metadata->ae_stripe_gateway ?? null) !== '1'
                 || strtolower($intent->currency ?? '') !== strtolower($invoice->currency_code)
-                || strtolower($held->request['create']['currency'] ?? $invoice->currency_code) !== strtolower($invoice->currency_code)
-                || $fact->received !== (int) $held->amount_minor || $fact->received <= 0) throw new DisplayException(self::MISMATCH);
-            return 'paid';
+                || strtolower($held->request['create']['currency'] ?? $invoice->currency_code) !== strtolower($invoice->currency_code))
+                throw new DisplayException(self::MISMATCH);
         }
+        if ($fact->received > 0 && in_array($fact->read, [IntentRead::Succeeded, IntentRead::Canceled], true)) return 'funded';
         if (Rules::verifiedPaymentCancellation($intent, $invoice, $candidate)) return 'unpaid';
-        if ($fact->read === IntentRead::Canceled && $fact->received > 0 && $held->intent_id) return 'accounted';
-        if ($held->intent_id && Rules::canCancelPayment($intent)) return 'cancel';
+        if (Rules::canCancelPayment($intent)) return isset($held->request['cancel_requested_at']) ? 'canceling' : 'cancel';
         return $fact->read->fundsPending() ? 'processing' : 'waiting';
     }
 
     /** Check is read-only. Keep only what the staff member is about to confirm. */
-    public function check($invoice, array $reference): array
+    public function check($invoice, array $reference, ?string $paymentId = null): array
     {
         $held = self::held($invoice, $reference);
-        $id = $this->paymentId($held);
+        $id = $paymentId ?? $this->paymentId($held);
         if (!$id) {
             Reviews::requireNoFundsToRelease($invoice, $held);
-            return ['result' => 'manual', 'id' => null];
+            return ['result' => 'manual', 'id' => null, 'recent' => Claim::live($held->created_at)];
         }
         $intent = $this->read($id);
         $result = self::result($invoice, $held, $intent);
-        if (in_array($result, ['unpaid', 'cancel'], true)) Reviews::requireNoFundsToRelease($invoice, $held);
-        return ['result' => $result, 'id' => $id, 'status' => $intent->status ?? null, 'received' => $intent->amount_received ?? null,
+        $decision = ['result' => $result];
+        if ($result === 'funded') {
+            $funds = $this->funds->read($intent);
+            $decision = PaymentLock::withPaymentLock($invoice, fn ($user, $current) =>
+                HeldFunds::decision($current, self::held($current, $reference), $intent, $funds));
+        }
+        if (in_array($result, ['unpaid', 'cancel'], true)) Reviews::requireNoFundsToRelease($invoice, $held, $id);
+        return $decision + ['id' => $id, 'status' => $intent->status ?? null, 'received' => $intent->amount_received ?? null,
             'declined' => Attempt::rule(IntentFact::of($intent)) === Outcome::Declined];
     }
 
     public function resolve($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = '',
-        ?array $reference = null, ?array $checked = null, ?User $actor = null): void
+        ?array $reference = null, ?array $checked = null, ?User $actor = null, int $refundMinor = 0): string
     {
-        $accounted = $accountedEvidence !== '';
+        $accounted = $accountedEvidence !== '' || ($checked['result'] ?? '') === 'accounted';
         $release = !$intentId && !$accounted;
         $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($reference, $release, $evidence, $checked) {
             $attempt = self::held($current, $reference);
@@ -106,45 +114,73 @@ final class ChargeResolution
             }
             return $attempt;
         });
-        if ($accounted && !$held->intent_id) throw new DisplayException('Link the verified payment before accounting for its funds.');
         if ($intentId && $held->intent_id && $held->intent_id !== $intentId)
             throw new DisplayException('Account for the held payment before linking a different payment.');
-        $id = $intentId ?: $this->paymentId($held);
+        $id = $intentId ?: ($checked['id'] ?? $this->paymentId($held));
         $intent = $id ? $this->read($id) : null;
+        if ($release && !$id && Claim::live($held->created_at))
+            throw new DisplayException('Keep card payments paused for the first 23 hours. Check Stripe again after that.');
+        if ($checked && $checked['result'] === 'manual' && $release && $id) throw new DisplayException(self::CHANGED);
         if ($checked && $checked['result'] !== 'manual' && ($checked['id'] !== $id || $checked['status'] !== ($intent->status ?? null)
             || $checked['received'] !== ($intent->amount_received ?? null))) throw new DisplayException(self::CHANGED);
-        if ($release && $intent && self::result($invoice, $held, $intent) === 'cancel') {
+        $result = $intent ? self::result($invoice, $held, $intent) : 'manual';
+        $funds = $result === 'funded' ? $this->funds->read($intent) : [];
+        if ($result === 'cancel' && !$held->intent_id && !$accounted) {
+            $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($held, $intent) {
+                self::held($current, self::reference($held));
+                if (self::result($current, $held, $intent) !== 'cancel' || !Attempt::bind($user, $current, $held, $intent->id))
+                    throw new DisplayException(self::CHANGED);
+                return self::held($current, null);
+            });
+            if (!$release) return 'linked';
+        }
+        if ($release && $result === 'canceling') throw new DisplayException('Cancellation requested. Check Stripe again for the result.');
+        if ($release && $result === 'cancel') {
             $intent = $this->cancellation->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
         }
 
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $release, $accounted, $actor) {
+        return PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey,
+            $held, $release, $accounted, $actor, $funds, $checked, $refundMinor) {
             $attempt = self::held($current, self::reference($held));
+            $result = $intent ? self::result($current, $attempt, $intent) : 'manual';
+            $decision = $result === 'funded' ? HeldFunds::decision($current, $attempt, $intent, $funds) : [];
             if ($accounted) {
-                if (!in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
-                    || strlen(trim($accountedEvidence)) < 12) throw new DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
+                if (($decision['result'] ?? null) !== 'accounted')
+                    throw new DisplayException('A final payment and a verified refund or account credit for the full amount are required.');
+                if (!$attempt->intent_id) {
+                    Attempt::bind($user, $current, $attempt, $intent->id);
+                    $attempt = self::held($current, null);
+                }
                 Reviews::accountFunds($current, $attempt);
                 $this->refusals->endAttempt($user, $current, closed: $intent);
             } elseif (!$release) {
-                if (self::result($current, $attempt, $intent) !== 'paid') throw new DisplayException('Stripe has not confirmed payment. Check again later.');
-                $this->intents->recordIntentPayment($intent, 'succeeded', prepareMethod: false);
+                if (($decision['result'] ?? null) !== 'paid') throw new DisplayException('Stripe has not confirmed available funds. Check again later.');
+                if (($checked['excess'] ?? $refundMinor) !== $decision['excess'])
+                    throw new DisplayException('The refund amount needs confirmation. Check Stripe again before recording payment.');
+                $this->intents->recordIntentPayment($intent, 'succeeded', funds: $funds);
+                $this->fees->schedule($intent->id);
                 if (!Settlement::posted($current, $intent->id) || Attempt::find($user, $current)) throw new DisplayException(self::MISMATCH);
             } else {
-                if ($intent && self::result($current, $attempt, $intent) !== 'unpaid')
+                if ($intent && $result !== 'unpaid')
                     throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
-                Reviews::requireNoFundsToRelease($current, $attempt);
+                Reviews::requireNoFundsToRelease($current, $attempt, $intent?->id);
                 $this->refusals->endAttempt($user, $current);
             }
+            $outcome = $accounted ? 'accounted' : ($release ? 'unpaid' : 'paid');
             Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
                 'user_type' => $actor?->getMorphClass(), 'user_id' => $actor?->id,
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'payment_intent_id' => $intent?->id, 'evidence' => $accountedEvidence ?: $evidence,
-                    'result' => $accounted ? 'accounted' : ($release ? 'unpaid' : 'paid'),
+                    'result' => $outcome, 'refunds' => $funds['refunds'] ?? [], 'credit_minor' => $decision['credit'] ?? 0,
+                    'excess_minor' => $decision['excess'] ?? 0, 'console_user' => !$actor && function_exists('posix_getpwuid')
+                        ? (posix_getpwuid(posix_geteuid())['name'] ?? null) : null,
                     'stripe_status' => $intent->status ?? null, 'received_minor' => $intent->amount_received ?? null,
                     'currency' => $intent->currency ?? null, 'confirm_key' => Attempt::confirmKey($attempt),
                     'funds_accounted' => $accounted, 'checked_confirm_key' => $checkedConfirmKey ?: null,
                 ]]);
             if ($release || $accounted) DB::afterCommit(fn () => $this->refusals->notifyUnpaidInvoice($current,
                 'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $attempt->key));
+            return $outcome;
         });
     }
 }

@@ -26,6 +26,11 @@ Http::fake(function ($request) use (&$intents, &$sent, &$reads, &$answer, &$lost
     if ($request->method() === 'POST') $sent[] = $path; else $reads++;
     if ($down) return $error(503);
     if (str_starts_with($path, '/v1/customers/')) return Http::response(['id' => 'cus_fixture', 'metadata' => []]);
+    if ($path === '/v1/charges/ch_returned') return Http::response(['id' => 'ch_returned', 'payment_intent' => array_key_last($intents),
+        'amount_captured' => 500, 'amount_refunded' => 500, 'paid' => true, 'disputed' => false, 'currency' => 'usd']);
+    if ($path === '/v1/refunds') return Http::response(['data' => [['id' => 're_fixture', 'payment_intent' => array_key_last($intents),
+        'charge' => 'ch_returned', 'amount' => 500, 'currency' => 'usd', 'status' => 'succeeded']], 'has_more' => false]);
+    if ($path === '/v1/disputes') return Http::response(['data' => [], 'has_more' => false]);
     if ($path === '/v1/customer_sessions') return Http::response(['client_secret' => 'cuss_fixture']);
     if ($path === '/v1/payment_intents') {
         $id = 'pi_reload' . (count($intents) + 1);
@@ -335,7 +340,7 @@ $assert($invoice->fresh()->status === 'paid' && $payments($invoice) === 1 && $co
 $id = $pay($invoice)['intent'];
 $webhook->webhook(Paymenter\Extensions\Gateways\AeStripe\Tests\ConsumerFixtures::signedEvent('payment_intent.processing', $intents[$id], 'whsec_fixture'));
 seedCheckoutCommand($invoice, ['state' => 'hold', 'reason' => 'Stripe received part of this payment. Check the funds before replacing it.']);
-$intents[$id] = ['status' => 'canceled', 'amount_received' => 500] + $intents[$id];
+$intents[$id] = ['status' => 'canceled', 'amount_received' => 500, 'latest_charge' => 'ch_returned'] + $intents[$id];
 $assert($held($invoice), 'The held payment has a processing row.');
 $gateway->resolveChargeAttempt($invoice, null, accountedEvidence: 'Refund re_fixture verified in Stripe');
 $assert(checkoutCommand($invoice) === null && !$held($invoice), 'Accounting for the funds ends the payment and its processing row.');

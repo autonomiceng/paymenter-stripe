@@ -38,8 +38,9 @@ final class Settlement
         }
         if ($closed) {
             Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
+            $transaction = self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
                 Money::fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
+            self::recordTransactionMethod($transaction, $intent, true);
             self::project($invoice, $receipt);
             self::reserveCapturedExcess($invoice, $receipt, $intent->amount_received, $returns);
             self::endSettledAttempt($user, $invoice, $intent->id);
@@ -47,7 +48,7 @@ final class Settlement
         }
         if ($funding['invalid'] ?? false) Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
         else {
-            $excess = max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
+            $excess = self::excess($invoice, $intent, $funding);
             if ($invoice->status === 'paid' || $excess > 0) Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
             self::reserveCapturedExcess($invoice, $receipt, $excess, $returns);
         }
@@ -190,6 +191,11 @@ final class Settlement
             'received_minor' => $intent->amount_received, 'closed_invoice' => $closed];
         if (Ledger::receiptHeaders()->insertOrIgnore($header) !== 1) return null;
         return ['payment_intent_id' => $intent->id, 'currency' => strtolower($invoice->currency_code), 'allocations' => []] + $header;
+    }
+
+    public static function excess($invoice, $intent, ?array $funding): int
+    {
+        return max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
     }
 
     private static function reserveCapturedExcess($invoice, array $receipt, int $excess, callable $returns): void

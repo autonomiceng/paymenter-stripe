@@ -194,16 +194,21 @@ final class Attempt
 
     /**
      * Binds the command to its intent: the Create answer, a webhook that names the command, or a payment staff verified.
-     * False when the row is no longer $command or holds another intent. A held row resumes as sent or unsent; the next
-     * read says whether authentication is owed.
+     * Binding never changes the state. In particular, a held payment cannot resume sending.
      */
     public static function bind($user, $invoice, object $command, string $intent): bool
     {
         $row = self::find($user, $invoice);
         if (!self::same($row, $command) || ($row->intent_id ?? $intent) !== $intent) return false;
-        self::move($invoice, ['intent_id' => $intent] + ($row->state === AttemptState::Hold ? [
-            'state' => ($row->sent_at ? AttemptState::Sent : AttemptState::Prepared)->value, 'reason' => null] : []));
+        self::move($invoice, ['intent_id' => $intent]);
         return true;
+    }
+
+    /** Called under the payment lock. A second reviewer can only read the outcome of the first cancellation. */
+    public static function claimCancellation($invoice, object $held): void
+    {
+        if (isset($held->request['cancel_requested_at'])) Rules::paymentPending('Cancellation requested. Check Stripe again for the result.');
+        self::move($invoice, ['request' => json_encode($held->request + ['cancel_requested_at' => time()], JSON_THROW_ON_ERROR)]);
     }
 
     /** An intent that names the unbound command, in its metadata or as its Create's request key, supplies the identity after a lost Create answer. */

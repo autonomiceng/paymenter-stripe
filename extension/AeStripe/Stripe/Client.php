@@ -24,6 +24,21 @@ final class Client
         }
     }
 
+    /** Every refund or dispute for a payment. A partial history cannot prove that money is available. */
+    public function paymentHistory(string $path, string $id): \Generator
+    {
+        $cursor = null;
+        for ($page = 0; $page < 10; $page++) {
+            $list = $this->request('get', $path, array_filter(['payment_intent' => $id, 'limit' => 100, 'starting_after' => $cursor]));
+            abort_unless(is_array($list->data ?? null) && is_bool($list->has_more ?? null), 409);
+            yield from $list->data;
+            if (!$list->has_more) return;
+            $next = end($list->data)->id ?? null;
+            abort_unless($next && $next !== $cursor, 409); $cursor = $next;
+        }
+        abort(409);
+    }
+
     /** Check the card against its expected customer. An inconclusive request throws. */
     public function readSavedCard(string $reference, ?string $customer): SavedCardCheck
     {

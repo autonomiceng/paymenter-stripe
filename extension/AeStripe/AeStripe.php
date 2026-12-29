@@ -105,9 +105,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
         $this->returns = new Receipts\Returns($this->client, $this->refusals);
         $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
-        $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
+        $funds = new Payments\HeldFunds($this->client);
+        $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals, $funds);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
-        $this->resolution = new Payments\ChargeResolution($this->client, $this->intents, $this->refusals, $this->cancellation);
+        $this->resolution = new Payments\ChargeResolution($this->client, $this->intents, $this->refusals, $this->cancellation, $funds, $this->fees);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands, $this->cancellation);
         $this->paymentCheck = new Payments\PaymentCheck($this->client, $this->intents, $this->cancellation);
@@ -602,9 +603,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->charges->chargeDomainsRenewal($invoice);
     }
 
-    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
+    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = '', int $refundMinor = 0): string
     {
-        $this->resolution->resolve($invoice, $intentId, $evidence, $accountedEvidence, $checkedConfirmKey);
+        return $this->resolution->resolve($invoice, $intentId, $evidence, $accountedEvidence, $checkedConfirmKey,
+            actor: \Illuminate\Support\Facades\Auth::user(), refundMinor: $refundMinor);
     }
 
     public function invoicePaymentOpen(Invoice $invoice): bool

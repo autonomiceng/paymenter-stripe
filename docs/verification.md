@@ -114,25 +114,48 @@ lookup failure stops the work and keeps the stored customer.
 
 ## Resolve a held card payment
 
-Open the invoice from the staff alert. **Card payment needs review** appears only on a held payment, for staff who
-can open and update invoices and update invoice transactions. **Check Stripe** reads the original payment. If its
-creation reply had no ID, the check searches for the attempt reference and reads the matching payment by ID.
+Open the invoice from the staff alert. Only staff who can open and update invoices and update invoice transactions
+see this review. A sent payment pauses Pay for the invoice. Before a send, only card payments pause.
+**Check Stripe** reads the original payment. If the creation reply had no ID, it searches by the attempt reference
+and reads the matching payment by ID.
 
-- **Paid** records the verified payment through normal settlement. It never sends another charge.
-- **Not paid** releases the hold and asks the customer to pay any balance. If a declined or unfinished payment
-  can still take money, confirm cancellation first. Stripe must report cancellation with zero funds.
-- A processing payment, a missing payment ID at Stripe or a lookup outage keeps a sent payment on hold.
-  Check the request reference in the original account, restore access if needed and check again.
-- If the search finds nothing, check the original request log or contact Stripe support. Record the evidence
-  without card details. Paid needs a payment ID that Stripe verifies against the attempt. Only an attempt with
-  no payment ID and no claimed send can be released on staff evidence alone.
-- If Stripe received money before cancellation, first refund or credit it. Record proof on the invoice.
-  This action records a return already made.
+- **Record payment** posts the verified payment through normal settlement. It never sends another charge.
+  If the invoice is already paid or closed, or only part is due, check the refund amount on the button.
+  Confirming starts that return. The shop checks the balance again before recording anything.
+- **Allow payment** ends the pause. The shop does not retry the card. If a balance remains, the customer gets a
+  dashboard notice with a pay link. The notice sends no email. A declined or unfinished payment can still take
+  money, so the cancellation button asks Stripe to cancel it and checks for zero received before allowing payment.
+- For a processing payment or an outage, wait and check again. If Stripe cannot find a known ID, ask the gateway
+  administrator to restore the original Stripe connection, then check again.
+- If cancellation was requested, check again for the result. The shop sends a staff cancellation once.
+  If the payment remains open, verify its status with Stripe before canceling it in the original account.
+- If Stripe received money, the shop reads the [charge](https://docs.stripe.com/api/charges/object),
+  [refunds](https://docs.stripe.com/api/refunds/list) and [disputes](https://docs.stripe.com/api/disputes/list)
+  before posting a held payment, including a late success webhook. An open or lost dispute, an incomplete
+  return or missing evidence keeps the payment paused. **Close review** requires the full amount returned
+  by confirmed refunds or credit entries tied to this receipt. Check again after resolving any difference.
+  A staff note or an unrelated account balance cannot establish a return.
+
+### If the search found nothing
+
+[Search can lag](https://docs.stripe.com/api/payment_intents/search). Keep card payments paused until you have proof.
+In the original Stripe account and mode, open [Workbench → Logs](https://docs.stripe.com/workbench/overview#view-api-request-logs).
+Filter by date and `POST /v1/payment_intents`. Compare the request's idempotency key with the one on the invoice.
+The Dashboard shows [15 months of logs](https://support.stripe.com/questions/stripe-request-log-retention-period?locale=en-GB).
+If you find the payment, check its current status. **Paid** requires a payment ID the shop verifies against the attempt.
+
+Choose **Not paid** only if Stripe confirms this request took no money and can never complete. For example,
+Stripe support can confirm that no payment was created for this key and no request remains in progress.
+A missing log entry, an error or elapsed time alone proves none of that. Record the request or support case ID
+and what Stripe confirmed, without card details. Only a creation with no ID, no claimed send and no evidence of
+funds qualifies, and only after the shop's 23-hour creation replay window. Never replay the request to test it.
+[Stripe can remove a key after 24 hours](https://docs.stripe.com/api/idempotent_requests), making reuse a new request.
+
+### Audit and console
 
 The invoice audit records who confirmed the result, when, the Stripe evidence and any staff statement. Confirmation
 checks Stripe again and stops if another staff member or a webhook has already finished the payment.
-
-The console uses the same resolution rules:
+The console records the authenticated user or the operating system account when available. It uses the same rules.
 
 ```sh
 php artisan ae-stripe:resolve-charge INVOICE_ID --intent=pi_VERIFIED
@@ -140,14 +163,15 @@ php artisan ae-stripe:resolve-charge INVOICE_ID --no-charge-proof="Stripe reques
 php artisan ae-stripe:resolve-charge INVOICE_ID --accounted-proof="Verified refund or credit reference"
 ```
 
-- `--intent` records a verified successful payment. It cannot replace a different held payment or restart a charge.
-- `--no-charge-proof` releases the payment only when Stripe reports it `canceled` with a zero `amount_received`; for a
-  known payment the command can ask Stripe to cancel it first. A 404 or local evidence of funds keeps it held. The
-  customer then gets a pay link.
-- `--accounted-proof` records that a succeeded or cancelled payment's funds were refunded or credited, so a late
-  delivery cannot apply them again. A processing payment cannot be released this way.
-
-The audit keeps the payment and the staff evidence; `--checked-confirm-key` adds a confirm key to it.
+- `--intent` records a verified success. An open form with a lost creation ID is linked and stays paused for
+  cancellation. Neither operation can replace a different held payment or restart a charge.
+- If recording requires a refund, confirm the exact amount with `--refund-minor` in the invoice currency's
+  minor units. For example, use `--refund-minor=500` for a verified USD 5.00 excess.
+- `--no-charge-proof` follows the same steps above for a missing creation ID. With a known ID, it can ask Stripe to
+  [cancel the payment](https://docs.stripe.com/api/payment_intents/cancel) first. Release needs `canceled` and a zero
+  `amount_received`. A 404 or local evidence of funds keeps it paused.
+- `--accounted-proof` adds a note when closing a verified return. A processing payment cannot be released this way.
+- `--checked-confirm-key` adds a confirm key to the audit.
 
 ## Retire open payment forms before credit
 

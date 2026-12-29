@@ -49,10 +49,10 @@ final class Reviews
         });
     }
 
-    public static function requireNoFundsToRelease($invoice, object $attempt): void
+    public static function requireNoFundsToRelease($invoice, object $attempt, ?string $discovered = null): void
     {
-        $id = $attempt->intent_id ?? '';
-        if (!$id && $attempt->step !== null
+        $id = $attempt->intent_id ?? $discovered ?? '';
+        if (!$attempt->intent_id && $attempt->step !== null
             || self::paymentReview($id, $invoice->id)
             || InvoiceTransaction::where('transaction_id', $id)->whereIn('status', ['processing', 'succeeded'])->exists()) {
             throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');

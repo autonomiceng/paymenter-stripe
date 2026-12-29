@@ -367,19 +367,13 @@ final class Returns
 
     private function findReceiptRefund(array $receipt, array $allocation, array &$otherRefunds): ?object
     {
-        $cursor = null; $found = null;
-        for ($page = 0; $page < 10; $page++) {
-            $list = $this->client->request('get', '/refunds', array_filter(['payment_intent' => $receipt['payment_intent_id'], 'limit' => 100, 'starting_after' => $cursor]));
-            abort_unless(is_array($list->data ?? null) && is_bool($list->has_more ?? null), 409);
-            foreach ($list->data as $refund) {
-                if (($refund->metadata->ae_stripe_return ?? null) === $allocation['key']) {
-                    abort_unless($found === null && $allocation['amount_minor'] === ($refund->amount ?? null), 409); $found = $refund;
-                } else $otherRefunds[] = $refund; // Attribute against the current ledger under the payment lock.
-            }
-            if (!$list->has_more) return $found;
-            $next = end($list->data)->id ?? null;
-            abort_unless($next && $next !== $cursor, 409); $cursor = $next;
+        $found = null;
+        foreach ($this->client->paymentHistory('/refunds', $receipt['payment_intent_id']) as $refund) {
+            if (($refund->metadata->ae_stripe_return ?? null) === $allocation['key']) {
+                abort_unless($found === null && $allocation['amount_minor'] === ($refund->amount ?? null), 409);
+                $found = $refund;
+            } else $otherRefunds[] = $refund;
         }
-        abort(409); // Truncated history cannot prove it is safe to send.
+        return $found;
     }
 }

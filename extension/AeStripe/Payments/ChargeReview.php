@@ -20,7 +20,7 @@ final class ChargeReview extends Component
     #[Locked] public Invoice $invoice;
     #[Locked] public array $reference;
     #[Locked] public ?array $checked = null;
-    public string $answer = '';
+    public string $answer = 'wait';
     public string $paymentId = '';
     public string $proof = '';
     private User $actor;
@@ -29,13 +29,14 @@ final class ChargeReview extends Component
     {
         Livewire::component('ae-stripe-charge-review', self::class);
         FilamentView::registerRenderHook(PanelsRenderHook::PAGE_HEADER_WIDGETS_BEFORE, function () {
-            if (!self::allowed(Auth::user())) return '';
-            $invoice = Livewire::current()->getRecord();
+            $page = Livewire::current();
+            if (!($page instanceof EditInvoice || $page instanceof ViewInvoice) || !self::allowed(Auth::user())) return '';
+            $invoice = $page->getRecord();
             if (!$invoice->user) return '';
             $attempt = Attempt::find($invoice->user, $invoice);
             if ($attempt?->state !== AttemptState::Hold) return '';
             return Livewire::mount('ae-stripe-charge-review', ['invoice' => $invoice], 'review-' . $attempt->key);
-        }, [EditInvoice::class, ViewInvoice::class]);
+        });
     }
 
     private static function allowed(?User $actor): bool
@@ -75,25 +76,28 @@ final class ChargeReview extends Component
         abort_unless(in_array($result, ['paid', 'unpaid', 'cancel', 'manual', 'accounted'], true), 409);
         $manual = $result === 'manual';
         $paid = $manual ? $this->answer === 'paid' : $result === 'paid';
-        $proof = '';
-        if ($manual || $result === 'accounted') {
+        $proof = $this->checked['evidence'] ?? '';
+        if ($manual) {
             $this->proof = trim($this->proof);
             $this->validate([
                 'proof' => ['required', 'min:12', 'max:500', 'regex:/^[^\p{C}\p{Zl}\p{Zp}]+$/uD'],
-                'answer' => $manual ? 'required|in:paid,unpaid' : 'exclude',
-                'paymentId' => $manual && $paid ? 'required|max:255|regex:/^pi_[a-zA-Z0-9]+$/D' : 'exclude',
+                'answer' => 'required|in:paid,unpaid',
+                'paymentId' => $paid ? 'required|max:255|regex:/^pi_[a-zA-Z0-9]+$/D' : 'exclude',
             ], ['proof.regex' => 'Enter the evidence on one line.', 'paymentId.regex' => 'Enter the payment ID starting with pi_.']);
             $proof = $this->proof;
         }
         try {
-            $resolution->resolve($this->invoice, $paid ? ($manual ? $this->paymentId : $this->checked['id']) : null,
-                $manual ? $proof : '', $result === 'accounted' ? $proof : '',
+            if ($manual && $paid) {
+                $this->checked = $resolution->check($this->invoice, $this->reference, $this->paymentId) + ['evidence' => $proof];
+                return;
+            }
+            $resolution->resolve($this->invoice, $paid ? $this->checked['id'] : null, $proof,
                 reference: $this->reference, checked: $this->checked, actor: $this->actor);
         } catch (DisplayException | RequestException $e) {
             $this->refused($e);
             return;
         }
-        Notification::make()->title($paid ? 'Payment recorded' : 'Payment hold released')->success()->send();
+        Notification::make()->title($paid ? 'Payment recorded' : 'Payment review closed')->success()->send();
         $this->redirect(Staff::adminInvoiceUrl($this->invoice));
     }
 
@@ -101,8 +105,11 @@ final class ChargeReview extends Component
     {
         $this->checked = null;
         if ($e instanceof RequestException) ErrorRead::report($e, 'charge resolution');
-        $this->addError('review', $e instanceof DisplayException ? $e->getMessage()
-            : 'Stripe did not answer. The payment stays on hold. Check again later.');
+        $this->addError('review', match (true) {
+            $e instanceof RequestException => 'Stripe did not answer. Check again later.',
+            $e->getMessage() === Attempt::MISSING => 'Stripe cannot find this payment. Ask whoever manages the gateway to restore the original Stripe connection, then check again.',
+            default => $e->getMessage(),
+        });
     }
 
     public function render()
@@ -114,12 +121,14 @@ final class ChargeReview extends Component
         $currency = $attempt->request['create']['currency'] ?? $this->invoice->currency_code;
         $id = $this->checked['id'] ?? $attempt->intent_id;
         return view('gateways.ae-stripe::charge-review', [
-            'amount' => Money::display((int) $attempt->amount_minor, $currency),
+            'amount' => Money::display((int) $attempt->amount_minor, $currency, $this->invoice),
+            'paused' => Attempt::paymentBlock($attempt) ? 'Invoice payments paused' : 'Card payments paused',
             'date' => gmdate('M j, Y, H:i', $attempt->sent_at ?? $attempt->created_at),
             'id' => $id, 'url' => Staff::paymentUrl($id),
-            'key' => Attempt::confirmKey($attempt) ?? $attempt->key,
+            'key' => $attempt->key,
             'result' => $this->checked['result'] ?? null,
-            'received' => Money::display((int) ($this->checked['received'] ?? 0), $currency),
+            'money' => fn ($field) => ($this->checked[$field] ?? 0) > 0
+                ? Money::display($this->checked[$field], $currency, $this->invoice) : null,
         ]);
     }
 }

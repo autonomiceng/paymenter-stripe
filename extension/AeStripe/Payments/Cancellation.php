@@ -71,6 +71,7 @@ final class Cancellation
             // A schedule with no debit ends here once nothing is owed, and so does a command with no recorded intent, a
             // paused Pay too: creation never confirms, so it cannot have charged.
             if (!$attempt?->intent_id) {
+                if ($attempt?->state === AttemptState::Hold) return false;
                 // A retiring row that never reached Stripe still tells the customer its stored reason.
                 if ($attempt?->state === AttemptState::Retiring && $attempt->reason !== null) $this->refusals->endCanceledAttempt($user, $current, $attempt, null);
                 else $this->refusals->endAttempt($user, $current, unfunded: true);
@@ -121,9 +122,9 @@ final class Cancellation
     }
 
     /**
-     * Marks the row retiring under the lock, which keeps Confirm and Domains off it, then sends the cancel. A held row
-     * stays held. Stripe refuses a repeated cancel, so no key is stored: each caller checks the answer, or reads the
-     * intent again, under its own final lock. $revoked: the send that lost its authority, with the $reason to tell.
+     * Marks the row retiring under the lock, which keeps Confirm and Domains off it, then sends the cancel. A held
+     * payment keeps its state and claims one cancellation. Other callers check the answer under their final lock.
+     * $revoked: the send that lost its authority, with the $reason to tell.
      */
     public function sendPaymentCancellation($invoice, $intent, ?object $revoked = null, ?object $closing = null, bool $staffRelease = false, ?array $scan = null, ?string $reason = null)
     {
@@ -131,7 +132,7 @@ final class Cancellation
         if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
             Rules::paymentPending();
         if (!Rules::canCancelPayment($intent)) return $intent;
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $reason) {
+        $key = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $reason) {
             $attempt = Attempt::find($user, $current);
             if ($closing !== null && (!Attempt::same($attempt, $closing)
                 || !Rules::paymentMatchesAttempt($intent, $current, $attempt)
@@ -145,9 +146,15 @@ final class Cancellation
             if ($attempt->state === AttemptState::Funds && $closing?->state !== AttemptState::Funds) Rules::paymentProcessing();
             if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
-            if ($attempt->state !== AttemptState::Hold) Attempt::retire($current, $reason);
+            if ($attempt->state === AttemptState::Hold) {
+                if ($staffRelease) Reviews::requireNoFundsToRelease($current, $attempt);
+                Attempt::claimCancellation($current, $attempt);
+                return $attempt->key . '_cancel';
+            }
+            Attempt::retire($current, $reason);
+            return 'action_' . bin2hex(random_bytes(16));
         });
-        return $this->client->request('post', '/payment_intents/' . $intent->id . '/cancel', [], 'action_' . bin2hex(random_bytes(16)));
+        return $this->client->request('post', '/payment_intents/' . $intent->id . '/cancel', [], $key);
     }
 
     public function shouldRetireScannedAttempt($invoice, ?object $attempt): bool
