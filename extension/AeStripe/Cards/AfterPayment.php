@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RequestException, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
@@ -19,13 +20,29 @@ final class AfterPayment
     // Reserve the tab destination before saving: a webhook can complete it even after this response.
     public function saveConsentedMethod($intent, ?string $token = null): ?string
     {
+        return $this->saveForCustomer($intent, $token);
+    }
+
+    /** A staff decision can finish the customer's checkout, never grant consent on their behalf. */
+    public function saveReviewedMethod(Invoice $invoice, object $intent, array $choice): void
+    {
+        if (($choice['ae_stripe_consent'] ?? null) !== '1' || ($choice['ae_stripe_consent_version'] ?? null) !== Saving::SAVE_CONSENT
+            || !Account::sameAutoPayConsent($choice, (array) $intent->metadata)) return;
+        $this->saveForCustomer($intent, null, $invoice->user_id);
+    }
+
+    private function saveForCustomer($intent, ?string $token, ?int $reviewedOwner = null): ?string
+    {
         $reserved = false;
         try {
             if (($intent->metadata->ae_stripe_gateway ?? null) !== '1' || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
-                || empty($intent->id) || empty($intent->payment_method)
-                || isset($intent->created) && $intent->created < time() - SavedNotices::RETENTION) return null;
+                || empty($intent->id) || empty($intent->payment_method)) return null;
+            $expired = isset($intent->created) && $intent->created < time() - SavedNotices::RETENTION;
+            if ($expired && !$reviewedOwner) return null;
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-            if ($invoice->user_id != Auth::id() || !Customers::owns($invoice->user, $intent)) return null;
+            if ($invoice->user_id != ($reviewedOwner ?? Auth::id()) || !Customers::owns($invoice->user, $intent)) return null;
+            // A late settlement can still save the card without reviving an expired tab notice.
+            if ($expired) { $this->savePaidMethod($intent); return null; }
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
             $token = PaymentLock::withPaymentLock($invoice, fn ($user, $invoice) => $this->savedNotices->reserve($user, $invoice, $intent, $token));
             if ($token === null) return null;

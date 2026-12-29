@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 use App\Exceptions\DisplayException;
 use App\Models\{Audit, User};
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{AfterPayment, Customers};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, Client, IntentFact, IntentRead, RequestException};
 
 /** Staff and the console resolve the same hold. Never return a payment to the queue for confirmation. */
@@ -15,7 +15,7 @@ final class ChargeResolution
     private const MISMATCH = 'The payment does not match this charge. Check the original Stripe account.';
 
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals, private Cancellation $cancellation,
-        private HeldFunds $funds, private Fees $fees) {}
+        private AfterPayment $afterPayment, private Fees $fees) {}
 
     /** An exact reference to the hold, without its private request or card details. */
     public static function reference(object $attempt): array
@@ -85,7 +85,7 @@ final class ChargeResolution
         $id = $held->intent_id ?? $candidate;
         if (!$id) return;
         $intent = $this->read($id);
-        $funds = self::result($invoice, $held, $intent) === 'funded' ? $this->funds->read($intent) : [];
+        $funds = self::result($invoice, $held, $intent) === 'funded' ? $this->client->readHeldFunds($intent) : [];
         PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($held, $intent, $funds) {
             $attempt = self::held($current, self::reference($held));
             $result = self::result($current, $attempt, $intent);
@@ -106,6 +106,7 @@ final class ChargeResolution
         $this->intents->recordIntentPayment($intent, 'succeeded', funds: $funds);
         if (!Settlement::posted($invoice, $intent->id) || Attempt::find($invoice->user, $invoice)) throw new DisplayException(self::MISMATCH);
         $this->fees->schedule($intent->id);
+        DB::afterCommit(fn () => $this->afterPayment->saveReviewedMethod($invoice, $intent, $attempt->request['create']['metadata'] ?? []));
     }
 
     /** Check is read-only. Keep only what the staff member is about to confirm. */
@@ -121,7 +122,7 @@ final class ChargeResolution
         $result = self::result($invoice, $held, $intent);
         $decision = ['result' => $result];
         if ($result === 'funded') {
-            $funds = $this->funds->read($intent);
+            $funds = $this->client->readHeldFunds($intent);
             $decision = PaymentLock::withPaymentLock($invoice, fn ($user, $current) =>
                 HeldFunds::decision($current, self::held($current, $reference), $intent, $funds));
         }
@@ -156,7 +157,7 @@ final class ChargeResolution
         if ($checked && $checked['result'] !== 'manual' && ($checked['id'] !== $id || $checked['status'] !== ($intent->status ?? null)
             || $checked['received'] !== ($intent->amount_received ?? null))) throw new DisplayException(self::CHANGED);
         $result = $intent ? self::result($invoice, $held, $intent) : 'manual';
-        $funds = $result === 'funded' ? $this->funds->read($intent) : [];
+        $funds = $result === 'funded' ? $this->client->readHeldFunds($intent) : [];
         if ($result === 'cancel' && !$held->intent_id && !$accounted) {
             $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($held, $intent, $actor) {
                 self::held($current, self::reference($held));

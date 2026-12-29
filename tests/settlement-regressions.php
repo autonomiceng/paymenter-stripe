@@ -288,6 +288,52 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     }
     $reset();
     $hits = $refunds = [];
+    // Whichever path posts a held payment, the customer's checkout choices survive the lost answer.
+    nativeSharedCache();
+    $paymentHandler = $GLOBALS['stripeHandler'];
+    foreach (['webhook', 'worker', 'invoice', 'command', 'no consent', 'no recorded choice', 'save only'] as $entry) {
+        $invoice = nativeInvoice(++$next);
+        $intent = $hold($invoice);
+        $intent->created = time() - ($entry === 'worker' ? 31 : 1) * 86400;
+        $intent->payment_method = 'pm_review';
+        $intent->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
+        $save = !in_array($entry, ['no consent', 'no recorded choice'], true);
+        $auto = $save && $entry !== 'save only';
+        $intent->metadata = (object) ((array) $intent->metadata + ['ae_stripe_consent' => $save ? '1' : '0',
+            'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']
+            + invoke($gateway, 'autoPayIntentConsent', $invoice->user, $auto));
+        seedCheckoutCommand($invoice, ['request' => ['create' => ['metadata' => (array) $intent->metadata]]]);
+        if ($entry === 'no recorded choice') $intent->metadata->ae_stripe_consent = '1';
+        $methods = ['pm_review' => nativeCard('pm_review')];
+        $cards = nativeMethodHandler($methods);
+        $updates = 0;
+        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($invoice, $paymentHandler, $cards, &$updates) {
+            if (!str_starts_with($path, '/payment_methods/')) return $paymentHandler($verb, $path, $data, $request);
+            check(DB::transactionLevel() === 0 && $invoice->fresh()->status === 'paid', 'The payment commits before card access');
+            if ($verb === 'post') ++$updates;
+            return $cards($verb, $path, $data);
+        };
+        $event = clone $intent;
+        $event->metadata = clone $intent->metadata;
+        $event->metadata->ae_stripe_consent = $save ? '0' : '1';
+        match ($entry) {
+            'worker' => $gateway->retryChargeAttempts(),
+            'invoice' => $review()->call('checkStripe')->call('confirm'),
+            'command' => $gateway->resolveChargeAttempt($invoice, $intent->id),
+            default => $gateway->webhook(eventRequest($event)),
+        };
+        check($invoice->fresh()->status === 'paid' && isset(agreements()['pm_review']) === $save
+            && ($gateway->autoPayDefault($invoice->user) !== null) === $auto, "$entry honors the verified card and Auto Pay choices");
+        if ($entry === 'worker') check(!DB::table('ae_stripe_card_notices')->where('intent_id', $intent->id)->exists(),
+            'A late settlement never revives an expired checkout notice');
+        if ($entry !== 'no recorded choice') $gateway->webhook(eventRequest($intent));
+        check($updates === (int) $save && DB::table('ae_stripe_card_saves')->count() === (int) $save
+            && App\Models\Audit::where('event', 'ae_stripe_auto_pay_consent')->count() === (int) $auto,
+            "$entry and a late success apply each choice once");
+        resetSavedMethods();
+        $reset();
+    }
+    $GLOBALS['stripeHandler'] = $paymentHandler;
     $invoice = nativeInvoice(570);
     $intent = $hold($invoice);
     $reads = 0;

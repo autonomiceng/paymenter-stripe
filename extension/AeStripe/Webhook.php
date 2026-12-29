@@ -122,6 +122,7 @@ final class Webhook
             if (Attempt::inReview($attempt, $object, $event->request->idempotency_key ?? null)) {
                 try { $this->resolution->refresh($invoice, $attempt, $object->id ?? null); }
                 catch (Stripe\RequestException | DisplayException) { return response()->json(['error' => 'Payment unavailable'], 503); }
+                if ($event->type === 'payment_intent.payment_failed') $this->countBankCheck($event, $invoice);
                 return response()->json(['received' => true]);
             }
             if (isset($event->request->idempotency_key)) PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::bindNamedIntent($user, $current, $object, $event->request->idempotency_key));
@@ -144,12 +145,7 @@ final class Webhook
             case 'intentFailed':
                 if (!isset($object->metadata->invoice_id, $object->amount_received)) break;
                 $this->intents->recordIntentPayment($object, 'failed');
-                // A failed bank check happens in Stripe.js, so the confirm route, which counts the declines, never sees it.
-                if (($object->metadata->ae_stripe_gateway ?? null) === '1'
-                    && CardLimits::bankCheck($object->last_payment_error->code ?? null)) {
-                    $owner = \App\Models\Invoice::findOrFail($object->metadata->invoice_id)->user_id;
-                    if ($this->firstReport($event)) CardLimits::bankCheckFailed((string) $owner);
-                }
+                $this->countBankCheck($event, $invoice);
                 break;
             case EntryKind::Refund->value:
                 if (!$this->returns->advanceReturnOnRefund($object)) $this->observations->recordReceiptReversalEvent($object, EntryKind::Refund);
@@ -187,6 +183,15 @@ final class Webhook
         }
 
         return response()->json(['received' => true]);
+    }
+
+    /** The browser handles bank checks, so only their signed events count toward the card limit. */
+    private function countBankCheck(object $event, Invoice $invoice): void
+    {
+        $intent = $event->data->object;
+        if (isset($intent->amount_received) && ($intent->metadata->ae_stripe_gateway ?? null) === '1'
+            && CardLimits::bankCheck($intent->last_payment_error->code ?? null) && $this->firstReport($event))
+            CardLimits::bankCheckFailed((string) $invoice->user_id);
     }
 
     /** Whether this is the first delivery of the event: Stripe redelivers an event for up to three days. */
