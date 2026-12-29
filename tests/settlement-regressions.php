@@ -161,7 +161,7 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     $reset();
     app('router')->getRoutes()->refreshNameLookups();
     Filament\Facades\Filament::setCurrentPanel('admin');
-    $invoice = nativeInvoice(570);
+    $invoice = null;
     $editor = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => 570])->html();
     $review = function () use (&$invoice) { return Livewire\Livewire::test(ChargeReview::class, ['invoice' => $invoice->fresh()]); };
     $grant = function (bool $allow) use ($staffRole, $staff) {
@@ -216,13 +216,17 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         return $intent;
     };
     // Every entry sees the same hold, even if delivery order disagrees with the current payment.
-    $editorInvoice = $invoice;
     $card = (new App\Models\BillingAgreement)->forceFill(['id' => 4]);
-    foreach ([[565, false, 60, 'active'], [566, false, 90000, 'active'], [567, true, 90000, 'active'], [568, true, 60, 'waiting']] as [$id, $bound, $age, $state]) {
+    $states = [[565, false, 60, 'active'], [566, false, 90000, 'active'], [567, true, 90000, 'active'], [568, true, 60, 'waiting']];
+    $renewal = function ($id, $bound, $age, $state) use ($hold) {
         $invoice = nativeInvoice($id);
         $intent = $hold($invoice, $bound);
         seedCheckoutCommand($invoice, ['agreement_id' => 4, 'card' => 'pm_saved', 'created_at' => time() - $age]);
         seedRenewalSchedule($invoice, ['state' => RenewalState::from($state), 'due_at' => time() - 60, 'authority' => []]);
+        return [$invoice, $intent];
+    };
+    foreach ($states as [$id, $bound, $age, $state]) {
+        [$invoice, $intent] = $renewal($id, $bound, $age, $state);
         $success = clone $intent;
         $intent->status = 'processing';
         $intent->amount_received = 0;
@@ -248,7 +252,43 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         check(!checkoutCommand($invoice) && renewalSchedule($invoice)['state'] === RenewalState::Stopped && !$writes,
             'A verified zero-funds cancellation retires a held renewal without scheduling a debit');
     }
-    $invoice = $editorInvoice;
+    // Each hold has a way out once Stripe gives a final answer, even after a processing webhook.
+    $next = 6000;
+    foreach ($states as [$id, $bound, $age, $state]) {
+        foreach (['worker', 'webhook', 'invoice', 'command', 'paid', 'returned'] as $exit) {
+            if ($exit === 'worker' && !$bound) continue; // No payment ID to read until discovered.
+            foreach ([false, true] as $processing) {
+                [$invoice, $intent] = $renewal(++$next, $bound, $age, $state);
+                $hits = [['id' => $intent->id]];
+                $refunds = $exit === 'returned' ? [['id' => 're_full', 'charge' => 'ch_review', 'amount' => 2000,
+                    'currency' => 'usd', 'payment_intent' => $intent->id, 'status' => 'succeeded']] : [];
+                if (!$refunds && $exit !== 'paid') { $intent->status = 'canceled'; $intent->amount_received = 0; }
+                if ($processing) InvoiceTransaction::withoutEvents(fn () => App\Helpers\ExtensionHelper::addProcessingPayment($invoice, 'AeStripe', 20, null, $intent->id));
+                if ($exit === 'command' && !$bound && $processing && $age > 86400) {
+                    $hits = [];
+                    try { $gateway->resolveChargeAttempt($invoice, null, 'No payment found in the original account'); }
+                    catch (App\Exceptions\DisplayException) {}
+                    check(checkoutCommand($invoice) && $invoice->transactions()->sole()->status->value === 'processing',
+                        'Without a verified result, staff evidence cannot override a processing payment');
+                    $hits = [['id' => $intent->id]];
+                }
+                match ($exit) {
+                    'worker' => $gateway->retryChargeAttempts(),
+                    'webhook' => $gateway->webhook(eventRequest($intent, type: 'payment_intent.payment_failed')),
+                    'command' => $gateway->resolveChargeAttempt($invoice, null, 'Checked the original payment'),
+                    default => $review()->call('checkStripe')->call('confirm'),
+                };
+                $status = $exit === 'paid' ? 'succeeded' : ($processing ? 'failed' : null);
+                check(!$writes && !$gateway->invoicePaymentOpen($invoice) && !checkoutCommand($invoice)
+                    && $invoice->transactions()->first()?->status?->value === $status
+                    && ($exit === 'paid' ? $invoice->fresh()->status === 'paid' : renewalSchedule($invoice)['state'] === RenewalState::Stopped),
+                    "$exit resolves state $id with processing=" . (int) $processing);
+            }
+        }
+    }
+    $reset();
+    $hits = $refunds = [];
+    $invoice = nativeInvoice(570);
     $intent = $hold($invoice);
     $reads = 0;
     $grant(false);

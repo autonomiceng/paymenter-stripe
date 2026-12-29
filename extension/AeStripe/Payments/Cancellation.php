@@ -147,7 +147,7 @@ final class Cancellation
             if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
             if ($attempt->state === AttemptState::Hold) {
-                if ($staffRelease) Reviews::requireNoFundsToRelease($current, $attempt);
+                if ($staffRelease) Reviews::requireCancellationMatch($current, $intent);
                 Attempt::claimCancellation($current, $attempt);
                 if ($staffRelease) $staffRelease($current, $attempt);
                 return $attempt->key . '_cancel';

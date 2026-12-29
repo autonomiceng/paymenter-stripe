@@ -68,7 +68,7 @@ final class Refusals
     {
         if (Attempt::inReview($attempt)) {
             if (!Rules::verifiedPaymentCancellation($intent, $invoice, $attempt)) Rules::paymentReconcileMessage();
-            Reviews::requireNoFundsToRelease($invoice, $attempt);
+            Reviews::requireCancellationMatch($invoice, $intent);
         }
         $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
         if ($notice !== null && Ledger::owed($invoice)) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
