@@ -80,19 +80,21 @@ $cases['ledger-current-snapshot'] = ['seed' => $ledgerSeed, 'pause' => '/^ledger
         });
         return true;
     }, 'check' => fn ($r) => $r['a']['ok'] === true && $r['b']['ok'] === true];
+// The first verification read cannot reach Stripe. Both reservations stay due and neither refund is sent.
+$reserveDuringOutage = function ($gateway, string $key, int $amount): string {
+    $handler = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(503);
+    try { return $gateway->allocateReceiptReturn(Invoice::findOrFail(943), 'pi_943', $key, $amount)['state']; }
+    finally { $GLOBALS['stripeHandler'] = $handler; }
+};
 // A return another session already committed counts against a second allocation of the same payment.
 $cases['receipt-current-enclosing'] = [
-    'seed' => function () use ($gateway) {
+    'seed' => function () use ($gateway, $reserveDuringOutage) {
         customerInvoice(7, 943, 100);
-        $intent = intentOf(943, 'succeeded', 10000);
-        invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
-        App\Models\Gateway::where('extension', 'AeStripe')->update(['enabled' => false]);
-        $handler = $GLOBALS['stripeHandler'];
-        $GLOBALS['stripeHandler'] = fn () => $intent;
-        try { $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'first', 1000); }
-        finally { $GLOBALS['stripeHandler'] = $handler; }
+        settle($gateway, 943, 10000);
+        check($reserveDuringOutage($gateway, 'first', 1000) === 'reserved', 'The earlier return is still reserved');
     }, 'waits' => true, 'pause' => '/^insert into `ae_stripe_receipt_entries`/',
-    'a' => fn ($gateway) => $gateway->allocateReceiptReturn(Invoice::find(943), 'pi_943', 'second', 5000)['state'],
+    'a' => fn ($gateway) => $reserveDuringOutage($gateway, 'second', 5000),
     'b' => fn ($gateway) => $gateway->withReceiptScope(7, function () use ($gateway) {
         User::whereKey(7)->lockForUpdate()->firstOrFail();
         $invoice = Invoice::whereKey(943)->lockForUpdate()->firstOrFail();
@@ -102,5 +104,6 @@ $cases['receipt-current-enclosing'] = [
         return 'overallocated';
     }),
     'check' => fn ($results) => $results['a']['ok'] === 'reserved' && $results['b']['ok'] === 409
+        && DB::table('ae_stripe_receipt_entries')->where('state', 'reserved')->whereNull('sent_at')->whereNotNull('due_at')->count() === 2
         && (int) DB::table('ae_stripe_receipt_entries')->sum('amount_minor') === 6000,
 ];

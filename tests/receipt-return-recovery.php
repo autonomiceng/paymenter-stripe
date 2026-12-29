@@ -20,6 +20,15 @@ invoke($gateway, 'retryReceiptReturns');
 check($returns()['pi_return:excess']['state'] === 'refunded' && count($s->posts) === 1,
     'A disabled worker finds the lost refund without repeating it');
 
+// A caller can allocate a return on an existing receipt while new payments are off.
+[$i, $s] = $withPayment(10000, 100);
+$nativeGateway->update(['enabled' => false]);
+$share = $gateway->allocateReceiptReturn($i, 'pi_return', 'share', 5000);
+invoke($gateway, 'retryReceiptReturns');
+check($share['state'] === 'refunded' && $status($i, 'share')['state'] === 'refunded' && $refunded() === 50.0
+    && count($s->posts) === 1 && $s->posts[0][1]['amount'] == 5000,
+    'An owed share allocated while disabled is refunded once without a staff hold');
+
 // Each release path must commit its evidence even if Paymenter refuses the consequent Paid write.
 $failedReleases = [];
 foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {
