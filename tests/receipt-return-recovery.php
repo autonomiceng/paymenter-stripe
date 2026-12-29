@@ -23,6 +23,15 @@ invoke($gateway, 'retryReceiptReturns');
 check($returns()['pi_return:excess']['state'] === 'refunded' && count($s->posts) === 1,
     'A disabled worker finds the lost refund without repeating it');
 
+// The charge arrives again after settlement, before Stripe supplies its balance transaction.
+$gateway->webhook(eventRequest($charge, type: 'charge.succeeded'));
+$s->intent->latest_charge->balance_transaction = (object) ['currency' => 'usd', 'fee' => 88];
+$before = count($GLOBALS['stripeCalls']);
+invoke($gateway, 'retryPaymentFees');
+same('A fee that arrives while disabled reaches the recorded payment', 0.88,
+    (float) InvoiceTransaction::where('transaction_id', 'pi_return')->value('fee'));
+same('Fee recovery only reads Stripe', ['get'], array_column(array_slice($GLOBALS['stripeCalls'], $before), 0));
+
 // A caller can allocate a return on an existing receipt while new payments are off.
 [$i, $s] = $withPayment(10000, 100);
 $nativeGateway->update(['enabled' => false]);
@@ -87,6 +96,12 @@ same('A first charge event while disabled still records the fee', 1.13,
     (float) InvoiceTransaction::where('transaction_id', 'pi_return')->value('fee'));
 $warning = (object) ['id' => 'issfr_paused', 'charge' => 'ch_return', 'actionable' => true];
 $before = count(notices());
+$normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(500);
+same('An unreadable charge defers the warning while disabled', 503,
+    $gateway->webhook(eventRequest($warning, type: 'radar.early_fraud_warning.created'))->getStatusCode());
+same('An unverified warning stays out of the staff inbox', $before, count(notices()));
+$GLOBALS['stripeHandler'] = $normal;
 $gateway->webhook(eventRequest($warning, type: 'radar.early_fraud_warning.created'));
 same('A warning naming only the charge still reaches staff', $before + 1, count(notices()));
 $s->dispute = (object) ['id' => 'du_paused', 'payment_intent' => 'pi_return', 'currency' => 'usd',

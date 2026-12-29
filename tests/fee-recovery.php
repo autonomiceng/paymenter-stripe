@@ -1,7 +1,7 @@
 <?php
 use App\Helpers\ExtensionHelper;
 use App\Models\{Audit, Gateway, Invoice, Notification, User};
-use Illuminate\Support\Facades\{DB, Http, Schedule};
+use Illuminate\Support\Facades\{DB, Http, Log, Schedule};
 
 (function () use ($gateway) {
     $handler = Http::$handler;
@@ -36,7 +36,7 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     ExtensionHelper::$payments['12:pi_recovery'] = ['gateway' => 'AeStripe', 'amount' => 20.0, 'status' => 'succeeded'];
     $deliver = fn () => $gateway->webhook(eventRequest($charge, type: 'charge.succeeded'));
     $pending = fn () => isset(DB::$tables['ae_stripe_payment_fees']['pi_recovery']);
-    // The hourly recheck of every pending fee: brings each due, then runs the task.
+    // Bring every pending fee due, then run the task.
     $recheck = function () use ($gateway) {
         foreach (DB::$tables['ae_stripe_payment_fees'] as &$row) $row['due_at'] = 0;
         unset($row);
@@ -132,22 +132,44 @@ use Illuminate\Support\Facades\{DB, Http, Schedule};
     Http::$handler = fn () => throw new \Illuminate\Http\Client\RequestException(404);
     $reports = count($GLOBALS['reportedErrors'] ?? []);
     check($deliver()['status'] === 200 && $pending() && count($GLOBALS['reportedErrors'] ?? []) === $reports
-        && end(Illuminate\Support\Facades\Log::$warnings) === ['AeStripe payment fee read will retry', ['invoice_id' => 12, 'http_status' => 404, 'code' => null]],
+        && end(Log::$warnings) === ['AeStripe payment fee read will retry', ['invoice_id' => 12, 'http_status' => 404, 'code' => null]],
         'Missing remote balance logs only local context and stays pending');
-    $notices = count(Notification::$rows);
-    Http::$handler = fn () => throw new \Illuminate\Http\Client\RequestException(401);
-    $recheck(); $recheck();
-    $told = array_filter(DB::$tables['ae_stripe_outbox'], fn ($row) => $row['kind'] === 'ae_stripe_access_refused:staff' && $row['state'] === 'sent');
-    same('A refused key found by fee reads tells staff once and keeps the fee pending', [[99], 1, true],
-        [array_column($told, 'recipient_id'), count(Notification::$rows) - $notices, $pending()]);
-    Http::$handler = $oldHandler; $balance = ['fee' => 42, 'currency' => 'usd'];
+    Http::$handler = $oldHandler; $balance = null;
     $recheck();
-    check(!$pending(), 'Remote balance recovers after lookup failure');
+    DB::$tables['ae_stripe_payment_fees']['pi_recovery']['created_at'] = time() - 73 * 3600;
+    Gateway::$enabled = false;
+    $notices = count(Notification::$rows);
+    $warnings = count(Log::$warnings);
+    Http::$handler = fn () => throw new \Illuminate\Http\Client\RequestException(401);
+    $GLOBALS['fakeStripeTime'] = time();
+    $recheck();
+    Gateway::$enabled = true; // Turning payments back on keeps the same wait.
+    $calls = count(Http::$calls);
+    foreach ([5, 10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440] as $minutes) {
+        $GLOBALS['fakeStripeTime'] += $minutes * 60 - 1;
+        invoke($gateway, 'retryPaymentFees');
+        same("No early read during the $minutes-minute wait", $calls, count(Http::$calls));
+        ++$GLOBALS['fakeStripeTime'];
+        invoke($gateway, 'retryPaymentFees');
+        same("One read after $minutes minutes", ++$calls, count(Http::$calls));
+    }
+    same('A readable reply ends the earlier failure and repeated refusals warn once', $warnings + 1, count(Log::$warnings));
+    $told = array_filter(DB::$tables['ae_stripe_outbox'], fn ($row) => $row['kind'] === 'ae_stripe_access_refused:staff' && $row['state'] === 'sent');
+    same('A refused key and an overdue fee each tell staff once and leave the fee pending', [[99], 2, true],
+        [array_column($told, 'recipient_id'), count(Notification::$rows) - $notices, $pending()]);
+    $advice = Notification::$rows[$notices]['body'];
+    check(str_ends_with(end(Notification::$rows)['body'], $advice) && end(Audit::$rows)['new_values']['next_step'] === $advice,
+        'The fee notice and audit give the same remedy as the refused key notice');
+    Http::$handler = $oldHandler; $balance = ['fee' => 42, 'currency' => 'usd'];
+    $GLOBALS['fakeStripeTime'] += 86400;
+    invoke($gateway, 'retryPaymentFees');
+    unset($GLOBALS['fakeStripeTime']);
+    same('The first readable fee ends recovery', [false, 0.42], [$pending(), ExtensionHelper::$fees['pi_recovery'] ?? null]);
     $reset();
     $balance = ['fee' => 42, 'currency' => 'jpy']; $deliver();
-    Gateway::$enabled = false; $calls = count(Http::$calls); $recheck();
-    check(count(Http::$calls) === $calls && $pending(), 'Disabled task performs no recovery');
-    Gateway::$enabled = true; $reset();
+    Gateway::$present = false; $calls = count(Http::$calls); $recheck();
+    check(count(Http::$calls) === $calls && $pending(), 'A missing gateway leaves pending fees alone');
+    Gateway::$present = true; $reset();
     $gateway->webhook(eventRequest((object) ['id' => 'ch_no_intent'], type: 'charge.updated'));
     check(DB::$tables['ae_stripe_payment_fees'] === [], 'Non-PaymentIntent charge has no fee record');
     DB::$beforeUserLock = function () { ExtensionHelper::$payments['12:pi_recovery']['gateway'] = 'Stripe'; };

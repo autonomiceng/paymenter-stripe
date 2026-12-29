@@ -87,9 +87,14 @@ final class Webhook
             return response()->json(['error' => 'Unsupported API version'], 503);
         }
 
-        if (!BundledGateway::recordsPayments() && !$this->existingPayment($event)) {
-            Log::info('AeStripe webhook deferred: gateway disabled or missing');
-            return response()->json(['error' => 'Gateway disabled'], 503);
+        try {
+            if (!BundledGateway::recordsPayments() && !$this->existingPayment($event)) {
+                Log::info('AeStripe webhook deferred: gateway disabled or missing');
+                return response()->json(['error' => 'Gateway disabled'], 503);
+            }
+        } catch (Stripe\RequestException $e) {
+            Log::warning('AeStripe webhook deferred: charge lookup failed', $e->error->context());
+            return response()->json(['error' => 'Charge unavailable'], 503);
         }
 
         $object = $event->data->object;
