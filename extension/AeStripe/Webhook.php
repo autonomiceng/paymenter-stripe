@@ -8,14 +8,15 @@ use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Observations, Returns};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Ledger, Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 
 use App\Exceptions\DisplayException;
+use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Cache, DB, Log};
 
-/** The Stripe webhook: checks the signature, the gateway state and the API version, then sends each event to its owner. */
+/** The Stripe webhook: checks the signature, the API version and the gateway state, then sends each event to its owner. */
 final class Webhook
 {
 
@@ -44,19 +45,39 @@ final class Webhook
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
 
+    /** While paused the payment must already belong to this gateway, whoever issued a refund. */
+    private function existingPayment(object $event): bool
+    {
+        $object = $event->data->object;
+        if (!is_object($object) || !Stripe\Settings::gatewayQuery()->exists()) return false;
+        // A charge-only event needs a provider read. Defer it rather than reading inside a caller's transaction.
+        if (DB::transactionLevel() > 0 && !isset($object->payment_intent) && is_string($object->charge ?? null)) return false;
+        $id = match (self::EVENTS[$event->type][0] ?? null) {
+            'intentSucceeded', 'intentProcessing', 'intentFailed' => $object->id ?? null,
+            'chargeFee', EntryKind::Refund->value, EntryKind::Dispute->value, 'fraudWarning' => $this->observations->paymentIntentOf($object),
+            default => null,
+        };
+        if (!is_string($id) || $id === '') return false;
+        $record = Ledger::receiptHeaders()->where('intent_id', $id)->first() ?? Attempt::forIntent($id);
+        if (!$record) {
+            $record = InvoiceTransaction::where('transaction_id', $id)->first();
+            if (($record->gateway->extension ?? null) !== 'AeStripe') return false;
+        }
+        if (($record->intent_id ?? $record->transaction_id) !== $id) return false;
+        // Intent events write to the invoice named in their metadata. It must be the recorded invoice.
+        return !str_starts_with($event->type, 'payment_intent.')
+            || (string) ($object->metadata->invoice_id ?? '') === (string) $record->invoice_id
+            && (!isset($record->customer) || ($object->customer ?? null) === $record->customer);
+    }
+
     public function webhook(Request $request)
     {
         if (!$this->endpoint->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
-        if (!BundledGateway::recordsPayments()) {
-            Log::info('AeStripe webhook deferred: gateway disabled or missing');
-            return response()->json(['error' => 'Gateway disabled'], 503);
-        }
-
         $event = json_decode($request->getContent());
-        if (!is_object($event) || !isset($event->type, $event->data->object)) {
+        if (!is_object($event) || !is_string($event->type ?? null) || !isset($event->data->object)) {
             return response()->json(['error' => 'Invalid event'], 400);
         }
         if (!StripeRequest::sameRelease($event->api_version ?? null)) {
@@ -64,6 +85,11 @@ final class Webhook
                 'expected_api_version' => StripeRequest::API_VERSION,
             ]);
             return response()->json(['error' => 'Unsupported API version'], 503);
+        }
+
+        if (!BundledGateway::recordsPayments() && !$this->existingPayment($event)) {
+            Log::info('AeStripe webhook deferred: gateway disabled or missing');
+            return response()->json(['error' => 'Gateway disabled'], 503);
         }
 
         $object = $event->data->object;

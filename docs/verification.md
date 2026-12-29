@@ -134,8 +134,14 @@ The audit keeps the payment and the staff evidence; `--checked-confirm-key` adds
 ## Retire open payment forms before credit
 
 `cancelInvoicePayments($invoice)` cancels the invoice's open PaymentIntent with the same check as staff release.
-It returns false when cancellation is unproved or money is processing, needs capture or just settled. Apply credit only
-on `true`, before starting the native credit transaction, and follow the
+Once a Confirm is claimed, every caller waits for its answer, including the Confirm after a bank check. An open
+bank prompt or a decline allows cancellation. After ten minutes without a reply, recovery or a caller can check
+and cancel an interrupted send. Elapsed time never releases a payment. A saved-card replay uses the original key
+and body, gets its own ten minutes and stops once the command is 23 hours old. A form token is never replayed.
+A bank debit can take days. While Stripe reports processing or capture pending, only a read is allowed.
+
+The call returns false when cancellation is unproved or money is processing, needs capture or just settled. Apply
+credit only on `true`, before starting the native credit transaction, and follow the
 [lock order](receipt-returns.md#payment-lock-order):
 
 ```php
@@ -145,6 +151,16 @@ if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== tru
 }
 // Continue into the native credit transaction with its own locked balance check. Never spend an earlier quote.
 ```
+
+Before cancelling an invoice, retire its form outside the transaction. A browser can finish a bank check
+without another Confirm. Stop on false or an error. Lock the invoice, verify it is pending and check
+`$stripe->awaitingPaymentInvoices()->where('invoice_id', $invoice->id)->lockForUpdate()->first()`.
+Any row means a new attempt needs attention before closing the invoice. This check takes no owner lock.
+
+Daily expiry can omit any invoice in `awaitingPaymentInvoices()` at selection without contacting Stripe.
+A new Pay after selection can lose to expiry, in which case the full late payment is returned.
+After six hours from the last Confirm, recovery checks abandoned prompts with Stripe and retires them
+only with proof of cancellation without funds. Processing payments never expire by age.
 
 `$gateway` is the native `Gateway` row of `AeStripe`; this is a server call, not a customer route. An Eloquent invoice
 status change also retires forms after commit, and the five-minute recovery retries cancellation later, but bulk SQL
@@ -175,5 +191,7 @@ In a separate Paymenter and Stripe test-mode install, and record which checks ra
   transaction, keep a success after late failure events, and never assign a service from saving a card.
 - With fresh Auto Pay consent, a new recurring service inherits the card; Off unlinks every service and stops a
   waiting retry.
-- Bad or stale signatures are refused; a disabled gateway answers 503 with no effect.
+- Bad or stale signatures are refused; a disabled gateway still settles known payments and defers unrelated events.
+  Deliver a late refund failure twice. A gateway return becomes one credit. An outside refund clears its refunded amount
+  and tells staff once. Check fees, dispute changes and fraud warnings on recorded payments.
 - Rehearse the [move from bundled Stripe](migrating-from-bundled.md) end to end.

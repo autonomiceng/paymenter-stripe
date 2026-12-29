@@ -220,7 +220,7 @@ final class Observations
     }
 
     /** The PaymentIntent a Stripe refund, dispute or fraud warning is about. Some name only its charge. */
-    private function paymentIntentOf(object $object): ?string
+    public function paymentIntentOf(object $object): ?string
     {
         $paymentId = $object->payment_intent ?? $object->charge->payment_intent ?? null;
         if ($paymentId || !is_string($object->charge ?? null)) return $paymentId;

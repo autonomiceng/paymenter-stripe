@@ -31,7 +31,7 @@ final class BundledGateway
     }
 
     /**
-     * Whether this gateway records and returns money Stripe already took (settlement, fees, refunds, disputes): it is
+     * Whether this gateway accepts general events and staff refunds. Bound payments and owed returns still finish while disabled. It is
      * enabled, even beside a bundled Stripe gateway. Anything that starts or changes a payment asks takesPayments().
      */
     public static function recordsPayments(): bool

@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException, SavedCardDetachedException};
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, PaymentDeclinedException, PaymentPendingException, PaymentRefusalNotifiedException, SavedCardDetachedException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
@@ -271,7 +271,7 @@ final class Commands
      */
     public function confirmAttempt($invoice, string $intentId, array $params, ?string $ownerKey = null, ?int $expectedAmount = null, ?string $expectedCurrency = null, ?string $expectedRenewalKey = null, bool $recovering = false, ?array $scan = null): CommandIntent
     {
-        $refusal = $result = $command = null;
+        $refusal = $result = $command = $sentStep = null;
         try {
             $intent = $this->client->request('get', '/payment_intents/' . $intentId);
             $read = Attempt::rule($fact = IntentFact::of($intent, $intentId));
@@ -287,11 +287,13 @@ final class Commands
                 if ($step === null || $read === Outcome::Released && !Rules::verifiedPaymentCancellation($intent, $current, $stored)
                     || $read === Outcome::Declined || $fact->received === null) Rules::paymentPending(Rules::CHANGED);
                 if ($read !== Outcome::Pending) return [$intent, $stored]; // Nothing to send: the read below already decides.
+                if (!BundledGateway::takesPayments()) Rules::paymentPending(Rules::PAUSED);
                 $revoked = $this->revokedConfirm($user, $current, $stored, $renewal, $intent, $check);
                 return [$revoked ?? $this->claimConfirm($user, $current, $stored, $step, $intent, $params, $expectedAmount, $expectedCurrency), $stored];
             });
             if (!$send instanceof DisplayException && $send !== $intent) {
                 $command = $send;
+                $sentStep = $send->step;
                 try { $result = $this->client->request('post', '/payment_intents/' . $intentId . '/confirm',
                     $send->agreement_id === null ? $params : $send->request['confirm'], Attempt::confirmKey($send)); }
                 catch (RequestException $e) {
@@ -301,7 +303,7 @@ final class Commands
                 }
             } elseif ($send instanceof DisplayException && $command->state === AttemptState::Sent) {
                 // A revoked claimed send: its verified cancel ends the command and sends this reason.
-                $result = $this->cancellation->sendPaymentCancellation($invoice, $intent, $command, scan: $scan, automated: true, reason: $send->getMessage());
+                $result = $this->cancellation->sendPaymentCancellation($invoice, $intent, $command, scan: $scan, reason: $send->getMessage());
             } elseif ($send instanceof DisplayException) {
                 // Nothing was sent. Retire this unsent command before the customer retries.
                 if ($command->step === null) {
@@ -312,7 +314,7 @@ final class Commands
         } catch (RequestException $e) {
             throw new PaymentPendingException(Rules::CHECKING, stripeUnavailable: $e->error->stopsRun());
         }
-        $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402);
+        $fact = IntentFact::of($result, $intentId, refused: $refusal?->status === 402, confirmStep: $sentStep);
         try { $outcome = $this->intents->observeIntent($invoice, $fact); }
         catch (\Throwable $e) {
             // The sent Confirm never reruns: a lock conflict leaves its claim, and this outcome, to recovery.
@@ -332,7 +334,13 @@ final class Commands
         if ($refusal === null || $outcome !== Outcome::Pending) return new CommandIntent($command, $result, $outcome);
         // Stripe refused the send itself and took nothing: retire the command with that reason.
         if ($command->agreement_id === null) {
-            // Report the refusal even if Stripe needs to finish cancellation on the next check.
+            // This Confirm got a definite refusal (for example an expired token). No competing read can
+            // answer a send this way. Keep the form until its cancellation is verified, even across an outage.
+            PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($command, $result) {
+                $stored = Attempt::find($user, $current);
+                if (Attempt::same($stored, $command) && $stored->state === AttemptState::Sent
+                    && Rules::paymentMatchesAttempt($result, $current, $stored) && Rules::canCancelPayment($result)) Attempt::retire($current);
+            });
             try { $this->cancelPaymentCommand($invoice, $command, $result); }
             catch (PaymentPendingException) {}
         } else $this->refusals->endCommand($invoice, $command, notice: $recovering ? $reason : null);
@@ -371,7 +379,11 @@ final class Commands
         if ($held) Rules::paymentReconcileMessage();
         // Currency before any replay: equal minor units in another currency are another debit.
         $changed = strtolower($intent->currency) !== strtolower($current->currency_code) || (int) $stored->amount_minor !== $amount;
-        if ($replay) return $changed ? new DisplayException(self::AMOUNT_CHANGED) : $stored;
+        if ($replay) {
+            if ($changed) return new DisplayException(self::AMOUNT_CHANGED);
+            // Recovery has checked the original intent. Protect the same key while the reply is on its way.
+            return Attempt::claim($user, $current, $step, $stored->request['confirm']);
+        }
         if ($current->status !== 'pending' || $amount <= 0) return new DisplayException(Rules::NO_PAYMENT_DUE);
         if ($changed || $intent->amount !== $amount
             || $expectedAmount !== null && $amount !== $expectedAmount

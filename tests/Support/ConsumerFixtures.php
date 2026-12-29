@@ -26,10 +26,10 @@ final class ConsumerFixtures
         return array_column(AttemptState::cases(), 'value');
     }
 
-    public static function setAttempt(int $invoiceId, string $state, bool $sent): void
+    public static function setAttempt(int $invoiceId, string $state, bool $sent, int $ageSeconds = 0): void
     {
         DB::table('ae_stripe_attempts')->where('invoice_id', $invoiceId)->update([
-            'state' => $state, 'step' => $sent ? 1 : null, 'sent_at' => $sent ? time() : null,
+            'state' => $state, 'step' => $sent ? 1 : null, 'sent_at' => $sent ? time() - $ageSeconds : null,
         ]);
     }
 

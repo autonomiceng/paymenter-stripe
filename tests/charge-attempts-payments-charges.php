@@ -562,3 +562,36 @@ $run('webhook-identity', function ($invoice, $stripe) use ($gateway) {
     $stored = checkoutCommand($invoice);
     check($stored['intent_id'] === 'pi_test1' && $stored['key'] === $attempt['key'], 'Matching webhook metadata fills a lost creation identity');
 });
+
+foreach (['worker', 'webhook', 'debit', 'expired'] as $case) {
+    $run('paused-' . $case, function ($invoice, $stripe) use ($gateway, $case) {
+        if ($case === 'expired') $stripe->beforeConfirm = fn () => throw new ConnectionException('Confirm interrupted');
+        elseif ($case === 'debit') $stripe->status = 'processing';
+        else $stripe->loseConfirm = true;
+        try { $gateway->charge($invoice, 20, new BillingAgreement); }
+        catch (\App\Exceptions\DisplayException) {}
+        $intent = $stripe->intents['pi_test1'];
+        Gateway::$enabled = false;
+        $before = count(Http::$calls);
+        if ($case === 'webhook') {
+            same('A signed event still settles a known payment while disabled', 200, $gateway->webhook(eventRequest($intent))['status']);
+        } else {
+            if ($case === 'expired') {
+                $stripe->beforeConfirm = null;
+                ageCheckoutSend($invoice);
+            }
+            if ($case === 'debit') {
+                $gateway->retryChargeAttempts();
+                check(checkoutCommand($invoice)['state'] === 'funds' && $intent->status === 'processing', 'A processing debit still waits');
+                $intent->status = 'succeeded';
+                $intent->amount_received = 2000;
+            }
+            $gateway->retryChargeAttempts();
+        }
+        check(checkoutCommand($invoice) === null && ($case === 'expired' ? $intent->status === 'canceled'
+            : (ExtensionHelper::$payments['920:pi_test1']['status'] ?? null) === 'succeeded'), "A paused gateway finishes its earlier payment: $case");
+        foreach (array_slice(Http::$calls, $before) as [$verb, $path]) {
+            check($verb === 'get' || $path === '/payment_intents/pi_test1/cancel', 'No new payment or repeated Confirm while disabled');
+        }
+    });
+}

@@ -434,7 +434,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->cardPaymentBlocks($invoices)['refused'];
     }
 
-    /** By invoice ID, unanswered payments, forms to cancel before another payment and staff review reasons. */
+    /** By invoice ID, unanswered payments, forms to cancel before another payment staff review reasons and known retirement blocks. */
     public function cardPaymentBlocks(iterable $invoices): array
     {
         return Payments\Attempt::cardPaymentBlocks($invoices);
@@ -606,6 +606,12 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     public function invoicePaymentOpen(Invoice $invoice): bool
     {
         return $this->cancellation->invoicePaymentOpen($invoice);
+    }
+
+    /** Invoices with any unfinished attempt. A closing writer checks this again under its invoice lock. */
+    public function awaitingPaymentInvoices(): \Illuminate\Database\Query\Builder
+    {
+        return Payments\Attempt::awaitingPaymentInvoices();
     }
 
     public function cancelInvoicePayments($invoice): bool
