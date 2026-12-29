@@ -41,6 +41,9 @@ refunds through any gateway. Native actions cannot create, edit, delete or
 refund AE Stripe payments. Record manual payments without AE Stripe. If assigning
 AE Stripe was refused, check Transactions for a payment already saved before trying again.
 
+If a card payment needs review, open the invoice and choose **Check Stripe**.
+[Resolve a held payment](docs/verification.md#resolve-a-held-card-payment) before taking another payment.
+
 For an AE Stripe payment, use **Refund** on the payment if your panel offers the
 [staff refund action](docs/receipt-returns.md#staff-refunds). Otherwise, ask billing
 staff to review the payment. Check Transactions, account credit and the invoice

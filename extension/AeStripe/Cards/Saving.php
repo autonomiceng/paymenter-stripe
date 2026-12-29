@@ -28,6 +28,12 @@ final class Saving
 
     public function __construct(private Client $client, private Removal $removal) {}
 
+    private static function removedSinceCheckout(User $user, object $metadata): bool
+    {
+        // Without a count from checkout, an earlier removal may have happened while the payment was pending.
+        return ($metadata->ae_stripe_removals ?? '0') !== (string) Index::removedCount($user);
+    }
+
     /** Asks Stripe whether this user's live agreement can still be charged. Reads only; docs/saved-cards.md names the contract. */
     public function checkSavedCard($user, BillingAgreement $agreement): SavedCardCheck
     {
@@ -85,6 +91,7 @@ final class Saving
         }
         try {
             if (Rules::oneTimeOnly($user)) $this->refuseSave($user, $method->id, $consent);
+            if ($autoPay && self::removedSinceCheckout($user, $autoPay)) return false;
             return $this->persistSavedMethod($user, $method, $consent, $autoPay);
         } finally {
             $lock->release();
@@ -278,6 +285,8 @@ final class Saving
     {
         // The user row read here, under the user lock, so the policy sees a closure committed while Stripe was checked.
         if (Rules::oneTimeOnly(User::where('id', $user->id)->firstOrFail())) return null;
+        // A removal during the Stripe reads takes precedence over both checkout choices.
+        if ($autoPay && self::removedSinceCheckout($user, $autoPay)) throw new DisplayException(Index::CHANGED_RETRY);
         $reference = $kept?->external_reference ?? $save->incoming;
         $data = Details::getPaymentDetails($method);
         $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];

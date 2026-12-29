@@ -17,15 +17,15 @@ final class AfterPayment
     public function __construct(private Client $client, private Saving $saving, private SavedNotices $savedNotices) {}
 
     // Reserve the tab destination before saving: a webhook can complete it even after this response.
-    public function saveConsentedMethod($intent, ?string $token = null): ?string
+    public function saveConsentedMethod($intent, ?string $token = null, ?int $ownerId = null): ?string
     {
         $reserved = false;
         try {
             if (($intent->metadata->ae_stripe_gateway ?? null) !== '1' || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
                 || empty($intent->id) || empty($intent->payment_method)
-                || isset($intent->created) && $intent->created < time() - SavedNotices::RETENTION) return null;
+                || SavedNotices::expired($intent)) return null;
             $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
-            if ($invoice->user_id != Auth::id() || !Customers::owns($invoice->user, $intent)) return null;
+            if ($invoice->user_id != ($ownerId ?? Auth::id()) || !Customers::owns($invoice->user, $intent)) return null;
             $token = is_string($token) && preg_match('/\A[a-f0-9]{32}\z/', $token) ? $token : bin2hex(random_bytes(16));
             $token = PaymentLock::withPaymentLock($invoice, fn ($user, $invoice) => $this->savedNotices->reserve($user, $invoice, $intent, $token));
             if ($token === null) return null;
@@ -72,7 +72,7 @@ final class AfterPayment
     {
         if (($intent->metadata->ae_stripe_gateway ?? null) !== '1'
             || ($intent->metadata->ae_stripe_consent ?? null) !== '1'
-            || ($intent->metadata->ae_stripe_consent_version ?? null) !== Saving::SAVE_CONSENT) {
+            || ($intent->metadata->ae_stripe_consent_version ?? null) !== Saving::SAVE_CONSENT || SavedNotices::expired($intent)) {
             return;
         }
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);

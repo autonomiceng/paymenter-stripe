@@ -186,7 +186,7 @@ final class Rules
     /** Whether staff must check a payment before the invoice takes a card. An open return or dispute ($held) stops a new payment, not the one $attempt has at Stripe. */
     public static function needsReview(?object $attempt, bool $held): bool
     {
-        return $attempt?->state === AttemptState::Hold || $held && !$attempt?->intent_id;
+        return Attempt::inReview($attempt) || $held && !$attempt?->intent_id;
     }
 
     public static function checkoutPaymentData($invoice, int $amount, string $customer): array

@@ -77,6 +77,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     private Payments\Intents $intents;
     private Payments\Cancellation $cancellation;
     private Payments\Commands $commands;
+    private Payments\ChargeResolution $resolution;
     private Payments\Charges $charges;
     private Payments\Checkout $checkout;
     private Payments\PaymentCheck $paymentCheck;
@@ -106,12 +107,13 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
         $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
+        $this->resolution = new Payments\ChargeResolution($this->client, $this->intents, $this->refusals, $this->cancellation, $this->afterPayment, $this->fees);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);
         $this->checkout = new Payments\Checkout($this->settings, $this->client, $this->customers, $this->intents, $this->afterPayment, $this->commands, $this->cancellation);
         $this->paymentCheck = new Payments\PaymentCheck($this->client, $this->intents, $this->cancellation);
-        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout, $this->settings);
+        $this->charges = new Payments\Charges($this->commands, $this->cancellation, $this->checkout, $this->settings, $this->resolution);
         $this->turnOn = new AutoPay\TurnOn($this->charges, $this->checkout);
-        $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents);
+        $this->webhook = new Webhook($this->endpoint, $this->fees, $this->saving, $this->savedNotices, $this->afterPayment, $this->returns, $this->observations, $this->intents, $this->resolution);
         $this->move = new Move\Move($this->settings, $this->client, $this->endpoint, $this->intents);
     }
 
@@ -191,6 +193,8 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
     /** Livewire page hooks: notice state kept between requests, the notice poll, settings hidden, notices delivered, a bank check's toast dropped, a sent payment checked, and the saved method binding. */
     private function registerPageHooks(): void
     {
+        app()->instance(Payments\ChargeResolution::class, $this->resolution);
+        Payments\ChargeReview::register();
         app(\Livewire\EventBus::class)->before('mount', fn ($component) => $this->paymentCheck->watch($component, loading: true));
         app(\Livewire\EventBus::class)->before('hydrate', function ($component, $memo) {
             $this->paymentCheck->hydrate($component, $memo);
@@ -598,9 +602,10 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         return $this->charges->chargeDomainsRenewal($invoice);
     }
 
-    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
+    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = '', int $refundMinor = 0): string
     {
-        $this->cancellation->resolveChargeAttempt($invoice, $intentId, $evidence, $accountedEvidence, $checkedConfirmKey);
+        return $this->resolution->resolve($invoice, $intentId, $evidence, $accountedEvidence, $checkedConfirmKey,
+            actor: \Illuminate\Support\Facades\Auth::user(), refundMinor: $refundMinor);
     }
 
     public function invoicePaymentOpen(Invoice $invoice): bool

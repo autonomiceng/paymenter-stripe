@@ -89,6 +89,19 @@ Illuminate\Support\Facades\DB::table('ae_stripe_attempts')->whereIn('invoice_id'
 for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "Declined attempt $attempt after the failed Pay bank check is answered");
 same('The failed Pay bank check counted toward the limit', 429, $addCard()->getStatusCode());
 
+// A held payment uses Stripe's current status for settlement, but the event still reports a failed bank check.
+Cache::store('array')->flush();
+seedCheckoutCommand($invoice, ['state' => 'hold']);
+$heldReport = fn () => $gateway->webhook(eventRequest($checkFailed, type: 'payment_intent.payment_failed', id: 'evt_held_check'))->getStatusCode();
+$read = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = fn () => throw new StripeFixtureError(503);
+same('A failed refresh defers the report', 503, $heldReport());
+$GLOBALS['stripeHandler'] = $read;
+same('A held bank check and its redelivery leave the payment paused', [200, 200, 'hold'],
+    [$heldReport(), $heldReport(), checkoutCommand($invoice)['state']]);
+for ($attempt = 2; $attempt <= $failures; ++$attempt) $declinedAnswer($addCard(), "A held bank check spent only one slot before attempt $attempt");
+same('A held bank check also counts toward the limit', 429, $addCard()->getStatusCode());
+
 // A failed bank check on Add card also happens in Stripe.js. Stripe reports it by setup_failed webhook, and it counts
 // once, however often delivered.
 Cache::store('array')->flush();

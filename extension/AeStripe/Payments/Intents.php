@@ -51,7 +51,7 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, ?array $funds = null)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
@@ -59,8 +59,11 @@ final class Intents
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $directDecline));
             return;
         }
-        if ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline) {
+        if (isset($funds['charge'])) $intent = (object) (['latest_charge' => $funds['charge']] + (array) $intent);
+        elseif ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline, $funds) {
+            // Only ChargeResolution supplies verified funds. A hold may have started since an event was dispatched.
+            if (!$funds && Attempt::inReview(Attempt::find($user, $current), $intent)) return;
             // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {

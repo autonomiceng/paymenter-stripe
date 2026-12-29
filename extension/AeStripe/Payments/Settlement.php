@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard, TransactionMethods};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, SavedNotices};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, Money, Settings};
 use App\Helpers\ExtensionHelper;
@@ -38,8 +38,9 @@ final class Settlement
         }
         if ($closed) {
             Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
+            $transaction = self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
                 Money::fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
+            self::recordTransactionMethod($transaction, $intent, true);
             self::project($invoice, $receipt);
             self::reserveCapturedExcess($invoice, $receipt, $intent->amount_received, $returns);
             self::endSettledAttempt($user, $invoice, $intent->id);
@@ -47,7 +48,7 @@ final class Settlement
         }
         if ($funding['invalid'] ?? false) Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
         else {
-            $excess = max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
+            $excess = self::excess($invoice, $intent, $funding);
             if ($invoice->status === 'paid' || $excess > 0) Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
             self::reserveCapturedExcess($invoice, $receipt, $excess, $returns);
         }
@@ -121,7 +122,8 @@ final class Settlement
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         // A saved card's consent turns Auto Pay on with its payment; a new card's waits for its card save. Core upgrades
         // lock a service before its owner, so the services are locked in PaymentLock's way before any is relinked.
-        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
+        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay)
+            && !SavedNotices::expired($intent) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
             PaymentLock::lockPaymentServices(array_map(fn ($service) => (int) $service->id, Account::autoPayServices($user)));
             Enrollment::enableFromPayment($user, (string) ($intent->payment_method ?? ''), $intent->metadata);
         }
@@ -192,6 +194,11 @@ final class Settlement
         return ['payment_intent_id' => $intent->id, 'currency' => strtolower($invoice->currency_code), 'allocations' => []] + $header;
     }
 
+    public static function excess($invoice, $intent, ?array $funding): int
+    {
+        return max(0, $intent->amount_received - max(0, Money::toMinorUnits($funding['remaining'] ?? 0, $invoice->currency_code)));
+    }
+
     private static function reserveCapturedExcess($invoice, array $receipt, int $excess, callable $returns): void
     {
         if ($excess <= 0) return;
@@ -204,7 +211,7 @@ final class Settlement
     {
         if (Attempt::find($user, $invoice)?->intent_id !== $intentId) return;
         // The renewal schedule stays while a balance is still owed.
-        Attempt::end($user, $invoice, Ledger::owed($invoice));
+        Attempt::end($user, $invoice, Ledger::owed($invoice), verified: Outcome::Paid);
     }
 
     /**

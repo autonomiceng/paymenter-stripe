@@ -40,7 +40,7 @@ final class Refusals
      * payment at Stripe once that can bring the invoice no money. Its processing row, which a webhook can write until this
      * lock is taken, fails in the same transaction: left behind, it would keep every later payment away.
      */
-    public function endAttempt($user, $invoice, bool $unfunded = false, $closed = null): void
+    public function endAttempt($user, $invoice, bool $unfunded = false, $closed = null, ?Outcome $verified = null): void
     {
         if ($closed) Settlement::failProcessing($user, $invoice, $closed);
         $owed = Ledger::owed($invoice);
@@ -49,7 +49,7 @@ final class Refusals
         // A first due-date debit reserved before an outage is canceled when its time to collect has passed.
         if ($owed && $attempt?->state === AttemptState::Retiring && Attempt::automatic($attempt, $renewal)
             && Renewals::missedFirstTry($renewal)) self::queueMissedRenewalNotice($invoice);
-        Attempt::end($user, $invoice, $owed, $unfunded);
+        Attempt::end($user, $invoice, $owed, $unfunded, $verified);
     }
 
     /** One staff notice per invoice, whether or not the missed first debit was reserved. */
@@ -66,9 +66,13 @@ final class Refusals
     /** Ends a row whose cancel Stripe confirmed with no funds. $intent is null for one that never reached Stripe. A send retired for lost authority tells the customer why. */
     public function endCanceledAttempt($user, $invoice, object $attempt, $intent, ?string $notice = null): void
     {
+        if (Attempt::inReview($attempt)) {
+            if (!Rules::verifiedPaymentCancellation($intent, $invoice, $attempt)) Rules::paymentReconcileMessage();
+            Reviews::requireCancellationMatch($invoice, $intent);
+        }
         $notice ??= $attempt->state === AttemptState::Retiring ? $attempt->reason : null;
         if ($notice !== null && Ledger::owed($invoice)) $this->queueRefusalNotice($invoice, $notice, $attempt->key);
-        $this->endAttempt($user, $invoice, unfunded: $notice === null, closed: $intent);
+        $this->endAttempt($user, $invoice, unfunded: $notice === null, closed: $intent, verified: Outcome::Released);
     }
 
     public function notifyUnpaidInvoice($invoice, string $reason, string $eventKey): void
@@ -120,7 +124,7 @@ final class Refusals
     public function renewalRefused($user, $invoice, string $intentId, bool $temporary): void
     {
         $renewal = Attempt::schedule($user, $invoice);
-        if ($renewal?->state !== RenewalState::Active) return;
+        if ($renewal?->state !== RenewalState::Active || Attempt::inReview(Attempt::find($user, $invoice))) return;
         [$retry, $due] = Renewals::nextRetry($renewal, $temporary, time());
         // Schedule a retry only while Auto Pay still covers it; an unknown Domains answer keeps the schedule.
         $willRetry = $retry && Renewals::renewalAuthority($user, $invoice, $renewal) !== false;

@@ -20,6 +20,12 @@ final class Fees
         return DB::table('ae_stripe_payment_fees');
     }
 
+    /** Schedule even if the charge webhook already exhausted its retries before staff posted this payment. */
+    public function schedule(string $id): void
+    {
+        $this->feeRows()->insertOrIgnore(['payment_intent_id' => $id, 'created_at' => time(), 'due_at' => time()]);
+    }
+
     public function retryPaymentFees(): void
     {
         if (!Settings::gatewayQuery()->exists()) return;

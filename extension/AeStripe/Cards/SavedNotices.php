@@ -17,6 +17,11 @@ final class SavedNotices
 
     public function __construct(private Settings $settings) {}
 
+    public static function expired(object $intent): bool
+    {
+        return isset($intent->created) && $intent->created < time() - self::RETENTION;
+    }
+
     /** Queue the tab's notice for a paid intent inside the caller's payment lock; null when its receipt already showed one. */
     public function reserve($user, $invoice, $intent, string $token): ?string
     {

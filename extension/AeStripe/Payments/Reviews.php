@@ -39,7 +39,7 @@ final class Reviews
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'reason' => $attempt->reason,
                     'confirm_key' => Attempt::confirmKey($attempt),
-                    'resolution' => 'Use ae-stripe:resolve-charge to link the verified payment or record proof that it did not charge.',
+                    'resolution' => 'Check Stripe on the invoice to resolve this payment.',
                 ]]);
             Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe payment needs review',
@@ -49,13 +49,24 @@ final class Reviews
         });
     }
 
+    /** A staff statement cannot release a claimed send or a payment still waiting for its result. */
     public static function requireNoFundsToRelease($invoice, object $attempt): void
     {
-        $id = $attempt->intent_id ?? '';
-        if (!$id && $attempt->step !== null
-            || self::paymentReview($id, $invoice->id)
-            || InvoiceTransaction::where('transaction_id', $id)->whereIn('status', ['processing', 'succeeded'])->exists()) {
-            throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
+        $id = $attempt->intent_id;
+        $blocked = $id
+            ? self::paymentReview($id, $invoice->id) || InvoiceTransaction::where('transaction_id', $id)->whereIn('status', ['processing', 'succeeded'])->exists()
+            : $attempt->step !== null || $invoice->transactions()->where('status', 'processing')->exists();
+        if ($blocked) throw new DisplayException('This payment may still hold money. Restore access to its Stripe account and account for the funds first.');
+    }
+
+    /** Under the invoice lock, a verified cancellation can retire its own processing row but never another payment. */
+    public static function requireCancellationMatch($invoice, object $intent): void
+    {
+        if (self::paymentReview($intent->id, $invoice->id)) Rules::paymentReconcileMessage();
+        $rows = InvoiceTransaction::where('transaction_id', $intent->id)->whereIn('status', ['processing', 'succeeded']);
+        foreach (PaymentLock::lockedTransactions($rows) as $row) {
+            if (($row->status->value ?? $row->status) !== 'processing' || (int) $row->invoice_id !== (int) $invoice->id
+                || $row->gateway?->extension !== 'AeStripe') Rules::paymentReconcileMessage();
         }
     }
 

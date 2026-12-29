@@ -21,7 +21,7 @@ use App\Models\BillingAgreement;
 /** Saved-card charges: customer and Auto Pay payments, Domains renewals, renewal retries and the recovery scan. */
 class Charges
 {
-    public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout, private Settings $settings) {}
+    public function __construct(private Commands $commands, private Cancellation $cancellation, private Checkout $checkout, private Settings $settings, private ChargeResolution $resolution) {}
 
     public function retryChargeAttempts(): void
     {
@@ -47,6 +47,10 @@ class Charges
                 });
                 if (!$scan) continue;
                 $attempt = $scan['attempt'];
+                if (Attempt::inReview($attempt)) {
+                    $this->resolution->refresh($invoice, $attempt);
+                    continue;
+                }
                 if ($scan['retire']) {
                     $this->cancellation->cancelInvoicePayments($invoice, scan: $scan);
                     continue;
@@ -153,7 +157,7 @@ class Charges
             if ($attempt?->key !== $before?->key) return null;
             $renewal = Attempt::schedule($user, $current);
             if (!$renewal || $renewal->state === RenewalState::Active) return null;
-            if (in_array($attempt?->state, [AttemptState::Funds, AttemptState::Hold], true)) return $attempt;
+            if (Attempt::inReview($attempt) || $attempt?->state === AttemptState::Funds) return $attempt;
             if ($renewal->state === RenewalState::Stopped) return null;
             $frozen = $renewal->authority[DomainsRenewal::CONTEXT] ?? null;
             if ($renewal->retries >= Renewals::RENEWAL_RETRIES
