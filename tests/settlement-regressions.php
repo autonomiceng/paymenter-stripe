@@ -4,6 +4,7 @@
 use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use App\Listeners\InvoiceSettlementListener;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\ChargeReview;
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -153,6 +154,151 @@ foreach ([App\Events\InvoiceTransaction\Created::class, App\Events\InvoiceTransa
     if (!app('events')->hasListeners($event)) app('events')->listen($event, App\Listeners\InvoiceSettlementListener::class);
     app('events')->listen($event, function () use (&$settlementEvents) { ++$settlementEvents; });
 }
+// An invoice hold can be resolved by billing staff without sending the charge a second time.
+(function () use ($staff, $staffRole, $gateway, $reset) {
+    $reset();
+    app('router')->getRoutes()->refreshNameLookups();
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    $invoice = nativeInvoice(570);
+    $editor = fn () => Livewire\Livewire::test(App\Admin\Resources\InvoiceResource\Pages\EditInvoice::class, ['record' => 570])->html();
+    $review = function () use (&$invoice) { return Livewire\Livewire::test(ChargeReview::class, ['invoice' => $invoice->fresh()]); };
+    $grant = function (bool $allow) use ($staffRole, $staff) {
+        $staffRole->update(['permissions' => ['admin.invoices.viewAny', 'admin.invoices.view', 'admin.invoices.update',
+            ...($allow ? ['admin.invoice_transactions.update'] : [])]]);
+        auth()->login($staff->fresh());
+    };
+    $grant(true);
+    check(!str_contains($editor(), 'data-ae-stripe-review'), 'No review on an ordinary invoice');
+    $hold = function ($invoice, bool $sent = true) {
+        $id = 'pi_review' . $invoice->id;
+        $key = 'checkout_' . $invoice->id;
+        seedCheckoutCommand($invoice, ['state' => 'hold', 'reason' => 'Stripe payment needs review', 'key' => $key, 'intent_id' => $sent ? $id : null,
+            'amount_minor' => 2000, 'sent_at' => $sent ? time() - 900 : null, 'step' => $sent ? 1 : null]);
+        return (object) ['id' => $id, 'amount' => 2000, 'amount_received' => 2000, 'currency' => 'usd', 'customer' => 'cus_owner',
+            'status' => 'succeeded', 'metadata' => (object) ['invoice_id' => $invoice->id, 'ae_stripe_attempt' => $key, 'ae_stripe_gateway' => '1']];
+    };
+    $intent = $hold($invoice);
+    $during = $failure = null;
+    $writes = []; $reads = 0; $hits = [];
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $params) use (&$intent, &$during, &$failure, &$writes, &$reads, &$hits) {
+        same('Staff lookup and cancellation run outside the payment lock', 0, DB::transactionLevel());
+        if ($verb !== 'get') {
+            $writes[] = $path;
+            if ($path !== '/payment_intents/' . $intent->id . '/cancel') throw new RuntimeException('Unexpected payment send');
+            $intent->status = 'canceled';
+            return $intent;
+        }
+        ++$reads;
+        if ($path === '/payment_intents/search') {
+            check(str_contains($params['query'], $intent->metadata->ae_stripe_attempt), 'Search names the original attempt');
+            return ['data' => $hits];
+        }
+        same('Read the held payment', '/payment_intents/' . $intent->id, $path);
+        if ($failure) throw $failure;
+        if ($during) { [$call, $during] = [$during, null]; $call(); }
+        return $intent;
+    };
+    $grant(false);
+    check(!str_contains($editor(), 'data-ae-stripe-review'), 'Invoice access alone cannot correct payments');
+    $grant(true);
+    check(str_contains($editor(), 'data-ae-stripe-review') && !$reads, 'The invoice offers local review without a provider call');
+    $page = $review()->call('checkStripe');
+    same('Verified success offered for confirmation', 'paid', $page->get('checked')['result']);
+    $grant(false);
+    $page->call('confirm');
+    $response = (new ReflectionProperty($page, 'lastState'))->getValue($page)->getResponse();
+    check($response->status() === 403 && !payments() && checkoutCommand($invoice), 'Losing permission stops a mounted action');
+    $grant(true);
+
+    $resolved = fn () => App\Models\Audit::where('event', 'ae_stripe_attempt_resolved')->get();
+    $first = $review()->call('checkStripe');
+    $second = $review()->call('checkStripe');
+    $first->call('confirm');
+    $second->call('confirm');
+    $gateway->webhook(eventRequest($intent));
+    $audit = $resolved()->sole();
+    check($audit->user_id === $staff->id && $audit->created_at && $audit->new_values['stripe_status'] === 'succeeded'
+        && $audit->new_values['payment_intent_id'] === $intent->id, 'One resolution identifies the actor, time and Stripe evidence');
+    check($invoice->fresh()->status === 'paid' && !checkoutCommand($invoice) && count(payments()) === 1 && !$writes,
+        'Two submissions and a late webhook settle once without charging');
+
+    $invoice = nativeInvoice(571);
+    $intent = $hold($invoice);
+    $page = $review()->call('checkStripe');
+    $during = fn () => $gateway->webhook(eventRequest($intent));
+    $page->call('confirm');
+    check(!$during && $invoice->fresh()->status === 'paid' && !checkoutCommand($invoice) && count(payments()) === 2
+        && $resolved()->count() === 1, 'A webhook during the final read wins without a second decision');
+
+    $invoice = nativeInvoice(572);
+    $intent = $hold($invoice);
+    foreach ([new StripeFixtureError(404), new Illuminate\Http\Client\ConnectionException('Lost reply')] as $failure) {
+        $page = $review()->call('checkStripe');
+        check(!$page->get('checked') && $page->instance()->getErrorBag()->has('review') && checkoutCommand($invoice),
+            'No automatic release for a missing payment or an outage');
+    }
+    $failure = null;
+    $intent->amount_received = 0;
+    $intent->status = 'requires_payment_method';
+    $intent->last_payment_error = (object) ['code' => 'card_declined'];
+    $page = $review()->call('checkStripe');
+    check($page->get('checked')['result'] === 'cancel' && !$writes, 'A failed form needs explicit cancellation');
+    $intent->status = 'processing';
+    $page->call('confirm');
+    check(checkoutCommand($invoice) && !$writes, 'A changed answer leaves the hold in place');
+    $intent->status = 'requires_payment_method';
+    $stale = $review()->call('checkStripe');
+    seedCheckoutCommand($invoice, ['key' => 'replacement']);
+    $stale->call('confirm');
+    check(!$writes && checkoutCommand($invoice)['key'] === 'replacement', 'A stale confirmation cannot cancel a replacement');
+    seedCheckoutCommand($invoice, ['key' => $intent->metadata->ae_stripe_attempt]);
+    $review()->call('checkStripe')->call('confirm');
+    check(!checkoutCommand($invoice) && $invoice->fresh()->status === 'pending' && $writes === ['/payment_intents/pi_review572/cancel'],
+        'Only a verified cancellation with no funds releases an unpaid invoice');
+
+    $invoice = nativeInvoice(573);
+    $intent = $hold($invoice, false);
+    $page = $review()->call('checkStripe')->set('answer', 'unpaid')->call('confirm');
+    check(checkoutCommand($invoice) && $page->instance()->getErrorBag()->has('proof'), 'An empty search alone cannot release the hold');
+    $proof = 'Stripe support confirmed no payment was sent';
+    $page->set('proof', $proof)->call('confirm');
+    check(!checkoutCommand($invoice) && $resolved()->last()->new_values['evidence'] === $proof, 'An unsent payment needs the staff evidence');
+
+    $invoice = nativeInvoice(574);
+    $intent = $hold($invoice, false);
+    $page = $review()->call('checkStripe')->set('answer', 'paid')->set('paymentId', $intent->id)->set('proof', 'Stripe support found this payment');
+    $intent->metadata->ae_stripe_attempt = 'other';
+    $page->call('confirm');
+    check(checkoutCommand($invoice) && !$invoice->transactions()->exists(), 'A typed payment from a different attempt cannot pay this invoice');
+    $intent->metadata->ae_stripe_attempt = 'checkout_574';
+    $review()->call('checkStripe')->set('answer', 'paid')->set('paymentId', $intent->id)->set('proof', 'Stripe support found this payment')->call('confirm');
+    check(!checkoutCommand($invoice) && $invoice->fresh()->status === 'paid' && count($writes) === 1,
+        'An identified payment uses the normal settlement path without a new send');
+
+    $invoice = nativeInvoice(575);
+    $intent = $hold($invoice, false);
+    $hits = [['id' => $intent->id]];
+    $page = $review()->call('checkStripe');
+    same('The attempt reference can find a lost payment ID without staff input', 'paid', $page->get('checked')['result']);
+    $intent->currency = 'eur';
+    $page->call('confirm');
+    check(checkoutCommand($invoice) && !$invoice->transactions()->exists(), 'A currency mismatch in the final read cannot be recorded');
+    $intent->currency = 'usd';
+    $gateway->resolveChargeAttempt($invoice, $intent->id);
+    check($invoice->fresh()->status === 'paid' && !checkoutCommand($invoice) && count($writes) === 1,
+        'The console records the same verified success without returning it to recovery');
+
+    $invoice = nativeInvoice(576);
+    $intent = $hold($invoice);
+    $intent->status = 'canceled';
+    $intent->amount_received = 500;
+    $review()->call('checkStripe')->set('proof', 'Refund for the partial payment verified')->call('confirm');
+    $intent->status = 'succeeded';
+    $gateway->webhook(eventRequest($intent));
+    check(!checkoutCommand($invoice) && !$invoice->transactions()->exists() && $resolved()->last()->new_values['funds_accounted'],
+        'A delayed success cannot post funds already returned by staff');
+})();
+
 foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
     $reset();
     $invoice = nativeInvoice(490, 10);

@@ -6,15 +6,13 @@ use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, Exte
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Index};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\Index;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 
 use App\Models\Invoice;
 use Illuminate\Support\Facades\{DB, Event};
-use App\Exceptions\DisplayException;
-use App\Models\Audit;
 
-/** Retiring an invoice's payment: the verified Stripe cancel, the open payment check before credit, and staff release of a held payment. */
+/** Retiring an invoice's payment: the verified Stripe cancel and the open payment check before credit. */
 final class Cancellation
 {
     private const FORM_LIFETIME = 6 * 3600;
@@ -169,58 +167,5 @@ final class Cancellation
         if ((int) $attempt->amount_minor !== Ledger::paymentBalance($invoice)
             || strtolower($attempt->request['create']['currency']) !== strtolower($invoice->currency_code)) return true;
         return !Index::chargeable($invoice->user, $attempt->agreement_id, $attempt->card, $attempt->customer);
-    }
-
-    public function resolveChargeAttempt($invoice, ?string $intentId, string $evidence = '', string $accountedEvidence = '', string $checkedConfirmKey = ''): void
-    {
-        $release = !$intentId && $accountedEvidence === '';
-        $held = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($release, $evidence) {
-            $attempt = Attempt::find($user, $current);
-            if ($attempt?->state !== AttemptState::Hold) throw new DisplayException('This payment does not need staff review.');
-            if ($release) {
-                if (strlen(trim($evidence)) < 12) throw new DisplayException('Provide proof from the original Stripe account.');
-                Reviews::requireNoFundsToRelease($current, $attempt);
-            }
-            return $attempt;
-        });
-        $heldIntent = $held->intent_id;
-        if ($accountedEvidence !== '' && !$heldIntent) throw new DisplayException('Link the verified payment before accounting for its funds.');
-        $readId = $release || $accountedEvidence !== '' ? $heldIntent : $intentId;
-        try { $intent = $readId ? $this->client->request('get', '/payment_intents/' . $readId) : null; }
-        catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $e) {
-            if (!$release || $e->error->status !== 404) throw $e;
-            throw new DisplayException(Attempt::MISSING);
-        }
-        if ($release && $heldIntent && Rules::canCancelPayment($intent)) {
-            $intent = $this->sendPaymentCancellation($invoice, $intent, closing: $held, staffRelease: true);
-        }
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $evidence, $accountedEvidence, $checkedConfirmKey, $held, $heldIntent, $release) {
-            $attempt = Attempt::find($user, $current);
-            if (!Attempt::same($attempt, $held) || $attempt->intent_id !== $heldIntent
-                || $attempt->state !== AttemptState::Hold) throw new DisplayException('The held payment changed. Check it again.');
-            if ($accountedEvidence !== '') {
-                if ($attempt->intent_id !== $intent->id || !in_array(IntentRead::classify($intent), [IntentRead::Succeeded, IntentRead::Canceled], true)
-                    || strlen(trim($accountedEvidence)) < 12) throw new \App\Exceptions\DisplayException('Finish or cancel the Stripe payment and provide proof that its funds were refunded or credited.');
-                Reviews::accountFunds($current, $attempt);
-                $this->refusals->endAttempt($user, $current, closed: $intent);
-            } elseif (!$release) {
-                if ($attempt->intent_id && $attempt->intent_id !== $intent->id) throw new \App\Exceptions\DisplayException('Account for the held payment before linking a different payment.');
-                abort_unless(($intent->metadata->invoice_id ?? null) == $current->id
-                    && Customers::owns($user, $intent), 409);
-                Attempt::bind($user, $current, $attempt, $intent->id);
-            } else {
-                if ($heldIntent && !Rules::verifiedPaymentCancellation($intent, $current, $attempt))
-                    throw new DisplayException('Stripe must confirm cancellation with no funds before releasing this payment.');
-                Reviews::requireNoFundsToRelease($current, $attempt);
-                $this->refusals->endAttempt($user, $current);
-            }
-            Audit::create(['event' => 'ae_stripe_attempt_resolved', 'auditable_type' => $current->getMorphClass(),
-                'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
-                    'attempt_key' => $attempt->key, 'payment_intent_id' => $intent?->id, 'evidence' => $accountedEvidence ?: $evidence,
-                    'funds_accounted' => $accountedEvidence !== '', 'checked_confirm_key' => $checkedConfirmKey ?: null,
-                ]]);
-            if ($release || $accountedEvidence !== '') DB::afterCommit(fn () => $this->refusals->notifyUnpaidInvoice($current,
-                'Payment not completed. Open the invoice to pay the amount still due.', 'resolution_' . $attempt->key));
-        });
     }
 }

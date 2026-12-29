@@ -39,7 +39,7 @@ final class Reviews
                 'auditable_id' => $current->id, 'old_values' => [], 'new_values' => [
                     'attempt_key' => $attempt->key, 'reason' => $attempt->reason,
                     'confirm_key' => Attempt::confirmKey($attempt),
-                    'resolution' => 'Use ae-stripe:resolve-charge to link the verified payment or record proof that it did not charge.',
+                    'resolution' => 'Check Stripe on the invoice to resolve this payment.',
                 ]]);
             Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe payment needs review',

@@ -112,8 +112,27 @@ client timeout. Only a Stripe delay of more than two hours could still create a 
 A user's Stripe customer is replaced only when Stripe answers `deleted: true` or 404 `resource_missing`; any other
 lookup failure stops the work and keeps the stored customer.
 
-A payment Stripe no longer has, or a partly received one, stays held and alerts staff once, because its funds are not
-accounted for. Staff resolve it with evidence from the original Stripe account:
+## Resolve a held card payment
+
+Open the invoice from the staff alert. **Card payment needs review** appears only on a held payment, for staff who
+can open and update invoices and update invoice transactions. **Check Stripe** reads the original payment. If its
+creation reply had no ID, the check searches for the attempt reference and reads the matching payment by ID.
+
+- **Paid** records the verified payment through normal settlement. It never sends another charge.
+- **Not paid** releases the hold and asks the customer to pay any balance. If a declined or unfinished payment
+  can still take money, confirm cancellation first. Stripe must report cancellation with zero funds.
+- A processing payment, a missing payment ID at Stripe or a lookup outage keeps a sent payment on hold.
+  Check the request reference in the original account, restore access if needed and check again.
+- If the search finds nothing, check the original request log or contact Stripe support. Record the evidence
+  without card details. Paid needs a payment ID that Stripe verifies against the attempt. Only an attempt with
+  no payment ID and no claimed send can be released on staff evidence alone.
+- If Stripe received money before cancellation, first refund or credit it. Record proof on the invoice.
+  This action records a return already made.
+
+The invoice audit records who confirmed the result, when, the Stripe evidence and any staff statement. Confirmation
+checks Stripe again and stops if another staff member or a webhook has already finished the payment.
+
+The console uses the same resolution rules:
 
 ```sh
 php artisan ae-stripe:resolve-charge INVOICE_ID --intent=pi_VERIFIED
@@ -121,8 +140,7 @@ php artisan ae-stripe:resolve-charge INVOICE_ID --no-charge-proof="Stripe reques
 php artisan ae-stripe:resolve-charge INVOICE_ID --accounted-proof="Verified refund or credit reference"
 ```
 
-- `--intent` binds a verified payment of the invoice's customer and resumes automatic checks. It cannot replace a
-  different held payment.
+- `--intent` records a verified successful payment. It cannot replace a different held payment or restart a charge.
 - `--no-charge-proof` releases the payment only when Stripe reports it `canceled` with a zero `amount_received`; for a
   known payment the command can ask Stripe to cancel it first. A 404 or local evidence of funds keeps it held. The
   customer then gets a pay link.
