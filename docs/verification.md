@@ -155,7 +155,8 @@ if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== tru
 Before cancelling an invoice, retire its form outside the transaction. A browser can finish a bank check
 without another Confirm. Stop on false or an error. Lock the invoice, verify it is pending and check
 `$stripe->awaitingPaymentInvoices()->where('invoice_id', $invoice->id)->lockForUpdate()->first()`.
-Any row means a new attempt needs attention before closing the invoice. This check takes no owner lock.
+Any row means a new attempt needs attention before closing the invoice. This query checks only payment attempt
+rows and takes no owner lock. A processing transaction or renewal schedule alone does not appear here.
 
 Daily expiry can omit any invoice in `awaitingPaymentInvoices()` at selection without contacting Stripe.
 A new Pay after selection can lose to expiry, in which case the full late payment is returned.
@@ -171,9 +172,9 @@ retry, retirement keeps the schedule while a balance remains.
 ## Fees
 
 Fee recovery reads Charges, PaymentIntents and Balance Transactions. A fee is final once it is on the native
-transaction, zero included. Each pending fee is checked hourly, longest waiting first. The task estimates no rate, and
-after 72 hours without a fee tells staff once and notes it in the invoice Audit Log; checks continue until the fee
-arrives.
+transaction, zero included. The worker checks pending fees hourly, longest waiting first, even while the gateway
+is disabled. It never estimates an exchange rate. After 72 hours without a fee, it tells staff once, notes it in
+the invoice Audit Log and keeps checking until the fee arrives.
 
 ## Sandbox checks before release
 

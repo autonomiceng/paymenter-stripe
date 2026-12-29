@@ -3,10 +3,9 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money, Turn};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Money, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
-use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 
 use App\Models\{Audit, InvoiceTransaction};
 use Illuminate\Support\Facades\{DB, Log};
@@ -23,7 +22,7 @@ final class Fees
 
     public function retryPaymentFees(): void
     {
-        if (!BundledGateway::recordsPayments()) return;
+        if (!Settings::gatewayQuery()->exists()) return;
         $started = time();
         while (time() - $started < Turn::SECONDS && $row = $this->feeRows()->where('due_at', '<=', $started)
             ->orderBy('due_at')->orderBy('created_at')->limit(1)->get()[0] ?? null) {
