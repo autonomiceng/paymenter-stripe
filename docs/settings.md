@@ -103,7 +103,9 @@ Link labels use Stripe's Link email, then its billing email, and otherwise
 upstream brand, last four and expiry labels.
 
 Disabling the gateway stops new charges, including saved-card Confirm replays. The worker still reads bound
-payments, records their results and retires interrupted sends. Owed returns still run immediately and on schedule. Signed success, processing and failure events for
-a known payment still count. Unrelated events and a missing gateway get 503 so Stripe can retry. All webhooks
+payments, records their results and retires interrupted sends. Owed returns still run immediately and on schedule.
+Known payments still receive status, fee, dispute and fraud events. A refund event must match a recorded return,
+so even a late failure can replace that refund with account credit. Unrelated events and a missing gateway
+get 503 so Stripe can retry. All webhooks
 require raw-body HMAC validation and timestamps within five minutes. Keep server time synchronized.
 Successful transactions cannot be downgraded by delayed events.

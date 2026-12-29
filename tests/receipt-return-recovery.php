@@ -29,6 +29,50 @@ check($share['state'] === 'refunded' && $status($i, 'share')['state'] === 'refun
     && count($s->posts) === 1 && $s->posts[0][1]['amount'] == 5000,
     'An owed share allocated while disabled is refunded once without a staff hold');
 
+// A completed return is off the due queue. Only the later event can reveal the failure.
+$failed = current($s->refunds);
+$failed->status = 'failed';
+$bad = eventRequest($failed, type: 'refund.failed');
+$bad->headers->set('Stripe-Signature', 'invalid');
+same('The signature still comes first while disabled', 400, $gateway->webhook($bad)->getStatusCode());
+foreach (['id' => 're_other', 'amount' => 4999, 'metadata' => (object) []] as $field => $value) {
+    $other = clone $failed;
+    $other->$field = $value;
+    same('A different refund on the same payment stays deferred: ' . $field, 503,
+        $gateway->webhook(eventRequest($other, type: 'refund.failed'))->getStatusCode());
+}
+check(!credits() && $status($i, 'share')['state'] === 'refunded', 'Unrelated events cannot release credit');
+foreach (['refund.failed', 'refund.failed', 'refund.updated'] as $type) {
+    same('A recorded refund still receives ' . $type, 200, $gateway->webhook(eventRequest($failed, type: $type))->getStatusCode());
+    check($status($i, 'share')['state'] === 'credited' && credits()['7:usd'] === 50.0 && count($s->posts) === 1,
+        'A late failure replaces the refund with credit exactly once while disabled');
+}
+
+[$i, $s] = $withPayment(10000, 100);
+$nativeGateway->update(['enabled' => false]);
+foreach (['charge.updated', 'charge.dispute.created', 'radar.early_fraud_warning.created'] as $type) {
+    same('Another payment stays deferred: ' . $type, 503, $gateway->webhook(eventRequest((object) [
+        'id' => 'other', 'payment_intent' => 'pi_other', 'actionable' => true,
+    ], type: $type))->getStatusCode());
+}
+$s->intent->latest_charge->balance_transaction = (object) ['currency' => 'usd', 'fee' => 113, 'exchange_rate' => null];
+$charge = (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return'];
+$gateway->webhook(eventRequest($charge, type: 'charge.succeeded'));
+same('A first charge event while disabled still records the fee', 1.13,
+    (float) InvoiceTransaction::where('transaction_id', 'pi_return')->value('fee'));
+$warning = (object) ['id' => 'issfr_paused', 'charge' => 'ch_return', 'actionable' => true];
+$before = count(notices());
+$gateway->webhook(eventRequest($warning, type: 'radar.early_fraud_warning.created'));
+same('A warning naming only the charge still reaches staff', $before + 1, count(notices()));
+$s->dispute = (object) ['id' => 'du_paused', 'payment_intent' => 'pi_return', 'currency' => 'usd',
+    'amount' => 2000, 'status' => 'needs_response'];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+same('A new dispute on a recorded payment reaches staff while disabled', [$i->id], $gateway::openDisputes());
+$s->dispute->status = 'won';
+$s->dispute->balance_transactions = [disputeEntry(-2000), disputeEntry(2000)];
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+same('The bank can still close the dispute while disabled', [], $gateway::openDisputes());
+
 // Each release path must commit its evidence even if Paymenter refuses the consequent Paid write.
 $failedReleases = [];
 foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {

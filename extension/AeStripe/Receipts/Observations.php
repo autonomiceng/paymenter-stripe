@@ -219,6 +219,14 @@ final class Observations
         ])));
     }
 
+    /** While paused, only follow a dispute or warning to an existing receipt. Never import another payment. */
+    public function recordedReceipt(object $object): bool
+    {
+        if (DB::transactionLevel() > 0 && !isset($object->payment_intent) && is_string($object->charge ?? null)) return false;
+        $id = $this->paymentIntentOf($object);
+        return $id && Ledger::receiptHeaders()->where('intent_id', $id)->value('intent_id') === $id;
+    }
+
     /** The PaymentIntent a Stripe refund, dispute or fraud warning is about. Some name only its charge. */
     private function paymentIntentOf(object $object): ?string
     {
