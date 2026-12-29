@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\DB;
 use App\Listeners\InvoiceSettlementListener;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{ChargeReview, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
+use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 
@@ -291,7 +293,7 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     // Whichever path posts a held payment, the customer's checkout choices survive the lost answer.
     nativeSharedCache();
     $paymentHandler = $GLOBALS['stripeHandler'];
-    foreach (['removed', 'off', 'off during read', 'expired', 'expired saved card', 'retry', 'webhook', 'worker',
+    foreach (['removed', 'other card', 'off during read', 'off', 'expired', 'expired saved card', 'retry', 'webhook', 'worker',
         'invoice', 'command', 'no consent', 'save only', 'ordinary removal'] as $entry) {
         $invoice = nativeInvoice(++$next);
         $intent = $hold($invoice);
@@ -300,17 +302,23 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         $intent->payment_method = $entry === 'expired saved card' ? nativeAgreement(19, 'pm_old')->external_reference : 'pm_review';
         $intent->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
         $consent = !in_array($entry, ['no consent', 'expired saved card'], true);
-        $save = $consent && !$expired && !in_array($entry, ['removed', 'ordinary removal', 'off', 'off during read'], true);
-        $auto = !in_array($entry, ['no consent', 'save only', 'ordinary removal'], true);
+        $save = $consent && !$expired && !in_array($entry, ['removed', 'ordinary removal'], true);
+        $auto = !in_array($entry, ['no consent', 'save only', 'ordinary removal', 'other card'], true);
+        $enroll = $save && $auto && !in_array($entry, ['off', 'off during read'], true);
         $intent->metadata = (object) ((array) $intent->metadata + ['ae_stripe_consent' => $consent ? '1' : '0',
             'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => (string) $intent->created]
             + invoke($gateway, 'autoPayIntentConsent', $invoice->user, $auto));
         // An older payment has no record of prior removals.
-        if ($entry !== 'removed') $intent->metadata->ae_stripe_consent_gen = '0:0';
+        if (!in_array($entry, ['removed', 'other card'])) $intent->metadata->ae_stripe_removals = '0';
         $methods = ['pm_review' => nativeCard('pm_review'), 'pm_old' => nativeCard('pm_old')];
         $cards = nativeMethodHandler($methods);
+        if (in_array($entry, ['ordinary removal', 'other card'])) seedCheckoutCommand($invoice, ['state' => 'sent']);
+        if ($entry === 'other card') {
+            $methods['pm_old'] = nativeCard('pm_old', 'fp_other');
+            $other = nativeAgreement(19, 'pm_old');
+            ExtensionLocks::user($invoice->user_id, fn () => Enrollment::enableAutoPay($invoice->user, $other->id));
+        }
         if (in_array($entry, ['removed', 'ordinary removal'])) {
-            if ($entry === 'ordinary removal') seedCheckoutCommand($invoice, ['state' => 'sent']);
             $GLOBALS['stripeHandler'] = $cards;
             $old = nativeAgreement(19, 'pm_old');
             check($gateway->cancelBillingAgreement($old), 'The customer removed the earlier agreement while Auto Pay was off');
@@ -318,12 +326,12 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         }
         if ($entry === 'off') $gateway->turnOffAutoPay($invoice->user);
         $updates = 0;
-        $turnOff = $entry === 'off during read';
+        $readsUntilOff = $entry === 'off during read' ? 2 : null;
         $unavailable = $entry === 'retry';
-        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($gateway, $invoice, $paymentHandler, $cards, &$updates, &$unavailable, &$turnOff) {
+        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($gateway, $invoice, $paymentHandler, $cards, &$updates, &$unavailable, &$readsUntilOff) {
             if (!str_starts_with($path, '/payment_methods/')) return $paymentHandler($verb, $path, $data, $request);
             check(DB::transactionLevel() === 0 && $invoice->fresh()->status === 'paid', 'The payment commits before card access');
-            if ($turnOff) { $turnOff = false; $gateway->turnOffAutoPay($invoice->user); }
+            if ($readsUntilOff && $verb === 'get' && --$readsUntilOff === 0) $gateway->turnOffAutoPay($invoice->user);
             if ($unavailable) throw new StripeFixtureError(503);
             if ($verb === 'post') ++$updates;
             return $cards($verb, $path, $data);
@@ -344,12 +352,13 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
             invoke($gateway, 'retrySavedMethodNotices');
             same('Scheduled recovery finishes the original save', 'ready', $notice());
         }
+        $expectedCard = $entry === 'other card' ? $other->id : ($enroll ? agreements()['pm_review']['id'] ?? 0 : null);
         $honored = fn () => $invoice->fresh()->status === 'paid' && isset(agreements()['pm_review']) === $save
-            && ($gateway->autoPayDefault($invoice->user) !== null) === ($save && $auto);
+            && ($gateway->autoPayDefault($invoice->user)['agreement_id'] ?? null) === $expectedCard;
         check($honored(), "$entry respects the current choices at settlement");
         $gateway->webhook(eventRequest($intent));
         check($honored() && $updates === (int) $save && DB::table('ae_stripe_card_saves')->count() === (int) $save
-            && App\Models\Audit::where('event', 'ae_stripe_auto_pay_consent')->count() === (int) ($save && $auto),
+            && App\Models\Audit::where('event', 'ae_stripe_auto_pay_consent')->count() === (int) ($expectedCard !== null),
             "$entry and a late success apply each choice once");
         if (!$save) check(!$notice(), "$entry leaves no pending save");
         resetSavedMethods();

@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact, Money}
 use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, BundledGateway, CardLimits};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Account;
-use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Index, Saving};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Settings;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
@@ -179,7 +179,7 @@ final class Checkout
                         'ae_stripe_consent' => $save ? '1' : '0',
                         'ae_stripe_consent_at' => $save ? (string) time() : '',
                         'ae_stripe_consent_version' => $save ? Saving::SAVE_CONSENT : '',
-                        'ae_stripe_consent_gen' => $save ? Saving::checkoutGeneration($invoice->user) : '',
+                        'ae_stripe_removals' => $save ? (string) Index::removedCount($invoice->user) : '',
                         'ae_stripe_consent_staff' => $save ? (string) Account::actingStaff() : '',
                     ] + Account::autoPayIntentConsent($invoice->user, $autoPay));
                 $payment = $this->commands->checkoutIntent($invoice, $form, reserved: $reserved);

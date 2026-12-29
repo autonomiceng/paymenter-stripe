@@ -406,7 +406,7 @@ check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && i
 $paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status, 'customer' => 'cus_owner',
     'payment_method' => 'pm_turn_on', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
     'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'], $dialogConsent(), [
-        'ae_stripe_consent_gen' => \Paymenter\Extensions\Gateways\AeStripe\Cards\Saving::checkoutGeneration($user), 'ae_stripe_auto_pay_at' => '1794071800'])];
+        'ae_stripe_removals' => (string) \Paymenter\Extensions\Gateways\AeStripe\Cards\Index::removedCount($user), 'ae_stripe_auto_pay_at' => '1794071800'])];
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
 // Stripe's copy of the card the customer entered, the one this account already saved as pm_turn_on.
 $oldHandler = Http::$handler;

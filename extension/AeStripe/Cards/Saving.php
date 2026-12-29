@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Cards;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Rules;
-use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
+use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 use Paymenter\Extensions\Gateways\AeStripe\SavedMethodRetryException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Client, ErrorRead, Settings};
 
@@ -28,17 +28,10 @@ final class Saving
 
     public function __construct(private Client $client, private Removal $removal) {}
 
-    // A removal leaves a permanent mark even when Auto Pay is off. Counting it leaves unrelated renewals alone.
-    public static function checkoutGeneration(User $user): string
+    private static function removedSinceCheckout(User $user, object $metadata): bool
     {
-        return Account::autoPayGeneration($user) . ':' . Index::removedCount($user);
-    }
-
-    private static function checkoutChoiceCurrent(User $user, object $metadata): bool
-    {
-        // Older checkouts only recorded the Auto Pay generation when opting in. Assume no earlier removals.
-        $legacy = (($metadata->ae_stripe_auto_pay_gen ?? '') ?: '0') . ':0';
-        return ($metadata->ae_stripe_consent_gen ?? $legacy) === self::checkoutGeneration($user);
+        // Without a count from checkout, an earlier removal may have happened while the payment was pending.
+        return ($metadata->ae_stripe_removals ?? '0') !== (string) Index::removedCount($user);
     }
 
     /** Asks Stripe whether this user's live agreement can still be charged. Reads only; docs/saved-cards.md names the contract. */
@@ -98,7 +91,7 @@ final class Saving
         }
         try {
             if (Rules::oneTimeOnly($user)) $this->refuseSave($user, $method->id, $consent);
-            if ($autoPay && !self::checkoutChoiceCurrent($user, $autoPay)) return false;
+            if ($autoPay && self::removedSinceCheckout($user, $autoPay)) return false;
             return $this->persistSavedMethod($user, $method, $consent, $autoPay);
         } finally {
             $lock->release();
@@ -292,8 +285,8 @@ final class Saving
     {
         // The user row read here, under the user lock, so the policy sees a closure committed while Stripe was checked.
         if (Rules::oneTimeOnly(User::where('id', $user->id)->firstOrFail())) return null;
-        // The customer could have turned off Auto Pay while Stripe was being read.
-        if ($autoPay && !self::checkoutChoiceCurrent($user, $autoPay)) throw new DisplayException(Index::CHANGED_RETRY);
+        // A removal during the Stripe reads takes precedence over both checkout choices.
+        if ($autoPay && self::removedSinceCheckout($user, $autoPay)) throw new DisplayException(Index::CHANGED_RETRY);
         $reference = $kept?->external_reference ?? $save->incoming;
         $data = Details::getPaymentDetails($method);
         $expiry = $kept && $updates[$reference]['older'] ? $kept->expiry : $data['expiry'];
