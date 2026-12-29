@@ -42,6 +42,15 @@ foreach (['requires_payment_method', 'processing'] as $state) {
     });
 }
 
+$run('save-after-removal', function ($invoice, $stripe) use ($gateway) {
+    $gateway->turnOffAutoPay($invoice->user);
+    DB::table('ae_stripe_card_methods')->insert(['user_id' => $invoice->user_id, 'reference' => 'pm_old', 'customer' => 'cus_owner', 'gateway_id' => 2, 'removed' => true]);
+    $result = submitElements($gateway, $invoice, ['save' => true]);
+    $paid = $stripe->intents[$result['data']['intent']];
+    check(isset(ExtensionHelper::$agreements[$paid->payment_method]) && !$gateway->autoPayDefault($invoice->user),
+        'A fresh checkout can save a card after an earlier removal and Auto Pay Off');
+});
+
 foreach (['open', 'paid'] as $check) {
     $run('new-card-after-check-'.$check, function ($invoice, $stripe) use ($gateway, $check) {
         $stripe->status = 'requires_action';

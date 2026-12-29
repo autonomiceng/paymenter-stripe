@@ -291,45 +291,67 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     // Whichever path posts a held payment, the customer's checkout choices survive the lost answer.
     nativeSharedCache();
     $paymentHandler = $GLOBALS['stripeHandler'];
-    foreach (['webhook', 'worker', 'invoice', 'command', 'no consent', 'no recorded choice', 'save only'] as $entry) {
+    foreach (['removed', 'off', 'off during read', 'expired', 'expired saved card', 'retry', 'webhook', 'worker',
+        'invoice', 'command', 'no consent', 'save only', 'ordinary removal'] as $entry) {
         $invoice = nativeInvoice(++$next);
         $intent = $hold($invoice);
-        $intent->created = time() - ($entry === 'worker' ? 31 : 1) * 86400;
-        $intent->payment_method = 'pm_review';
+        $expired = str_starts_with($entry, 'expired');
+        $intent->created = time() - ($expired ? 31 : 1) * 86400;
+        $intent->payment_method = $entry === 'expired saved card' ? nativeAgreement(19, 'pm_old')->external_reference : 'pm_review';
         $intent->payment_method_options = (object) ['card' => (object) ['setup_future_usage' => 'off_session']];
-        $save = !in_array($entry, ['no consent', 'no recorded choice'], true);
-        $auto = $save && $entry !== 'save only';
-        $intent->metadata = (object) ((array) $intent->metadata + ['ae_stripe_consent' => $save ? '1' : '0',
-            'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => '1794071700']
+        $consent = !in_array($entry, ['no consent', 'expired saved card'], true);
+        $save = $consent && !$expired && !in_array($entry, ['removed', 'ordinary removal', 'off', 'off during read'], true);
+        $auto = !in_array($entry, ['no consent', 'save only', 'ordinary removal'], true);
+        $intent->metadata = (object) ((array) $intent->metadata + ['ae_stripe_consent' => $consent ? '1' : '0',
+            'ae_stripe_consent_version' => 'off_session_v3', 'ae_stripe_consent_at' => (string) $intent->created]
             + invoke($gateway, 'autoPayIntentConsent', $invoice->user, $auto));
-        seedCheckoutCommand($invoice, ['request' => ['create' => ['metadata' => (array) $intent->metadata]]]);
-        if ($entry === 'no recorded choice') $intent->metadata->ae_stripe_consent = '1';
-        $methods = ['pm_review' => nativeCard('pm_review')];
+        // An older payment has no record of prior removals.
+        if ($entry !== 'removed') $intent->metadata->ae_stripe_consent_gen = '0:0';
+        $methods = ['pm_review' => nativeCard('pm_review'), 'pm_old' => nativeCard('pm_old')];
         $cards = nativeMethodHandler($methods);
+        if (in_array($entry, ['removed', 'ordinary removal'])) {
+            if ($entry === 'ordinary removal') seedCheckoutCommand($invoice, ['state' => 'sent']);
+            $GLOBALS['stripeHandler'] = $cards;
+            $old = nativeAgreement(19, 'pm_old');
+            check($gateway->cancelBillingAgreement($old), 'The customer removed the earlier agreement while Auto Pay was off');
+            $old->delete();
+        }
+        if ($entry === 'off') $gateway->turnOffAutoPay($invoice->user);
         $updates = 0;
-        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($invoice, $paymentHandler, $cards, &$updates) {
+        $turnOff = $entry === 'off during read';
+        $unavailable = $entry === 'retry';
+        $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($gateway, $invoice, $paymentHandler, $cards, &$updates, &$unavailable, &$turnOff) {
             if (!str_starts_with($path, '/payment_methods/')) return $paymentHandler($verb, $path, $data, $request);
             check(DB::transactionLevel() === 0 && $invoice->fresh()->status === 'paid', 'The payment commits before card access');
+            if ($turnOff) { $turnOff = false; $gateway->turnOffAutoPay($invoice->user); }
+            if ($unavailable) throw new StripeFixtureError(503);
             if ($verb === 'post') ++$updates;
             return $cards($verb, $path, $data);
         };
         $event = clone $intent;
         $event->metadata = clone $intent->metadata;
-        $event->metadata->ae_stripe_consent = $save ? '0' : '1';
+        if ($entry === 'webhook') $event->metadata->ae_stripe_consent = '0'; // Refresh finds the current choice.
         match ($entry) {
             'worker' => $gateway->retryChargeAttempts(),
             'invoice' => $review()->call('checkStripe')->call('confirm'),
             'command' => $gateway->resolveChargeAttempt($invoice, $intent->id),
             default => $gateway->webhook(eventRequest($event)),
         };
-        check($invoice->fresh()->status === 'paid' && isset(agreements()['pm_review']) === $save
-            && ($gateway->autoPayDefault($invoice->user) !== null) === $auto, "$entry honors the verified card and Auto Pay choices");
-        if ($entry === 'worker') check(!DB::table('ae_stripe_card_notices')->where('intent_id', $intent->id)->exists(),
-            'A late settlement never revives an expired checkout notice');
-        if ($entry !== 'no recorded choice') $gateway->webhook(eventRequest($intent));
-        check($updates === (int) $save && DB::table('ae_stripe_card_saves')->count() === (int) $save
-            && App\Models\Audit::where('event', 'ae_stripe_auto_pay_consent')->count() === (int) $auto,
+        $notice = fn () => DB::table('ae_stripe_card_notices')->where('intent_id', $intent->id)->value('state');
+        if ($unavailable) {
+            check($notice() === 'pending' && !$updates && !checkoutCommand($invoice), 'The paid invoice keeps a recoverable card save');
+            $unavailable = false;
+            invoke($gateway, 'retrySavedMethodNotices');
+            same('Scheduled recovery finishes the original save', 'ready', $notice());
+        }
+        $honored = fn () => $invoice->fresh()->status === 'paid' && isset(agreements()['pm_review']) === $save
+            && ($gateway->autoPayDefault($invoice->user) !== null) === ($save && $auto);
+        check($honored(), "$entry respects the current choices at settlement");
+        $gateway->webhook(eventRequest($intent));
+        check($honored() && $updates === (int) $save && DB::table('ae_stripe_card_saves')->count() === (int) $save
+            && App\Models\Audit::where('event', 'ae_stripe_auto_pay_consent')->count() === (int) ($save && $auto),
             "$entry and a late success apply each choice once");
+        if (!$save) check(!$notice(), "$entry leaves no pending save");
         resetSavedMethods();
         $reset();
     }

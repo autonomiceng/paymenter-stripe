@@ -152,6 +152,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'remove') {
         $user->props->values = [];
         clearCardRecords($user);
+        $priorChoice = DB::$tables['ae_stripe_auto_pay'] ?? [];
         seedAutoPay($user, 19);
         ExtensionHelper::$agreements = ['pm_old' => $row(19, 'pm_old', 'card'), 'pm_new' => $row(20, 'pm_new', 'card')];
         $methods = ['pm_old' => $card('pm_old'), 'pm_new' => $card('pm_new')];
@@ -173,6 +174,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
         $clicked->delete();
         check(count(BillingAgreement::where('user_id', 7)->get()) === 0, 'Core deleting the clicked row leaves no active detached copies');
         check(autoPayRow($user)['card_id'] === null && autoPayRow($user)['consented_at'] === null, 'Removing copies clears the older Auto Pay selection');
+        DB::$tables['ae_stripe_auto_pay'] = $priorChoice;
     }
     if (!getenv('PAY_DEDUPE_CR_CASE') || getenv('PAY_DEDUPE_CR_CASE') === 'notice') {
         $user->props->values = [];

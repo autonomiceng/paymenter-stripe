@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{AeStripe, ExtensionLocks};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Enrollment;
 
 (function () use ($user, $gateway) {
+$oldChoices = DB::$tables['ae_stripe_auto_pay'] ?? [];
 $oldAgreements = ExtensionHelper::$agreements;
 $oldProperties = $user->props->values;
 $oldEnabled = Gateway::$enabled;
@@ -136,6 +137,7 @@ rejects(fn () => $gateway->staffSetAutoPayCard($user, $agreement(81), 6, custome
 check($gateway->autoPayDefault($user) === null, 'Auto Pay cannot be turned on by phone while card payments are paused');
 
 DB::$tables['ae_stripe_outbox'] = $oldOutbox;
+DB::$tables['ae_stripe_auto_pay'] = $oldChoices;
 ExtensionHelper::$agreements = $oldAgreements;
 $user->props->values = $oldProperties;
 Gateway::$enabled = $oldEnabled;

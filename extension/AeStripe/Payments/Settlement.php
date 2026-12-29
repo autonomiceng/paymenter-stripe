@@ -4,7 +4,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard, TransactionMethods};
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
-use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details};
+use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, SavedNotices};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, Money, Settings};
 use App\Helpers\ExtensionHelper;
@@ -122,7 +122,8 @@ final class Settlement
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         // A saved card's consent turns Auto Pay on with its payment; a new card's waits for its card save. Core upgrades
         // lock a service before its owner, so the services are locked in PaymentLock's way before any is relinked.
-        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
+        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay)
+            && !SavedNotices::expired($intent) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
             PaymentLock::lockPaymentServices(array_map(fn ($service) => (int) $service->id, Account::autoPayServices($user)));
             Enrollment::enableFromPayment($user, (string) ($intent->payment_method ?? ''), $intent->metadata);
         }

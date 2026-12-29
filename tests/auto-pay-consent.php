@@ -9,6 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState;
 
 (function () use ($user, $gateway) {
+$oldChoices = DB::$tables['ae_stripe_card_methods'] ?? [];
 $oldAgreements = ExtensionHelper::$agreements;
 $oldSnapshot = BillingAgreement::$snapshot;
 $oldProperties = $user->props->values;
@@ -404,7 +405,8 @@ check($dialogConsent()['ae_stripe_auto_pay'] === AeStripe::AUTO_PAY_CONSENT && i
     === ['ae_stripe_auto_pay' => '', 'ae_stripe_auto_pay_at' => '', 'ae_stripe_auto_pay_gen' => '', 'ae_stripe_auto_pay_staff' => ''], 'The pay dialog records Auto Pay consent only when ticked');
 $paidIntent = fn (string $status, string $id = 'pi_auto_pay') => (object) ['id' => $id, 'status' => $status, 'customer' => 'cus_owner',
     'payment_method' => 'pm_turn_on', 'payment_method_options' => (object) ['card' => (object) ['setup_future_usage' => 'off_session']],
-    'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'], $dialogConsent(), ['ae_stripe_auto_pay_at' => '1794071800'])];
+    'metadata' => (object) array_replace(['invoice_id' => 61, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3'], $dialogConsent(), [
+        'ae_stripe_consent_gen' => \Paymenter\Extensions\Gateways\AeStripe\Cards\Saving::checkoutGeneration($user), 'ae_stripe_auto_pay_at' => '1794071800'])];
 $dialogInvoice = new Invoice($user); $dialogInvoice->id = 61; Invoice::$rows[61] = $dialogInvoice;
 // Stripe's copy of the card the customer entered, the one this account already saved as pm_turn_on.
 $oldHandler = Http::$handler;
@@ -490,6 +492,7 @@ $gateway->saveAutoPayDefault(new Request($choice));
 check(count($mails()) === $mailCount + 2, 'A new turn-on after Off sends its own email');
 $gateway->saveAutoPayDefault(new Request(['enabled' => false]));
 
+DB::$tables['ae_stripe_card_methods'] = $oldChoices;
 ExtensionHelper::$agreements = $oldAgreements;
 BillingAgreement::$snapshot = $oldSnapshot;
 $user->props->values = $oldProperties;

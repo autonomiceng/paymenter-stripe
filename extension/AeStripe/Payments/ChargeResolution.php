@@ -106,7 +106,7 @@ final class ChargeResolution
         $this->intents->recordIntentPayment($intent, 'succeeded', funds: $funds);
         if (!Settlement::posted($invoice, $intent->id) || Attempt::find($invoice->user, $invoice)) throw new DisplayException(self::MISMATCH);
         $this->fees->schedule($intent->id);
-        DB::afterCommit(fn () => $this->afterPayment->saveReviewedMethod($invoice, $intent, $attempt->request['create']['metadata'] ?? []));
+        DB::afterCommit(fn () => $this->afterPayment->saveConsentedMethod($intent, ownerId: $invoice->user_id));
     }
 
     /** Check is read-only. Keep only what the staff member is about to confirm. */

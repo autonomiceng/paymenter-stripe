@@ -79,6 +79,11 @@ final class Index
             ->update(['removing' => null, 'replaced_by' => null, 'version' => bin2hex(random_bytes(16))]);
     }
 
+    public static function removedCount(User $user): int
+    {
+        return DB::table('ae_stripe_card_methods')->where('user_id', $user->id)->where('removed', true)->count();
+    }
+
     public static function removed($user, string $reference, $customer, $gateway, string $clicked): void
     {
         self::scoped($user, $customer, $gateway)->where('reference', $reference)->where('removing', $clicked)

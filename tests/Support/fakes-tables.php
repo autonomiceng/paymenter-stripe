@@ -190,6 +190,7 @@ namespace {
             return array_values(array_map(fn ($row) => (object) $row, $rows));
         }
         public function exists() { return (bool) $this->get(); }
+        public function count() { return count($this->get()); }
         public function distinct() { $this->distinct = true; return $this; }
         public function pluck($column, $key = null) {
             $values = array_column($this->get(), $column, $key);

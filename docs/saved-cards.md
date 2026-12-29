@@ -147,6 +147,8 @@ verifies all matching copies, including the newly saved one. Confirmed removed r
 
 A checkout save can finish after the payment, from the webhook or the scheduled recovery; the original invoice tab
 shows its notice on a later poll, once a minute after it explains the delay. Refused saving shows no success.
+A pending checkout can no longer save a card or turn on Auto Pay after 30 days. Removing a card or turning
+off Auto Pay also cancels any pending checkout save and its Auto Pay choice. The customer can add the card again.
 Notices nobody saw expire after 30 days; save receipts keep the history. A confirmation that cannot be recovered
 stops after 20 attempts, and the page stops polling. A later successful webhook can still finish it, and the page
 shows that after a refresh. Only a missing, mismatched or
