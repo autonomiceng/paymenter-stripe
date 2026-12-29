@@ -9,7 +9,7 @@ use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\Renewals;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, Money, Settings, Turn};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Claim, ErrorRead, Money, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\{BankCheckException, PaymentDeclinedException, PaymentRefusalNotifiedException};
 
 use App\Models\Invoice;
@@ -51,7 +51,11 @@ class Charges
                     $this->cancellation->cancelInvoicePayments($invoice, scan: $scan);
                     continue;
                 }
-                if (!$collect) continue; // Paused collection still retires old forms.
+                // Pausing collection prevents new sends. A known intent may still have settled.
+                if (!$collect) {
+                    if ($attempt?->intent_id) $this->recoverChargeAttempt($invoice, $attempt, $scan);
+                    continue;
+                }
                 $renewing = Attempt::automatic($attempt, $scan['schedule']);
                 if (!$attempt || $renewing && in_array($scan['schedule']->state, [RenewalState::Waiting, RenewalState::Stopped], true)) {
                     $attempt = $this->advanceRenewalRetry($invoice, $scan);
@@ -83,9 +87,12 @@ class Charges
         if (!Attempt::same($stored, $resumed->command) || $stored->intent_id !== $resumed->intent->id) return;
         // Only the customer can authenticate or return from it; each scan's read recovers a missed webhook.
         if ($stored->state === AttemptState::Action || $resumed->outcome === Outcome::Action) return;
-        if ($stored->agreement_id === null) {
-            // An interrupted Elements send releases by verified cancel after the same cutoff as native retirement.
-            $this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $stored->key, scan: $scan, automated: true);
+        $collect = BundledGateway::takesPayments();
+        if (!$collect && $stored->state !== AttemptState::Sent) return;
+        if (!$collect || $stored->agreement_id === null || $stored->state === AttemptState::Sent && !Claim::live($stored->created_at)) {
+            // Never replay a token or keep extending an unanswered saved-card send past its key window.
+            // Either needs a verified cancel, after the grace period for the last send.
+            $this->cancellation->cancelInvoicePayments($invoice, expectedAttemptKey: $stored->key, scan: $scan);
             return;
         }
         // Only a first send uses these parameters. A replay uses the body frozen when the send was claimed.

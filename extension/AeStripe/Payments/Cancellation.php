@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
-use Paymenter\Extensions\Gateways\AeStripe\{DomainsRenewal, ExtensionLocks, PaymentPendingException};
+use Paymenter\Extensions\Gateways\AeStripe\{BundledGateway, DomainsRenewal, ExtensionLocks, PaymentPendingException};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, Ledger};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentRead;
@@ -17,6 +17,8 @@ use App\Models\Audit;
 /** Retiring an invoice's payment: the verified Stripe cancel, the open payment check before credit, and staff release of a held payment. */
 final class Cancellation
 {
+    private const FORM_LIFETIME = 6 * 3600;
+
     public function __construct(private Client $client, private Intents $intents, private Refusals $refusals) {}
 
     /** A closed invoice settles its dispute bill and, after commit, cancels its open payments; a deleted one settles the bill. */
@@ -25,6 +27,8 @@ final class Cancellation
         Event::listen(\App\Events\Invoice\Updated::class, function ($event) {
             if ($event->invoice->status === 'pending') return;
             Disputes::billClosed($event->invoice);
+            // Daily expiry runs in a batch transaction. Its closed forms belong to the recovery scan.
+            if (app()->runningConsoleCommand('app:cron-job')) return;
             \Illuminate\Support\Facades\DB::afterCommit(function () use ($event) {
                 try { $this->cancelInvoicePayments($event->invoice); }
                 catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AeStripe invoice cancellation will retry', ['invoice_id' => $event->invoice->id]); }
@@ -52,19 +56,19 @@ final class Cancellation
     }
 
     /** Retire the provider form before a caller applies credit. Unknown funds keep credit waiting. */
-    public function cancelInvoicePayments($invoice, ?string $expectedAttemptKey = null, ?array $scan = null, bool $automated = false): bool
+    public function cancelInvoicePayments($invoice, ?string $expectedAttemptKey = null, ?array $scan = null): bool
     {
         if (DB::transactionLevel() > 0 && !ExtensionLocks::holdsUser($invoice->user_id)) {
             // The native caller may hold the invoice. Defer all owner work, for the same attempt only.
             $key = $expectedAttemptKey ?? Attempt::find($invoice->user, $invoice)?->key;
-            if ($key !== null) DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $key, scan: $scan, automated: $automated));
+            if ($key !== null) DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $key, scan: $scan));
             return false;
         }
 
-        $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($expectedAttemptKey, $scan, $automated) {
+        $attempt = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($expectedAttemptKey, $scan) {
             $attempt = Attempt::find($user, $current);
             if ($expectedAttemptKey !== null && $attempt?->key !== $expectedAttemptKey) return false;
-            if ($attempt && (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)
+            if ($attempt && (!Rules::canRetireAttempt($attempt, $scan)
                 || $scan !== null && $expectedAttemptKey === null && !$this->shouldRetireScannedAttempt($current, $attempt))) return false;
             // A schedule with no debit ends here once nothing is owed, and so does a command with no recorded intent, a
             // paused Pay too: creation never confirms, so it cannot have charged.
@@ -83,7 +87,7 @@ final class Cancellation
         if (is_bool($attempt)) return $attempt;
         // A core transaction cannot be suspended for HTTP. Its committed retirement is completed after commit.
         if (DB::transactionLevel() > 0) {
-            DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt->key, scan: $scan, automated: $automated));
+            DB::afterCommit(fn () => $this->cancelInvoicePayments($invoice, expectedAttemptKey: $attempt->key, scan: $scan));
             return false;
         }
         $refusal = null;
@@ -93,7 +97,7 @@ final class Cancellation
             $fact = IntentFact::missing($attempt->intent_id);
         }
         if (!$fact->lost && Rules::canCancelPayment($intent)) {
-            try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan, automated: $automated), $attempt->intent_id); }
+            try { $fact = IntentFact::of($this->sendPaymentCancellation($invoice, $intent, closing: $attempt, scan: $scan), $attempt->intent_id); }
             catch (PaymentPendingException $e) { return false; }
             catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException $refusal) {
                 if ($refusal->error->status !== 400) throw $refusal;
@@ -123,13 +127,13 @@ final class Cancellation
      * stays held. Stripe refuses a repeated cancel, so no key is stored: each caller checks the answer, or reads the
      * intent again, under its own final lock. $revoked: the send that lost its authority, with the $reason to tell.
      */
-    public function sendPaymentCancellation($invoice, $intent, ?object $revoked = null, ?object $closing = null, bool $staffRelease = false, ?array $scan = null, bool $automated = false, ?string $reason = null)
+    public function sendPaymentCancellation($invoice, $intent, ?object $revoked = null, ?object $closing = null, bool $staffRelease = false, ?array $scan = null, ?string $reason = null)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
             Rules::paymentPending();
         if (!Rules::canCancelPayment($intent)) return $intent;
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $automated, $reason) {
+        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $revoked, $closing, $staffRelease, $scan, $reason) {
             $attempt = Attempt::find($user, $current);
             if ($closing !== null && (!Attempt::same($attempt, $closing)
                 || !Rules::paymentMatchesAttempt($intent, $current, $attempt)
@@ -138,9 +142,10 @@ final class Cancellation
             }
             if ($revoked !== null && (!Attempt::same($attempt, $revoked)
                 || !Rules::paymentMatchesAttempt($intent, $current, $attempt))) Rules::paymentPending();
-            if (($automated || $scan !== null) && !Rules::canCancelAttemptAutomatically($attempt, $scan)) Rules::paymentPending();
-            if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             if ($attempt?->intent_id !== $intent->id) Rules::paymentPending(Rules::CHANGED);
+            if (!Rules::canRetireAttempt($attempt, $scan)) Rules::paymentPending();
+            if ($attempt->state === AttemptState::Funds && $closing?->state !== AttemptState::Funds) Rules::paymentProcessing();
+            if ($closing !== null && !empty($scan['retire']) && !$this->shouldRetireScannedAttempt($current, $attempt)) Rules::paymentPending();
             // Stripe has just said no funds are on the way, so retiring is now the row's one state.
             if ($attempt->state !== AttemptState::Hold) Attempt::retire($current, $reason);
         });
@@ -149,6 +154,10 @@ final class Cancellation
 
     public function shouldRetireScannedAttempt($invoice, ?object $attempt): bool
     {
+        // Worker visits do not extend a form. Age only authorizes a verified cancellation, never a release.
+        if ($attempt && ($attempt->sent_at ?? $attempt->created_at) <= time() - self::FORM_LIFETIME
+            && in_array($attempt->state, [AttemptState::Action, AttemptState::Declined, AttemptState::Prepared], true)
+            && ($attempt->state !== AttemptState::Prepared || !$attempt->agreement_id || !BundledGateway::takesPayments())) return true;
         return $invoice->status !== 'pending' || $attempt?->state === AttemptState::Retiring || $this->shouldRetireObservedAttempt($invoice, $attempt)
             || $attempt && $attempt->agreement_id === null && Ledger::paymentBalance($invoice) < $attempt->amount_minor;
     }

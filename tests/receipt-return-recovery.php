@@ -7,6 +7,19 @@ use Illuminate\Support\Facades\{DB, Schema};
 
 require __DIR__ . '/Support/receipt-return-fixture.php';
 
+// disabled_settlement_and_owed_refund_once
+[$i, $s] = $setup();
+$i->update(['status' => 'cancelled']);
+seedCheckoutCommand($i, ['intent_id' => 'pi_return', 'state' => 'sent', 'sent_at' => time(), 'step' => 1]);
+$nativeGateway->update(['enabled' => false]);
+$s->lose = true;
+$deliver($s);
+check(count($s->posts) === 1 && $s->posts[0][1]['amount'] == 2000 && $i->fresh()->status === 'cancelled'
+    && checkoutCommand($i) === null, 'A disabled gateway settles late money and starts the full owed return at once');
+invoke($gateway, 'retryReceiptReturns');
+check($returns()['pi_return:excess']['state'] === 'refunded' && count($s->posts) === 1,
+    'A disabled worker finds the lost refund without repeating it');
+
 // Each release path must commit its evidence even if Paymenter refuses the consequent Paid write.
 $failedReleases = [];
 foreach (['webhook', 'outside-list', 'allocation'] as $releasePath) {

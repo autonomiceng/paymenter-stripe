@@ -202,7 +202,7 @@ final class Rules
     public static function canCancelPayment($intent): bool
     {
         $fact = IntentFact::of($intent);
-        return $fact->received === 0 && in_array(Attempt::rule($fact), [Outcome::Action, Outcome::Pending, Outcome::Declined], true);
+        return $fact->received === 0 && $fact->read !== IntentRead::Unknown && in_array(Attempt::rule($fact), [Outcome::Action, Outcome::Pending, Outcome::Declined], true);
     }
 
     public static function paymentMatchesAttempt($intent, $invoice, ?object $attempt): bool
@@ -218,15 +218,20 @@ final class Rules
             && self::paymentMatchesAttempt($intent, $invoice, $attempt);
     }
 
+    public static function awaitingConfirm(object $stored): bool
+    {
+        return $stored->state === AttemptState::Sent && $stored->sent_at >= time() - self::SEND_ANSWER_SECONDS;
+    }
+
     /**
-     * Automatic callers leave a send alone until its answer is overdue: Stripe answers or times out within seconds, so
-     * after ten minutes the send was interrupted. A row already retiring was ruled on, and no Confirm can claim it.
+     * Every caller waits for the claimed Confirm, including the one after a bank check. After ten minutes an
+     * interrupted send may be checked and canceled at Stripe. Time alone never proves the invoice is free.
+     * A retiring row already passed this check and can no longer claim a Confirm.
      */
-    public static function canCancelAttemptAutomatically(object $stored, ?array $scan): bool
+    public static function canRetireAttempt(object $stored, ?array $scan): bool
     {
         if ($scan !== null && !Attempt::same($stored, $scan['attempt'])) return false;
         if ($stored->state === AttemptState::Retiring) return true;
-        return ($scan === null || $stored->state === $scan['attempt']->state)
-            && ($stored->state !== AttemptState::Sent || $stored->sent_at < time() - self::SEND_ANSWER_SECONDS);
+        return ($scan === null || $stored->state === $scan['attempt']->state) && !self::awaitingConfirm($stored);
     }
 }

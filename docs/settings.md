@@ -102,7 +102,8 @@ Link labels use Stripe's Link email, then its billing email, and otherwise
 `Link`; no account-email substitution or invented card digits. Cards retain the
 upstream brand, last four and expiry labels.
 
-A disabled or missing fork validates the signature, then answers 503 with a constant
-log message, without parsing payloads or calling Stripe; Stripe retries the event. Enabled webhooks require
-raw-body HMAC validation and timestamps within five minutes. Keep server time
-synchronized. Successful transactions cannot be downgraded by delayed events.
+Disabling the gateway stops new charges, including saved-card Confirm replays. The worker still reads bound
+payments, records their results and retires interrupted sends. Owed returns still run immediately and on schedule. Signed success, processing and failure events for
+a known payment still count. Unrelated events and a missing gateway get 503 so Stripe can retry. All webhooks
+require raw-body HMAC validation and timestamps within five minutes. Keep server time synchronized.
+Successful transactions cannot be downgraded by delayed events.

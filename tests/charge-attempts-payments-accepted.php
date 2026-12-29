@@ -82,11 +82,25 @@ $run('recover-customer-confirm', function ($invoice, $stripe) use ($gateway) {
         throw new ConnectionException('No confirmation answer');
     };
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
-    $stripe->beforeConfirm = null;
+    $stripe->beforeConfirm = function () use ($gateway, $invoice) {
+        check(!$gateway->cancelInvoicePayments($invoice) && checkoutCommand($invoice)['state'] === 'sent',
+            'Recovery protects the Confirm again while waiting on the same key');
+    };
     ageCheckoutSend($invoice);
     $gateway->retryChargeAttempts();
     check(isset($first[1]['use_stripe_sdk']) && count($stripe->charges) === 1, 'Recovery finishes one customer charge');
     same('Recovery replays the exact customer Confirm with its key', $first, array_slice($stripe->confirms[0], 0, 2));
+});
+
+$run('recover-customer-confirm', function ($invoice, $stripe) use ($gateway) {
+    $stripe->beforeConfirm = fn () => throw new ConnectionException('No confirmation answer');
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+    seedCheckoutCommand($invoice, ['created_at' => time() - 86400]);
+    ageCheckoutSend($invoice);
+    $stripe->beforeConfirm = null;
+    $gateway->retryChargeAttempts();
+    check(!$stripe->charges && $stripe->intents['pi_test1']->status === 'canceled' && checkoutCommand($invoice) === null,
+        'Repeatedly losing the answer cannot keep an unused saved-card Confirm alive beyond its key window');
 });
 
 $run('recover-first-confirm', function ($invoice, $stripe) use ($gateway) {

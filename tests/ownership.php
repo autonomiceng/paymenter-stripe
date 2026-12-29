@@ -62,7 +62,8 @@ Gateway::$bundledEnabled = true;
 $gateway->webhook(eventRequest((object) ['payment_intent' => 'pi_ownership', 'balance_transaction' => 'bt_test'], type: 'charge.updated'));
 check(ExtensionHelper::$fees['pi_ownership'] === 0.1, 'Recorded fork ownership permits fee update even without charge metadata');
 Gateway::$bundled = false;
-Http::$handler = fn () => ['id' => 'pi_ownercharge', 'status' => 'requires_action', 'amount_received' => 0, 'confirmation_method' => 'manual', 'currency' => 'usd', 'customer' => 'cus_owner'];
+Http::$handler = fn () => ['id' => 'pi_ownercharge', 'status' => 'requires_action', 'client_secret' => 'pi_ownercharge_secret',
+    'amount' => 2000, 'amount_received' => 0, 'confirmation_method' => 'manual', 'currency' => 'usd', 'customer' => 'cus_owner'];
 $ownerInvoice = clone $invoice; $ownerInvoice->id = 917; $ownerInvoice->status = 'pending'; Invoice::$rows[917] = $ownerInvoice;
 [$console, $GLOBALS['fakeConsole']] = [$GLOBALS['fakeConsole'] ?? true, false]; // A customer's Pay: a console renewal without authority never reaches Stripe.
 paymentStops(fn () => $gateway->charge($ownerInvoice, 20, new BillingAgreement));

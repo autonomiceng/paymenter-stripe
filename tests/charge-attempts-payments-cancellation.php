@@ -46,6 +46,16 @@ $run('retire-forms', function ($invoice, $stripe) use ($gateway) {
     check($stripe->intents[$legacy->id]->status === 'canceled', 'Recovery also retires an unchanged pending invoice after partial credit');
 });
 
+$run('retire-forms', function ($invoice, $stripe) use ($gateway) {
+    legacyElementsIntent($gateway, $invoice);
+    $intent = $stripe->intents['pi_test1'];
+    $intent->status = 'unrecognized';
+    check(!$gateway->cancelInvoicePayments($invoice) && $intent->status === 'unrecognized',
+        'Zero received with an unknown status does not authorize cancellation');
+    $intent->status = 'requires_payment_method';
+    check($gateway->cancelInvoicePayments($invoice), 'A later verified answer lets retirement finish');
+});
+
 $run('retire-scan-generation', function ($invoice, $stripe) use ($gateway) {
     $stripe->failure = function ($verb, $path) {
         if ($verb === 'post' && str_ends_with($path, '/confirm')) throw new ConnectionException('Confirm interrupted');
@@ -54,8 +64,11 @@ $run('retire-scan-generation', function ($invoice, $stripe) use ($gateway) {
     $intent = $stripe->intents['pi_test1'];
     $initial = checkoutCommand($invoice);
     check($initial['state'] === 'sent', 'The interrupted confirmation leaves a sending claim');
-    $invoice->status = 'cancelled';
     $stripe->failure = null;
+    $calls = count(Http::$calls);
+    check(!$gateway->cancelInvoicePayments($invoice) && $initial === checkoutCommand($invoice) && count(Http::$calls) === $calls,
+        'A customer or staff cancel waits for the claimed Confirm without touching the payment');
+    $invoice->status = 'cancelled';
     $gateway->retryChargeAttempts();
     check($stripe->intents[$intent->id]->status !== 'canceled',
         'A scanner cannot cancel a send whose answer may still come');
@@ -355,4 +368,17 @@ $run('known-missing', function ($invoice, $stripe) use ($gateway) {
     $stripe->status = 'succeeded';
     $gateway->charge($invoice, 20, new BillingAgreement);
     check(count($stripe->charges) === 1 && $stripe->intents[$id]->status === 'canceled', 'The staff exit retires the held form before native Pay');
+});
+
+$run('retire-forms', function ($invoice, $stripe) use ($gateway) {
+    legacyElementsIntent($gateway, $invoice);
+    $intent = $stripe->intents['pi_test1'];
+    $intent->status = 'requires_action';
+    seedCheckoutCommand($invoice, ['state' => 'action', 'sent_at' => time() - 21500, 'step' => 1]);
+    $gateway->retryChargeAttempts();
+    check(checkoutCommand($invoice)['state'] === 'action', 'An open bank check gets six hours');
+    seedCheckoutCommand($invoice, ['sent_at' => time() - 21601]);
+    $gateway->retryChargeAttempts();
+    check($intent->status === 'canceled' && checkoutCommand($invoice) === null && $invoice->status === 'pending',
+        'The worker verifies and retires an abandoned form even while the bill is still owed');
 });

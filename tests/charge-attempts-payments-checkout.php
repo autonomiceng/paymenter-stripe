@@ -103,6 +103,9 @@ $run('new-card-decline', function ($invoice, $stripe) use ($gateway) {
     same('The later Confirm awaits its own answer', 'checking', $block());
     $gateway->webhook($failure);
     $afterConfirm = $block();
+    check(!$gateway->cancelInvoicePayments($invoice) && checkoutCommand($invoice)['state'] === 'sent',
+        'A manual cancel also waits for the later Confirm to answer');
+    ageCheckoutSend($invoice);
 
     $stripe->failure = fn ($verb, $path) => str_ends_with($path, '/cancel') ? throw new ConnectionException('Cancel timeout') : null;
     try { $gateway->cancelInvoicePayments($invoice); } catch (\Paymenter\Extensions\Gateways\AeStripe\Stripe\RequestException) {}

@@ -2,7 +2,7 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock, Rules};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
@@ -12,6 +12,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Observations, Re
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 
 use App\Exceptions\DisplayException;
+use App\Models\Invoice;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Cache, DB, Log};
 
@@ -44,18 +45,33 @@ final class Webhook
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
 
+    /** While disabled only accept a payment already bound to this gateway, including a legacy debit. */
+    private static function existingPayment($event): bool
+    {
+        $intent = $event->data->object ?? null;
+        if (!in_array($event->type ?? null, ['payment_intent.succeeded', 'payment_intent.processing', 'payment_intent.payment_failed'], true)
+            || !isset($intent->metadata->invoice_id, $intent->id) || !Stripe\Settings::gatewayQuery()->exists()) return false;
+        $invoice = Invoice::where('id', $intent->metadata->invoice_id)->first();
+        if (!$invoice) return false;
+        if (Rules::paymentMatchesAttempt($intent, $invoice, Attempt::find($invoice->user, $invoice))) return true;
+        foreach ($invoice->transactions()->where('transaction_id', $intent->id)->get() as $payment) {
+            if (($payment->gateway->extension ?? null) === 'AeStripe') return true;
+        }
+        return false;
+    }
+
     public function webhook(Request $request)
     {
         if (!$this->endpoint->validWebhookSignature($request->getContent(), $request->header('Stripe-Signature'))) {
             return response()->json(['error' => 'Invalid signature'], 400);
         }
         // Non-2xx so Stripe keeps retrying; a 200 here would discard the event.
-        if (!BundledGateway::recordsPayments()) {
+        $event = json_decode($request->getContent());
+        if (!BundledGateway::recordsPayments() && !self::existingPayment($event)) {
             Log::info('AeStripe webhook deferred: gateway disabled or missing');
             return response()->json(['error' => 'Gateway disabled'], 503);
         }
 
-        $event = json_decode($request->getContent());
         if (!is_object($event) || !isset($event->type, $event->data->object)) {
             return response()->json(['error' => 'Invalid event'], 400);
         }

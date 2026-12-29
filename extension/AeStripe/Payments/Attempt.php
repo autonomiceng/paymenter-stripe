@@ -43,7 +43,13 @@ final class Attempt
         $cancel = $attempts->whereNotNull('sent_at')->except(array_keys($waiting))->map(fn () => true)->all();
         $refused = collect(Ledger::receiptPostingFactsFor($invoices))
             ->filter(fn ($facts, $id) => Rules::needsReview($attempts[$id] ?? null, $facts['hold']))->map(fn () => Rules::REVIEW)->all();
-        return compact('waiting', 'cancel', 'refused');
+        // A caller retiring several forms can check every known refusal before it ends the first one.
+        $protected = $attempts->map(fn ($row) => match ($row->state) {
+            AttemptState::Hold => 'review',
+            AttemptState::Funds => 'processing',
+            default => Rules::awaitingConfirm($row) ? 'checking' : null,
+        })->filter()->all();
+        return compact('waiting', 'cancel', 'refused', 'protected');
     }
 
     /** Only a bank check or confirmed decline answers a live Confirm without taking funds. Settlement and verified cancellation end the row. */
@@ -51,6 +57,12 @@ final class Attempt
     {
         if ($row->sent_at === null || in_array($row->state, [AttemptState::Action, AttemptState::Declined], true)) return null;
         return $row->state === AttemptState::Funds ? 'processing' : 'checking';
+    }
+
+    /** A browser may complete a payment without another server request. Only a finished attempt leaves this set. */
+    public static function awaitingPaymentInvoices(): \Illuminate\Database\Query\Builder
+    {
+        return DB::table(self::TABLE)->select('invoice_id');
     }
 
     /** Whether any invoice has a debit or a renewal schedule: this gateway has started taking payments. */
@@ -303,6 +315,8 @@ final class Attempt
         $outcome = self::rule($fact);
         $row = self::find($user, $invoice);
         if (!$row || $fact->id === null || $row->intent_id !== $fact->id) return $outcome;
+        // A late read of the first bank prompt cannot reopen it over the Confirm that followed it.
+        if ($outcome === Outcome::Action && $row->step === 2 && $fact->confirmStep !== 2 && Rules::awaitingConfirm($row)) return Outcome::Pending;
         if ($row->state === AttemptState::Hold) return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
         if ($outcome === Outcome::Hold) self::hold($invoice, match (true) {
             $fact->intent === null && $fact->lost => self::MISSING,
