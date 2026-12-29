@@ -192,5 +192,6 @@ In a separate Paymenter and Stripe test-mode install, and record which checks ra
 - With fresh Auto Pay consent, a new recurring service inherits the card; Off unlinks every service and stops a
   waiting retry.
 - Bad or stale signatures are refused; a disabled gateway still settles known payments and defers unrelated events.
-  Deliver the same late refund failure twice and check for one credit. Check fees, dispute changes and fraud warnings on recorded payments.
+  Deliver a late refund failure twice. A gateway return becomes one credit. An outside refund clears its refunded amount
+  and tells staff once. Check fees, dispute changes and fraud warnings on recorded payments.
 - Rehearse the [move from bundled Stripe](migrating-from-bundled.md) end to end.

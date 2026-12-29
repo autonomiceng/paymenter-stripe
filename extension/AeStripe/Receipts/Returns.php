@@ -121,21 +121,14 @@ final class Returns
         }
     }
 
-    /** Match the exact allocation, including the refund ID once recorded. */
-    public static function recordedReturn(object $refund): ?object
+    /** A webhook for our own refund runs its return's step at once. False: the refund is not one of this ledger's returns. */
+    public function advanceReturnOnRefund($refund): bool
     {
         $row = Ledger::receiptRows()->where('payment_intent_id', $refund->payment_intent ?? '')->where('kind', EntryKind::Allocation->value)->get()
             ->map(Ledger::receiptRow(...))->firstWhere('return_key', '===', $refund->metadata->ae_stripe_return ?? null);
         if (!$row || ($refund->payment_intent ?? null) !== $row->payment_intent_id || ($refund->amount ?? null) !== (int) $row->amount_minor
             || strtolower($refund->currency ?? '') !== $row->currency || empty($refund->id)
-            || $row->refund_id !== null && $row->refund_id !== $refund->id) return null;
-        return $row;
-    }
-
-    /** A webhook for our own refund runs its return's step at once. False: the refund is not one of this ledger's returns. */
-    public function advanceReturnOnRefund($refund): bool
-    {
-        if (!$row = self::recordedReturn($refund)) return false;
+            || $row->refund_id !== null && $row->refund_id !== $refund->id) return false;
         $this->advanceReceiptReturn(Invoice::findOrFail($row->invoice_id), $row->payment_intent_id, $row->allocation_key, refundEvent: true);
         return true;
     }

@@ -31,6 +31,11 @@ final class Attempt
         return $row;
     }
 
+    public static function forIntent(string $id): ?object
+    {
+        return DB::table(self::TABLE)->where('intent_id', $id)->first(['intent_id', 'invoice_id', 'customer']);
+    }
+
     /** A payment awaiting its outcome takes precedence over a form the caller can cancel. */
     public static function cardPaymentBlocks(iterable $invoices): array
     {

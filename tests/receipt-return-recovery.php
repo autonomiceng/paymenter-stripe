@@ -12,6 +12,9 @@ require __DIR__ . '/Support/receipt-return-fixture.php';
 $i->update(['status' => 'cancelled']);
 seedCheckoutCommand($i, ['intent_id' => 'pi_return', 'state' => 'sent', 'sent_at' => time(), 'step' => 1]);
 $nativeGateway->update(['enabled' => false]);
+// An early charge on a bound attempt reaches the fee handler, which waits for the payment to post.
+$charge = (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return'];
+rejects(fn () => $gateway->webhook(eventRequest($charge, type: 'charge.succeeded')), 'HTTP 409');
 $s->lose = true;
 $deliver($s);
 check(count($s->posts) === 1 && $s->posts[0][1]['amount'] == 2000 && $i->fresh()->status === 'cancelled'
@@ -35,12 +38,10 @@ $failed->status = 'failed';
 $bad = eventRequest($failed, type: 'refund.failed');
 $bad->headers->set('Stripe-Signature', 'invalid');
 same('The signature still comes first while disabled', 400, $gateway->webhook($bad)->getStatusCode());
-foreach (['id' => 're_other', 'amount' => 4999, 'metadata' => (object) []] as $field => $value) {
-    $other = clone $failed;
-    $other->$field = $value;
-    same('A different refund on the same payment stays deferred: ' . $field, 503,
-        $gateway->webhook(eventRequest($other, type: 'refund.failed'))->getStatusCode());
-}
+$other = clone $failed;
+$other->payment_intent = 'pi_other';
+same('A different payment with the same return tag stays deferred', 503,
+    $gateway->webhook(eventRequest($other, type: 'refund.failed'))->getStatusCode());
 check(!credits() && $status($i, 'share')['state'] === 'refunded', 'Unrelated events cannot release credit');
 foreach (['refund.failed', 'refund.failed', 'refund.updated'] as $type) {
     same('A recorded refund still receives ' . $type, 200, $gateway->webhook(eventRequest($failed, type: $type))->getStatusCode());
@@ -48,15 +49,39 @@ foreach (['refund.failed', 'refund.failed', 'refund.updated'] as $type) {
         'A late failure replaces the refund with credit exactly once while disabled');
 }
 
+// An outside refund has no return tag or scheduled check. Its failure must still reach the same receipt.
+[$i, $s] = $withPayment(10000, 100);
+$outside = $s->refunds['outside'] = (object) ['id' => 're_outside', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 5000, 'created' => 1793400000, 'status' => 'succeeded'];
+$gateway->webhook(eventRequest($outside, type: 'refund.created'));
+same('The invoice records the outside refund before the pause', 50.0, $refunded());
+$nativeGateway->update(['enabled' => false]);
+$outside->status = 'failed';
+$before = count(notices());
+foreach (['refund.failed', 'refund.failed', 'refund.updated'] as $type) {
+    same('A recorded payment still receives an outside ' . $type, 200, $gateway->webhook(eventRequest($outside, type: $type))->getStatusCode());
+    check($refunded() === 0.0 && $gateway->receiptReversalProjection($i, 'pi_return')[0]['status'] === 'failed'
+        && count(notices()) === $before + 1 && !credits() && !$s->posts, 'One staff notice, no recorded refund or automatic credit');
+}
+
 [$i, $s] = $withPayment(10000, 100);
 $nativeGateway->update(['enabled' => false]);
-foreach (['charge.updated', 'charge.dispute.created', 'radar.early_fraud_warning.created'] as $type) {
+$misdirected = clone $s->intent;
+$misdirected->metadata = (object) ['invoice_id' => '811', 'ae_stripe_gateway' => '1'];
+same('A known intent cannot be redirected to a different bill', 503, $gateway->webhook(eventRequest($misdirected))->getStatusCode());
+InvoiceTransaction::withoutEvents(fn () => $i->transactions()->create(['amount' => 100, 'status' => 'processing',
+    'transaction_id' => 'pi_other', 'gateway_id' => null]));
+foreach (['refund.failed', 'charge.updated', 'charge.dispute.created', 'radar.early_fraud_warning.created'] as $type) {
     same('Another payment stays deferred: ' . $type, 503, $gateway->webhook(eventRequest((object) [
         'id' => 'other', 'payment_intent' => 'pi_other', 'actionable' => true,
     ], type: $type))->getStatusCode());
 }
+foreach (['setup_intent.succeeded', 'payment_method.automatically_updated', 'charge.unknown'] as $type) {
+    same('A non-payment event stays deferred: ' . $type, 503, $gateway->webhook(eventRequest((object) [
+        'id' => 'other', 'payment_intent' => 'pi_return',
+    ], type: $type))->getStatusCode());
+}
 $s->intent->latest_charge->balance_transaction = (object) ['currency' => 'usd', 'fee' => 113, 'exchange_rate' => null];
-$charge = (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return'];
 $gateway->webhook(eventRequest($charge, type: 'charge.succeeded'));
 same('A first charge event while disabled still records the fee', 1.13,
     (float) InvoiceTransaction::where('transaction_id', 'pi_return')->value('fee'));

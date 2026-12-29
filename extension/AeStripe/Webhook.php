@@ -2,13 +2,13 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe;
 
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock, Rules};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, PaymentLock};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Endpoint;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Fees;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Saving;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\SavedNotices;
 use Paymenter\Extensions\Gateways\AeStripe\Cards\AfterPayment;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Observations, Returns};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{EntryKind, Ledger, Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Intents;
 
 use App\Exceptions\DisplayException;
@@ -45,30 +45,29 @@ final class Webhook
 
     public function __construct(private Endpoint $endpoint, private Fees $fees, private Saving $saving, private SavedNotices $savedNotices, private AfterPayment $afterPayment, private Returns $returns, private Observations $observations, private Intents $intents) {}
 
-    /** While disabled only accept a payment already bound to this gateway, including a legacy debit. */
+    /** While paused the payment must already belong to this gateway, whoever issued a refund. */
     private function existingPayment(object $event): bool
     {
         $object = $event->data->object;
         if (!is_object($object) || !Stripe\Settings::gatewayQuery()->exists()) return false;
-        $action = self::EVENTS[$event->type][0] ?? null;
-        if ($action === EntryKind::Refund->value) return Returns::recordedReturn($object) !== null;
-        if ($action === EntryKind::Dispute->value || $action === 'fraudWarning') return $this->observations->recordedReceipt($object);
-        if ($action === 'chargeFee') {
-            $id = $object->payment_intent ?? null;
-            if (!is_string($id) || !$id) return false;
-            $payment = InvoiceTransaction::where('transaction_id', $id)->first();
-            return ($payment->transaction_id ?? null) === $id && ($payment->gateway->extension ?? null) === 'AeStripe';
+        // A charge-only event needs a provider read. Defer it rather than reading inside a caller's transaction.
+        if (DB::transactionLevel() > 0 && !isset($object->payment_intent) && is_string($object->charge ?? null)) return false;
+        $id = match (self::EVENTS[$event->type][0] ?? null) {
+            'intentSucceeded', 'intentProcessing', 'intentFailed' => $object->id ?? null,
+            'chargeFee', EntryKind::Refund->value, EntryKind::Dispute->value, 'fraudWarning' => $this->observations->paymentIntentOf($object),
+            default => null,
+        };
+        if (!is_string($id) || $id === '') return false;
+        $record = Ledger::receiptHeaders()->where('intent_id', $id)->first() ?? Attempt::forIntent($id);
+        if (!$record) {
+            $record = InvoiceTransaction::where('transaction_id', $id)->first();
+            if (($record->gateway->extension ?? null) !== 'AeStripe') return false;
         }
-        $intent = $object;
-        if (!in_array($action, ['intentSucceeded', 'intentProcessing', 'intentFailed'], true)
-            || !isset($intent->metadata->invoice_id, $intent->id)) return false;
-        $invoice = Invoice::where('id', $intent->metadata->invoice_id)->first();
-        if (!$invoice) return false;
-        if (Rules::paymentMatchesAttempt($intent, $invoice, Attempt::find($invoice->user, $invoice))) return true;
-        foreach ($invoice->transactions()->where('transaction_id', $intent->id)->get() as $payment) {
-            if (($payment->gateway->extension ?? null) === 'AeStripe') return true;
-        }
-        return false;
+        if (($record->intent_id ?? $record->transaction_id) !== $id) return false;
+        // Intent events write to the invoice named in their metadata. It must be the recorded invoice.
+        return !str_starts_with($event->type, 'payment_intent.')
+            || (string) ($object->metadata->invoice_id ?? '') === (string) $record->invoice_id
+            && (!isset($record->customer) || ($object->customer ?? null) === $record->customer);
     }
 
     public function webhook(Request $request)

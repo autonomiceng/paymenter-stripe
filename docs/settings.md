@@ -104,8 +104,8 @@ upstream brand, last four and expiry labels.
 
 Disabling the gateway stops new charges, including saved-card Confirm replays. The worker still reads bound
 payments, records their results and retires interrupted sends. Owed returns still run immediately and on schedule.
-Known payments still receive status, fee, dispute and fraud events. A refund event must match a recorded return,
-so even a late failure can replace that refund with account credit. Unrelated events and a missing gateway
-get 503 so Stripe can retry. All webhooks
-require raw-body HMAC validation and timestamps within five minutes. Keep server time synchronized.
+Signed events for a recorded payment still update its status, fees, disputes, fraud warnings and refunds.
+If a refund later fails, the gateway replaces its own return with account credit or corrects the recorded
+outside refund and tells staff. Unrelated events and a missing gateway get 503 so Stripe can retry.
+All webhooks require raw-body HMAC validation and timestamps within five minutes. Keep server time synchronized.
 Successful transactions cannot be downgraded by delayed events.
