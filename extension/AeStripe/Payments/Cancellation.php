@@ -126,7 +126,7 @@ final class Cancellation
      * payment keeps its state and claims one cancellation. Other callers check the answer under their final lock.
      * $revoked: the send that lost its authority, with the $reason to tell.
      */
-    public function sendPaymentCancellation($invoice, $intent, ?object $revoked = null, ?object $closing = null, bool $staffRelease = false, ?array $scan = null, ?string $reason = null)
+    public function sendPaymentCancellation($invoice, $intent, ?object $revoked = null, ?object $closing = null, ?callable $staffRelease = null, ?array $scan = null, ?string $reason = null)
     {
         abort_unless(DB::transactionLevel() === 0, 409);
         if (!isset($intent->amount_received) && !IntentRead::classify($intent)->paidOrPending())
@@ -149,6 +149,7 @@ final class Cancellation
             if ($attempt->state === AttemptState::Hold) {
                 if ($staffRelease) Reviews::requireNoFundsToRelease($current, $attempt);
                 Attempt::claimCancellation($current, $attempt);
+                if ($staffRelease) $staffRelease($current, $attempt);
                 return $attempt->key . '_cancel';
             }
             Attempt::retire($current, $reason);

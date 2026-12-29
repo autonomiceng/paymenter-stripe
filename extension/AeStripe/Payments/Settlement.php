@@ -210,7 +210,7 @@ final class Settlement
     {
         if (Attempt::find($user, $invoice)?->intent_id !== $intentId) return;
         // The renewal schedule stays while a balance is still owed.
-        Attempt::end($user, $invoice, Ledger::owed($invoice));
+        Attempt::end($user, $invoice, Ledger::owed($invoice), verified: Outcome::Paid);
     }
 
     /**

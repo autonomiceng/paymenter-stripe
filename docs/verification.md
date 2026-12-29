@@ -136,6 +136,10 @@ and reads the matching payment by ID.
   by confirmed refunds or credit entries tied to this receipt. Check again after resolving any difference.
   A staff note or an unrelated account balance cannot establish a return.
 
+While a payment is paused for review, the minute worker keeps its original request key even after 23 hours.
+It never recreates or confirms the payment. An event about the held payment triggers a fresh read at Stripe.
+A failure event cannot authorize an Auto Pay retry. A verified cancellation ends the paused renewal without a retry.
+
 ### If the search found nothing
 
 [Search can lag](https://docs.stripe.com/api/payment_intents/search). Keep card payments paused until you have proof.
@@ -153,7 +157,8 @@ funds qualifies, and only after the shop's 23-hour creation replay window. Never
 
 ### Audit and console
 
-The invoice audit records who confirmed the result, when, the Stripe evidence and any staff statement. Confirmation
+The invoice audit records who linked a payment, requested cancellation or confirmed a result, the time,
+the Stripe evidence and any staff statement. Cancellation is recorded before sending the request. Confirmation
 checks Stripe again and stops if another staff member or a webhook has already finished the payment.
 The console records the authenticated user or the operating system account when available. It uses the same rules.
 

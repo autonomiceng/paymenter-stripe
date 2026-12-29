@@ -4,7 +4,7 @@
 use App\Models\{Invoice, InvoiceTransaction};
 use Illuminate\Support\Facades\DB;
 use App\Listeners\InvoiceSettlementListener;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\ChargeReview;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{ChargeReview, RenewalState};
 use Paymenter\Extensions\Gateways\AeStripe\ReceiptPresence;
 use Paymenter\Extensions\Gateways\AeStripe\Contracts\ReceiptOwner;
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
@@ -179,7 +179,6 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         return (object) ['id' => $id, 'amount' => 2000, 'amount_received' => 2000, 'currency' => 'usd', 'customer' => 'cus_owner',
             'status' => 'succeeded', 'latest_charge' => 'ch_review', 'metadata' => (object) ['invoice_id' => $invoice->id, 'ae_stripe_attempt' => $key, 'ae_stripe_gateway' => '1']];
     };
-    $intent = $hold($invoice);
     $during = $failure = null;
     $writes = []; $reads = 0; $hits = [];
     $refunds = $disputes = [];
@@ -194,6 +193,9 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
             $writes[] = $path;
             if ($path !== '/payment_intents/' . $intent->id . '/cancel') throw new RuntimeException('Unexpected payment send');
             same('Cancellation belongs to the attempt', $intent->metadata->ae_stripe_attempt . '_cancel', idempotencyKey($request));
+            $claim = App\Models\Audit::where('auditable_id', $intent->metadata->invoice_id)->where('event', 'ae_stripe_attempt_cancel_requested')->sole();
+            check($claim->user_id === auth()->id() && $claim->new_values['payment_intent_id'] === $intent->id,
+                'The staff cancellation and actor commit before the request leaves');
             if ($cancelRace) { [$call, $cancelRace] = [$cancelRace, null]; $call(); }
             $intent->status = 'canceled';
             return $intent;
@@ -213,6 +215,42 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
         if ($during) { [$call, $during] = [$during, null]; $call(); }
         return $intent;
     };
+    // Every entry sees the same hold, even if delivery order disagrees with the current payment.
+    $editorInvoice = $invoice;
+    $card = (new App\Models\BillingAgreement)->forceFill(['id' => 4]);
+    foreach ([[565, false, 60, 'active'], [566, false, 90000, 'active'], [567, true, 90000, 'active'], [568, true, 60, 'waiting']] as [$id, $bound, $age, $state]) {
+        $invoice = nativeInvoice($id);
+        $intent = $hold($invoice, $bound);
+        seedCheckoutCommand($invoice, ['agreement_id' => 4, 'card' => 'pm_saved', 'created_at' => time() - $age]);
+        seedRenewalSchedule($invoice, ['state' => RenewalState::from($state), 'due_at' => time() - 60, 'authority' => []]);
+        $success = clone $intent;
+        $intent->status = 'processing';
+        $intent->amount_received = 0;
+        $failureEvent = (object) (['status' => 'requires_payment_method', 'last_payment_error' => (object) ['code' => 'card_declined']] + (array) $intent);
+        foreach ([
+            'worker' => fn () => $gateway->retryChargeAttempts(),
+            'Auto Pay' => fn () => $gateway->chargeAutoPayAccepted($invoice, 20, $card),
+            'invoice' => fn () => $review()->call('checkStripe'),
+            'command' => fn () => $gateway->resolveChargeAttempt($invoice, $intent->id),
+            'failure' => fn () => $gateway->webhook(eventRequest($failureEvent, type: 'payment_intent.payment_failed')),
+            'success' => fn () => $gateway->webhook(eventRequest($success)),
+        ] as $entry => $run) {
+            $before = $reads;
+            try { $run(); } catch (App\Exceptions\DisplayException) {}
+            $current = checkoutCommand($invoice);
+            check(!$writes && !$invoice->transactions()->exists() && $current['state'] === 'hold' && $current['key'] === 'checkout_' . $id
+                && renewalSchedule($invoice)['state']->value === $state, "$entry preserves hold $id and never arms a retry");
+            if (in_array($entry, ['failure', 'success'])) check($reads > $before && $current['intent_id'] === $intent->id,
+                "$entry verifies the current payment before acting on hold $id");
+        }
+        $intent->status = 'canceled';
+        $gateway->retryChargeAttempts();
+        check(!checkoutCommand($invoice) && renewalSchedule($invoice)['state'] === RenewalState::Stopped && !$writes,
+            'A verified zero-funds cancellation retires a held renewal without scheduling a debit');
+    }
+    $invoice = $editorInvoice;
+    $intent = $hold($invoice);
+    $reads = 0;
     $grant(false);
     check(!str_contains($editor(), 'data-ae-stripe-review'), 'Invoice access alone cannot correct payments');
     $grant(true);
@@ -391,6 +429,8 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     $gateway->resolveChargeAttempt($invoice, $intent->id);
     check(checkoutCommand($invoice)['intent_id'] === $intent->id && checkoutCommand($invoice)['state'] === 'hold',
         'Linking an open payment from the console never gives recovery authority to confirm it');
+    $link = App\Models\Audit::where('auditable_id', 579)->where('event', 'ae_stripe_attempt_linked')->sole();
+    check($link->user_id === $staff->id && $link->new_values['payment_intent_id'] === $intent->id, 'Console binding names the actor and verified identity');
     $gateway->resolveChargeAttempt($invoice, null, 'Original payment verified');
     check(!checkoutCommand($invoice) && end($writes) === '/payment_intents/pi_review579/cancel', 'The console cancels the same recovered payment');
     $invoice = nativeInvoice(580, 15);

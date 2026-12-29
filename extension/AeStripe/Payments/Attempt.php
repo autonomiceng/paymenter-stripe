@@ -31,6 +31,14 @@ final class Attempt
         return $row;
     }
 
+    /** A hold takes the debit out of ordinary commands, event posting and retries. Only resolution may finish it. */
+    public static function inReview(?object $row, ?object $intent = null, ?string $requestKey = null): bool
+    {
+        return $row?->state === AttemptState::Hold && (!$intent || ($row->intent_id
+            ? $row->intent_id === ($intent->id ?? null)
+            : in_array($row->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)));
+    }
+
     public static function forIntent(string $id): ?object
     {
         return DB::table(self::TABLE)->where('intent_id', $id)->first(['intent_id', 'invoice_id', 'customer']);
@@ -215,7 +223,7 @@ final class Attempt
     public static function bindNamedIntent($user, $invoice, $intent, ?string $requestKey = null): void
     {
         $attempt = self::find($user, $invoice);
-        if ($attempt && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
+        if ($attempt && !self::inReview($attempt) && $attempt->intent_id === null && in_array($attempt->key, [$intent->metadata->ae_stripe_attempt ?? null, $requestKey], true)
             && Customers::owns($user, $intent)) self::bind($user, $invoice, $attempt, $intent->id);
     }
 
@@ -227,7 +235,7 @@ final class Attempt
      */
     public static function step(?object $row, IntentFact $fact, ?string $owner, bool $token, bool $recovering): ?int
     {
-        if (!$row || $fact->lost || $row->intent_id !== $fact->id) return null;
+        if (!$row || self::inReview($row) || $fact->lost || $row->intent_id !== $fact->id) return null;
         $form = $row->agreement_id === null;
         if ($owner === null) return self::authenticated($row, $fact) ? 2 : null;
         if ($row->key !== $owner) return null;
@@ -265,14 +273,17 @@ final class Attempt
      * End the debit and keep the schedule while the invoice is owed. An active schedule stops unless an
      * unfunded retry ended before its Confirm was sent, in which case it waits again with its slot back.
      */
-    public static function end($user, $invoice, bool $owed, bool $unfunded = false): void
+    public static function end($user, $invoice, bool $owed, bool $unfunded = false, ?Outcome $verified = null): void
     {
         $debit = self::find($user, $invoice);
+        if (self::inReview($debit) && !in_array($verified, [Outcome::Paid, Outcome::Released], true)) Rules::paymentReconcileMessage();
         if ($debit) DB::table(self::TABLE)->where('invoice_id', $invoice->id)->delete();
         $schedule = self::schedule($user, $invoice);
         if (!$schedule) return;
         if (!$owed) {
             DB::table(self::RENEWALS)->where('invoice_id', $invoice->id)->delete();
+        } elseif (self::inReview($debit)) {
+            self::moveSchedule($invoice, RenewalState::Stopped);
         } elseif ($schedule->state === RenewalState::Active) {
             $again = $unfunded && $debit?->step === null && $schedule->due_at !== null;
             self::moveSchedule($invoice, $again ? RenewalState::Waiting : RenewalState::Stopped, max(0, $schedule->retries - (int) $again));
@@ -327,7 +338,7 @@ final class Attempt
         if (!$row || $fact->id === null || $row->intent_id !== $fact->id) return $outcome;
         // A late read of the first bank prompt cannot reopen it over the Confirm that followed it.
         if ($outcome === Outcome::Action && $row->step === 2 && $fact->confirmStep !== 2 && Rules::awaitingConfirm($row)) return Outcome::Pending;
-        if ($row->state === AttemptState::Hold) return in_array($outcome, [Outcome::Paid, Outcome::Declined, Outcome::Released], true) ? $outcome : Outcome::Hold;
+        if (self::inReview($row)) return $outcome === Outcome::Released ? Outcome::Released : Outcome::Hold;
         if ($outcome === Outcome::Hold) self::hold($invoice, match (true) {
             $fact->intent === null && $fact->lost => self::MISSING,
             $fact->lost => self::LOST,

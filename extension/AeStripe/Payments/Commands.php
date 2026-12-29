@@ -52,7 +52,7 @@ final class Commands
                     if ($resume === null) $this->refusals->endCommand($invoice, $attempt, unfunded: true);
                     else {
                         $resume = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::same($stored = Attempt::find($user, $current), $attempt)
-                            && $stored->intent_id === null ? Attempt::rekey($user, $current, Claim::key('checkout')) : null) ?? Rules::paymentPending();
+                            && !Attempt::inReview($stored) && $stored->intent_id === null ? Attempt::rekey($user, $current, Claim::key('checkout')) : null) ?? Rules::paymentPending();
                         if ($expectedRenewalKey !== null) $expectedRenewalKey = $resume->key;
                     }
                     continue;
@@ -123,8 +123,7 @@ final class Commands
             $amount = Ledger::paymentBalance($current, $held);
             $attempt = Attempt::find($user, $current);
             $renewal = Attempt::schedule($user, $current);
-            // Recovery reads a payment staff must check again: Stripe can end that hold.
-            if (($resume === null || !$attempt?->intent_id && $held) && Rules::needsReview($attempt, $held)) Rules::paymentReconcileMessage();
+            if (Rules::needsReview($attempt, $held)) Rules::paymentReconcileMessage();
             if ($current->status !== 'pending' || $amount <= 0) throw new DisplayException(Rules::NO_PAYMENT_DUE);
             Renewals::requireDomainsRenewalAttempt($attempt, $renewal, $expectedRenewalKey);
             if ($resume !== null) {

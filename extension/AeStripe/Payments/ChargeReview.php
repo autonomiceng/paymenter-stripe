@@ -34,7 +34,7 @@ final class ChargeReview extends Component
             $invoice = $page->getRecord();
             if (!$invoice->user) return '';
             $attempt = Attempt::find($invoice->user, $invoice);
-            if ($attempt?->state !== AttemptState::Hold) return '';
+            if (!Attempt::inReview($attempt)) return '';
             return Livewire::mount('ae-stripe-charge-review', ['invoice' => $invoice], 'review-' . $attempt->key);
         });
     }
@@ -115,7 +115,7 @@ final class ChargeReview extends Component
     public function render()
     {
         $attempt = Attempt::find($this->invoice->user, $this->invoice);
-        if ($attempt?->state !== AttemptState::Hold || ChargeResolution::reference($attempt) !== $this->reference) {
+        if (!Attempt::inReview($attempt) || ChargeResolution::reference($attempt) !== $this->reference) {
             return '<div role="status">The payment changed. Refresh the invoice to see the result.</div>';
         }
         $currency = $attempt->request['create']['currency'] ?? $this->invoice->currency_code;

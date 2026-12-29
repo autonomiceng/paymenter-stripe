@@ -212,7 +212,13 @@ foreach ([['staff', 'missing-funds'], ['invoice', 'wrong-customer'], ['invoice',
         check($claimed !== null, "$path requested a fresh cancellation for $shape");
         check($released === ($shape === 'zero'), "$path accepted only the bound cancellation with explicit zero funds: $shape");
         if ($shape !== 'zero') {
-            check(checkoutCommand($invoice) === $claimed && [Audit::$rows, Notification::$rows, ExtensionHelper::$payments] === $before,
+            $audits = Audit::$rows;
+            if ($path === 'staff') {
+                $claim = array_pop($audits);
+                check($claim['event'] === 'ae_stripe_attempt_cancel_requested' && $claim['user_id'] === User::$row->id
+                    && $claim['new_values']['attempt_key'] === $attempt['key'], 'An unanswered cancellation still names its requester');
+            }
+            check(checkoutCommand($invoice) === $claimed && [$audits, Notification::$rows, ExtensionHelper::$payments] === $before,
                 'An invalid cancel reply leaves the claim intact and records no outcome');
             if ($path === 'staff' && $shape === 'missing-funds') {
                 $heldIntent = $stripe->intents[$attempt['intent_id']];

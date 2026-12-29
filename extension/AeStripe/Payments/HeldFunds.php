@@ -10,12 +10,6 @@ final class HeldFunds
 {
     public function __construct(private Client $client) {}
 
-    public static function applies(?object $attempt, object $intent): bool
-    {
-        return $attempt?->state === AttemptState::Hold && ($attempt->intent_id === $intent->id
-            || !$attempt->intent_id && ($intent->metadata->ae_stripe_attempt ?? null) === $attempt->key);
-    }
-
     /** Outside locks. Keep the fresh charge for the normal transaction label. */
     public function read(object $intent): array
     {

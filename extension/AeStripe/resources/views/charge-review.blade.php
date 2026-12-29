@@ -5,7 +5,7 @@
         <x-slot name="description">
             @if ($money('received'))<strong>{{ $money('received') }} received</strong> of @endif{{ $amount }} attempted
             @if ($money('refunded'))<br>{{ $money('refunded') }} refunded @endif
-            @if ($money('credit'))<br>{{ $money('credit') }} credited @endif
+            @if ($money('credit'))<br>{{ $money('credit') }} credited to the customer’s shop account @endif
             @if ($money('lost'))<br>{{ $money('lost') }} lost to a dispute @endif
             <br>{{ $date }} UTC
             @if ($id)
@@ -32,7 +32,11 @@
                         @switch($result)
                             @case('paid')
                                 <strong>Paid.</strong> Recording this payment won’t charge the card again.
-                                @if ($money('excess')) The shop will request a refund of {{ $money('excess') }} for the amount above the balance due. @endif
+                                @if ($money('excess'))
+                                    @if ($invoice->status === 'cancelled') This invoice was canceled.
+                                    @elseif ($invoice->status === 'paid') This invoice is already paid. @endif
+                                    The shop will request a refund of {{ $money('excess') }} for the amount above the balance due.
+                                @endif
                                 @break
                             @case('unpaid')
                                 <strong>Not paid.</strong> Stripe canceled this payment.
@@ -42,7 +46,11 @@
                                 This cancels the open payment in Stripe so it can no longer go through.
                                 @break
                             @case('accounted')
-                                All the money was returned. Closing this review won’t issue another refund.
+                                @if ($money('credit'))
+                                    The customer can use the account credit on future invoices.
+                                @else
+                                    All the money was returned. Closing this review won’t issue another refund.
+                                @endif
                                 @break
                             @case('canceling')
                                 Cancellation requested. Check the result in Stripe before accepting another payment.
@@ -79,7 +87,7 @@
                             </x-slot>
                         </x-filament::input.wrapper>
                     </div>
-                    <p>Logs cover 15 months. If the result is unclear, give Stripe support this key. Ask whether the request took money or could still go through.
+                    <p>If the result is unclear, give Stripe support this key. Ask whether the request took money or could still go through.
                         @if ($checked['recent']) Keep card payments paused for the first 23 hours unless Stripe verifies payment. @endif
                     </p>
                     <div class="fi-fo-radio fi-grid" role="radiogroup" aria-label="What did Stripe confirm?">
