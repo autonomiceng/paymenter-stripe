@@ -102,12 +102,20 @@ Link labels use Stripe's Link email, then its billing email, and otherwise
 `Link`; no account-email substitution or invented card digits. Cards retain the
 upstream brand, last four and expiry labels.
 
-Disabling the gateway stops new charges, including saved-card Confirm replays. The worker still reads bound
-payments, records their results, checks pending fees and retires interrupted sends. Owed returns still run
-immediately and on schedule.
-Signed events for a recorded payment still update its status, fees, disputes, fraud warnings and refunds.
-If a refund later fails, the gateway replaces its own return with account credit or corrects the recorded
-outside refund and tells staff. While disabled, the gateway returns 503 for unrelated events and for events whose
-charge it cannot read. A missing gateway also returns 503 so Stripe can retry.
 All webhooks require raw-body HMAC validation and timestamps within five minutes. Keep server time synchronized.
 Successful transactions cannot be downgraded by delayed events.
+
+## Disabling the gateway
+
+Switching off AE Stripe stops new payments and charges, including saved-card Confirm replays. Refunds already
+owed to customers still go out, both immediately and on schedule. The worker checks payments already sent,
+records their results, [recovers pending fees](verification.md#fees) and retires interrupted sends.
+
+Signed events for a recorded payment still update its status, fees, disputes, fraud warnings and refunds.
+If a refund later fails, the gateway replaces its own return with account credit or corrects the recorded
+outside refund and tells staff.
+
+While disabled, AE Stripe returns 503 for unrelated events. When a signed refund, dispute or fraud warning
+names only a charge, AE Stripe reads the charge to identify the payment. A failed request during this ownership
+check also returns 503 so Stripe can retry. This response covers only that initial lookup. Deleting the gateway
+removes its webhook address from Paymenter.

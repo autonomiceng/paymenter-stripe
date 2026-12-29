@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\DB;
  */
 final class Refusals
 {
+    public const ACCESS_REFUSED = 'Stripe refused a request. Check the API key and its permissions.';
+
     public function __construct(private Settings $settings) {}
 
     /** Retire this command, returning whether its linked refusal notice was queued under the same lock. */
@@ -106,7 +108,7 @@ final class Refusals
                         'auditable_id' => $gateway->id, 'old_values' => [], 'new_values' => ['key_fingerprint' => $refused->key]]);
                     Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', [
                         'title' => 'Stripe access needs attention',
-                        'body' => 'Stripe refused a request. Check the API key and its permissions.',
+                        'body' => self::ACCESS_REFUSED,
                         'url' => url('/admin/gateways/' . $gateway->id . '/edit'),
                     ]));
                 });
