@@ -128,8 +128,6 @@ their owned service/account links are cleared, their local entries retired and t
 Each confirmed detach commits on its own, the clicked copy last; a Stripe failure keeps the removal pending for a
 retry, which unlinks and removes only agreements the user and gateway still own.
 
-A checkout save shows the same success notice as Add card, once, in the tab and invoice that made it.
-
 Account card selection, the Auto Pay switch and the native service/invoice
 recurring-default actions use the same shared per-user lock as cleanup. Binding a reserved or removing
 reference returns a retry message before any preference or consent changes. Turning Auto Pay off remains
@@ -145,8 +143,13 @@ verifies all matching copies, including the newly saved one. Confirmed removed r
 
 ## Checkout save notices
 
-A checkout save can finish after the payment, from the webhook or the scheduled recovery; the original invoice tab
-shows its notice on a later poll, once a minute after it explains the delay. Refused saving shows no success.
+At ordinary checkout, the original invoice tab shows the same success notice as Add card, once.
+If the save takes longer, the tab explains the delay and checks once a minute. A webhook or scheduled
+recovery can finish the save. A refused save shows no success notice.
+
+When a [held payment](verification.md#resolve-a-held-card-payment) settles, the same card save and
+scheduled recovery apply, but there is no invoice tab to notify.
+
 A pending checkout can no longer save a card or turn on Auto Pay after 30 days. Removing a card cancels
 both pending choices. Changing Auto Pay leaves the choice to save a card in place.
 Notices nobody saw expire after 30 days; save receipts keep the history. A confirmation that cannot be recovered
