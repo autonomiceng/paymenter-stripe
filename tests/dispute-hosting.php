@@ -99,8 +99,10 @@ $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
 config(['queue.default' => 'database']); $s->dispute->status = 'won';
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed')); config(['queue.default' => 'sync']); $keepsOff = null;
 $audits = audits();
-same('A service its host keeps off is neither recorded as unsuspended nor sent to the server', [['active', 'suspended'], $kept->label, 1],
-    [[$kept->fresh()->status, $off->fresh()->status], end($audits)['new_values']['unsuspended'] ?? null, DB::table('jobs')->where('payload->displayName', UnsuspendJob::class)->count()]);
+$facts = end($audits)['new_values'];
+same('The win records both outcomes and queues only the service that resumed', ['active', 'suspended', $kept->label, $off->label, 1],
+    [$kept->fresh()->status, $off->fresh()->status, $facts['unsuspended'] ?? null, $facts['not_resumed'] ?? null,
+        DB::table('jobs')->where('payload->displayName', UnsuspendJob::class)->count()]);
 DB::table('jobs')->delete();
 
 // What the dispute email promises follows what happened: only hosting is suspended, and only an open dispute can be withdrawn.
@@ -460,7 +462,9 @@ foreach (['delivered', 'flagged', 'clear', 'partial', 'lost', 'excess', 'two win
         if ($case === 'already cancelled') $deliver($s);
         $win = eventRequest($dispute, type: 'charge.dispute.closed');
         $gateway->webhook($win);
+        if ($case !== 'delivered') same("The win leaves expired hosting cancelled: $case", 'cancelled', $service->fresh()->status);
         $gateway->webhook($win);
+        if ($case !== 'delivered') same("Replaying the win leaves expired hosting cancelled: $case", 'cancelled', $service->fresh()->status);
         $work = collect($gateway->receiptReversalProjection($i->fresh(), 'pi_return'))->firstWhere('id', $dispute->id);
         $available = $case === 'partial' ? '$15.00' : ($case === 'two wins' && $dispute === $first ? '$10.00' : '$20.00');
         $staff = $noticesTo(99);
@@ -479,3 +483,22 @@ foreach (['delivered', 'flagged', 'clear', 'partial', 'lost', 'excess', 'two win
         [$gateway->invoiceReversalReviews($i->fresh())['dispute:' . $dispute->id]['review_status'], $return['amount_minor'] ?? null,
             $s->posts, $i->fresh()->status, $activations - $before]);
 }
+
+// The first payment read lists the win before another dispute that still holds $6.
+[$i, $s] = $setup(2000, 20);
+$i->update(['status' => 'cancelled']);
+$s->dispute = (object) ['id' => 'du_won', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
+    'currency' => 'usd', 'amount' => 800, 'status' => 'won'];
+$open = clone $s->dispute;
+$open->id = 'du_open'; $open->status = 'needs_response'; $open->amount = 600;
+$normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = fn ($verb, $path, $data, $request) => $path === '/disputes'
+    ? ['data' => [$s->dispute, $open], 'has_more' => false] : $normal($verb, $path, $data, $request);
+$deliver($s);
+$GLOBALS['stripeHandler'] = $normal;
+$work = collect($gateway->receiptReversalProjection($i, 'pi_return'))->firstWhere('status', 'won');
+$audit = collect(array_column(audits(), 'new_values'))->firstWhere('status', 'won');
+$bodies = array_column($noticesTo(99), 'body');
+same('The win notice, reversal and audit deduct the other dispute once', [1, true, true],
+    [count(array_filter($bodies, fn ($body) => str_contains($body, '$14.00'))),
+        str_contains($work['next_step'], '$14.00'), str_contains($audit['next_step'], '$14.00')]);

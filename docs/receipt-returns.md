@@ -423,9 +423,10 @@ customer's disputes is open, held services stay suspended with no expiry, so Pay
 cannot terminate them. When none is open but a lost dispute's bill is unpaid, they
 expire on the earliest such bill's due date, so the overdue settings apply. Once no
 dispute is open and every bill is paid or cancelled, they resume with the paid time
-they had left when the hold began. Staff unsuspending a held service ends its hold at
-once. A prevention refund ends the hold on its invoice's services, which stay
-suspended with their paid-through dates.
+they had left when the hold began. The audit names the services that resumed in
+`unsuspended` and any the host kept off in `not_resumed`. When staff unsuspend a
+held service, its hold ends at once. A prevention refund ends the hold on its
+invoice's services, which stay suspended with their paid-through dates.
 
 A full refund stops a held service for good. When no dispute is open and everything
 paid on the service's newest paid invoice went back by refund or account credit, its

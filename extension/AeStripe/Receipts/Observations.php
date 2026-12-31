@@ -124,7 +124,9 @@ final class Observations
         foreach ($funds['refunds'] as $refund) {
             self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $refund, EntryKind::Refund, $refund->payment_intent);
         }
-        foreach ($funds['cases'] as $case) {
+        // A win on a cancelled invoice reports what remains after every refund, loss and hold in this read.
+        [$wins, $others] = collect($funds['cases'])->partition(fn ($case) => DisputeRead::classify($case) === DisputeRead::Won);
+        foreach ($others->concat($wins) as $case) {
             self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $case, EntryKind::Dispute, $case->payment_intent,
                 $this->settings->disputeFee(), $funds['asked']);
         }
