@@ -337,7 +337,7 @@ final class Ledger
                     $refusal ??= self::PENDING_REFUND;
                 }
             } else {
-                $disputes[] = $row;
+                $disputes[$key] = $row;
                 if (!in_array($state, Disputes::CLOSED_WITHOUT_LOSS, true)) {
                     $refusal = $state === 'lost'
                         ? 'This payment lost a dispute, so it cannot be refunded. Stripe shows the amount the bank took back.'
@@ -349,9 +349,10 @@ final class Ledger
         // Canonical failures supersede allocations with the same refund ID.
         $confirmed = array_diff_key($confirmed, $failed);
         $refunded = min($gross, array_sum($confirmed));
-        $lost = 0;
+        $lost = $open = 0;
         // A lost row holds what Stripe kept, so a loss is never cut to what the refunds left.
         foreach ($disputes as $row) {
+            if ($row->state === 'open') $open += (int) $row->amount_minor;
             $loss = $row->state === 'lost' ? (int) $row->amount_minor : 0;
             $lost += $loss;
             $key = self::LOSS . hash('sha256', $id . ':' . $row->allocation_key);
@@ -363,12 +364,16 @@ final class Ledger
         // An unresolved allocation can become cash OR credit, not both.
         $actual = $refunded + $lost + $credit;
         $reservation = array_sum($pendingCash) + array_sum($pendingAllocations);
+        // Inquiries reserve funds but take no cash. Open disputes already count against net cash.
+        $netReceived = $gross - $refunded - $lost - $open;
+        $pendingReturns = array_sum(array_diff_key($pendingCash, $disputes)) + array_sum($pendingAllocations);
         $worst = $actual + $reservation;
         $hold = $hold || (bool) $pendingCash || (bool) $pendingAllocations;
         if ($hold) $refusal ??= self::REVIEW_REFUND;
         if ($worst >= $gross) $refusal ??= 'This payment has already been returned. Check Transactions for refunds and account credit.';
         if ($outside) $refusal ??= self::OUTSIDE_REFUND;
         return ['refunded' => $refunded, 'credit' => $credit, 'loss' => $lost, 'movements' => $movements,
+            'open_disputes' => $open, 'net_received' => $netReceived, 'pending_returns' => $pendingReturns,
             'confirmed_refunds' => $confirmed, 'credit_allocations' => $creditAllocations, 'dispute_losses' => $disputeLosses,
             'refundable_minor' => $refusal ? 0 : $gross - $worst, 'refund_refusal' => $refusal,
             // Refused with nothing pending, in review or in disagreement, the refusal never lifts: a lost dispute or a fully
