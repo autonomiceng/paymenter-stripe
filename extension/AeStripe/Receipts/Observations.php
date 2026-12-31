@@ -320,6 +320,9 @@ final class Observations
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
         $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
+        if ($current->status === Invoice::STATUS_CANCELLED && $state === 'won' && in_array($previous?->state, ['open', 'lost'], true)) {
+            $returns->returnCancelledPayment($user, $current, $receipt, $plan);
+        }
         // The original invoice can carry its own loss; only another invoice bills it again.
         if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
         if (isset($facts['kept_because'])) $bellText .= ' Still suspended: ' . $facts['kept_suspended'] . '. The payment was returned in full.';

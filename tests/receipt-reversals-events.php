@@ -187,6 +187,22 @@ same('The credit note is already there at settlement', [0.0, -5.0], $note);
 same('A full refund stops the waiting retry, alerts staff and emails the customer', [RenewalState::Stopped, 1, 1], [$waiting, $staffAlerts, $mail]);
 same('An early dispute turns off Auto Pay and tells staff and the customer', [null, 1, 1], $disputed);
 
+// No refund was reported. A missing expansion must not make a normal payment depend on the list endpoint.
+[$i, $s] = $setup(2000, 20);
+$normal = $GLOBALS['stripeHandler'];
+$lists = 0;
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, &$lists) {
+    if ($path === '/refunds') {
+        ++$lists;
+        throw new StripeFixtureError(503);
+    }
+    $answer = $normal($verb, $path, $data, $request);
+    if ($path === '/charges/ch_return') unset($answer->refunds);
+    return $answer;
+};
+same('A normal charge without an expanded refund list still pays', [200, 'paid', 0],
+    [$deliver($s)->getStatusCode(), $i->fresh()->status, $lists]);
+
 // A truncated expansion must never turn a full refund into a partial one. Read every page again.
 [$i, $s] = $setup(2000, 20);
 $s->refunds = [(object) (['amount' => 500] + (array) $early), (object) (['id' => 're_last', 'amount' => 1500] + (array) $early)];

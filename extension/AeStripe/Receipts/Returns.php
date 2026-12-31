@@ -85,6 +85,14 @@ final class Returns
         return $reserve($current->user, $current);
     }
 
+    /** The order expired during a dispute. Treat the money now available like a late payment on a cancelled bill. */
+    public function returnCancelledPayment(User $user, Invoice $invoice, array $receipt, array $plan): void
+    {
+        $amount = $receipt['received_minor'] - $plan['worst'];
+        if ($amount <= 0 || isset($receipt['allocations']['excess'])) return;
+        $this->reserveLocalReceiptReturn($user, $invoice, $receipt, 'excess', $amount);
+    }
+
     private function reserveLocalReceiptReturn(User $user, Invoice $invoice, array $receipt, string $key, int $amount): void
     {
         $id = $receipt['payment_intent_id'];

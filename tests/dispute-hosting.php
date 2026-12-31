@@ -412,3 +412,38 @@ Carbon::setTestNow();
 check($gateway->autoPayDefault($owner) && $i->fresh()->status === 'pending' && $activations === $before
     && $renewing->invoices()->count() === 1 && count($GLOBALS['stripeCalls']) === $requests,
     'Neither the daily run nor recovery charges the refunded renewal again');
+
+// The unpaid order expires while the bank holds the money. A win months later cannot deliver the order.
+foreach (['flagged', 'clear', 'partial', 'lost'] as $case) {
+    [$i, $s] = $setup(2000, 20);
+    $service = nativeService([$i]);
+    $service->update(['status' => 'pending']);
+    $s->dispute = (object) ['id' => 'du_expired', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
+        'amount' => 2000, 'currency' => 'usd', 'status' => $case === 'lost' ? 'lost' : 'needs_response',
+        'balance_transactions' => [disputeEntry(-2000)]];
+    if ($case === 'partial') $s->refunds[] = (object) ['id' => 're_part', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
+        'currency' => 'usd', 'amount' => 500, 'status' => 'succeeded', 'created' => time()];
+    $before = $activations;
+    $deliver($s);
+    check($i->fresh()->status === 'pending' && $service->fresh()->status === 'pending', 'The disputed order waits for payment');
+    Carbon::setTestNow(now()->addDays(8));
+    Artisan::call('app:cron-job');
+    check($i->fresh()->status === 'cancelled' && $service->fresh()->status === 'cancelled', 'The unpaid order expires as usual');
+    Carbon::setTestNow(now()->addMonths(2));
+    $s->intent->latest_charge->disputed = $case !== 'clear';
+    $s->dispute->status = 'won';
+    $s->dispute->balance_transactions[] = disputeEntry(2000);
+    $win = eventRequest($s->dispute, type: 'charge.dispute.closed');
+    $gateway->webhook($win);
+    $gateway->webhook($win);
+    $deliver($s);
+    invoke($gateway, 'retryReceiptReturns');
+    Carbon::setTestNow();
+    $return = $gateway->receiptReturnStatus($i, 'pi_return', 'excess');
+    $alerts = DB::table('ae_stripe_outbox')->where('recipient_id', 99)->where('kind', 'like', 'ae_stripe_receipt_return:review:detail:%')->count();
+    same('A win after expiry follows the cancelled payment rule once: ' . $case,
+        [$case === 'clear' ? 'refunded' : 'review', $case === 'partial' ? 1500 : 2000, $case === 'clear' ? 1 : 0,
+            $case === 'clear' ? 0 : 1, 'cancelled', 'cancelled', 0],
+        [$return['state'] ?? null, $return['amount_minor'] ?? null, count($s->posts), $alerts,
+            $i->fresh()->status, $service->fresh()->status, $activations - $before]);
+}

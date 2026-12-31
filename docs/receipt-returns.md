@@ -345,14 +345,19 @@ too: a wrong yes only leaves a payment out of automatic refunds; a wrong no woul
 a paid registration.
 
 When a payment first succeeds, the gateway reads its charge with refunds before taking the invoice lock.
-A checkout recovery can include that charge in its fresh payment read. The gateway follows incomplete lists
-and checks disputes when the charge says it was disputed. If the read fails or the amounts disagree, the payment
+A checkout recovery can include that charge in its fresh payment read. The gateway asks for a separate refund
+list only if the charge reports a refund and the embedded list is incomplete. It checks disputes when the charge
+says it was disputed. If a required read fails or the amounts disagree, the payment
 waits for the existing recovery check or webhook retry. This check sends no money.
 
 The payment and its reversals are recorded in one transaction. A full refund or a dispute that took money
 holds back delivery and stops a waiting renewal retry on the invoice. A partial refund on a payment that
 covered the bill gets its usual credit note. An inquiry leaves delivery alone. The same refund and dispute
 IDs count once when their own events arrive. Held payments keep their separate review rules.
+
+An unpaid order can expire while the bank decides a dispute. A win after cancellation puts the available
+money through the same return checks as a late payment on a cancelled invoice. If Stripe still flags the charge
+as disputed, staff get the usual return review notice. The order stays cancelled.
 
 Each signed delivery retrieves the current Stripe object, then records it under the customer
 and invoice locks. It must match the succeeded native AE Stripe receipt or an existing

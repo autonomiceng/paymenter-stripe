@@ -61,8 +61,11 @@ final class Client
         $list = $charge->refunds ?? null;
         $refunds = $cases = [];
         $refunded = $possible = 0;
-        $history = ($list->has_more ?? null) === false && is_array($list->data ?? null)
-            ? $list->data : $this->paymentHistory('/refunds', $intent->id, 503);
+        // Use any pending refunds Stripe included. A charge reporting no refunds needs no separate list read.
+        $history = is_array($list->data ?? null) ? $list->data : [];
+        if (($charge->amount_refunded || $charge->refunded) && (($list->has_more ?? null) !== false || !$history)) {
+            $history = $this->paymentHistory('/refunds', $intent->id, 503);
+        }
         foreach ($history as $refund) {
             if (!self::matchesCharge($refund, $charge) || isset($refunds[$refund->id]) || $refund->amount > $intent->amount_received) return [];
             $refunds[$refund->id] = $refund;
