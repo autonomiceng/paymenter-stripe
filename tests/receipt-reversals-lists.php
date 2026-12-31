@@ -4,6 +4,7 @@
 // Loaded by tests/receipt-reversals.php.
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
 use Illuminate\Support\Facades\DB;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, RenewalState};
 
 // An invoice's money and reviews read the same alone, in an unsorted list and under the locks that settle them.
 [, $s] = $setup();
@@ -131,6 +132,39 @@ foreach ([
     same("Reversal $name reads each group of up to 50 invoices separately",
         [55, (int) ceil(count($extended) / 50) * $queries], [count($batch), $reads]);
 }
+
+// A renewal stays with staff once Auto Pay gives up on it, until it is paid or closed. The customer turning Auto Pay off tells nobody.
+$row = fn (string $code): array => array_values(array_map(fn (array $row): array => [$row['invoice_id'], $row['amount']],
+    array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === $code)));
+$waiting = function (int $id, array $authority) {
+    $first = time() - 8 * 86400;
+    seedRenewalSchedule(nativeInvoice($id), ['state' => RenewalState::Waiting, 'due_at' => $first, 'authority' => $authority + ['timing' => ['first_at' => $first], 'stop_at' => time() - 86400]]);
+};
+foreach ([970, 971, 972] as $id) $waiting($id, []);
+Attempt::moveSchedule(Invoice::find(972), RenewalState::Stopped);
+$gateway->retryChargeAttempts();
+same('A renewal whose first automatic payment never happened needs staff', [[970, '$20.00'], [971, '$20.00']], $row('renewal_missed'));
+App\Helpers\ExtensionHelper::addProcessingPayment(Invoice::find(970), null, 20, null, 'ach_970');
+Invoice::find(971)->update(['status' => 'cancelled']);
+same('It ends once it is cancelled, or while another payment is on its way', [], $row('renewal_missed'));
+foreach ([973, 974] as $id) {
+    $waiting($id, ['failed_intent_sha256' => hash('sha256', "pi_$id"), 'timing' => ['first_at' => 0], 'stop_at' => time() + 86400]);
+    $invoice = Invoice::find($id);
+    invoke($gateway, 'withPaymentLock', $invoice, fn ($user, $current) => invoke($gateway, 'stopRetry', $user, $current, "pi_$id", 'stolen_card'));
+}
+same('A renewal whose tries a later look at its payment ended needs staff', [[973, '$20.00'], [974, '$20.00']], $row('renewal_stopped'));
+App\Helpers\ExtensionHelper::addPayment(Invoice::find(973), null, 20, null, 'transfer');
+same('It ends once the invoice is paid another way', [[974, '$20.00']], $row('renewal_stopped'));
+
+// A won dispute asks what to give back when its loss was paid again, or its invoice was cancelled, until staff mark it resolved.
+$won = fn (): array => array_values(array_filter($row('dispute_won_review'), fn (array $row): bool => $row[0] < 920));
+same('Staff decide what goes back of a won dispute that was paid again', [[$ids['won'][0], '$20.00'], [$ids['won on its own bill'][0], '$35.00']], $won());
+$viewer = auth()->user();
+auth()->login($staff);
+$case = Invoice::find($ids['won'][0]);
+$gateway->resolveReceiptReversal($case, 'pi_' . $case->id, 'du_pi_' . $case->id, 'dispute', current($gateway->invoiceReversalReviews($case))['review_key'], 'Returned as credit');
+same('It ends once staff mark it resolved', [[$ids['won on its own bill'][0], '$35.00']], $won());
+auth()->login($viewer);
 
 // What needs staff takes the same reads whatever its number of rows, and a refused key is on it until the key changes.
 $held = fn (int $id) => seedCheckoutCommand(nativeInvoice($id, 60), ['state' => 'hold', 'amount_minor' => 6000]);

@@ -147,6 +147,8 @@ $blocked = $addCard();
 $newCard = $pay(['invoice' => $invoice->id, 'confirmation_token' => 'ctoken_new', 'currency' => 'usd']);
 same('The shop limit stops Add card and Pay with a new card', [429, 429], [$blocked->getStatusCode(), $newCard->getStatusCode()]);
 same('The wait ends one hour after the first failure', 40 * 60, (int) $blocked->headers->get('Retry-After'));
+$paused = fn (): array => array_column(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'new_cards_paused'), 'until');
+same('Staff see the pause and when it ends', [now()->getTimestamp() + 40 * 60], $paused());
 try {
     $gateway->createBillingAgreement($owner);
     throw new RuntimeException('Opening Add card during a wave must stop before setup');

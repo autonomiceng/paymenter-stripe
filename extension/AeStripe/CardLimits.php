@@ -93,6 +93,12 @@ final class CardLimits
         rescue(fn () => DB::transaction(fn () => Outbox::queuePaymentNotices($identity, Staff::staffPaymentNotices('gateway', $notice))));
     }
 
+    /** When customers who never paid can use a new card again (epoch seconds), or null while they can. */
+    public static function pausedUntil(): ?int
+    {
+        return RateLimiter::tooManyAttempts(self::SHOP, self::SHOP_FAILURES_PER_HOUR) ? now()->addSeconds(RateLimiter::availableIn(self::SHOP))->getTimestamp() : null;
+    }
+
     /** Pause only new cards. Saved cards already passed the bank check, and payments under way can finish. */
     public static function checkNewCard(string $userId, ?Request $request = null)
     {

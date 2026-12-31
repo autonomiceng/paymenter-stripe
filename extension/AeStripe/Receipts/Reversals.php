@@ -239,6 +239,23 @@ final class Reversals
         return array_values(array_unique([...$own, ...array_keys($outside)]));
     }
 
+    /**
+     * Read-only: won disputes whose money staff must still settle, until they mark each resolved. The invoice was cancelled
+     * meanwhile, or the customer had paid the loss again. @return list<object> dispute_id, invoice_id, currency_code and amount_minor: what was paid again, else what was disputed
+     */
+    public static function wonReviews(): array
+    {
+        $won = Ledger::receiptRows()->where('kind', EntryKind::Dispute->value)->where('state', 'won')->orderBy('dispute_id')
+            ->get(['dispute_id', 'ae_stripe_receipts.invoice_id', 'currency_code', 'amount_minor']);
+        if ($won->isEmpty()) return [];
+        $reviews = self::invoiceReversalReviewsFor(Invoice::findMany($won->pluck('invoice_id')->unique()), [EntryKind::Dispute]);
+        return $won->filter(function (object $row) use ($reviews): bool {
+            $review = $reviews[$row->invoice_id][EntryKind::Dispute->value . ':' . $row->dispute_id] ?? null;
+            if (isset($review['bill_paid_minor'])) $row->amount_minor = $review['bill_paid_minor'];
+            return $review['needs_review'] ?? false;
+        })->values()->all();
+    }
+
     public static function resolveReceiptReversal(Invoice $invoice, string $paymentId, string $id, string $kind, string $reviewKey, string $note): void
     {
         $actor = Auth::user();

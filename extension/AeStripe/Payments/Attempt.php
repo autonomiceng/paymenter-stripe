@@ -121,6 +121,14 @@ final class Attempt
         return DB::table(self::TABLE)->where('state', AttemptState::Hold->value)->orderBy('created_at')->get(['key', 'invoice_id', 'user_id', 'amount_minor', 'intent_id', 'request', 'created_at']);
     }
 
+    /** The renewals Auto Pay won't try again whose invoice is still open, by invoice, each with the payment whose failure ended it, if one did. */
+    public static function stopped(): \Illuminate\Support\Collection
+    {
+        return DB::table(self::RENEWALS . ' as renewal')->join('invoices', fn ($join) => $join->on('invoices.id', 'renewal.invoice_id')->on('invoices.user_id', 'renewal.user_id'))
+            ->where('renewal.state', RenewalState::Stopped->value)->where('invoices.status', 'pending')->orderBy('renewal.invoice_id')->pluck('renewal.authority', 'renewal.invoice_id')
+            ->map(fn (string $authority): ?string => json_decode($authority, true)['failed_intent_sha256'] ?? null);
+    }
+
     /** The scan is about to try this invoice, so it goes behind every other one, whatever comes of it. */
     public static function tried(int $invoiceId): void
     {

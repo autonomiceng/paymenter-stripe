@@ -2,11 +2,12 @@
 
 namespace Paymenter\Extensions\Gateways\AeStripe\Notices;
 
+use App\Enums\InvoiceTransactionStatus;
 use App\Models\{Audit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
-use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\Attempt;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger};
+use Paymenter\Extensions\Gateways\AeStripe\{CardLimits, ExtensionLocks};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Refusals};
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger, Reversals};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Money, RefusedAccess, Settings};
 
 /**
@@ -24,6 +25,15 @@ final class NeedsStaff
     public const CHARGE = 'charge_unknown';
     /** The card issuer reported a payment as likely fraud. It ends with a full refund or a dispute, and after a week staff have decided to keep it. */
     public const FRAUD = 'fraud_warning';
+
+    /** A renewal's first automatic payment never happened, and Auto Pay won't try it again. */
+    public const RENEWAL_MISSED = 'renewal_missed';
+    /** A later look at a renewal's failed payment ended the tries that were left. */
+    public const RENEWAL_STOPPED = 'renewal_stopped';
+    /** A dispute was won after its invoice was cancelled or its loss was paid again, so staff decide what goes back. */
+    public const DISPUTE_WON = 'dispute_won_review';
+    /** So many cards failed that customers who never paid can't use a new one until `until`. */
+    public const NEW_CARDS = 'new_cards_paused';
 
     public const FRAUD_DAYS = 7;
     private const ORPHAN_DAYS = 7;
@@ -77,10 +87,10 @@ final class NeedsStaff
         return array_filter(array_map(self::facts(...), self::latest($event, $days)));
     }
 
-    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool}> */
+    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int}> */
     public static function read(): array
     {
-        return [...self::access(), ...self::disputes(), ...self::charges(), ...self::fraud()];
+        return [...self::access(), ...self::disputes(), ...self::wonDisputes(), ...self::charges(), ...self::fraud(), ...self::renewals(), ...self::newCards()];
     }
 
     private static function row(string $code, string $key, ?Invoice $invoice, ?string $amount, ?int $due = null, ?string $url = null): array
@@ -111,6 +121,39 @@ final class NeedsStaff
         $invoices = self::invoices(array_column($other, 'invoice_id'));
         foreach ($other as $id => $facts) $rows[] = self::row(self::DISPUTE, $id, $invoices[$facts['invoice_id']] ?? null, $facts['amount'], $facts['due'], $facts['url']) + ['at_stripe' => true];
         return $rows;
+    }
+
+    private static function wonDisputes(): array
+    {
+        $won = Reversals::wonReviews();
+        $invoices = self::invoices(array_column($won, 'invoice_id'));
+        return array_map(fn (object $case): array => self::row(self::DISPUTE_WON, $case->dispute_id, $invoice = $invoices[$case->invoice_id],
+            Money::display((int) $case->amount_minor, $case->currency_code, $invoice)), $won);
+    }
+
+    /** Until the invoice is paid or closed. A payment on its way may still pay it. */
+    private static function renewals(): array
+    {
+        $stopped = Attempt::stopped();
+        if ($stopped->isEmpty()) return [];
+        $missed = Outbox::staffTold(Refusals::MISSED, $stopped->keys());
+        $failed = Outbox::staffTold(Refusals::REFUSED, $stopped->filter());
+        $codes = $stopped->map(fn (?string $payment, int $id): ?string => match (true) {
+            in_array((string) $id, $missed, true) => self::RENEWAL_MISSED, in_array($payment, $failed, true) => self::RENEWAL_STOPPED, default => null,
+        })->filter();
+        $rows = [];
+        foreach (Invoice::with('currency', 'items', 'adjustmentNotes', 'transactions')->findMany($codes->keys()) as $invoice) {
+            if ($invoice->remaining <= 0 || $invoice->transactions->contains('status', InvoiceTransactionStatus::Processing)) continue;
+            $rows[] = self::row($codes[$invoice->id], (string) $invoice->id, $invoice, Money::display(Money::toMinorUnits($invoice->remaining, $invoice->currency_code), $invoice->currency_code, $invoice));
+        }
+        return $rows;
+    }
+
+    private static function newCards(): array
+    {
+        $until = CardLimits::pausedUntil();
+        $gateway = $until === null ? null : Settings::gatewayQuery()->first();
+        return $gateway ? [self::row(self::NEW_CARDS, 'paused', null, null, url: url('/admin/gateways/' . $gateway->id . '/edit')) + ['until' => $until]] : [];
     }
 
     private static function charges(): array
