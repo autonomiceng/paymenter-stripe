@@ -209,7 +209,7 @@ final class Checkout
             report($e);
             return response()->json(['message' => $reserved ? Rules::CHECKING : self::NOT_PREPARED], 409);
         } catch (RequestException $e) {
-            return response()->json(['message' => Rules::UNAVAILABLE], 503);
+            return response()->json(['message' => Rules::UNCONFIRMED], 503);
         }
     }
 
@@ -310,7 +310,7 @@ final class Checkout
         } catch (DisplayException $e) {
             $message = $e->getMessage();
         } catch (RequestException $e) {
-            $message = 'We are checking this payment automatically. Open the invoice for its status.';
+            $message = 'Checking this payment. Open the invoice for its status.';
         } catch (\Throwable $e) {
             if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) throw $e;
             ErrorRead::report($e, 'payment return check', ['invoice_id' => $invoice?->id]);

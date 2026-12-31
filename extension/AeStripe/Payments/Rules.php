@@ -22,8 +22,9 @@ final class Rules
     public const PAY_RENEWAL = self::AUTO_PAY_STOPPED . ' Open the invoice to pay the amount due.';
     public const AUTO_PAY_CHARGING = 'Auto Pay is charging this invoice. Refresh the invoice to check its status.';
     public const CHANGED = 'Payment changed. Refresh the invoice to check its status.';
-    public const CHECKING = 'We are checking this payment automatically. Refresh the invoice for its status.';
-    public const UNAVAILABLE = 'Stripe is unavailable. We will check this payment automatically.';
+    public const CHECKING = 'Checking this payment. Refresh the invoice for its status.';
+    /** Stripe's answer never came: the payment may have gone through, so these words must stop a second one. */
+    public const UNCONFIRMED = "We couldn't confirm this payment. Check the invoice before paying again.";
     public const NO_PAYMENT_DUE = 'This invoice has no payment due. Refresh the invoice.';
     public const CHECKING_EARLIER = 'We are checking the earlier payment. Refresh the invoice for its status.';
     public const BANK_DECLINED = 'Your bank declined this card. Try a different card, or contact your bank.';

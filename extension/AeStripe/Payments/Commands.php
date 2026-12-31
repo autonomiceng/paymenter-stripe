@@ -71,7 +71,7 @@ final class Commands
                     if ($resume === null) Rules::paymentReconcileMessage();
                     $intent = null;
                 } else {
-                    throw new PaymentPendingException($error->unknown ? Rules::UNAVAILABLE : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: $error->stopsRun());
+                    throw new PaymentPendingException($error->unknown ? Rules::UNCONFIRMED : Rules::paymentFailureReason($error, $invoice), stripeUnavailable: $error->stopsRun());
                 }
             }
             $fact = $intent ? IntentFact::of($intent, $attempt->intent_id) : IntentFact::missing($attempt->intent_id);
