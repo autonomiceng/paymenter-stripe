@@ -85,14 +85,6 @@ final class Returns
         return $reserve($current->user, $current);
     }
 
-    /** The order expired during a dispute. Treat the money now available like a late payment on a cancelled bill. */
-    public function returnCancelledPayment(User $user, Invoice $invoice, array $receipt, array $plan): void
-    {
-        $amount = $receipt['received_minor'] - $plan['worst'];
-        if ($amount <= 0 || isset($receipt['allocations']['excess'])) return;
-        $this->reserveLocalReceiptReturn($user, $invoice, $receipt, 'excess', $amount);
-    }
-
     private function reserveLocalReceiptReturn(User $user, Invoice $invoice, array $receipt, string $key, int $amount): void
     {
         $id = $receipt['payment_intent_id'];
@@ -255,10 +247,11 @@ final class Returns
             && !(RefundRead::classify($refund)->failed() && $refund->id === $a['refund_id'])) return false;
         $this->requireReturnBinding($user, $current, $receipt, $checked);
         $reversals = Ledger::receiptObservations($id);
-        $hasDispute = $hold = $openDispute = false;
+        $hasDispute = $hold = $openDispute = $won = false;
         foreach ($reversals as $row) {
             $kind = EntryKind::from($row->kind);
             $hasDispute = $hasDispute || $kind === EntryKind::Dispute;
+            $won = $won || $row->state === 'won';
             $blocked = !in_array($row->state, Disputes::CLOSED_WITHOUT_LOSS, true);
             $hold = $hold || $kind === EntryKind::Refund || $blocked;
             $openDispute = $openDispute || $kind === EntryKind::Dispute && $blocked;
@@ -271,6 +264,11 @@ final class Returns
         $found = $external ?? $refund; // The captured own refund stays unchanged for a locked retry.
         // A matched outside refund counts as paid from its recorded state, never from the older list object.
         $read = $external ? RefundRead::Succeeded : RefundRead::classify($refund);
+        // The win already asked staff about delivery. Keep an unsent excess in its existing review.
+        if ($won && !$found && $key === 'excess' && $current->status === Invoice::STATUS_CANCELLED) {
+            if ($a['state'] === 'review' && $a['sent_at'] === null) return false;
+            $hold = true;
+        }
         if ($found) $a = $this->withFoundRefund($a, $receipt, $id, $found, $external, $read);
         // Stripe keeps the flag after closure. Only staff refunds can rely on recorded wins or clearances.
         $staffReturn = Ledger::isStaffReturn($key);

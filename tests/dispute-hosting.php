@@ -413,37 +413,69 @@ check($gateway->autoPayDefault($owner) && $i->fresh()->status === 'pending' && $
     && $renewing->invoices()->count() === 1 && count($GLOBALS['stripeCalls']) === $requests,
     'Neither the daily run nor recovery charges the refunded renewal again');
 
-// The unpaid order expires while the bank holds the money. A win months later cannot deliver the order.
-foreach (['flagged', 'clear', 'partial', 'lost'] as $case) {
-    [$i, $s] = $setup(2000, 20);
+// The daily job can cancel an unpaid order. Staff can also cancel a bill after delivery.
+foreach (['delivered', 'flagged', 'clear', 'partial', 'lost', 'excess', 'two wins', 'already cancelled'] as $case) {
+    [$i, $s] = $setup($case === 'excess' ? 3000 : 2000, 20);
     $service = nativeService([$i]);
-    $service->update(['status' => 'pending']);
+    if ($case === 'delivered') {
+        $deliver($s);
+        same('The invoice was paid before staff cancelled it', 'paid', $i->fresh()->status);
+        $i->fresh()->update(['status' => 'cancelled']);
+    } else {
+        $service->update(['status' => 'pending']);
+    }
+    $before = $activations;
+    $amount = $case === 'two wins' ? 1000 : 2000;
     $s->dispute = (object) ['id' => 'du_expired', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
-        'amount' => 2000, 'currency' => 'usd', 'status' => $case === 'lost' ? 'lost' : 'needs_response',
-        'balance_transactions' => [disputeEntry(-2000)]];
+        'amount' => $amount, 'currency' => 'usd', 'status' => $case === 'lost' ? 'lost' : 'needs_response',
+        'balance_transactions' => [disputeEntry(-$amount)]];
     if ($case === 'partial') $s->refunds[] = (object) ['id' => 're_part', 'charge' => 'ch_return', 'payment_intent' => 'pi_return',
         'currency' => 'usd', 'amount' => 500, 'status' => 'succeeded', 'created' => time()];
-    $before = $activations;
-    $deliver($s);
-    check($i->fresh()->status === 'pending' && $service->fresh()->status === 'pending', 'The disputed order waits for payment');
-    Carbon::setTestNow(now()->addDays(8));
-    Artisan::call('app:cron-job');
-    check($i->fresh()->status === 'cancelled' && $service->fresh()->status === 'cancelled', 'The unpaid order expires as usual');
+    if ($case === 'delivered') {
+        $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.created'));
+    } elseif ($case !== 'already cancelled') {
+        $deliver($s);
+        if ($case === 'two wins') {
+            $second = clone $s->dispute;
+            $second->id = 'du_second';
+            $first = $s->dispute;
+            $s->dispute = $second;
+            $gateway->webhook(eventRequest($second, type: 'charge.dispute.created'));
+            $s->dispute = $first;
+        }
+        check($i->fresh()->status === 'pending' && $service->fresh()->status === 'pending', 'The disputed order waits for payment');
+    }
+    if ($case !== 'delivered') {
+        Carbon::setTestNow(now()->addDays(8));
+        Artisan::call('app:cron-job');
+        check($i->fresh()->status === 'cancelled' && $service->fresh()->status === 'cancelled', 'The unpaid order expires as usual');
+    }
     Carbon::setTestNow(now()->addMonths(2));
-    $s->intent->latest_charge->disputed = $case !== 'clear';
-    $s->dispute->status = 'won';
-    $s->dispute->balance_transactions[] = disputeEntry(2000);
-    $win = eventRequest($s->dispute, type: 'charge.dispute.closed');
-    $gateway->webhook($win);
+    $s->intent->latest_charge->disputed = $case === 'flagged';
+    foreach ($case === 'two wins' ? [$first, $second] : [$s->dispute] as $dispute) {
+        $s->dispute = $dispute;
+        $dispute->status = 'won';
+        $dispute->balance_transactions[] = disputeEntry($amount);
+        $alerts = count($noticesTo(99));
+        if ($case === 'already cancelled') $deliver($s);
+        $win = eventRequest($dispute, type: 'charge.dispute.closed');
+        $gateway->webhook($win);
+        $gateway->webhook($win);
+        $work = collect($gateway->receiptReversalProjection($i->fresh(), 'pi_return'))->firstWhere('id', $dispute->id);
+        $available = $case === 'partial' ? '$15.00' : ($case === 'two wins' && $dispute === $first ? '$10.00' : '$20.00');
+        $staff = $noticesTo(99);
+        check(!$s->posts && $work['needs_review'] && str_contains($work['next_step'], $available)
+            && count($staff) === $alerts + 1 && str_contains(end($staff)['body'], $available),
+            'Each win on a cancelled bill asks staff to check the available amount once: ' . $case);
+    }
+    $resolve($i->fresh(), $work, 'Checked the service and payment.');
     $gateway->webhook($win);
     $deliver($s);
     invoke($gateway, 'retryReceiptReturns');
     Carbon::setTestNow();
+    same('Workers do not repeat the staff alert: ' . $case, $alerts + 1, count($noticesTo(99)));
     $return = $gateway->receiptReturnStatus($i, 'pi_return', 'excess');
-    $alerts = DB::table('ae_stripe_outbox')->where('recipient_id', 99)->where('kind', 'like', 'ae_stripe_receipt_return:review:detail:%')->count();
-    same('A win after expiry follows the cancelled payment rule once: ' . $case,
-        [$case === 'clear' ? 'refunded' : 'review', $case === 'partial' ? 1500 : 2000, $case === 'clear' ? 1 : 0,
-            $case === 'clear' ? 0 : 1, 'cancelled', 'cancelled', 0],
-        [$return['state'] ?? null, $return['amount_minor'] ?? null, count($s->posts), $alerts,
-            $i->fresh()->status, $service->fresh()->status, $activations - $before]);
+    same('A cancelled bill stays closed after staff review and replay: ' . $case, ['resolved', $case === 'excess' ? 1000 : null, [], 'cancelled', 0],
+        [$gateway->invoiceReversalReviews($i->fresh())['dispute:' . $dispute->id]['review_status'], $return['amount_minor'] ?? null,
+            $s->posts, $i->fresh()->status, $activations - $before]);
 }

@@ -61,9 +61,10 @@ final class Client
         $list = $charge->refunds ?? null;
         $refunds = $cases = [];
         $refunded = $possible = 0;
-        // Use any pending refunds Stripe included. A charge reporting no refunds needs no separate list read.
+        // A truncated list can hide pending refunds even when the total is zero.
         $history = is_array($list->data ?? null) ? $list->data : [];
-        if (($charge->amount_refunded || $charge->refunded) && (($list->has_more ?? null) !== false || !$history)) {
+        $more = $list->has_more ?? null;
+        if ($more === true || ($charge->amount_refunded || $charge->refunded) && ($more !== false || !$history)) {
             $history = $this->paymentHistory('/refunds', $intent->id, 503);
         }
         foreach ($history as $refund) {

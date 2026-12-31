@@ -346,7 +346,8 @@ a paid registration.
 
 When a payment first succeeds, the gateway reads its charge with refunds before taking the invoice lock.
 A checkout recovery can include that charge in its fresh payment read. The gateway asks for a separate refund
-list only if the charge reports a refund and the embedded list is incomplete. It checks disputes when the charge
+list if Stripe reports more pages, even when the refunded total is zero, or if a reported refund lacks
+a complete list. It checks disputes when the charge
 says it was disputed. If a required read fails or the amounts disagree, the payment
 waits for the existing recovery check or webhook retry. This check sends no money.
 
@@ -355,9 +356,13 @@ holds back delivery and stops a waiting renewal retry on the invoice. A partial 
 covered the bill gets its usual credit note. An inquiry leaves delivery alone. The same refund and dispute
 IDs count once when their own events arrive. Held payments keep their separate review rules.
 
-An unpaid order can expire while the bank decides a dispute. A win after cancellation puts the available
-money through the same return checks as a late payment on a cancelled invoice. If Stripe still flags the charge
-as disputed, staff get the usual return review notice. The order stays cancelled.
+If a pending partial refund succeeds while a dispute holds the invoice open, the refund is recorded
+without a credit note and that amount stays due after a win.
+
+An unpaid order can expire during a dispute, and staff can cancel an invoice after delivery.
+A win on a cancelled invoice asks staff to check whether the customer received the service.
+The notice shows how much remains after refunds and holds, including any existing excess return.
+The win starts no automatic return and leaves the invoice cancelled.
 
 Each signed delivery retrieves the current Stripe object, then records it under the customer
 and invoice locks. It must match the succeeded native AE Stripe receipt or an existing
@@ -495,7 +500,7 @@ never proof that no reversal exists in Stripe. Each result has:
 | --- | --- |
 | `kind`, `id` | `refund`/`dispute` and its Stripe ID; deduplicate consumers on receipt/kind/ID. |
 | `status` | Refund: `open`, `refunded`, `failed`. Dispute: `open`, `won`, `lost`, `cleared` (closed warning), `inquiry` (`warning_needs_response` / `warning_under_review`, no money taken). |
-| `needs_review` | False for proved clean completed refunds even while the payment is disputed, failed/canceled refunds, won disputes with no payment left to check, closed warnings and a current audited staff resolution. |
+| `needs_review` | False for proved clean completed refunds even while the payment is disputed, failed/canceled refunds, won disputes on uncancelled invoices with no payment left to check, closed warnings and a current audited staff resolution. |
 | `invoice_id`, `user_id`, `customer`, `payment_intent_id`, `currency` | Verified local and Stripe receipt identity. |
 | `amount_minor` | Refund/dispute amount, not an amount to debit. |
 | `bill_paid_minor` | On a late win, the remaining payment on a separate replacement or the overpayment on the original invoice. Omitted when zero. |
@@ -541,8 +546,8 @@ dispute counts as resolved once its loss is billed, or when Stripe kept nothing.
 Receipt credit remains a conflict even after its pooled balance reaches zero.
 Native invoice credit transactions also prevent automatic clearance. Closed
 inquiries clear automatically. A failed refund after a voided return can
-require its own review. A won dispute stays open for review while a linked
-bill has an unresolved overpayment.
+require its own review. A win needs review if the original invoice is cancelled
+or a linked bill has an unresolved overpayment.
 
 `invoiceReversalReviews($invoice)` is an unlocked, local-only display read, keyed by
 `refund:<id>` / `dispute:<id>`. Authorize the invoice before calling it. It returns

@@ -6,7 +6,7 @@ use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, NativeMoneyGuard, Tr
 use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, SavedNotices};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
-use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, Money, Settings};
+use Paymenter\Extensions\Gateways\AeStripe\Stripe\{DisputeRead, IntentRead, Money, Settings};
 use App\Events\AdjustmentNote\Created as NoteCreated;
 use App\Events\InvoiceTransaction\{Created, Updated};
 use App\Helpers\ExtensionHelper;
@@ -49,6 +49,9 @@ final class Settlement
         }
         // A refund already paid absorbs the overpayment first. An unresolved dispute still holds its own amount.
         $refunded = $funds['refunded'] ?? 0;
+        // A win can first come to light here, after cancellation. Staff decide how much to return.
+        if ($observe && $invoice->status === Invoice::STATUS_CANCELLED
+            && array_filter($funds['cases'], fn ($case) => DisputeRead::classify($case) === DisputeRead::Won)) $excess = 0;
         self::reserveCapturedExcess($invoice, $receipt, $excess - $refunded, $returns);
         if ($observe && $funds['blocked']) {
             // Either native transaction event can start service. Wait for the whole refund or dispute first.

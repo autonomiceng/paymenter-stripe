@@ -320,8 +320,11 @@ final class Observations
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
         $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
-        if ($current->status === Invoice::STATUS_CANCELLED && $state === 'won' && in_array($previous?->state, ['open', 'lost'], true)) {
-            $returns->returnCancelledPayment($user, $current, $receipt, $plan);
+        if ($current->status === Invoice::STATUS_CANCELLED && $state === 'won') {
+            $available = Money::display(max(0, $receipt['received_minor'] - $plan['worst']), $receipt['currency'], $current);
+            $bellText = "Dispute won on cancelled invoice $label. After refunds and holds, $available remains. Check whether the customer received the service before deciding what to return.";
+            $auditStep = $billId ? "$auditStep $bellText" : $bellText;
+            $entry->update(['reason' => $auditStep]);
         }
         // The original invoice can carry its own loss; only another invoice bills it again.
         if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
@@ -449,7 +452,7 @@ final class Observations
         if ($billId) {
             $auditStep = $bellText;
             if (isset($bill['restored_credit'])) $auditStep .= ' Restored ' . $bill['restored_credit'] . ' in account credit.';
-            if ($details['needs_review']) {
+            if (isset($details['bill_paid_minor'])) {
                 $paid = Money::display($details['bill_paid_minor'], $receipt['currency'], $current);
                 $bellText = $paid . ' overpayment on invoice ' . ($bill['bill'] ?? Staff::invoiceLabel($current)) . '.';
                 $auditStep .= isset($bill['bill']) ? " Check invoice {$bill['bill']} and refund up to $paid if still owed."

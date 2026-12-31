@@ -203,6 +203,32 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($norma
 same('A normal charge without an expanded refund list still pays', [200, 'paid', 0],
     [$deliver($s)->getStatusCode(), $i->fresh()->status, $lists]);
 
+// A pending partial refund that confirms after payment gets one note, just like a later refund.
+[$i, $s] = $setup(2000, 20);
+$part = $s->refunds[] = (object) (['amount' => 500, 'status' => 'pending'] + (array) $early);
+$before = $activations;
+$deliver($s);
+$part->status = 'succeeded';
+$confirmed = eventRequest($part, type: 'refund.updated');
+$gateway->webhook($confirmed);
+$gateway->webhook($confirmed);
+same('Confirmation leaves a paid bill with no amount to collect again', ['paid', 1, 0.0, 5.0, -5.0],
+    [$i->fresh()->status, $activations - $before, $i->fresh()->remaining, $refunded(), (float) $i->adjustmentNotes()->sole()->amount]);
+
+// A zero refunded total does not settle the status of refunds missing from a truncated list.
+[$i, $s] = $setup(2000, 20);
+$s->refunds = [(object) (['status' => 'failed'] + (array) $early), (object) (['id' => 're_wait', 'status' => 'pending'] + (array) $early)];
+$normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $s) {
+    $answer = $normal($verb, $path, $data, $request);
+    if ($path === '/charges/ch_return') $answer->refunds = ['data' => [$s->refunds[0]], 'has_more' => true];
+    return $answer;
+};
+$before = $activations;
+$deliver($s);
+same('A pending full refund beyond the first page holds delivery', ['pending', 0, 2000],
+    [$i->fresh()->status, $activations - $before, $gateway->receiptPostingFacts($i)['receipts']['pi_return']['reservation']]);
+
 // A truncated expansion must never turn a full refund into a partial one. Read every page again.
 [$i, $s] = $setup(2000, 20);
 $s->refunds = [(object) (['amount' => 500] + (array) $early), (object) (['id' => 're_last', 'amount' => 1500] + (array) $early)];

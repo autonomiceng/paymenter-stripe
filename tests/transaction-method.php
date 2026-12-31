@@ -2,7 +2,7 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\{Gateway, Invoice, Properties, User};
 use Illuminate\Http\Client\{ConnectionException, RequestException};
-use Illuminate\Support\Facades\{DB, Http};
+use Illuminate\Support\Facades\{DB, Http, Log};
 
 $oldHandler = Http::$handler;
 $methodPayments = ExtensionHelper::$payments;
@@ -186,7 +186,11 @@ check((DB::$tables['ae_stripe_transaction_methods'][$lateFailureId]['label'] ?? 
 foreach ([new ConnectionException('offline'), new RequestException(404)] as $index => $error) {
     $methodIntent->id = 'pi_lookupfailure' . $index;
     Http::$handler = fn () => throw $error;
+    $warnings = count(Log::$warnings);
     $response = $gateway->webhook(eventRequest($methodIntent));
+    check(count(Log::$warnings) === $warnings + 1 && array_keys(end(Log::$warnings)[1]) === ['http_status', 'code']
+        && !str_contains(json_encode(end(Log::$warnings)), $methodIntent->id) && !str_contains(json_encode(end(Log::$warnings)), $methodIntent->customer),
+        'A failed settlement read logs only the safe Stripe error context');
     check($response['status'] === 503, 'An unavailable charge leaves settlement for redelivery');
     check(!isset(ExtensionHelper::$payments['12:' . $methodIntent->id]), 'No money is posted without charge evidence');
     check(!isset(DB::$tables['ae_stripe_transaction_methods'][crc32('12:' . $methodIntent->id)]), 'Lookup failure stores no invented label');

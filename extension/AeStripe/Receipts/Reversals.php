@@ -219,7 +219,7 @@ final class Reversals
             default => Ledger::netPaid($bills->where('user_id', $invoice->user_id)->where('currency_code', $invoice->currency_code)->get($billId)?->transactions->where('status.value', 'succeeded') ?? [], $row->currency),
         };
         return $invoices->map(fn ($invoice, $id) => $rows->get($id, collect())->mapWithKeys(fn ($row) => [$row->kind . ':' . Ledger::stripeId($row) =>
-            self::judge($row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
+            self::judge($invoice, $row, (array) $row, $siblings[$row->intent_id], $credits->get($id, []), $billPaid($invoice, $row))])->all())->all();
     }
 
     /** Read-only: the invoices with a refund still on its way, ours or one started in Stripe, so a list can tell them from paid ones in one read. Ours in review counts until Stripe says how it ended. @return list<int> */
@@ -284,7 +284,7 @@ final class Reversals
         $payments = PaymentLock::lockedTransactions($invoice->transactions());
         $wins = Ledger::receiptRows()->where('invoice_id', $invoice->id)->where('bill_invoice_id', $invoice->id)
             ->where('kind', EntryKind::Dispute->value)->where('state', 'won')->orderByDesc('updated_at')->orderBy('allocation_key');
-        return self::judge($row, $receipt, $siblings, $payments, match ($billId = self::billOf($row)) {
+        return self::judge($invoice, $row, $receipt, $siblings, $payments, match ($billId = self::billOf($row)) {
             0 => 0,
             (int) $invoice->id => self::surplus((clone $invoice)->setRelation('transactions', collect($payments)), $row,
                 ExtensionLocks::currentRead($wins)->get(['allocation_key', 'amount_minor']), $recording),
@@ -294,7 +294,7 @@ final class Reversals
     }
 
     /** The one rule for whether staff must review a reversal, from its payment's entries and the invoice's transactions. */
-    private static function judge(object $row, array $receipt, Collection $siblings, iterable $payments, int $billPaid): array
+    private static function judge(Invoice $invoice, object $row, array $receipt, Collection $siblings, iterable $payments, int $billPaid): array
     {
         $rows = $siblings->keyBy('allocation_key')->put($row->allocation_key, $row)->sortKeys(); // Also supports a canonical event before its observation is written.
         $safe = str_starts_with($row->allocation_key, 'stripe:' . EntryKind::Refund->value . ':') && $row->state === 'refunded';
@@ -341,7 +341,7 @@ final class Reversals
         if ($billId = self::billOf($row)) $scope = [$evidence[$row->allocation_key], $billId, $billPaid];
         $reviewKey = hash('sha256', json_encode([$row->payment_intent_id, $row->allocation_key, $receipt['customer'], $receipt['currency'], (int) $receipt['received_minor'], ...$scope], JSON_THROW_ON_ERROR));
         $cleared = in_array($row->state, Disputes::CLOSED, true) || $safe || $row->state === 'failed' && !$failedReview;
-        if ($billPaid > 0) $cleared = false;
+        if ($billPaid > 0 || $row->state === 'won' && $invoice->status === Invoice::STATUS_CANCELLED) $cleared = false;
         $resolution = ($row->resolved_key ?? null) === $reviewKey;
         return ($billPaid > 0 ? ['bill_paid_minor' => $billPaid] : []) + ['needs_review' => !$cleared && !$resolution, 'review_key' => $reviewKey,
             'review_status' => $cleared ? 'cleared' : ($resolution ? 'resolved' : 'needs_review')];

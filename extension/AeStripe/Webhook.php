@@ -135,8 +135,12 @@ final class Webhook
                 break;
             case 'intentSucceeded':
                 if (!isset($object->metadata->invoice_id)) break;
-                try { $this->intents->recordIntentPayment($object, 'succeeded'); }
-                catch (Stripe\RequestException) { return response()->json(['error' => 'Payment unavailable'], 503); }
+                try {
+                    $this->intents->recordIntentPayment($object, 'succeeded');
+                } catch (Stripe\RequestException $e) {
+                    Log::warning('AeStripe webhook deferred: payment lookup failed', $e->error->context());
+                    return response()->json(['error' => 'Payment unavailable'], 503);
+                }
                 try {
                     $this->afterPayment->savePaidMethod($object);
                 } catch (DisplayException $e) {
