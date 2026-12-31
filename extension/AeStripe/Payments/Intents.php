@@ -3,9 +3,9 @@
 namespace Paymenter\Extensions\Gateways\AeStripe\Payments;
 
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{ErrorRead, IntentFact};
-use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, TransactionMethods};
+use Paymenter\Extensions\Gateways\AeStripe\{ExtensionLocks, PaymentPendingException, TransactionMethods};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\Client;
-use Paymenter\Extensions\Gateways\AeStripe\Receipts\Returns;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Observations, Returns};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\Customers;
 
 use App\Exceptions\DisplayException;
@@ -19,13 +19,13 @@ use Illuminate\Support\Facades\Log;
 /** One Stripe payment read applied to its invoice: observed, then recorded as paid, processing or failed. */
 final class Intents
 {
-    public function __construct(private Client $client, private Returns $returns, private Refusals $refusals) {}
+    public function __construct(private Client $client, private Returns $returns, private Refusals $refusals, private Observations $observations) {}
 
     /**
      * One Stripe read, observed for this invoice: the owner applies the outcome rule and moves the row, a hold tells
      * staff, and settlement posts a paid or declined read. Paid means posted on this invoice; callers choose the words.
      */
-    public function observeIntent($invoice, IntentFact $fact): Outcome
+    public function observeIntent($invoice, IntentFact $fact, bool $expanded = false): Outcome
     {
         $outcome = PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($fact) {
             $outcome = Attempt::observe($user, $current, $fact);
@@ -37,11 +37,12 @@ final class Intents
         });
         if ($outcome === Outcome::Declined) $this->recordIntentPayment($fact->intent, 'failed', directDecline: true);
         if ($outcome !== Outcome::Paid) return $outcome;
-        try { $this->recordIntentPayment($fact->intent, 'succeeded'); }
+        try { $this->recordIntentPayment($fact->intent, 'succeeded', expanded: $expanded); }
         catch (\PDOException | QueryException | DisplayException $e) { throw $e; }
         catch (\Throwable $e) {
             ErrorRead::report($e, 'payment recording', ['invoice_id' => $invoice->id]);
-            if (!Settlement::posted($invoice, $fact->id)) Rules::paymentPending('Stripe received this payment. We will finish recording it automatically.');
+            if (!Settlement::posted($invoice, $fact->id)) throw new PaymentPendingException(
+                'Stripe received this payment. We will finish recording it automatically.', stripeUnavailable: $e instanceof RequestException && $e->error->stopsRun());
         }
         if (Settlement::posted($invoice, $fact->id)) return $outcome;
         $attempt = PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Attempt::find($user, $current));
@@ -51,7 +52,7 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, ?array $funds = null)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, ?array $funds = null, bool $expanded = false)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
@@ -59,15 +60,24 @@ final class Intents
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $directDecline));
             return;
         }
+        $held = $funds !== null;
+        if (!$held && $status === 'succeeded' && isset($intent->metadata->ae_stripe_gateway)
+            && self::needsCharge($invoice, $intent) && Reviews::paymentReview($intent->id, $invoice->id)?->accounted_at === null) {
+            $asked = Observations::askedNow();
+            $funds = $this->client->settlementFunds($intent, $expanded);
+            if ($funds) $funds['asked'] = $asked;
+        }
         if (isset($funds['charge'])) $intent = (object) (['latest_charge' => $funds['charge']] + (array) $intent);
-        elseif ($prepareMethod) $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        PaymentLock::withPaymentLock($invoice, function ($user, $current) use ($intent, $status, $directDecline, $funds) {
-            // Only ChargeResolution supplies verified funds. A hold may have started since an event was dispatched.
-            if (!$funds && Attempt::inReview(Attempt::find($user, $current), $intent)) return;
+        elseif ($prepareMethod && $status !== 'succeeded') $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
+        $reversed = !$held && (!empty($funds['refunds']) || !empty($funds['cases']));
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, $credit) use ($intent, $status, $directDecline, $funds, $held, $reversed) {
+            // Only ChargeResolution can post a hold. A hold may have started since an event was dispatched.
+            if (!$held && Attempt::inReview(Attempt::find($user, $current), $intent)) return;
             // Settlement names each return step where it becomes due. Registered there, it runs after commit.
             $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
             if ($status === 'succeeded') {
-                Settlement::capture($user, $current, $intent, $returns);
+                $observe = $reversed ? fn ($invoice, array $receipt) => $this->observations->atSettlement($user, $invoice, $credit, $receipt, $funds) : null;
+                Settlement::capture($user, $current, $intent, $returns, $funds, $observe);
                 return;
             }
             $failure = $status === 'failed' ? Rules::assessFailure($intent) : null;
@@ -88,7 +98,15 @@ final class Intents
             } elseif ($outcome === Outcome::Released && Rules::paymentMatchesAttempt($intent, $current, $attempt)) {
                 $this->refusals->endAttempt($user, $current, unfunded: true);
             }
-        });
+        }, withCredit: $reversed);
+    }
+
+    /** Skip unnecessary Stripe reads. Settlement repeats the ownership and duplicate checks under lock. */
+    private static function needsCharge($invoice, $intent): bool
+    {
+        return (empty($intent->customer) || Customers::owns($invoice->user, $intent))
+            && strtolower($invoice->currency_code) === strtolower($intent->currency ?? '')
+            && !InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists();
     }
 
     private function prepareTransactionMethod($invoice, $intent, string $status)
@@ -96,14 +114,8 @@ final class Intents
         // Confirmation already holds the locks. The embedded method is enough for a failure there.
         if ($status === 'failed' && DB::transactionLevel() > 0) return $intent;
         $charge = $intent->latest_charge ?? null;
-        // This read only avoids optional I/O. Settlement repeats its checks under locks.
-        if (!is_string($charge) || !in_array($status, ['succeeded', 'processing', 'failed'], true)
-            || (!empty($intent->customer) && !Customers::owns($invoice->user, $intent))
-            || strtolower($invoice->currency_code) !== strtolower($intent->currency ?? '')
-            || ($status === 'succeeded' && !in_array($invoice->status, ['pending', 'paid'], true))
-            || InvoiceTransaction::where('transaction_id', $intent->id)->where('status', 'succeeded')->exists()) return $intent;
-        // A failed attempt may replace a label before success acquires its locks, so success always asks for its own.
-        $existing = $status === 'succeeded' ? null : InvoiceTransaction::where('transaction_id', $intent->id)->first(['id']);
+        if (!is_string($charge) || !in_array($status, ['processing', 'failed'], true) || !self::needsCharge($invoice, $intent)) return $intent;
+        $existing = InvoiceTransaction::where('transaction_id', $intent->id)->first(['id']);
         if ($existing) {
             $method = DB::table('ae_stripe_transaction_methods')->where('invoice_transaction_id', $existing->id);
             if ($status === 'processing') {

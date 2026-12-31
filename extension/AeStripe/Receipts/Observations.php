@@ -113,9 +113,21 @@ final class Observations
      * Two answers from Stripe can be saved in the other order. Every event is read again after its change, so the answer
      * asked for last knows all of them: a dispute keeps that time, and an answer asked for earlier changes and tells nothing.
      */
-    private static function askedNow(): int
+    public static function askedNow(): int
     {
         return (int) now()->getPreciseTimestamp();
+    }
+
+    /** Only the first claim of the receipt reaches here. Replays use the same keys and outcome rules. */
+    public function atSettlement($user, Invoice $invoice, ?Credit $credit, array $receipt, array $funds): void
+    {
+        foreach ($funds['refunds'] as $refund) {
+            self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $refund, EntryKind::Refund, $refund->payment_intent);
+        }
+        foreach ($funds['cases'] as $case) {
+            self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $case, EntryKind::Dispute, $case->payment_intent,
+                $this->settings->disputeFee(), $funds['asked']);
+        }
     }
 
     public function recordReceiptReversalEvent($object, EntryKind $kind, bool $scanning = false): void

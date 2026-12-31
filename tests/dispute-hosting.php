@@ -394,3 +394,21 @@ foreach ([['resolution', true], ['resolution', false], ['block', false]] as [$ca
     if ($case === 'resolution') $gateway->webhook(eventRequest($s->refunds['prevention'], type: 'refund.created'));
     same('The refund of a prevented dispute sends its one refund email', $case === 'resolution' ? 1 : 0, $refundMails());
 }
+
+// Tomorrow's renewal run must leave a payment returned in full alone, even with Auto Pay still on.
+[$i, $s] = $setup(2000, 20);
+seedAutoPay($owner, $card->id);
+$renewing = nativeService([$i]);
+$renewing->update(['expires_at' => now()->addDays(2), 'billing_agreement_id' => $card->id]);
+$s->refunds[] = (object) ['id' => 're_early', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+    'amount' => 2000, 'status' => 'succeeded', 'created' => time()];
+$before = $activations;
+$deliver($s);
+$requests = count($GLOBALS['stripeCalls']);
+Carbon::setTestNow(now()->addDay());
+Artisan::call('app:cron-job');
+$gateway->retryChargeAttempts();
+Carbon::setTestNow();
+check($gateway->autoPayDefault($owner) && $i->fresh()->status === 'pending' && $activations === $before
+    && $renewing->invoices()->count() === 1 && count($GLOBALS['stripeCalls']) === $requests,
+    'Neither the daily run nor recovery charges the refunded renewal again');

@@ -37,7 +37,9 @@ function intentOf(int $invoiceId, string $status, int $received = 0): object
 /** Settle an invoice's PaymentIntent as its succeeded webhook does, and any receipt return it queues after commit. */
 function settle($gateway, int $invoiceId, int $received = 2000): string
 {
-    invoke($gateway, 'recordIntentPayment', intentOf($invoiceId, 'succeeded', $received), 'succeeded');
+    $intent = intentOf($invoiceId, 'succeeded', $received);
+    $GLOBALS['charges'][$invoiceId] = StripeHttp::charge($intent);
+    invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
     return 'settled';
 }
 // Stripe as the requests see it: Pay creates one intent per invoice, a refund of a receipt return fails, so the return becomes account credit. Each charge's fee is 0.50 USD (intentOf).
@@ -48,8 +50,14 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) {
         'amount' => $data['amount'], 'amount_received' => 0, 'currency' => strtolower($data['currency']), 'customer' => $data['customer'],
         'confirmation_method' => 'automatic', 'payment_method_types' => $data['allowed_payment_method_types'], 'latest_charge' => null,
         'client_secret' => 'pi_secret', 'metadata' => $data['metadata']];
+    if (preg_match('#^/charges/ch_(\d+)$#', $path, $id)) return $GLOBALS['charges'][$id[1]]
+        ?? StripeHttp::charge(intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000));
     // Every intent has succeeded, overpaying 6xx invoices.
-    if (preg_match('#^/payment_intents/pi_(\d+)$#', $path, $id)) return intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000);
+    if (preg_match('#^/payment_intents/pi_(\d+)$#', $path, $id)) {
+        $intent = intentOf((int) $id[1], 'succeeded', $id[1][0] === '6' ? 3000 : 2000);
+        $intent->latest_charge = (object) StripeHttp::charge($intent);
+        return $intent;
+    }
     if (preg_match('#^/payment_methods/(pm_(\\d+))$#', $path, $id)) return ['id' => $id[1], 'customer' => 'cus_' . $id[2],
         'type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242', 'fingerprint' => 'card_' . $id[2], 'exp_year' => 2030, 'exp_month' => 5]];
     if ($verb === 'get' && $path === '/refunds') return ['has_more' => false, 'data' => []];

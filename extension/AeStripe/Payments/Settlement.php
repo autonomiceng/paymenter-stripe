@@ -7,9 +7,11 @@ use Paymenter\Extensions\Gateways\AeStripe\AutoPay\{Account, Enrollment};
 use Paymenter\Extensions\Gateways\AeStripe\Cards\{Customers, Details, SavedNotices};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\Ledger;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, Money, Settings};
+use App\Events\AdjustmentNote\Created as NoteCreated;
+use App\Events\InvoiceTransaction\{Created, Updated};
 use App\Helpers\ExtensionHelper;
 use App\Models\{Credit, Invoice, InvoiceTransaction};
-use Illuminate\Support\Facades\{DB, Log};
+use Illuminate\Support\Facades\{DB, Event, Log};
 
 /**
  * The one writer of native money: an intent's payment row and card label, the receipt claim, the rows a receipt's
@@ -24,9 +26,10 @@ final class Settlement
      * return step becomes due, with one return's key or with nothing for every return of the payment; the caller
      * registers that step to run after commit.
      */
-    public static function capture($user, $invoice, $intent, callable $returns): void
+    public static function capture($user, $invoice, $intent, callable $returns, ?array $funds, ?callable $observe): void
     {
         if (self::refused($user, $invoice, $intent, 'succeeded', $returns)) return;
+        abort_unless(isset($funds['charge']) || $intent->amount_received === 0, 503);
         $closed = !in_array($invoice->status, ['pending', 'paid'], true);
         $funding = $invoice->status === 'pending' ? Ledger::invoiceFunding($invoice) : null;
         if (!($receipt = self::claimReceipt($invoice, $intent, $closed))) {
@@ -36,24 +39,33 @@ final class Settlement
             }
             return;
         }
-        if ($closed) {
-            Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
-            $transaction = self::write($invoice, fn () => ExtensionHelper::addPayment($invoice, 'AeStripe',
-                Money::fromMinorUnits($receipt['received_minor'], $receipt['currency']), null, $intent->id));
-            self::recordTransactionMethod($transaction, $intent, true);
-            self::project($invoice, $receipt);
-            self::reserveCapturedExcess($invoice, $receipt, $intent->amount_received, $returns);
-            self::endSettledAttempt($user, $invoice, $intent->id);
-            return;
+        if ($closed) Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
+        $excess = self::excess($invoice, $intent, $funding);
+        if ($funding['invalid'] ?? false) {
+            Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
+            $excess = 0;
+        } elseif (!$closed && ($invoice->status === 'paid' || $excess > 0)) {
+            Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
         }
-        if ($funding['invalid'] ?? false) Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
-        else {
-            $excess = self::excess($invoice, $intent, $funding);
-            if ($invoice->status === 'paid' || $excess > 0) Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);
-            self::reserveCapturedExcess($invoice, $receipt, $excess, $returns);
+        // A refund already paid absorbs the overpayment first. An unresolved dispute still holds its own amount.
+        $refunded = $funds['refunded'] ?? 0;
+        self::reserveCapturedExcess($invoice, $receipt, $excess - $refunded, $returns);
+        if ($observe && $funds['blocked']) {
+            // Either native transaction event can start service. Wait for the whole refund or dispute first.
+            // A partial refund beside a dispute still reduces the bill if the original payment covered it.
+            $receipt['covered'] = $funding && !$funding['invalid'] && $refunded < $intent->amount_received
+                && Money::toMinorUnits($funding['remaining'], $invoice->currency_code) <= $intent->amount_received;
+            Event::defer(function () use ($user, $invoice, $intent, $receipt, $observe) {
+                self::writeOutcome($user, $invoice, $intent, 'succeeded');
+                $observe($invoice, $receipt);
+            }, [Created::class, Updated::class, NoteCreated::class]);
+            if (Attempt::schedule($user, $invoice)?->state === RenewalState::Waiting) Attempt::moveSchedule($invoice, RenewalState::Stopped);
+        } else {
+            self::writeOutcome($user, $invoice, $intent, 'succeeded');
+            // The native listener may just have paid this invoice. A partial refund then gets its usual credit note.
+            if ($observe) $observe(NativeMoneyGuard::lockedInvoice($invoice->id), $receipt);
+            else self::project($invoice, $receipt);
         }
-        self::writeOutcome($user, $invoice, $intent, 'succeeded');
-        self::project($invoice, $receipt);
         self::endSettledAttempt($user, $invoice, $intent->id);
     }
 
@@ -122,7 +134,7 @@ final class Settlement
         $amount = $status === 'succeeded' ? $intent->amount_received : $intent->amount;
         // A saved card's consent turns Auto Pay on with its payment; a new card's waits for its card save. Core upgrades
         // lock a service before its owner, so the services are locked in PaymentLock's way before any is relinked.
-        if ($status === 'succeeded' && !empty($intent->metadata->ae_stripe_auto_pay)
+        if ($status === 'succeeded' && in_array($invoice->status, ['pending', 'paid'], true) && !empty($intent->metadata->ae_stripe_auto_pay)
             && !SavedNotices::expired($intent) && ($intent->metadata->ae_stripe_consent ?? null) !== '1') {
             PaymentLock::lockPaymentServices(array_map(fn ($service) => (int) $service->id, Account::autoPayServices($user)));
             Enrollment::enableFromPayment($user, (string) ($intent->payment_method ?? ''), $intent->metadata);
@@ -246,7 +258,7 @@ final class Settlement
             $invoice->adjustmentNotes->find($entry->note_id)?->fill([
                 'description' => self::refundNoteDescription($payment->id, true),
             ])->saveQuietly();
-        } elseif ($increase > 0 && self::needsNote($plan, $entry) && ($note = self::noteMinor($invoice, $increase))) {
+        } elseif ($increase > 0 && self::needsNote($plan, $entry) && ($note = self::noteMinor($invoice, $increase, $receipt['covered'] ?? false))) {
             $noteId = self::refundNote($invoice, $payment->id, $note, $receipt['currency'], $credited !== 0);
             $receiptEntries->where('allocation_key', $changed)->update(['note_id' => $noteId]);
         }
@@ -285,9 +297,9 @@ final class Settlement
      * The note is capped at the invoice total. An overpayment return, a payment returned on an open invoice and a
      * cancelled invoice post none.
      */
-    private static function noteMinor(Invoice $invoice, int $minor): int
+    private static function noteMinor(Invoice $invoice, int $minor, bool $covered): int
     {
-        if ($invoice->status !== 'paid') return 0;
+        if ($invoice->status !== 'paid' && !$covered) return 0;
         $owed = Money::toMinorUnits(Ledger::invoiceFunding($invoice)['remaining'], $invoice->currency_code);
         $total = Money::toMinorUnits($invoice->total, $invoice->currency_code);
         return max(0, min($minor, $owed, $total));

@@ -9,7 +9,22 @@ use Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\{Payer, PaymentRequest};
 
+$returned = function ($gateway) {
+    $intent = intentOf(522, 'succeeded', 2000);
+    $refund = ['id' => 're_522', 'charge' => 'ch_522', 'payment_intent' => $intent->id, 'currency' => 'usd', 'amount' => 2000,
+        'status' => 'succeeded', 'created' => 1793400000];
+    $GLOBALS['charges'][522] = ['refunds' => ['data' => [$refund], 'has_more' => false], 'amount_refunded' => 2000,
+        'refunded' => true] + StripeHttp::charge($intent);
+    invoke($gateway, 'recordIntentPayment', $intent, 'succeeded');
+    return 'settled';
+};
 $cases += [
+    // The first payment holds the invoice until it has also recorded the whole refund.
+    'same-refunded-payment' => ['seed' => fn () => customerInvoice(7, 522), 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/',
+        'a' => $returned, 'b' => $returned,
+        'check' => fn () => $rows(522) === [[20.0, 'succeeded', false]] && Invoice::find(522)->status === 'pending'
+            && (float) DB::table('invoice_transactions')->where('transaction_id', 'pi_522')->value('refunded_amount') === 20.0
+            && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1],
     // The same webhook is delivered twice at once: B waits for the customer, then finds the payment settled.
     'same-payment-duplicate' => ['seed' => fn () => customerInvoice(7, 521), 'waits' => true, 'pause' => '/^insert into `invoice_transactions`/',
         'a' => fn ($gateway) => settle($gateway, 521), 'b' => fn ($gateway) => settle($gateway, 521),
@@ -107,7 +122,7 @@ $cases['cancel-slow-confirm'] = ['seed' => $prepare, 'pause' => $beforeAnswer,
         ageCheckoutSend($invoice);
         $reply('succeeded');
         return [$gateway->cancelInvoicePayments($invoice), array_column($GLOBALS['stripeCalls'], 0)];
-    }, 'check' => fn ($r) => $r['a']['ok'] === 'Paid' && $r['b']['ok'] === [false, ['get']] && $paidOnce()];
+    }, 'check' => fn ($r) => $r['a']['ok'] === 'Paid' && $r['b']['ok'] === [false, ['get', 'get']] && $paidOnce()];
 $cases['cancel-offline-confirm'] = ['seed' => $prepare, 'pause' => $beforeAnswer,
     'a' => fn ($gateway) => $send($gateway, lost: true), 'b' => function ($gateway) use ($reply) {
         $invoice = Invoice::findOrFail(571);

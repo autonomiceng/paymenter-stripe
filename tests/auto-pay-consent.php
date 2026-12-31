@@ -218,10 +218,10 @@ $payer = new class(['stripe_webhook_secret' => 'whsec_test', 'stripe_secret_key'
     {
         $intent = (object) ['id' => $id ?? 'pi_fake_' . $invoice->id . '_' . ++$this->intents, 'customer' => 'cus_owner', 'status' => $status,
             'currency' => 'usd', 'amount' => 2000, 'amount_received' => $status === 'succeeded' ? 2000 : 0, 'payment_method' => $method,
-            'latest_charge' => null, 'last_payment_error' => null,
+            'last_payment_error' => null,
             'metadata' => (object) (['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1'] + ($consent ?? []))];
         Invoice::$rows[$invoice->id] = $invoice;
-        invoke($this, 'recordIntentPayment', $intent, $status, false);
+        invoke($this, 'recordIntentPayment', StripeHttp::withCharge($intent), $status, false);
         if ($status === 'succeeded') $invoice->status = 'paid';
         return $intent;
     }

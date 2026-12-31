@@ -67,7 +67,7 @@ foreach (['payment_intent.succeeded', 'payment_intent.processing'] as $eventType
         $row = $rows[crc32('12:' . $id)] ?? null;
         check(($row['label'] ?? null) === $expected[$name], "$name label on $eventType");
         check($row === null || array_keys($row) === ['invoice_transaction_id', 'label'], 'Only display label and local ID stored');
-        check(count(Http::$calls) === $before, 'Expanded event never retrieves a charge');
+        check(count(Http::$calls) === $before, 'Label extraction needs no other requests');
         check(!str_contains(json_encode($rows), 'never-store') && !str_contains(json_encode($rows), 'payer@'), 'No fingerprint or full Link email stored');
     }
 }
@@ -143,9 +143,10 @@ $gateway->webhook(eventRequest($retryIntent, type: 'payment_intent.payment_faile
 $gateway->webhook(eventRequest($retryIntent, type: 'payment_intent.payment_failed'));
 check(DB::$tables['ae_stripe_transaction_methods'][$retryId]['label'] === 'Visa **** 4242' && isset(DB::$tables['ae_stripe_transaction_methods'][$retryId]['failure_reason']), 'Failure and its replay retain the failed card and reason');
 $retryIntent->latest_charge = 'ch_retrycard';
-Http::$handler = function ($verb, $path) {
+$currentRetry = $retryIntent;
+Http::$handler = function ($verb, $path) use (&$currentRetry) {
     check($verb === 'get' && $path === '/charges/ch_retrycard' && !DB::$locked, 'Retry retrieves its new charge before locking');
-    return ['payment_method_details' => ['type' => 'card', 'card' => ['brand' => 'mastercard', 'last4' => '4444']]];
+    return ['payment_method_details' => ['type' => 'card', 'card' => ['brand' => 'mastercard', 'last4' => '4444']]] + StripeHttp::charge($currentRetry);
 };
 $gateway->webhook(eventRequest($retryIntent));
 check(DB::$tables['ae_stripe_transaction_methods'][$retryId]['label'] === 'Mastercard **** 4444', 'Successful retry records its own card on the reused transaction');
@@ -161,6 +162,7 @@ $raceIntent->id = 'pi_labelretryrace';
 $raceId = crc32('12:pi_labelretryrace');
 $gateway->webhook(eventRequest($raceIntent, type: 'payment_intent.processing'));
 $raceIntent->latest_charge = 'ch_retrycard';
+$currentRetry = $raceIntent;
 DB::$beforeUserLock = function () use ($gateway, $raceIntent) {
     $gateway->webhook(eventRequest($raceIntent, type: 'payment_intent.payment_failed'));
 };
@@ -175,6 +177,7 @@ $lateFailureId = crc32('12:pi_latefailurelabel');
 $gateway->webhook(eventRequest($lateFailureIntent, type: 'payment_intent.processing'));
 $successfulRetry = clone $lateFailureIntent;
 $successfulRetry->latest_charge = 'ch_retrycard';
+$currentRetry = $successfulRetry;
 $gateway->webhook(eventRequest($successfulRetry));
 $gateway->webhook(eventRequest($lateFailureIntent, type: 'payment_intent.payment_failed'));
 check((DB::$tables['ae_stripe_transaction_methods'][$lateFailureId]['label'] ?? null) === 'Mastercard **** 4444', 'The successful charge replaces a processing label even when the old failure arrives later');
@@ -184,12 +187,12 @@ foreach ([new ConnectionException('offline'), new RequestException(404)] as $ind
     $methodIntent->id = 'pi_lookupfailure' . $index;
     Http::$handler = fn () => throw $error;
     $response = $gateway->webhook(eventRequest($methodIntent));
-    check($response['status'] === 200, 'Optional method lookup failure still acknowledges settlement');
-    check(ExtensionHelper::$payments['12:' . $methodIntent->id]['status'] === 'succeeded', 'Lookup failure preserves payment');
+    check($response['status'] === 503, 'An unavailable charge leaves settlement for redelivery');
+    check(!isset(ExtensionHelper::$payments['12:' . $methodIntent->id]), 'No money is posted without charge evidence');
     check(!isset(DB::$tables['ae_stripe_transaction_methods'][crc32('12:' . $methodIntent->id)]), 'Lookup failure stores no invented label');
 }
 $methodIntent->id = 'pi_methodrace';
-Http::$handler = fn () => ['payment_method_details' => $fixtures['card']];
+Http::$handler = fn () => ['payment_method_details' => $fixtures['card']] + StripeHttp::charge($methodIntent);
 $before = count(Http::$calls);
 DB::$beforeUserLock = function () use ($invoice) { $invoice->currency_code = 'eur'; };
 $gateway->webhook(eventRequest($methodIntent));
@@ -206,13 +209,13 @@ foreach (['customer' => 'cus_other', 'currency' => 'eur'] as $field => $badValue
 }
 $missingCharge = clone $methodIntent;
 $missingCharge->id = 'pi_missingcharge';
-unset($missingCharge->latest_charge);
+$missingCharge->latest_charge = null;
 $before = count(Http::$calls);
-$gateway->webhook(eventRequest($missingCharge));
+rejects(fn () => $gateway->webhook(eventRequest($missingCharge)), 'HTTP 503');
 check(count(Http::$calls) === $before && !isset(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_missingcharge')]), 'Missing charge shows no label and performs no lookup');
 $missingCharge->id = 'pi_invalidcharge';
 $missingCharge->latest_charge = '../ch_untrusted';
-$gateway->webhook(eventRequest($missingCharge));
+rejects(fn () => $gateway->webhook(eventRequest($missingCharge)), 'HTTP 503');
 check(count(Http::$calls) === $before && !isset(DB::$tables['ae_stripe_transaction_methods'][crc32('12:pi_invalidcharge')]), 'Invalid charge identifier never becomes an API path');
 Http::$handler = $oldHandler;
 ExtensionHelper::$payments = $methodPayments;

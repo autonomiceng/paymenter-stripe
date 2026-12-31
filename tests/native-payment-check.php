@@ -16,7 +16,8 @@ $answer = 'succeeded'; $lost = $down = false; $during = $creating = $reading = $
 $apply = function (string $id, string $status) use (&$intents) {
     $intents[$id] = ['status' => $status === 'declined' ? 'requires_payment_method' : $status, 'amount_received' => $status === 'succeeded' ? 2000 : 0,
         'last_payment_error' => $status === 'declined' ? ['type' => 'card_error', 'code' => 'card_declined'] : null,
-        'payment_method' => 'pm_pay', 'latest_charge' => null] + $intents[$id];
+        'payment_method' => 'pm_pay', 'latest_charge' => (object) []] + $intents[$id];
+    if ($status === 'succeeded') $intents[$id] = (array) StripeHttp::withCharge((object) $intents[$id]);
 };
 Http::swap(new Factory); Http::preventStrayRequests();
 Http::fake(function ($request) use (&$intents, &$sent, &$reads, &$answer, &$lost, &$down, &$during, &$creating, &$reading, &$missing, $apply) {

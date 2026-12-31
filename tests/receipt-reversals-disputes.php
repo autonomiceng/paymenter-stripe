@@ -14,7 +14,7 @@ $run = fn () => $job->run(app());
 $s->dispute = (object) ['id' => 'du_live', 'payment_intent' => 'pi_return', 'livemode' => false, 'status' => 'under_review',
     'amount' => 2000, 'currency' => 'usd', 'evidence_details' => (object) ['due_by' => 1794182399]];
 nativeInvoice(811);
-$later = clone $s->intent; $later->id = 'pi_wait';
+$later = clone $s->intent; $later->id = 'pi_wait'; $later->latest_charge = 'ch_wait';
 $later->metadata = (object) ['invoice_id' => '811', 'ae_stripe_gateway' => '1'];
 $pages = []; $reads = [];
 Carbon::setTestNow(now());
@@ -31,6 +31,7 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($gatew
         return ['has_more' => false, 'data' => [['id' => 'du_wait', 'status' => 'needs_response'], ['id' => 'du_other', 'status' => 'warning_under_review']]];
     }
     if (str_starts_with($path, '/disputes/')) $reads[] = basename($path);
+    if ($path === '/charges/ch_wait') return StripeHttp::charge($later);
     if ($path === '/payment_intents/pi_wait') return $later;
     if ($path === '/disputes/du_wait') return ['id' => 'du_wait', 'charge' => ['id' => 'ch_wait', 'payment_intent' => 'pi_wait'], 'status' => 'needs_response',
         'amount' => 2000, 'currency' => 'usd', 'livemode' => false, 'balance_transactions' => [disputeEntry(-2000)]];

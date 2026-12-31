@@ -41,7 +41,10 @@ use Illuminate\Support\Facades\{DB, Http};
                 if (str_starts_with($path, '/payment_methods/')) return (object) ['id' => substr($path, 17), 'customer' => 'cus_owner', 'type' => 'card',
                     'card' => (object) ['brand' => 'visa', 'last4' => '4242', 'exp_month' => 4, 'exp_year' => 2030]];
                 if ($this->failure) ($this->failure)($verb, $path, $data);
-                if (str_starts_with($path, '/charges/ch_')) return (object) ['id' => substr($path, 9)];
+                if (str_starts_with($path, '/charges/ch_')) {
+                    foreach (array_reverse($this->intents) as $intent) if (($intent->latest_charge ?? null) === basename($path)) return StripeHttp::charge($intent);
+                    return (object) ['id' => basename($path)];
+                }
                 $key = end(Http::$calls)[3]['Idempotency-Key'] ?? null;
                 if ($verb === 'post' && $key && isset($this->cache[$key])) return clone $this->cache[$key];
                 if ($path === '/refunds') {
@@ -69,8 +72,10 @@ use Illuminate\Support\Facades\{DB, Http};
                 if (!preg_match('~^/payment_intents/(pi_[a-zA-Z0-9]+)(/confirm|/cancel)?$~', $path, $match)) throw new RuntimeException('Unexpected payment request ' . $path);
                 $intent = $this->intents[$match[1]] ?? throw new RequestException(404);
                 if ($verb === 'get') {
-                    $copy = clone $intent;
-                    if (isset($data['expand'])) $copy->latest_charge = (object) ['id' => $intent->latest_charge ?? 'ch_attempt', 'disputed' => false];
+                    $copy = $intent->status === 'succeeded' ? StripeHttp::withCharge($intent) : clone $intent;
+                    if (($data['expand'] ?? []) === ['latest_charge.refunds'] && $copy->status === 'succeeded') {
+                        $copy->latest_charge = (object) StripeHttp::charge($copy);
+                    } elseif (($data['expand'] ?? []) === ['latest_charge']) $copy->latest_charge = (object) ['id' => $intent->latest_charge ?? 'ch_attempt', 'disputed' => false];
                     return $copy;
                 }
                 if (($match[2] ?? '') === '/confirm') {

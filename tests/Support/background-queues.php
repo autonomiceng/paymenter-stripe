@@ -117,7 +117,8 @@ $healthy = function ($verb, $path, $data) use (&$disputes, &$replyMs) {
     return match (dirname($path)) {
         '/payment_intents' => ['id' => $id, 'status' => str_contains($id, 'held') ? 'processing' : 'succeeded', 'amount' => 2000, 'amount_received' => str_contains($id, 'held') ? 0 : 2000, 'currency' => 'usd', 'customer' => 'cus_owner',
             'metadata' => ['invoice_id' => (string) $number, 'ae_stripe_gateway' => '1'],
-            'latest_charge' => ['id' => 'ch_' . $id, 'disputed' => false] + (str_contains($id, 'held') ? [] : ['balance_transaction' => ['fee' => 88, 'currency' => 'usd']])],
+            'latest_charge' => ['customer' => 'cus_owner', 'id' => 'ch_' . $number, 'disputed' => false, 'payment_intent' => $id, 'currency' => 'usd', 'paid' => true,
+                'amount_captured' => 2000, 'amount_refunded' => 0, 'refunded' => false, 'refunds' => ['data' => [], 'has_more' => false]] + (str_contains($id, 'held') ? [] : ['balance_transaction' => ['fee' => 88, 'currency' => 'usd']])],
         '/payment_methods' => ['customer' => 'cus_' . $number] + (array) nativeCard($id, 'fp_' . $id),
         '/disputes' => ['id' => $id, 'status' => 'needs_response', 'payment_intent' => null, 'amount' => 2000, 'currency' => 'usd', 'livemode' => true],
         '/' => match ($id) {

@@ -79,11 +79,11 @@ $reset = function () use ($owner) {
         seedCheckoutCommand($invoice, ['key' => 'checkout_victim', 'intent_id' => $intent->id]);
         $before = $applications;
         $victims = 1;
-        $result = $settle(fn () => invoke($gateway, 'recordIntentPayment', $intent, 'succeeded', false));
+        $result = $settle(fn () => invoke($gateway, 'recordIntentPayment', StripeHttp::withCharge($intent), 'succeeded', false));
         check($result === true && $victims === 0 && $applications === $before + 1
             && moneyRows()['payments'] === ['431:' . $intent->id => 1] && checkoutCommand($invoice) === null,
             'A deadlocked PaymentIntent settlement runs again, pays once and retires its attempt: ' . var_export($result, true));
-        invoke($gateway, 'recordIntentPayment', $intent, 'succeeded', false);
+        invoke($gateway, 'recordIntentPayment', StripeHttp::withCharge($intent), 'succeeded', false);
         check($applications === $before + 1 && moneyRows()['payments'] === ['431:' . $intent->id => 1], 'A repeated delivery after the rerun records nothing more');
     } finally {
         beforeWrite('invoice_transactions', null);
@@ -202,8 +202,9 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
             $intent->status = 'canceled';
             return $intent;
         }
-        if ($path === '/charges/ch_review') return ['id' => 'ch_review', 'payment_intent' => $intent->id, 'amount_captured' => $intent->amount_received,
+        if ($path === '/charges/ch_review') return ['customer' => 'cus_owner', 'id' => 'ch_review', 'payment_intent' => $intent->id, 'amount_captured' => $intent->amount_received,
             'currency' => 'usd', 'paid' => true, 'amount_refunded' => array_sum(array_column($refunds, 'amount')), 'disputed' => (bool) $disputes,
+            'refunded' => false, 'refunds' => ['data' => $refunds, 'has_more' => false],
             'payment_method_details' => ['type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242']]];
         if ($path === '/refunds' || $path === '/disputes') return ['data' => $path === '/refunds' ? $refunds : $disputes, 'has_more' => false];
         ++$reads;
@@ -591,7 +592,7 @@ foreach (['draft', 'cancelled', 'paid'] as $closedStatus) {
     $refund = null; $posts = 0;
     $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$refund, &$posts) {
         if ($path === '/payment_intents/' . $intent->id) return $intent;
-        if ($path === '/charges/ch_fee') return ['id' => 'ch_fee', 'payment_intent' => $intent->id, 'customer' => 'cus_owner', 'currency' => 'usd'];
+        if ($path === '/charges/ch_fee') return StripeHttp::charge($intent);
         if ($path === '/refunds' && $verb === 'get') return ['data' => $refund ? [$refund] : [], 'has_more' => false];
         if ($path === '/refunds' && $verb === 'post') {
             ++$posts;

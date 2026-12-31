@@ -105,7 +105,7 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         $this->inheritance = new AutoPay\Inheritance($this->savedNotices);
         $this->returns = new Receipts\Returns($this->client, $this->refusals);
         $this->observations = new Receipts\Observations($this->client, $this->fees, $this->returns, $this->settings);
-        $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals);
+        $this->intents = new Payments\Intents($this->client, $this->returns, $this->refusals, $this->observations);
         $this->cancellation = new Payments\Cancellation($this->client, $this->intents, $this->refusals);
         $this->resolution = new Payments\ChargeResolution($this->client, $this->intents, $this->refusals, $this->cancellation, $this->afterPayment, $this->fees);
         $this->commands = new Payments\Commands($this->client, $this->intents, $this->refusals, $this->cancellation, $this->settings);

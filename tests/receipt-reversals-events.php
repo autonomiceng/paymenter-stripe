@@ -4,6 +4,7 @@
 // Loaded by tests/receipt-reversals.php.
 use App\Models\{Credit, Gateway, Invoice, InvoiceTransaction, Role, Service, User};
 use Illuminate\Support\Carbon;
+use Paymenter\Extensions\Gateways\AeStripe\Payments\RenewalState;
 use Illuminate\Support\Facades\DB;
 
 // Captured invoice 49: 1164 USD cents, canonical won before old open deliveries.
@@ -115,11 +116,125 @@ InvoiceTransaction::where('transaction_id', 'pi_return')->update(['gateway_id' =
 $auditCount = count(audits()); $gateway->webhook($request);
 same('A receipt now owned by another gateway receives no finance writes', $auditCount, count(audits()));
 
+// The success snapshot was made before the reversal. Check the very first Paid transition, before any retry.
+$early = (object) ['id' => 're_early', 'payment_intent' => 'pi_return', 'charge' => 'ch_return', 'currency' => 'usd',
+    'amount' => 2000, 'status' => 'succeeded', 'created' => 1793400000, 'metadata' => (object) []];
+$before = $activations;
+$orders = $freed = [];
+$card = nativeAgreement(4, 'pm_early');
+foreach (['full', 'partial', 'processing', 'pending', 'open', 'lost', 'both', 'inquiry', 'won'] as $order) {
+    [$i, $s] = $setup(2000, 20);
+    $success = eventRequest($s->intent);
+    if ($order === 'full') seedRenewalSchedule($i, ['state' => RenewalState::Waiting, 'due_at' => time() - 1, 'retries' => 0]);
+    if ($order === 'open') seedAutoPay($owner, $card->id);
+    if ($order === 'processing') $gateway->webhook(eventRequest($s->intent, type: 'payment_intent.processing'));
+    if (in_array($order, ['open', 'lost', 'both', 'inquiry', 'won'], true)) {
+        $s->dispute = (object) (['id' => 'du_early', 'amount' => 800, 'status' => match ($order) {
+            'lost', 'won' => $order, 'inquiry' => 'warning_needs_response', default => 'needs_response',
+        },
+            'balance_transactions' => [disputeEntry(-800), disputeEntry(300)]] + (array) $early);
+        $event = eventRequest($s->dispute, type: 'charge.dispute.created');
+    } else {
+        $refund = $s->refunds['early'] = clone $early;
+        if ($order === 'partial') $refund->amount = 500;
+        if ($order === 'pending') $refund->status = 'pending';
+        $event = eventRequest($refund, type: 'refund.created');
+    }
+    if ($order === 'both') $s->refunds['other'] = (object) (['amount' => 300] + (array) $early);
+    if ($order === 'partial') {
+        // A manual check is first to learn of the refund. No webhook has arrived.
+        invoke($gateway, 'observeIntent', $i, \Paymenter\Extensions\Gateways\AeStripe\Stripe\IntentFact::of($s->intent));
+    } else {
+        rejects(fn () => $gateway->webhook($event), 'HTTP 409');
+        $gateway->webhook($success);
+    }
+    $facts = $gateway->receiptPostingFacts($i->fresh())['receipts']['pi_return'];
+    $orders[$order] = [$i->fresh()->status, $activations - $before, $facts['refunded'], $facts['reservation'], $facts['loss']];
+    if ($order === 'full') {
+        $waiting = renewalSchedule($i)['state'] ?? null;
+        $staffAlerts = count($noticesTo(99));
+        $mail = $refundMails();
+        DB::table('ae_stripe_renewals')->delete();
+    }
+    if ($order === 'open') $disputed = [autoPayRow($owner)['consented_at'], count($noticesTo(99)), count($noticesTo(7))];
+    if ($order === 'partial') $note = [$i->fresh()->remaining, (float) $i->adjustmentNotes()->sum('amount')];
+    $before = $activations;
+    $gateway->webhook($event);
+    $gateway->webhook($success);
+    if ($order === 'both') $gateway->webhook(eventRequest($s->refunds['other'], type: 'refund.created'));
+    $gateway->webhook($event);
+    check(DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === ($order === 'both' ? 2 : 1) && !$s->posts && !credits()
+        && $i->transactions()->where('transaction_id', 'pi_return')->count() === 1, 'One payment and one audit per reversal after retries: ' . $order);
+    if ($order === 'partial') same('A partial refund leaves a paid bill with a single credit note', [0.0, -5.0],
+        [$i->fresh()->remaining, (float) $i->adjustmentNotes()->sole()->amount]);
+    if (in_array($order, ['pending', 'open', 'lost', 'both'], true)) {
+        if ($order === 'pending') $refund->status = 'failed';
+        else $s->dispute->status = 'won';
+        $gateway->webhook($event);
+        $gateway->webhook($event);
+        $freed[$order] = [$i->fresh()->status, $activations - $before];
+        $before = $activations;
+    }
+}
+same('Only available money may start a service on the first settlement', [
+    'full' => ['pending', 0, 2000, 0, 0], 'partial' => ['paid', 1, 500, 0, 0],
+    'processing' => ['pending', 0, 2000, 0, 0], 'pending' => ['pending', 0, 0, 2000, 0],
+    'open' => ['pending', 0, 0, 800, 0], 'lost' => ['pending', 0, 0, 0, 500],
+    'both' => ['pending', 0, 300, 800, 0], 'inquiry' => ['paid', 1, 0, 800, 0], 'won' => ['paid', 1, 0, 0, 0],
+], $orders);
+same('Releasing each hold pays once', array_fill_keys(['pending', 'open', 'lost', 'both'], ['paid', 1]), $freed);
+same('The credit note is already there at settlement', [0.0, -5.0], $note);
+same('A full refund stops the waiting retry, alerts staff and emails the customer', [RenewalState::Stopped, 1, 1], [$waiting, $staffAlerts, $mail]);
+same('An early dispute turns off Auto Pay and tells staff and the customer', [null, 1, 1], $disputed);
+
+// A truncated expansion must never turn a full refund into a partial one. Read every page again.
 [$i, $s] = $setup(2000, 20);
-$s->refunds['foreign'] = clone $foreign; $s->refunds['foreign']->status = 'succeeded';
-rejects(fn () => $gateway->webhook($request), 'HTTP 409');
-$deliver($s); $gateway->webhook($request);
-same('An event delivered before local settlement retries against the eventual native receipt', 1, count($gateway->receiptReversalProjection($i, 'pi_return')));
+$s->refunds = [(object) (['amount' => 500] + (array) $early), (object) (['id' => 're_last', 'amount' => 1500] + (array) $early)];
+$normal = $GLOBALS['stripeHandler'];
+$GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $s) {
+    if ($path === '/refunds' && $verb === 'get') {
+        $last = ($data['starting_after'] ?? '') === 're_early';
+        return ['data' => [$s->refunds[(int) $last]], 'has_more' => !$last];
+    }
+    $answer = $normal($verb, $path, $data, $request);
+    if ($path === '/charges/ch_return') $answer->refunds = ['data' => [$s->refunds[0]], 'has_more' => true];
+    return $answer;
+};
+$before = $activations;
+beforeWrite('ae_stripe_receipt_entries', function ($values) {
+    if (($values['refund_id'] ?? null) === 're_last') throw new RuntimeException('Second refund unavailable');
+});
+rejects(fn () => $deliver($s), 'Second refund unavailable');
+check(!payments() && !$returns() && !audits() && !$refundMails() && !DB::table('ae_stripe_receipts')->exists(),
+    'A failed second refund rolls the whole payment back');
+beforeWrite('ae_stripe_receipt_entries', null);
+$deliver($s);
+same('Both refunds count before any service starts', [20.0, 0, 2, []], [$refunded(), $activations - $before, count(audits()), $s->posts]);
+
+foreach (['payment_intent' => 'pi_other', 'amount_refunded' => 1, 'disputed' => true] as $field => $value) {
+    [$i, $s] = $setup(2000, 20);
+    $normal = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $field, $value) {
+        $answer = $normal($verb, $path, $data, $request);
+        if ($path === '/charges/ch_return') $answer->$field = $value;
+        return $answer;
+    };
+    rejects(fn () => $deliver($s), 'HTTP 503');
+    check(!payments() && !DB::table('ae_stripe_receipts')->exists(), 'No posting on incomplete charge evidence: ' . $field);
+    $GLOBALS['stripeHandler'] = $normal;
+    $deliver($s);
+    same('Redelivery with complete evidence settles once', 'paid', $i->fresh()->status);
+}
+
+foreach (['paid', 'cancelled'] as $closed) {
+    [$i, $s] = $setup(2000, 20);
+    DB::table('invoices')->where('id', $i->id)->update(['status' => $closed]);
+    $s->refunds[] = clone $early;
+    $deliver($s);
+    $deliver($s);
+    same('A payment already returned in full needs no second return on a ' . $closed . ' invoice', [$closed, 20.0, [], []],
+        [$i->fresh()->status, $refunded(), $s->posts, credits()]);
+}
 
 [$i, $s] = $setup(); $deliver($s); // Existing receipt retains cus_owner.
 $i->user->properties()->updateOrCreate(['key' => 'stripe_id'], ['value' => 'cus_replacement']);
