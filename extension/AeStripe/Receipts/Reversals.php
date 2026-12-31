@@ -110,21 +110,21 @@ final class Reversals
         foreach ($rows as $row) {
             $payment = &$payments[$row['payment_intent_id']];
             $payment['received_minor'] = $row['received_minor']; // Canonical gross receipt, including any fee recovery.
-            ['refunded' => $payment['refunded'], 'loss' => $payment['loss']] = $plans[$row['payment_intent_id']];
             if (EntryKind::from($row['kind']) === EntryKind::Refund) {
                 if ($row['status'] !== 'credited') $payment['has_refund'] = true;
             } else {
-                if ($row['status'] === 'open') $payment['open'] = ($payment['open'] ?? 0) + $row['amount_minor'];
                 if (!in_array($row['status'], Disputes::CLOSED_WITHOUT_LOSS, true)) $payment['has_dispute'] = true;
             }
         }
         unset($payment);
         $totals = ['refunded' => 0, 'open_disputes' => 0, 'lost_disputes' => 0, 'net_received' => 0];
         $overlap = false;
-        foreach ($payments as $payment) {
-            $refunded = $payment['refunded'] ?? 0; $lost = $payment['loss'] ?? 0; $open = $payment['open'] ?? 0;
-            $totals['refunded'] += $refunded; $totals['lost_disputes'] += $lost; $totals['open_disputes'] += $open;
-            $totals['net_received'] += $payment['received_minor'] - $refunded - $lost - $open;
+        foreach ($payments as $id => $payment) {
+            $plan = $plans[$id] ?? [];
+            $totals['refunded'] += $plan['refunded'] ?? 0;
+            $totals['lost_disputes'] += $plan['loss'] ?? 0;
+            $totals['open_disputes'] += $plan['open_disputes'] ?? 0;
+            $totals['net_received'] += $plan['net_received'] ?? $payment['received_minor'];
             $overlap = $overlap || !empty($payment['has_refund']) && !empty($payment['has_dispute']);
         }
         $due = collect($entries)->where('kind', EntryKind::Dispute->value)->whereIn('state', Disputes::UNDECIDED)

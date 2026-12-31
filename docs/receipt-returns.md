@@ -132,6 +132,7 @@ outstanding exposure, not necessarily inadequate funding. Each bound receipt has
 | `final` | True when the refusal can never lift: nothing is pending, in review or in disagreement (a lost dispute or a fully returned payment). An outside refund with money left is not final: its refusal sends staff to Stripe for what is still owed. With `refundable_minor` and `refund_refusal` it is the one refund decision staff pages show: Refund is hidden when final, otherwise muted with the refusal. |
 | `receipt_id`, `gross` | Native invoice transaction primary key and original amount in minor units. |
 | `refunded`, `credit`, `loss` | Canonical posted cash refund (native receipt's refunded amount), posted credit transfers and posted dispute losses, as nonnegative minor units. |
+| `open_disputes`, `net_received`, `pending_returns` | Cash held by open disputes, net cash after confirmed refunds and open and lost disputes, and money reserved for returns, all in minor units. A bank inquiry takes no cash. |
 | `movements` | Map of native transaction keys to `[signed_minor, is_credit_transaction]`. Null amount expects no succeeded movement; zero permits an absent movement or a zero row. |
 | `confirmed_refunds` | Confirmed, deduplicated refund evidence by `refund:<Stripe refund ID>`, before the receipt cap. Native cash refunds have only one aggregate posting on the original receipt; do not sum these as separate native postings. |
 | `credit_allocations` | Credited allocations by caller allocation key, with native return `key`, `credit_id` and `amount_minor`. |
@@ -361,7 +362,10 @@ without a credit note and that amount stays due after a win.
 
 An unpaid order can expire during a dispute, and staff can cancel an invoice after delivery.
 A win on a cancelled invoice asks staff to check whether the customer received the service.
-The notice shows how much remains after refunds and holds, including any existing excess return.
+The notice, reversal reason and audit show what remained on that payment at the win.
+They start with Net received and set aside account credit and pending returns, including
+any existing excess return. An inquiry takes no cash. A later dispute gets its own record,
+and replaying the win leaves the original amount in place.
 The win starts no automatic return and leaves the invoice cancelled.
 
 Each signed delivery retrieves the current Stripe object, then records it under the customer
@@ -423,9 +427,10 @@ customer's disputes is open, held services stay suspended with no expiry, so Pay
 cannot terminate them. When none is open but a lost dispute's bill is unpaid, they
 expire on the earliest such bill's due date, so the overdue settings apply. Once no
 dispute is open and every bill is paid or cancelled, they resume with the paid time
-they had left when the hold began. Staff unsuspending a held service ends its hold at
-once. A prevention refund ends the hold on its invoice's services, which stay
-suspended with their paid-through dates.
+they had left when the hold began. The audit names the services that resumed in
+`unsuspended` and any the host kept off in `not_resumed`. When staff unsuspend a
+held service, its hold ends at once. A prevention refund ends the hold on its
+invoice's services, which stay suspended with their paid-through dates.
 
 A full refund stops a held service for good. When no dispute is open and everything
 paid on the service's newest paid invoice went back by refund or account credit, its

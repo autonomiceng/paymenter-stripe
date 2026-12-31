@@ -124,7 +124,9 @@ final class Observations
         foreach ($funds['refunds'] as $refund) {
             self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $refund, EntryKind::Refund, $refund->payment_intent);
         }
-        foreach ($funds['cases'] as $case) {
+        // A win on a cancelled invoice reports what remains after every refund, loss and hold in this read.
+        [$wins, $others] = collect($funds['cases'])->partition(fn ($case) => DisputeRead::classify($case) === DisputeRead::Won);
+        foreach ($others->concat($wins) as $case) {
             self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $case, EntryKind::Dispute, $case->payment_intent,
                 $this->settings->disputeFee(), $funds['asked']);
         }
@@ -321,7 +323,7 @@ final class Observations
         $plan ??= Settlement::project($current, $receipt, $key);
         $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
         if ($current->status === Invoice::STATUS_CANCELLED && $state === 'won') {
-            $available = Money::display(max(0, $receipt['received_minor'] - $plan['worst']), $receipt['currency'], $current);
+            $available = Money::display(max(0, $plan['net_received'] - $plan['credit'] - $plan['pending_returns']), $receipt['currency'], $current);
             $bellText = "Dispute won on cancelled invoice $label. After refunds and holds, $available remains. Check whether the customer received the service before deciding what to return.";
             $auditStep = $billId ? "$auditStep $bellText" : $bellText;
             $entry->update(['reason' => $auditStep]);

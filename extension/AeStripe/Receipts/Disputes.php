@@ -167,9 +167,11 @@ final class Disputes
             return $facts;
         }
         // The host's own update hook can keep a service off, as when staff suspended it.
-        $resumed = $held->filter(fn ($service) => $service->update(['status' => Service::STATUS_ACTIVE]) && $service->status === Service::STATUS_ACTIVE);
+        [$resumed, $off] = $held->partition(fn ($service) => $service->update(['status' => Service::STATUS_ACTIVE]) && $service->status === Service::STATUS_ACTIVE);
         foreach ($resumed as $service) UnsuspendJob::dispatch($service)->afterCommit();
-        return $resumed->isEmpty() ? $facts : $facts + ['unsuspended' => $resumed->map(fn ($service) => self::serviceName($service))->implode(', ')];
+        if ($resumed->isNotEmpty()) $facts['unsuspended'] = $resumed->map(self::serviceName(...))->implode(', ');
+        if ($off->isNotEmpty()) $facts['not_resumed'] = $off->map(self::serviceName(...))->implode(', ');
+        return $facts;
     }
 
     /** Whether the money for the service's current term went back in full, so only its own new invoice restarts it. */
