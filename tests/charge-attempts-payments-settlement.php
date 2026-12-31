@@ -3,6 +3,21 @@
 use App\Helpers\ExtensionHelper;
 use App\Models\BillingAgreement;
 
+$run('charge-read-timeout', function ($invoice, $stripe) use ($gateway) {
+    $stripe->failure = function ($verb, $path) {
+        if (str_starts_with($path, '/charges/')) throw new Illuminate\Http\Client\ConnectionException('No answer');
+    };
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+    check(checkoutClaim($invoice) && !ExtensionHelper::$payments && count($stripe->charges) === 1,
+        'A missing charge read leaves the successful debit claimed, with no payment posted');
+    $stripe->failure = null;
+    ageCheckoutSend($invoice);
+    $gateway->retryChargeAttempts();
+    $gateway->retryChargeAttempts();
+    check(checkoutCommand($invoice) === null && count(ExtensionHelper::$payments) === 1
+        && count($stripe->confirms) === 1 && count($stripe->charges) === 1, 'Recovery reads the charge and never confirms it again');
+});
+
 $run('no-redebit', function ($invoice, $stripe) use ($gateway) {
     $stripe->status = 'processing';
     paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));

@@ -207,7 +207,7 @@ namespace {
     }
     function report($error) { $GLOBALS['reportedErrors'][] = $error; }
     function config($key, $default = null) { return $GLOBALS['fakeConfig'][$key] ?? $default; }
-    function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function startOfDay() { return $this; } }; }
+    function now() { return new class { public function format($format) { return (new \DateTimeImmutable($GLOBALS['fakeToday'] ?? '2026-10-31'))->format($format); } public $timestamp = 1700000000; public function getPreciseTimestamp() { return $this->timestamp * 1000000; } public function startOfDay() { return $this; } }; }
     function base_path($path) { return ($GLOBALS['paymenterBase'] ?? dirname(__DIR__)) . '/' . (isset($GLOBALS['paymenterBase']) ? $path : str_replace('extensions/Gateways/', 'extension/', $path)); }
     function app($class = null) { if ($class) { $concrete = $GLOBALS['fakeBindings'][$class] ?? $class; return new $concrete; } return new class { public function bind($class, $callback) {} public function bound($class) { return isset($GLOBALS['fakeBindings'][$class]) || class_exists($class); } public function runningConsoleCommand($command) { return false; } public function runningInConsole() { return $GLOBALS['fakeConsole'] ?? true; } public function booted($callback) { $callback(); } }; }
     function abort($status, $message = '') { throw new \RuntimeException('HTTP ' . $status); }

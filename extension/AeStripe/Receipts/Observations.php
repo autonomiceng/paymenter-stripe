@@ -113,9 +113,21 @@ final class Observations
      * Two answers from Stripe can be saved in the other order. Every event is read again after its change, so the answer
      * asked for last knows all of them: a dispute keeps that time, and an answer asked for earlier changes and tells nothing.
      */
-    private static function askedNow(): int
+    public static function askedNow(): int
     {
         return (int) now()->getPreciseTimestamp();
+    }
+
+    /** Only the first claim of the receipt reaches here. Replays use the same keys and outcome rules. */
+    public function atSettlement($user, Invoice $invoice, ?Credit $credit, array $receipt, array $funds): void
+    {
+        foreach ($funds['refunds'] as $refund) {
+            self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $refund, EntryKind::Refund, $refund->payment_intent);
+        }
+        foreach ($funds['cases'] as $case) {
+            self::recordReceiptReversal($this->returns, $user, $invoice, $credit, $receipt, $case, EntryKind::Dispute, $case->payment_intent,
+                $this->settings->disputeFee(), $funds['asked']);
+        }
     }
 
     public function recordReceiptReversalEvent($object, EntryKind $kind, bool $scanning = false): void
@@ -308,6 +320,12 @@ final class Observations
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
         $facts = $kind === EntryKind::Dispute ? Disputes::recorded($user, $current, $latest, $key, $previous?->state, $state, $plan['dispute_losses'][$key], $disputeFee) : Disputes::settle((int) $user->id);
+        if ($current->status === Invoice::STATUS_CANCELLED && $state === 'won') {
+            $available = Money::display(max(0, $receipt['received_minor'] - $plan['worst']), $receipt['currency'], $current);
+            $bellText = "Dispute won on cancelled invoice $label. After refunds and holds, $available remains. Check whether the customer received the service before deciding what to return.";
+            $auditStep = $billId ? "$auditStep $bellText" : $bellText;
+            $entry->update(['reason' => $auditStep]);
+        }
         // The original invoice can carry its own loss; only another invoice bills it again.
         if ($event === 'Dispute lost' && ($facts['bill'] ?? $label) !== $label) $bellText .= ' Billed again on ' . $facts['bill'] . '.';
         if (isset($facts['kept_because'])) $bellText .= ' Still suspended: ' . $facts['kept_suspended'] . '. The payment was returned in full.';
@@ -434,7 +452,7 @@ final class Observations
         if ($billId) {
             $auditStep = $bellText;
             if (isset($bill['restored_credit'])) $auditStep .= ' Restored ' . $bill['restored_credit'] . ' in account credit.';
-            if ($details['needs_review']) {
+            if (isset($details['bill_paid_minor'])) {
                 $paid = Money::display($details['bill_paid_minor'], $receipt['currency'], $current);
                 $bellText = $paid . ' overpayment on invoice ' . ($bill['bill'] ?? Staff::invoiceLabel($current)) . '.';
                 $auditStep .= isset($bill['bill']) ? " Check invoice {$bill['bill']} and refund up to $paid if still owed."

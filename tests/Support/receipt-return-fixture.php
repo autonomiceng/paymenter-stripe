@@ -43,6 +43,16 @@ $setup = function ($amount = 2000, $total = 10, $currency = 'usd') use ($owner, 
         }
         public function request($verb, $path, $data, $request) {
             if ($path === '/payment_intents/' . $this->intent->id) return $this->intent;
+            if ($path === '/charges/ch_return' && ($data['expand'] ?? []) === ['refunds']) {
+                same('Check available money before locking the invoice', 0, DB::transactionLevel());
+                $refunds = array_filter($this->refunds, fn ($r) => ($r->payment_intent ?? null) === $this->intent->id);
+                $amount = array_sum(array_map(fn ($r) => $r->status === 'succeeded' ? $r->amount : 0, $refunds));
+                return (object) ['id' => 'ch_return', 'payment_intent' => $this->intent->id, 'customer' => $this->intent->customer,
+                    'currency' => $this->intent->currency, 'paid' => true, 'amount_captured' => $this->intent->amount_received,
+                    'amount_refunded' => $amount, 'refunded' => $amount === $this->intent->amount_received, 'disputed' => ($this->dispute->payment_intent ?? null) === $this->intent->id,
+                    'refunds' => ['data' => array_values($refunds), 'has_more' => false]];
+            }
+            if ($path === '/disputes' && isset($data['payment_intent'])) return ['data' => array_filter([$this->dispute]), 'has_more' => false];
             if ($path === '/charges/ch_return') return (object) ['id' => 'ch_return', 'payment_intent' => 'pi_return', 'refunded' => $this->intent->latest_charge->refunded ?? false, 'disputed' => $this->intent->latest_charge->disputed ?? false, 'customer' => 'cus_owner', 'currency' => $this->intent->currency];
             // Stripe withdraws the disputed amount when the dispute opens; a case with other entries sets its own.
             if ($this->dispute && $path === '/disputes/' . $this->dispute->id) return (object) ((array) $this->dispute + ['balance_transactions' => [disputeEntry(-$this->dispute->amount)]]);

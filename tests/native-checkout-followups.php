@@ -140,6 +140,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
             'payment_method' => 'pm_pay', 'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'payment_method_options' => ['card' => ['setup_future_usage' => 'off_session']],
             'metadata' => ['invoice_id' => $invoice->id, 'ae_stripe_gateway' => '1', 'ae_stripe_consent' => '1', 'ae_stripe_consent_version' => 'off_session_v3',
                 'ae_stripe_consent_at' => '1794071700'] + invoke($gateway, 'autoPayIntentConsent', $user, true)]));
+        $intent = StripeHttp::withCharge($intent);
         $methods['pm_pay'] = ['id' => 'pm_pay'] + $methods['pm_new'];
         $detachDown = true;
         Http::swap(new Illuminate\Http\Client\Factory); Http::preventStrayRequests();
@@ -182,6 +183,7 @@ if (in_array($case, ['transaction', 'checkout', 'pending-removing'], true)) {
             'authority' => ['services' => [$service->id], 'generation' => $gateway->autoPayGeneration($user)]]);
         $started = ['id' => 'pi_started', 'status' => 'succeeded', 'customer' => 'cus_fixture', 'payment_method' => 'pm_old', 'confirmation_method' => 'manual',
             'currency' => 'usd', 'amount' => 2000, 'amount_received' => 2000, 'metadata' => ['invoice_id' => $other->id, 'ae_stripe_gateway' => '1', 'ae_stripe_attempt' => 'checkout_started']];
+        $started = (array) StripeHttp::withCharge((object) $started);
         seedCheckoutCommand($other, ['key' => 'checkout_started', 'intent_id' => 'pi_started', 'agreement_id' => $old->id, 'card' => 'pm_old',
             'amount_minor' => 2000, 'by_customer' => true, 'state' => 'sent', 'step' => 1, 'sent_at' => time() - 700]);
         $sent = [];

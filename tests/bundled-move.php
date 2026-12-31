@@ -331,8 +331,9 @@ $GLOBALS['stripeHandler'] = function ($verb, $path, $data) use ($intent, &$renew
         'metadata' => (object) $data['metadata']] + $data);
     if ($verb === 'get' && $path === '/payment_intents/pi_renewal') return $renewal;
     if ($verb === 'get' && $path === '/payment_methods/pm_card') return nativeCard('pm_card');
+    if ($verb === 'get' && $path === '/charges/ch_renewal') return StripeHttp::charge($renewal);
     if ($verb === 'post' && $path === '/payment_intents/pi_renewal/confirm') {
-        return $renewal = (object) (['status' => 'succeeded', 'amount_received' => 2000] + (array) $intent('pi_renewal', (int) $renewal->metadata->invoice_id, 'succeeded', (array) $renewal->metadata) + (array) $renewal);
+        return $renewal = (object) (['status' => 'succeeded', 'amount_received' => 2000, 'latest_charge' => 'ch_renewal'] + (array) $intent('pi_renewal', (int) $renewal->metadata->invoice_id, 'succeeded', (array) $renewal->metadata) + (array) $renewal);
     }
     throw new RuntimeException('Unexpected Stripe request: ' . $verb . ' ' . $path);
 };

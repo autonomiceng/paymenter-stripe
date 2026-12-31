@@ -140,7 +140,7 @@ $cases['webhook-retry-exhaustion'] = ['seed' => fn () => $victimSeed(true), 'tim
             && DB::table('ae_stripe_receipts')->count() === 0 && DB::table('ae_stripe_receipt_entries')->count() === 0
             && DB::table('credits')->count() === 0 && DB::table('ae_stripe_transaction_methods')->count() === 0
             && DB::table('ae_stripe_payment_fees')->count() === 0 && !DB::table('lock_ballast')->where('id', 1)->exists()
-            && !$GLOBALS['stripeCalls'], 'An exhausted delivery changes no money and runs no provider work');
+            && $GLOBALS['stripeCalls'] === [['get', '/charges/ch_945']], 'An exhausted delivery changes no money and only reads the charge once');
         $armed = false;
         check($kernel->handle($request)->getStatusCode() === 200, 'A later redelivery settles after the lock conflict ends');
         check($kernel->handle($request)->getStatusCode() === 200, 'A duplicate redelivery acknowledges the settled payment');

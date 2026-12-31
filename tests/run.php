@@ -132,6 +132,7 @@ function feeIntentReply(array $balance): Closure {
     return fn ($verb, $path) => ['id' => basename($path), 'latest_charge' => ['balance_transaction' => $balance]];
 }
 function eventRequest($intent, $time = null, $type = 'payment_intent.succeeded', $apiVersion = StripeRequest::API_VERSION) {
+    if ($type === 'payment_intent.succeeded') $intent = StripeHttp::withCharge((object) $intent);
     if (str_starts_with($type, 'charge.')) $intent = (object) array_merge(['paid' => true, 'status' => 'succeeded'], (array) $intent);
     $body = json_encode(['api_version' => $apiVersion, 'type' => $type, 'data' => ['object' => $intent]]);
     $time ??= time();

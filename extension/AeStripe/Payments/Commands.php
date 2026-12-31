@@ -58,7 +58,7 @@ final class Commands
                     continue;
                 }
                 $intent = $creating ? $this->client->request('post', '/payment_intents', $attempt->request['create'], $attempt->key)
-                    : $this->client->request('get', '/payment_intents/' . $attempt->intent_id);
+                    : $this->client->request('get', '/payment_intents/' . $attempt->intent_id, ['expand' => ['latest_charge.refunds']]);
             } catch (RequestException $e) {
                 $error = $e->error;
                 if (!$error->unknown && $creating && !$error->accessRefused()) {
@@ -84,7 +84,8 @@ final class Commands
             if ($creating) $attempt->intent_id = $intent->id;
             if (!$reservation->earlier) return new CommandIntent($attempt, $intent, null);
             if ($creating) continue; // A replayed Create repeats its first answer: read the earlier intent fresh.
-            $outcome = $this->intents->observeIntent($invoice, $fact);
+            // This GET is fresh. A replayed Create or Confirm and a webhook can all carry older charges.
+            $outcome = $this->intents->observeIntent($invoice, $fact, expanded: true);
             if ($outcome === Outcome::Hold) Rules::paymentReconcileMessage();
             if ($outcome === Outcome::Paid || $outcome === Outcome::Funds) return new CommandIntent($attempt, $intent, $outcome);
             if ($outcome === Outcome::Declined || $outcome === Outcome::Released) {
