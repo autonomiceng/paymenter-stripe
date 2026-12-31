@@ -6,7 +6,7 @@ use App\Enums\InvoiceTransactionStatus;
 use App\Models\{Audit, Invoice, InvoiceTransaction, User};
 use Illuminate\Support\Facades\DB;
 use Paymenter\Extensions\Gateways\AeStripe\{CardLimits, ExtensionLocks};
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Refusals};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Attempt, Refusals, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Receipts\{Disputes, EntryKind, Ledger, Reversals};
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{Money, RefusedAccess, Settings};
 
@@ -34,6 +34,9 @@ final class NeedsStaff
     public const DISPUTE_WON = 'dispute_won_review';
     /** So many cards failed that customers who never paid can't use a new one until `until`. */
     public const NEW_CARDS = 'new_cards_paused';
+
+    /** Money at Stripe that isn't recorded here, or came back from a dispute. One row for all of an invoice's, until staff mark each resolved. */
+    public const REVIEWS = 'open_reviews';
 
     public const FRAUD_DAYS = 7;
     private const ORPHAN_DAYS = 7;
@@ -87,10 +90,10 @@ final class NeedsStaff
         return array_filter(array_map(self::facts(...), self::latest($event, $days)));
     }
 
-    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int}> */
+    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int, count?: int}> */
     public static function read(): array
     {
-        return [...self::access(), ...self::disputes(), ...self::wonDisputes(), ...self::charges(), ...self::fraud(), ...self::renewals(), ...self::newCards()];
+        return [...self::access(), ...self::disputes(), ...self::wonDisputes(), ...self::charges(), ...self::fraud(), ...self::renewals(), ...self::newCards(), ...self::reviews()];
     }
 
     private static function row(string $code, string $key, ?Invoice $invoice, ?string $amount, ?int $due = null, ?string $url = null): array
@@ -154,6 +157,15 @@ final class NeedsStaff
         $until = CardLimits::pausedUntil();
         $gateway = $until === null ? null : Settings::gatewayQuery()->first();
         return $gateway ? [self::row(self::NEW_CARDS, 'paused', null, null, url: url('/admin/gateways/' . $gateway->id . '/edit')) + ['until' => $until]] : [];
+    }
+
+    /** The key names the newest item, so another one on the same invoice is a new row and not one staff already set aside. */
+    private static function reviews(): array
+    {
+        $items = collect(Reviews::openItems())->groupBy('invoice_id');
+        $rows = [];
+        foreach (self::invoices($items->keys()) as $id => $invoice) $rows[] = self::row(self::REVIEWS, $id . ':' . $items[$id]->max('created_at'), $invoice, null) + ['count' => $items[$id]->count()];
+        return $rows;
     }
 
     private static function charges(): array

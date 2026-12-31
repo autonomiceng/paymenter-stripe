@@ -556,6 +556,17 @@ class AeStripe extends Gateway implements ReceiptOwner, SavedCardOwner
         Reversals::resolveReceiptReversal($invoice, $paymentId, $id, $kind, $reviewKey, $note);
     }
 
+    /** What staff settle by hand on this invoice, oldest first. @return list<array{key: string, words: string, url: ?string, since: int}> */
+    public function openReviews(Invoice $invoice): array
+    {
+        return Payments\Reviews::openOn($invoice);
+    }
+
+    public function resolveReview(Invoice $invoice, string $key, string $note): void
+    {
+        Payments\Reviews::resolveItem($invoice, $key, $note);
+    }
+
     public function chargeAccepted(Invoice $invoice, $amount, BillingAgreement $billingAgreement, bool $requireAutoPay = false, ?array $autoPayConsent = null)
     {
         return (bool) $this->charges->chargeAccepted($invoice, $amount, $billingAgreement, $requireAutoPay, $autoPayConsent);

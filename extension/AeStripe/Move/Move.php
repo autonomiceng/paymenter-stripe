@@ -228,7 +228,7 @@ final class Move
             if (self::openCheckout($intent)) {
                 PaymentLock::withPaymentLock($invoice, fn ($user, $current) => Reviews::recordPaymentReview($current, $intent,
                     'Unfinished Stripe checkout ' . $intent->id,
-                    'Verify the customer, amount and currency in Stripe before cancelling or recording this payment.', unfinishedCheckout: true));
+                    Reviews::CHECK_CHECKOUT, unfinishedCheckout: true));
                 yield 'Review an unfinished checkout on invoice ' . ($invoice->number ?: $invoice->id) . '.';
             } elseif (IntentRead::classify($intent) === IntentRead::Succeeded && !isset($intent->metadata->ae_stripe_gateway)
                 && ($intent->metadata->invoice_id ?? null) === $id) {

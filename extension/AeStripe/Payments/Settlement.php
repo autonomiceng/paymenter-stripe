@@ -42,7 +42,7 @@ final class Settlement
         if ($closed) Log::warning('AeStripe payment received for nonpending invoice', ['invoice_id' => $invoice->id]);
         $excess = self::excess($invoice, $intent, $funding);
         if ($funding['invalid'] ?? false) {
-            Reviews::recordPaymentReview($invoice, $intent, 'inconsistent payment return evidence');
+            Reviews::recordPaymentReview($invoice, $intent, Reviews::RETURN_EVIDENCE);
             $excess = 0;
         } elseif (!$closed && ($invoice->status === 'paid' || $excess > 0)) {
             Log::warning('AeStripe payment received for paid invoice', ['invoice_id' => $invoice->id]);

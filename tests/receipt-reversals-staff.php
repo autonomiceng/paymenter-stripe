@@ -59,6 +59,7 @@ try {
 // A Stripe refund on a payment the bundled gateway took before the move: claimed once when it matches, else one staff notice.
 $bundled = Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => true]);
 $bundled->delete();
+DB::table('ae_stripe_payment_reviews')->delete(); // The losses above left theirs on the same invoice.
 foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
     [$i, $s] = $setup(2000, 20);
     $i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
@@ -72,8 +73,33 @@ foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
         : payments()['810:pi_return']['gateway'] === null && $refunded() === 0.0 && !audits() && !$returns()
             && !DB::table('ae_stripe_receipts')->exists() && $titles === ['Stripe refund not recorded'] && notices()[0]['user_id'] === 99,
         $claimed ? 'A matching refund on a pre-move payment is claimed and recorded once' : 'A mismatched refund on a pre-move payment records nothing and tells staff once');
+    $open = fn (): array => collect($gateway->openReviews($i->fresh()))->pluck('key')->sort()->values()->all();
+    same('Staff settle a refund that was not recorded, and it is listed once', $claimed ? [] : ['refund:re_premove'], $open());
 }
+$asks = fn (): array => array_map(fn (array $row): array => [$row['invoice_id'], $row['count']], array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews')));
+$viewer = auth()->user();
+rejects(fn () => $gateway->resolveReview($i, 'refund:re_premove', 'Recorded'), 'HTTP 403');
+auth()->login(User::find(99));
+$money = [payments(), credits(), $refunded(), count($s->posts)];
+$gateway->resolveReview($i, 'refund:re_premove', 'Recorded on the invoice'); $gateway->resolveReview($i, 'refund:re_premove', 'Pressed twice');
+same('Mark resolved moves no money and is recorded once', [$money, [], [], 1], [[payments(), credits(), $refunded(), count($s->posts)], $open(), $asks(), App\Models\Audit::where('event', 'ae_stripe_review_resolved')->count()]);
+$gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
+$s->refunds['foreign'] = (object) (['id' => 're_second'] + (array) $s->refunds['foreign']);
+$gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created'));
+same('A repeated event does not open it again, and another refund is a new item', ['refund:re_second'], $open());
+
+// A payment this gateway did not start: staff record it, or settle it elsewhere and say so.
+$foreignPayment = fn (string $id) => $gateway->webhook(eventRequest((object) (['id' => $id, 'metadata' => (object) ['invoice_id' => '810']] + (array) $s->intent)));
+foreach (['pi_foreign', 'pi_foreign', 'pi_elsewhere'] as $id) $foreignPayment($id);
+same('An invoice has one row for all it has open', [[[810, 3]], ['pi_elsewhere', 'pi_foreign', 'refund:re_second']], [$asks(), $open()]);
+$i->transactions()->create(['amount' => 5, 'transaction_id' => 'pi_foreign', 'status' => 'succeeded']);
+same('It ends once staff record the payment', ['pi_elsewhere', 'refund:re_second'], $open());
+$gateway->resolveReview($i, 'pi_elsewhere', 'Refunded in Stripe'); $foreignPayment('pi_elsewhere');
+same('A payment staff settled is neither listed nor recorded later', [['refund:re_second'], false], [$open(), InvoiceTransaction::where('transaction_id', 'pi_elsewhere')->exists()]);
+auth()->logout();
+if ($viewer) auth()->login($viewer);
 // A pre-move payment already partly refunded is never claimed: its dispute opening and later loss each tell staff once.
+DB::table('ae_stripe_payment_reviews')->delete();
 [$i, $s] = $setup(2000, 20);
 $i->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'refunded_amount' => 5, 'transaction_id' => 'pi_return', 'status' => 'succeeded']);
 $s->intent->metadata = (object) ['invoice_id' => '810'];
@@ -88,5 +114,6 @@ check($openingRecipients === [99] && array_column(notices(), 'user_id') === [99,
     && payments()['810:pi_return']['gateway'] === null && $refunded() === 5.0 && !$returns()
     && array_unique(array_column(audits(), 'event')) === ['ae_stripe_other_dispute'] && !DB::table('ae_stripe_receipts')->exists(),
     'A lost dispute on an unclaimed pre-move payment tells staff apart from its opening, once across retries, and records nothing');
-same('A dispute without a receipt waits for a reply until it is decided', [[['dispute_reply_due', 'dp_premove', '$15.00', $i->id, true, true]], []], [$owed, $gateway::needsStaff()]);
+same('A dispute without a receipt waits for a reply until it is decided, and its loss for staff to settle it', [[['dispute_reply_due', 'dp_premove', '$15.00', $i->id, true, true]], ['open_reviews'], ['dispute:dp_premove']],
+    [$owed, array_column($gateway::needsStaff(), 'code'), array_column($gateway->openReviews($i), 'key')]);
 $bundled->forceDelete();

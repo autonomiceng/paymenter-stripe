@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe\Receipts;
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Stripe\{IntentRead, RefundRead, Money, DisputeRead, Client, ErrorRead, RequestException, Settings, Turn};
 use Paymenter\Extensions\Gateways\AeStripe\Payments\PaymentLock;
-use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees};
+use Paymenter\Extensions\Gateways\AeStripe\Payments\{Settlement, Fees, Reviews};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\{NeedsStaff, Staff};
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
 use Paymenter\Extensions\Gateways\AeStripe\BundledGateway;
@@ -279,6 +279,9 @@ final class Observations
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         $lost = $kind === EntryKind::Dispute && DisputeRead::classify($latest) === DisputeRead::Lost;
         $what = $lost ? 'lost dispute' : $kind->value;
+        // An undecided dispute has its reply to send, and its loss is an item of its own.
+        if ($lost || $kind === EntryKind::Refund) Reviews::openItem($invoice, $kind->value . ':' . $latest->id, "Stripe reported a $what of "
+            . Money::display($latest->amount, $latest->currency, $invoice) . ' that is not recorded here. ' . self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $kind->value]);
         $notify = fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
             Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
@@ -318,6 +321,8 @@ final class Observations
         $details = Reversals::receiptReversalDetails($user, $current, $receipt, (object) ($values + ['credit_id' => null]), $credit);
         $label = Staff::invoiceLabel($current);
         [$event, $auditStep, $bellText, $failedReview] = self::reversalWords($current, $receipt, $latest, $kind, $state, $minor, $details, $label, $billId, $bill, $returned, $previous);
+        // Named by the loss that is left: Stripe can give more of it back later.
+        if ($returned) Reviews::openItem($current, "returned:$id:$minor", $bellText);
         $values['reason'] = $auditStep;
         Ledger::receiptEntries()->upsert($values, ['payment_intent_id', 'kind', 'allocation_key']);
         $plan ??= Settlement::project($current, $receipt, $key);
