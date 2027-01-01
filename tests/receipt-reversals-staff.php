@@ -88,11 +88,12 @@ $s->refunds['foreign'] = (object) (['id' => 're_second', 'status' => 'pending'] 
 $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created'));
 same('A repeated event does not open it again, and another refund is a new item', [['refund:re_second:0'], [[810, 1, 'refund']]], [$open(), $asks()]);
 // Staff looked while it was pending. Each later state asks once more, in place of the one before.
-$seen = [];
-$turns = function (string $status) use ($gateway, $s, $open, &$seen): void {
+$seen = $rows = [];
+$turns = function (string $status) use ($gateway, $s, $open, &$seen, &$rows): void {
     $s->refunds['foreign']->status = $status;
     foreach ([1, 2] as $delivery) $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
     $seen[] = [$status, $open()];
+    $rows[] = array_column(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews'), 'key')[0] ?? null;
 };
 $gateway->resolveReview($i, 'refund:re_second:0', 'Still pending'); $told = count(notices());
 foreach (['pending', 'succeeded', 'pending'] as $reported) $turns($reported);
@@ -101,6 +102,7 @@ $gateway->resolveReview($i, 'refund:re_second:1', 'Recorded');
 foreach (['succeeded', 'failed', 'succeeded'] as $reported) $turns($reported);
 same('A refund staff settled while pending comes back once when it succeeds, and once when it then fails', [[['pending', []], ['succeeded', ['refund:re_second:1']], ['pending', ['refund:re_second:1']],
     ['succeeded', []], ['failed', ['refund:re_second:2']], ['succeeded', ['refund:re_second:2']]], $told + 2], [$seen, count(notices())]);
+check(count(array_unique(array_filter($rows))) === 2 && $rows[1] === $rows[2] && $rows[4] === $rows[5], 'Each state is a row of its own, also within one second');
 
 // A payment this gateway did not start: staff record it, or settle it elsewhere and say so.
 $foreignPayment = fn (string $id) => $gateway->webhook(eventRequest((object) (['id' => $id, 'metadata' => (object) ['invoice_id' => '810']] + (array) $s->intent)));
@@ -135,4 +137,8 @@ check($openingRecipients === [99] && array_column(notices(), 'user_id') === [99,
     'A lost dispute on an unclaimed pre-move payment tells staff apart from its opening, once across retries, and records nothing');
 same('A dispute without a receipt waits for a reply until it is decided, and its loss for staff to settle it', [[['dispute_reply_due', 'dp_premove', '$15.00', $i->id, true, true]], ['open_reviews'], ['dispute:dp_premove']],
     [$owed, array_column($gateway::needsStaff(), 'code'), array_column($gateway->openReviews($i), 'key')]);
+$s->dispute->id = 'dp_stale';
+Paymenter\Extensions\Gateways\AeStripe\Notices\NeedsStaff::keep('ae_stripe_other_dispute', 'dp_stale', [], (time() + 60) * 1000000, fn () => null);
+$gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
+same('A loss read before a newer answer that was kept asks nobody', ['dispute:dp_premove'], array_column($gateway->openReviews($i), 'key'));
 $bundled->forceDelete();

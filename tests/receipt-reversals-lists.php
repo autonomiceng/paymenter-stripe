@@ -155,6 +155,8 @@ foreach ([973, 974] as $id) {
 same('A renewal whose tries a later look at its payment ended needs staff', [[973, '$20.00'], [974, '$20.00']], $row('renewal_stopped'));
 $since = array_column(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'renewal_stopped'), 'since', 'invoice_id');
 check(array_keys($since) === [973, 974] && abs(min($since) - time()) < 60, 'A host can tell when Auto Pay gave up: ' . json_encode($since));
+DB::table('ae_stripe_outbox')->where('source', hash('sha256', 'pi_973'))->update(['state' => 'skipped', 'sent_at' => 100]);
+same('A notice nobody could get tells nobody', [null], array_values(array_column(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['invoice_id'] === 973), 'since')));
 App\Helpers\ExtensionHelper::addPayment(Invoice::find(973), null, 20, null, 'transfer');
 same('It ends once the invoice is paid another way', [[974, '$20.00']], $row('renewal_stopped'));
 

@@ -167,7 +167,8 @@ final class NeedsStaff
         $rows = [];
         foreach (self::invoices($items->keys()) as $id => $invoice) {
             $kinds = $items[$id]->map(fn (object $item): string => Reviews::kind($item->intent_id))->unique();
-            $rows[] = self::row(self::REVIEWS, $id . ':' . $items[$id]->max('created_at'), $invoice, null)
+            $newest = $items[$id]->last();
+            $rows[] = self::row(self::REVIEWS, "$id:$newest->created_at:$newest->intent_id", $invoice, null)
                 + ['count' => $items[$id]->count(), 'kind' => $kinds->count() === 1 ? $kinds->first() : null];
         }
         return $rows;

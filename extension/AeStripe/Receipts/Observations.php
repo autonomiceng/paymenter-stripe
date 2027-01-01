@@ -290,13 +290,15 @@ final class Observations
         $next = self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $what];
         $reason = "Stripe reported a $what of " . Money::display($latest->amount, $latest->currency, $invoice) . " that is not recorded here. $next";
         if ($kind === EntryKind::Refund && !Reviews::openRefund($invoice, $latest->id, $step, $reason)) return false;
-        // An undecided dispute has its reply to send, and its loss is an item of its own.
-        if ($lost) Reviews::openItem($invoice, $kind->value . ':' . $latest->id, $reason);
-        $notify = fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id . ($step ? ":$step" : '')],
-            Staff::staffPaymentNotices('invoice', [
-                'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
-                'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), $next),
-            ]));
+        $notify = function () use ($invoice, $kind, $latest, $lost, $step, $what, $next, $reason): void {
+            // An undecided dispute has its reply to send, and its loss is an item of its own.
+            if ($lost) Reviews::openItem($invoice, $kind->value . ':' . $latest->id, $reason);
+            Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id . ($step ? ":$step" : '')],
+                Staff::staffPaymentNotices('invoice', [
+                    'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
+                    'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), $next),
+                ]));
+        };
         if ($kind === EntryKind::Dispute) self::keepReplyDue($latest, $invoice, $asked, $notify);
         else $notify();
         return false;
