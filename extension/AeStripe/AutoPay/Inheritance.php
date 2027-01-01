@@ -113,6 +113,6 @@ final class Inheritance
         $previous = function_exists('Livewire\\store') ? \Livewire\store($component)->get('aeStripePendingState') : null;
         $context?->addMemo('aeStripePendingState', $hash);
         if (!$states || $previous === $hash) return;
-        $component->notify("Auto Pay isn't on yet. You can still pay invoices manually.", 'warning');
+        $component->notify("Auto Pay isn't on yet for a new service, so its invoices aren't charged automatically.", 'warning');
     }
 }
