@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\{Auth, DB};
 use Paymenter\Extensions\Gateways\AeStripe\ExtensionLocks;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Staff;
 use Paymenter\Extensions\Gateways\AeStripe\Notices\Outbox;
+use Paymenter\Extensions\Gateways\AeStripe\Receipts\EntryKind;
 
 /**
  * Payments that wait for staff: the attempt hold, the review records and their staff notices. A review stays open until staff mark it
@@ -87,6 +88,14 @@ final class Reviews
         $recorded = InvoiceTransaction::whereIn('transaction_id', $open->pluck('intent_id'))->where('status', 'succeeded')->pluck('transaction_id')->all();
         return $open->reject(fn (object $item): bool => in_array($item->intent_id, $held, true)
             || $item->reason !== self::RETURN_EVIDENCE && in_array($item->intent_id, $recorded, true))->values()->all();
+    }
+
+    /** What an item is about: `payment`, `refund` or `dispute`. */
+    public static function kind(string $key): string
+    {
+        return match (strstr($key, ':', true)) {
+            EntryKind::Refund->value => EntryKind::Refund->value, EntryKind::Dispute->value, 'returned' => EntryKind::Dispute->value, default => 'payment',
+        };
     }
 
     /** An invoice's open items in words, each with its payment's page at Stripe if it is about one. @return list<array{key: string, words: string, url: ?string, since: int}> */

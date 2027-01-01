@@ -90,7 +90,7 @@ final class NeedsStaff
         return array_filter(array_map(self::facts(...), self::latest($event, $days)));
     }
 
-    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int, count?: int}> */
+    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int, count?: int, kind?: ?string, paid_again?: bool}> */
     public static function read(): array
     {
         return [...self::access(), ...self::disputes(), ...self::wonDisputes(), ...self::charges(), ...self::fraud(), ...self::renewals(), ...self::newCards(), ...self::reviews()];
@@ -131,7 +131,7 @@ final class NeedsStaff
         $won = Reversals::wonReviews();
         $invoices = self::invoices(array_column($won, 'invoice_id'));
         return array_map(fn (object $case): array => self::row(self::DISPUTE_WON, $case->dispute_id, $invoice = $invoices[$case->invoice_id],
-            Money::display((int) $case->amount_minor, $case->currency_code, $invoice)), $won);
+            Money::display((int) $case->amount_minor, $case->currency_code, $invoice)) + ['paid_again' => $case->paid_again], $won);
     }
 
     /** Until the invoice is paid or closed. A payment on its way may still pay it. */
@@ -164,7 +164,11 @@ final class NeedsStaff
     {
         $items = collect(Reviews::openItems())->groupBy('invoice_id');
         $rows = [];
-        foreach (self::invoices($items->keys()) as $id => $invoice) $rows[] = self::row(self::REVIEWS, $id . ':' . $items[$id]->max('created_at'), $invoice, null) + ['count' => $items[$id]->count()];
+        foreach (self::invoices($items->keys()) as $id => $invoice) {
+            $kinds = $items[$id]->map(fn (object $item): string => Reviews::kind($item->intent_id))->unique();
+            $rows[] = self::row(self::REVIEWS, $id . ':' . $items[$id]->max('created_at'), $invoice, null)
+                + ['count' => $items[$id]->count(), 'kind' => $kinds->count() === 1 ? $kinds->first() : null];
+        }
         return $rows;
     }
 

@@ -241,7 +241,7 @@ final class Reversals
 
     /**
      * Read-only: won disputes whose money staff must still settle, until they mark each resolved. The invoice was cancelled
-     * meanwhile, or the customer had paid the loss again. @return list<object> dispute_id, invoice_id, currency_code and amount_minor: what was paid again, else what was disputed
+     * meanwhile, or the customer had paid the loss again. @return list<object> dispute_id, invoice_id, currency_code, paid_again and amount_minor: what was paid again, else what the bank gave back
      */
     public static function wonReviews(): array
     {
@@ -251,7 +251,8 @@ final class Reversals
         $reviews = self::invoiceReversalReviewsFor(Invoice::findMany($won->pluck('invoice_id')->unique()), [EntryKind::Dispute]);
         return $won->filter(function (object $row) use ($reviews): bool {
             $review = $reviews[$row->invoice_id][EntryKind::Dispute->value . ':' . $row->dispute_id] ?? null;
-            if (isset($review['bill_paid_minor'])) $row->amount_minor = $review['bill_paid_minor'];
+            $row->paid_again = isset($review['bill_paid_minor']);
+            if ($row->paid_again) $row->amount_minor = $review['bill_paid_minor'];
             return $review['needs_review'] ?? false;
         })->values()->all();
     }

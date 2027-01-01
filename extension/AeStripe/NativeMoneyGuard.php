@@ -5,7 +5,7 @@ namespace Paymenter\Extensions\Gateways\AeStripe;
 use Paymenter\Extensions\Gateways\AeStripe\Payments\Settlement;
 
 use App\Admin\Resources\InvoiceResource\RelationManagers\TransactionsRelationManager;
-use App\Admin\Resources\InvoiceResource\Pages\EditInvoice;
+use App\Admin\Resources\InvoiceResource\Pages\{EditInvoice, ViewInvoice};
 use App\Admin\Resources\CurrencyResource\Pages\EditCurrency;
 use App\Admin\Resources\UserResource\Pages\EditUser;
 use App\Models\{Currency, Gateway, Invoice, InvoiceTransaction, User};
@@ -205,7 +205,7 @@ final class NativeMoneyGuard
 
     private static function refuseStatus(string $message): never
     {
-        if (\Livewire\Livewire::current() instanceof EditInvoice) {
+        if (($page = \Livewire\Livewire::current()) instanceof EditInvoice || $page instanceof ViewInvoice) {
             Notification::make()->title('Change refused')->body($message)->danger()->send();
             throw (new \Filament\Support\Exceptions\Halt)->rollBackDatabaseTransaction();
         }

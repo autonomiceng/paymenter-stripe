@@ -159,6 +159,11 @@ same('It ends once the invoice is paid another way', [[974, '$20.00']], $row('re
 // A won dispute asks what to give back when its loss was paid again, or its invoice was cancelled, until staff mark it resolved.
 $won = fn (): array => array_values(array_filter($row('dispute_won_review'), fn (array $row): bool => $row[0] < 920));
 same('Staff decide what goes back of a won dispute that was paid again', [[$ids['won'][0], '$20.00'], [$ids['won on its own bill'][0], '$35.00']], $won());
+nativeInvoice(975); $pay(975, 2000, 'pi_975'); $dispute('pi_975', 2000, 'needs_response');
+Invoice::find(975)->update(['status' => 'cancelled']); $dispute('pi_975', 2000, 'won');
+same('The amount says whose money it is: the bank gave it back, or the customer paid it again', [[$ids['won'][0], '$20.00', true], [$ids['won on its own bill'][0], '$35.00', true], [975, '$20.00', false]],
+    array_values(array_map(fn (array $row): array => [$row['invoice_id'], $row['amount'], $row['paid_again']],
+        array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'dispute_won_review' && ($row['invoice_id'] < 920 || $row['invoice_id'] === 975)))));
 $viewer = auth()->user();
 auth()->login($staff);
 $case = Invoice::find($ids['won'][0]);

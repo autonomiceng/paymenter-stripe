@@ -76,7 +76,7 @@ foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
     $open = fn (): array => collect($gateway->openReviews($i->fresh()))->pluck('key')->sort()->values()->all();
     same('Staff settle a refund that was not recorded, and it is listed once', $claimed ? [] : ['refund:re_premove'], $open());
 }
-$asks = fn (): array => array_map(fn (array $row): array => [$row['invoice_id'], $row['count']], array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews')));
+$asks = fn (): array => array_map(fn (array $row): array => [$row['invoice_id'], $row['count'], $row['kind']], array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews')));
 $viewer = auth()->user();
 rejects(fn () => $gateway->resolveReview($i, 'refund:re_premove', 'Recorded'), 'HTTP 403');
 auth()->login(User::find(99));
@@ -86,12 +86,12 @@ same('Mark resolved moves no money and is recorded once', [$money, [], [], 1], [
 $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
 $s->refunds['foreign'] = (object) (['id' => 're_second'] + (array) $s->refunds['foreign']);
 $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created'));
-same('A repeated event does not open it again, and another refund is a new item', ['refund:re_second'], $open());
+same('A repeated event does not open it again, and another refund is a new item', [['refund:re_second'], [[810, 1, 'refund']]], [$open(), $asks()]);
 
 // A payment this gateway did not start: staff record it, or settle it elsewhere and say so.
 $foreignPayment = fn (string $id) => $gateway->webhook(eventRequest((object) (['id' => $id, 'metadata' => (object) ['invoice_id' => '810']] + (array) $s->intent)));
 foreach (['pi_foreign', 'pi_foreign', 'pi_elsewhere'] as $id) $foreignPayment($id);
-same('An invoice has one row for all it has open', [[[810, 3]], ['pi_elsewhere', 'pi_foreign', 'refund:re_second']], [$asks(), $open()]);
+same('An invoice has one row for all it has open', [[[810, 3, null]], ['pi_elsewhere', 'pi_foreign', 'refund:re_second']], [$asks(), $open()]);
 $i->transactions()->create(['amount' => 5, 'transaction_id' => 'pi_foreign', 'status' => 'succeeded']);
 same('It ends once staff record the payment', ['pi_elsewhere', 'refund:re_second'], $open());
 $gateway->resolveReview($i, 'pi_elsewhere', 'Refunded in Stripe'); $foreignPayment('pi_elsewhere');
