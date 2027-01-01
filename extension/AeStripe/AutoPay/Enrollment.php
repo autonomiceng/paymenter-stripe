@@ -19,7 +19,7 @@ final class Enrollment
 {
     private const CARD_PICK_WHILE_ON = 'Auto Pay was turned on for this account with another card. Reload the page to change the Auto Pay card.';
 
-    private const CARD_UNCHECKED = 'Stripe is unavailable. Your Auto Pay card did not change. Try again.';
+    private const CARD_UNCHECKED = 'Your Auto Pay card did not change. Try again.';
 
     /**
      * On with the chosen card: links every recurring service to it, stores the consent and queues the "Auto Pay is on"

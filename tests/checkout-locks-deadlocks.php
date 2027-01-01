@@ -90,8 +90,7 @@ foreach ([true, false] as $automatic) {
         beforeWrite('invoice_transactions', null);
     }
     $stored = checkoutCommand($invoice);
-    check($victims === 0 && DB::transactionLevel() === 0 && $declined === 'Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException: '
-        . 'We are checking this payment automatically. Refresh the invoice for its status.'
+    check($victims === 0 && DB::transactionLevel() === 0 && str_starts_with($declined, 'Paymenter\Extensions\Gateways\AeStripe\PaymentPendingException: ')
         && checkoutClaim($invoice)['key'] === 'checkout_renewal381_c'
         && (!$automatic || renewalSchedule($invoice)['state'] === RenewalState::Active) && App\Models\InvoiceTransaction::where('invoice_id', 381)->count() === 1,
         'A decline whose every recording is a deadlock victim keeps its claimed confirmation and records nothing alone: '

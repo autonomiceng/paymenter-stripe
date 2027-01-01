@@ -96,7 +96,7 @@ final class SavedNotices
         $delivery = CardNoticeState::tryFrom($notice->state ?? '');
         $done = !$notice || $delivery === CardNoticeState::Shown;
         if ($delivery === CardNoticeState::Pending && $notice->backoff > 0) {
-            if (!\Livewire\store($component)->get('aeStripeNoticeDelay', false)) $component->notify('Saving your payment method is delayed. We will keep trying.', 'warning');
+            if (!\Livewire\store($component)->get('aeStripeNoticeDelay', false)) $component->notify("Your payment method may not be saved yet.", 'warning');
             $context?->addMemo('aeStripeNoticeDelay', true);
         }
         if ($delivery === CardNoticeState::Ready) {

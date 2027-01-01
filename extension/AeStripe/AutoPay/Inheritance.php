@@ -113,9 +113,6 @@ final class Inheritance
         $previous = function_exists('Livewire\\store') ? \Livewire\store($component)->get('aeStripePendingState') : null;
         $context?->addMemo('aeStripePendingState', $hash);
         if (!$states || $previous === $hash) return;
-        $message = $state === 'paused'
-            ? 'Auto Pay setup is paused. We will retry when card payments resume. You can still pay invoices manually.'
-            : 'Auto Pay setup is pending. We will retry automatically. You can still pay invoices manually.';
-        $component->notify($message, 'warning');
+        $component->notify("Auto Pay isn't on yet for a new service, so its invoices aren't charged automatically.", 'warning');
     }
 }

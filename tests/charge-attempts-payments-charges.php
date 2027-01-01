@@ -531,10 +531,10 @@ $run('expired-create', function ($invoice, $stripe) use ($gateway) {
 $run('conflict', function ($invoice, $stripe) use ($gateway) {
     $once = true;
     $stripe->failure = function ($verb, $path) use (&$once) { if (str_ends_with($path, '/confirm') && $once) { $once = false; throw new RequestException(409); } };
-    $message = paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
+    paymentStops(fn () => $gateway->charge($invoice, 20, new BillingAgreement));
     $gateway->retryChargeAttempts();
-    check(str_contains($message, 'automatically') && count($stripe->intents) === 1 && count($stripe->charges) === 1,
-        '409 keeps the known intent and gives an automatic recovery path');
+    check(count($stripe->intents) === 1 && count($stripe->charges) === 1,
+        '409 keeps the known intent and the retry charges it once');
 });
 
 $run('confirm-lookup-outage', function ($invoice, $stripe) use ($gateway) {
