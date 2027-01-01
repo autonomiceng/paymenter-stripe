@@ -268,6 +268,24 @@ foreach (['payment_intent' => 'pi_other', 'amount_refunded' => 1, 'disputed' => 
     same('Redelivery with complete evidence settles once', 'paid', $i->fresh()->status);
 }
 
+// Settlement records every refund and dispute it reads, so one it cannot trust stops the payment until Stripe's answer is complete.
+$won = (object) (['id' => 'du_odd', 'status' => 'won'] + (array) $early);
+foreach (['dispute listed twice' => ['disputes', [$won, $won]], 'dispute in another currency' => ['disputes', [(object) (['currency' => 'eur'] + (array) $won)]],
+    'loss without an amount' => ['disputes', [(object) (['status' => 'lost'] + (array) $won)]],
+    'failed refund without its charge' => ['refunds', [(object) (['status' => 'failed', 'charge' => null] + (array) $early)]]] as $name => [$list, $rows]) {
+    [$i, $s] = $setup(2000, 20);
+    $normal = $GLOBALS['stripeHandler'];
+    $GLOBALS['stripeHandler'] = function ($verb, $path, $data, $request) use ($normal, $list, $rows) {
+        if ($path === '/' . $list) return ['data' => $rows, 'has_more' => false];
+        $answer = $normal($verb, $path, $data, $request);
+        if ($path === '/charges/ch_return') [$answer->disputed, $answer->refunds] = [$list === 'disputes', ['data' => $list === 'refunds' ? $rows : [], 'has_more' => false]];
+        return $answer;
+    };
+    rejects(fn () => $deliver($s), 'HTTP 503');
+    check(!payments() && !DB::table('ae_stripe_receipts')->exists(), 'No posting on evidence we cannot trust: ' . $name);
+    $GLOBALS['stripeHandler'] = $normal;
+}
+
 foreach (['paid', 'cancelled'] as $closed) {
     [$i, $s] = $setup(2000, 20);
     DB::table('invoices')->where('id', $i->id)->update(['status' => $closed]);

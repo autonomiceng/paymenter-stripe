@@ -203,7 +203,8 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
             return $intent;
         }
         if ($path === '/charges/ch_review') return ['customer' => 'cus_owner', 'id' => 'ch_review', 'payment_intent' => $intent->id, 'amount_captured' => $intent->amount_received,
-            'currency' => 'usd', 'paid' => true, 'amount_refunded' => array_sum(array_column($refunds, 'amount')), 'disputed' => (bool) $disputes,
+            'currency' => 'usd', 'paid' => true, 'disputed' => (bool) $disputes,
+            'amount_refunded' => array_sum(array_column(array_filter($refunds, fn ($refund) => $refund['status'] !== 'failed'), 'amount')),
             'refunded' => false, 'refunds' => ['data' => $refunds, 'has_more' => false],
             'payment_method_details' => ['type' => 'card', 'card' => ['brand' => 'visa', 'last4' => '4242']]];
         if ($path === '/refunds' || $path === '/disputes') return ['data' => $path === '/refunds' ? $refunds : $disputes, 'has_more' => false];
@@ -515,12 +516,27 @@ class CustomInvoiceEditor extends App\Admin\Resources\InvoiceResource\Pages\Edit
     $page = $review()->call('checkStripe');
     same('Only the returned amount can be acknowledged', 2000, $page->get('checked')['refunded']);
     $refunds = [];
-    $disputes = [['id' => 'dp_review', 'payment_intent' => $intent->id, 'charge' => 'ch_review', 'status' => 'needs_response']];
+    $disputes = [['id' => 'dp_review', 'payment_intent' => $intent->id, 'charge' => 'ch_review', 'currency' => 'usd', 'amount' => 2000, 'status' => 'needs_response']];
     $page->call('confirm');
     $gateway->webhook(eventRequest($intent));
     check(checkoutCommand($invoice) && !$invoice->transactions()->exists() && $review()->call('checkStripe')->get('checked')['disputed'],
         'A dispute stops posting and invalidates a previous return decision');
-    $disputes = [];
+    // Evidence we cannot trust keeps the hold. Staff still see that Stripe reports a dispute, but never part of a loss as all of it.
+    $part = ['amount' => 500, 'status' => 'lost', 'balance_transactions' => [['amount' => -500, 'currency' => 'usd']]] + $disputes[0];
+    $won = ['status' => 'won'] + $disputes[0];
+    $seen = [];
+    foreach (['readable loss' => [$part], 'loss without an amount' => [$part, ['id' => 'dp_blank', 'balance_transactions' => []] + $part],
+        'listed twice' => [$won, $won], 'another charge' => [['charge' => 'ch_other'] + $won]] as $name => $disputes) {
+        $page = $review()->call('checkStripe');
+        $seen[$name] = [$page->get('checked')['result'], $page->get('checked')['disputed'] ?? null, $page->get('checked')['lost'] ?? null];
+    }
+    same('Staff see a dispute and only a loss that adds up', ['readable loss' => ['waiting', true, 500], 'loss without an amount' => ['waiting', true, null],
+        'listed twice' => ['waiting', true, null], 'another charge' => ['waiting', true, null]], $seen);
+    // Neither row took money and recovery records neither, so their odd fields must not keep the charge on hold for good.
+    $refunds = [['id' => 're_failed', 'payment_intent' => $intent->id, 'charge' => null, 'amount' => 2000, 'currency' => null, 'status' => 'failed']];
+    $disputes = [['currency' => 'eur', 'amount' => 1850] + $won];
+    same('A failed refund and a dispute won in another currency leave the charge payable', 'paid', $review()->call('checkStripe')->get('checked')['result']);
+    $refunds = $disputes = [];
     $page = $review()->call('checkStripe');
     $invoice->update(['status' => 'cancelled']);
     $page->call('confirm');
