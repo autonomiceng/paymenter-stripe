@@ -160,15 +160,18 @@ final class NeedsStaff
         return $gateway ? [self::row(self::NEW_CARDS, 'paused', null, null, url: url('/admin/gateways/' . $gateway->id . '/edit')) + ['until' => $until]] : [];
     }
 
-    /** The key names the newest item, so another one on the same invoice is a new row and not one staff already set aside. */
+    /**
+     * The key stands for every item of the newest second, so another one on the same invoice is a new row and not one staff
+     * already set aside. Settling an older item keeps the row.
+     */
     private static function reviews(): array
     {
         $items = collect(Reviews::openItems())->groupBy('invoice_id');
         $rows = [];
         foreach (self::invoices($items->keys()) as $id => $invoice) {
             $kinds = $items[$id]->map(fn (object $item): string => Reviews::kind($item->intent_id))->unique();
-            $newest = $items[$id]->last();
-            $rows[] = self::row(self::REVIEWS, "$id:$newest->created_at:$newest->intent_id", $invoice, null)
+            $newest = $items[$id]->where('created_at', $items[$id]->max('created_at'));
+            $rows[] = self::row(self::REVIEWS, "$id:" . sha1($newest->pluck('created_at', 'intent_id')->toJson()), $invoice, null)
                 + ['count' => $items[$id]->count(), 'kind' => $kinds->count() === 1 ? $kinds->first() : null];
         }
         return $rows;

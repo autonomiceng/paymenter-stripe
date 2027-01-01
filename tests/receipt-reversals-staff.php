@@ -141,4 +141,12 @@ $s->dispute->id = 'dp_stale';
 Paymenter\Extensions\Gateways\AeStripe\Notices\NeedsStaff::keep('ae_stripe_other_dispute', 'dp_stale', [], (time() + 60) * 1000000, fn () => null);
 $gateway->webhook(eventRequest($s->dispute, type: 'charge.dispute.closed'));
 same('A loss read before a newer answer that was kept asks nobody', ['dispute:dp_premove'], array_column($gateway->openReviews($i), 'key'));
+$rowKey = fn (): string => array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews'))[0]['key'];
+$item = (array) DB::table('ae_stripe_payment_reviews')->where('intent_id', 'dispute:dp_premove')->first();
+$rowKeys = [$rowKey()];
+foreach ([['dispute:' . str_repeat('a', 247), 0], ['dispute:older', -1]] as [$key, $later]) {
+    DB::table('ae_stripe_payment_reviews')->insert(['intent_id' => $key, 'created_at' => $item['created_at'] + $later] + $item);
+    $rowKeys[] = $rowKey();
+}
+check($rowKeys[0] !== $rowKeys[1] && $rowKeys[1] === $rowKeys[2] && strlen($rowKeys[1]) < 80, 'Another item of the same second is a new row, an older one is not, and a long name fits: ' . json_encode($rowKeys));
 $bundled->forceDelete();
