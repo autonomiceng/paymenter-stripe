@@ -68,7 +68,7 @@ final class Client
             $history = $this->paymentHistory('/refunds', $intent->id, 503);
         }
         foreach ($history as $refund) {
-            if (!self::matchesCharge($refund, $charge) || isset($refunds[$refund->id]) || $refund->amount > $intent->amount_received) return [];
+            if (self::trustedAmount($refund, $charge) === null || isset($refunds[$refund->id]) || $refund->amount > $intent->amount_received) return [];
             $refunds[$refund->id] = $refund;
             $status = RefundRead::classify($refund);
             if ($status === RefundRead::Succeeded) $refunded += $refund->amount;
@@ -80,9 +80,8 @@ final class Client
         $blocked = $possible === $intent->amount_received;
         if ($charge->disputed) {
             foreach ($this->paymentHistory('/disputes', $intent->id, 503) as $case) {
-                if (!self::matchesCharge($case, $charge) || isset($cases[$case->id]) || DisputeRead::refunded($case) && !$possible) return [];
                 $status = DisputeRead::classify($case);
-                if ($status === DisputeRead::Lost && DisputeRead::kept($case, $intent->currency) === null) return [];
+                if (self::trustedAmount($case, $charge, $status) === null || isset($cases[$case->id]) || DisputeRead::refunded($case) && !$possible) return [];
                 $cases[$case->id] = $case;
                 $blocked = $blocked || in_array($status, [DisputeRead::Open, DisputeRead::Lost], true) || DisputeRead::refunded($case);
             }
@@ -94,35 +93,48 @@ final class Client
     private static function matchesCharge(mixed $row, object $charge): bool
     {
         return ($row->charge ?? null) === $charge->id && ($row->payment_intent ?? null) === $charge->payment_intent
-            && ($row->currency ?? null) === $charge->currency && is_int($row->amount ?? null) && $row->amount > 0
-            && is_string($row->id ?? null) && preg_match('/^[a-zA-Z0-9_]+$/D', $row->id) && is_string($row->status ?? null) && $row->status !== '';
+            && is_string($row->id ?? null) && preg_match('/^[a-zA-Z0-9_]+$/D', $row->id);
     }
 
-    /** Outside locks. Keep the fresh charge for the normal transaction label. */
+    /** What one refund or dispute counts for, or null when the row cannot be trusted. A lost dispute counts what the bank kept. */
+    private static function trustedAmount(mixed $row, object $charge, ?DisputeRead $dispute = null): ?int
+    {
+        if (!self::matchesCharge($row, $charge) || ($row->currency ?? null) !== $charge->currency || !is_int($row->amount ?? null)
+            || $row->amount <= 0 || !is_string($row->status ?? null) || $row->status === '') return null;
+        return $dispute === DisputeRead::Lost ? DisputeRead::kept($row, $charge->currency) : $row->amount;
+    }
+
+    /**
+     * Outside locks. Keep the fresh charge for the normal transaction label. Unlike settlement, this records no refund or dispute, so
+     * a failed refund or the amount of a dispute closed without loss may be unusable. Refusing those could hold the charge for good.
+     */
     public function readHeldFunds(object $intent): array
     {
         if (!$charge = $this->capturedCharge($intent)) return [];
-        $id = $charge->id;
         $refunded = $lost = 0;
         $pending = $disputed = false;
         $refunds = $cases = [];
         foreach ($this->paymentHistory('/refunds', $intent->id) as $refund) {
             $status = RefundRead::classify($refund);
             if ($status->failed()) continue;
-            if (($refund->charge ?? null) !== $id || ($refund->payment_intent ?? null) !== $intent->id
-                || ($refund->currency ?? null) !== $intent->currency || !is_int($refund->amount ?? null)
-                || $refund->amount <= 0 || empty($refund->id) || isset($refunds[$refund->id])) return [];
+            if (self::trustedAmount($refund, $charge) === null || isset($refunds[$refund->id])) return [];
             $refunds[$refund->id] = $refund->amount;
             if ($status === RefundRead::Succeeded) $refunded += $refund->amount;
             else $pending = true;
         }
         foreach ($this->paymentHistory('/disputes', $intent->id) as $case) {
-            if (($case->charge ?? null) !== $id || ($case->payment_intent ?? null) !== $intent->id || empty($case->id)) return [];
             $status = DisputeRead::classify($case);
+            $closed = in_array($status->value, Disputes::CLOSED_WITHOUT_LOSS, true);
+            $amount = $closed ? 0 : self::trustedAmount($case, $charge, $status);
+            if ($amount === null || !self::matchesCharge($case, $charge) || isset($cases[$case->id])) {
+                // Staff still see that Stripe reports a dispute, but no loss we cannot add up.
+                [$disputed, $lost] = [true, null];
+                break;
+            }
             $cases[$case->id] = $status->value;
             if (DisputeRead::refunded($case) && !$refunded) $pending = true;
-            if (!in_array($status->value, Disputes::CLOSED_WITHOUT_LOSS, true)) $disputed = true;
-            if ($status === DisputeRead::Lost) $lost += DisputeRead::kept($case, $intent->currency) ?? 0;
+            if (!$closed) $disputed = true;
+            if ($status === DisputeRead::Lost) $lost += $amount;
         }
         $disputed = $disputed || $charge->disputed && !$cases;
         $pending = $pending || ($charge->amount_refunded ?? null) !== $refunded || ($charge->refunded ?? false) && !$refunded;
