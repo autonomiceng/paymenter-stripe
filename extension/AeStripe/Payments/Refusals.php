@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class Refusals
 {
+    /** The notices about a renewal Auto Pay gave up on. NeedsStaff reads them. */
+    public const MISSED = 'ae_stripe_missed_renewal';
+    public const REFUSED = 'ae_stripe_payment_refused';
+
     public const ACCESS_REFUSED = 'Stripe refused a request. Check the API key and its permissions.';
 
     public function __construct(private Settings $settings) {}
@@ -55,7 +59,7 @@ final class Refusals
     /** One staff notice per invoice, whether or not the missed first debit was reserved. */
     public static function queueMissedRenewalNotice($invoice): void
     {
-        Outbox::queuePaymentNotices(['kind' => 'ae_stripe_missed_renewal', 'source' => (string) $invoice->id],
+        Outbox::queuePaymentNotices(['kind' => self::MISSED, 'source' => (string) $invoice->id],
             Staff::staffPaymentNotices('invoice', [
                 'title' => 'Auto Pay missed the first payment',
                 'body' => 'The invoice is still unpaid and Auto Pay won’t try again. Check the invoice and contact the customer.',
@@ -88,8 +92,8 @@ final class Refusals
 
     private function queueRefusalNotice($invoice, string $reason, string $eventKey, ?string $staffReason = null): void
     {
-        $identity = ['kind' => 'ae_stripe_payment_refused', 'source' => $eventKey];
-        if (!Outbox::queued($identity)) Audit::create(['event' => 'ae_stripe_payment_refused', 'auditable_type' => $invoice->getMorphClass(),
+        $identity = ['kind' => self::REFUSED, 'source' => $eventKey];
+        if (!Outbox::queued($identity)) Audit::create(['event' => self::REFUSED, 'auditable_type' => $invoice->getMorphClass(),
             'auditable_id' => $invoice->id, 'old_values' => [], 'new_values' => ['notice_key' => hash('sha256', $eventKey . ':' . $reason), 'notice_source' => $eventKey]]);
         $notices = [['user_id' => $invoice->user_id, 'invoice_id' => $invoice->id, 'title' => 'Payment not completed',
             'body' => $reason, 'url' => route('invoices.show', $invoice)]];

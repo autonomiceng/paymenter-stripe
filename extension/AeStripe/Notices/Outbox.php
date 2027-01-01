@@ -22,6 +22,13 @@ final class Outbox
         return self::entries($identity)->exists();
     }
 
+    /** Which of these events staff were told about, delivered or not. @return array<string, ?int> by source, when the first notice reached somebody, or null while none did */
+    public static function staffTold(string $kind, iterable $sources): array
+    {
+        return DB::table('ae_stripe_outbox')->where('kind', $kind . ':staff')->whereIn('source', collect($sources)->map(strval(...)))->groupBy('source')
+            ->selectRaw('source, min(case when state = ? then sent_at end) as told', [OutboxState::Sent->value])->pluck('told', 'source')->map(fn ($told): ?int => $told === null ? null : (int) $told)->all();
+    }
+
     // Runs in the transaction recording the event. Delivery acquires only its own outbox row.
     public static function queuePaymentNotices(array $identity, array $notices): void
     {

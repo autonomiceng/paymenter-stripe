@@ -141,6 +141,7 @@ foreach (['before the close', 'after the close, bill unpaid', 'after the close, 
         same("Money given back $case is audited once and tells staff once", [$alerts + 1, $audited + 1], [count($told), count(audits())]);
         same("Money given back $case names the amount, and the bill unless it was cancelled", [true, $case !== 'after the close, bill cancelled'],
             [str_contains(end($told)['body'], '$40.00'), str_contains(end($told)['body'], $label)]);
+        same("Money given back $case is one item for staff to settle", ['returned:du_part:8000'], array_column(array_filter($gateway->openReviews($i->fresh()), fn (array $item): bool => str_contains($item['key'], 'du_part')), 'key'));
         same('The issued bill does not change by itself', $issued, [$bill->fresh()->total, $bill->fresh()->remaining]);
     }
     same("Refunded money given back $case: the books match Stripe", ['refunded' => 40.0, 'open_disputes' => 0.0, 'lost_disputes' => 80.0, 'net_received' => 0.0],
