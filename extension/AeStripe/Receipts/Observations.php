@@ -19,8 +19,11 @@ final class Observations
     private const UNMATCHED = 'Stripe reported a %s on invoice %s for a payment the bundled Stripe gateway took before the move. '
         . 'Its customer, currency or amount does not match the invoice, or a refund is already recorded on it, so nothing was recorded. '
         . 'Open the payment in Stripe. %s';
+    /** By what Stripe reported, as staff read it. */
     private const UNMATCHED_STEP = [
+        'pending refund' => 'Wait until Stripe shows it completed. Then record it on the invoice if the invoice does not have it yet.',
         EntryKind::Refund->value => 'Record the refund on the invoice only if Stripe shows it completed and the invoice does not have it yet.',
+        'failed refund' => 'The customer may not have their money. If the invoice shows this refund, correct it. Then check whether to refund them again.',
         EntryKind::Dispute->value => 'Answer the dispute in Stripe before its evidence deadline.',
         DisputeRead::Lost->value => 'Match the payment to this invoice. Check how much the bank took and any earlier refunds before adjusting the invoice.',
     ];
@@ -266,8 +269,8 @@ final class Observations
     }
 
     /**
-     * Claims a payment the bundled gateway took before the move, or tells staff once per refund or dispute that nothing
-     * was recorded, and once more when Stripe's copy of that dispute reads lost.
+     * Claims a payment the bundled gateway took before the move, or tells staff that nothing was recorded: once for each state
+     * of a refund, once for a dispute, and once more when Stripe's copy of that dispute reads lost.
      */
     private function claimBundled($user, Invoice $invoice, string $paymentId, object $intent, EntryKind $kind, object $latest, int $asked): bool
     {
@@ -278,14 +281,21 @@ final class Observations
             || Settlement::claimBundledReceipt($user, $invoice, $payment, $intent))) return true;
         Log::warning('AeStripe pre-move reversal not matched', ['invoice_id' => $invoice->id]);
         $lost = $kind === EntryKind::Dispute && DisputeRead::classify($latest) === DisputeRead::Lost;
-        $what = $lost ? 'lost dispute' : $kind->value;
+        $refund = RefundRead::classify($latest);
+        // How far a refund got. A dispute has no steps here.
+        [$what, $step] = match (true) {
+            $lost => ['lost dispute', 0], $kind === EntryKind::Dispute => [$kind->value, 0],
+            $refund === RefundRead::Succeeded => [$kind->value, 1], $refund->failed() => ['failed refund', 2], default => ['pending refund', 0],
+        };
+        $next = self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $what];
+        $reason = "Stripe reported a $what of " . Money::display($latest->amount, $latest->currency, $invoice) . " that is not recorded here. $next";
+        if ($kind === EntryKind::Refund && !Reviews::openRefund($invoice, $latest->id, $step, $reason)) return false;
         // An undecided dispute has its reply to send, and its loss is an item of its own.
-        if ($lost || $kind === EntryKind::Refund) Reviews::openItem($invoice, $kind->value . ':' . $latest->id, "Stripe reported a $what of "
-            . Money::display($latest->amount, $latest->currency, $invoice) . ' that is not recorded here. ' . self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $kind->value]);
-        $notify = fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id],
+        if ($lost) Reviews::openItem($invoice, $kind->value . ':' . $latest->id, $reason);
+        $notify = fn () => Outbox::queuePaymentNotices(['kind' => 'ae_stripe_premove_reversal' . ($lost ? ':lost' : ''), 'source' => $latest->id . ($step ? ":$step" : '')],
             Staff::staffPaymentNotices('invoice', [
                 'title' => 'Stripe ' . $what . ' not recorded', 'url' => Staff::adminInvoiceUrl($invoice),
-                'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), self::UNMATCHED_STEP[$lost ? DisputeRead::Lost->value : $kind->value]),
+                'body' => sprintf(self::UNMATCHED, $what, Staff::invoiceLabel($invoice), $next),
             ]));
         if ($kind === EntryKind::Dispute) self::keepReplyDue($latest, $invoice, $asked, $notify);
         else $notify();

@@ -12,7 +12,7 @@ use Paymenter\Extensions\Gateways\AeStripe\Receipts\EntryKind;
 
 /**
  * Payments that wait for staff: the attempt hold, the review records and their staff notices. A review stays open until staff mark it
- * resolved. It is keyed by its payment, or by `checkout:`, `refund:`, `dispute:` or `returned:` and what it is about.
+ * resolved. It is keyed by its payment, or by `checkout:`, `refund:`, `dispute:` or `returned:` and what it is about, a refund also by its state.
  */
 final class Reviews
 {
@@ -74,8 +74,24 @@ final class Reviews
     }
 
     /**
+     * A refund that couldn't be recorded, as one item for the state it is in: 0 pending, 1 completed, 2 failed. A further state
+     * replaces the item, resolved or not, and the same one again adds nothing. The caller holds the invoice lock.
+     *
+     * @return bool false when a further state is known, so this is a delayed read
+     */
+    public static function openRefund($invoice, string $id, int $step, string $reason): bool
+    {
+        $keys = array_map(fn (int $state): string => EntryKind::Refund->value . ":$id:$state", [0, 1, 2]);
+        $known = ExtensionLocks::currentRead(DB::table('ae_stripe_payment_reviews')->whereIn('intent_id', $keys))->pluck('intent_id')->all();
+        $reached = array_key_last(array_intersect($keys, $known)) ?? -1;
+        if ($reached >= 0 && $reached < $step) DB::table('ae_stripe_payment_reviews')->where('intent_id', $keys[$reached])->delete();
+        if ($reached < $step) self::openItem($invoice, $keys[$step], $reason);
+        return $reached <= $step;
+    }
+
+    /**
      * Read-only: the reviews staff haven't marked resolved, oldest first. One of a payment that wasn't recorded ends once staff
-     * record it, and one whose payment is on hold is settled with Check Stripe.
+     * record it, one of a checkout also once its payment has a review, and one whose payment is on hold is settled with Check Stripe.
      *
      * @return list<object> intent_id (its key), invoice_id, reason, created_at
      */
@@ -85,9 +101,12 @@ final class Reviews
             ->orderBy('created_at')->orderBy('intent_id')->get(['intent_id', 'invoice_id', 'reason', 'created_at']);
         if ($open->isEmpty()) return [];
         $held = Attempt::held()->pluck('intent_id')->filter()->all();
-        $recorded = InvoiceTransaction::whereIn('transaction_id', $open->pluck('intent_id'))->where('status', 'succeeded')->pluck('transaction_id')->all();
+        $payments = $open->pluck('intent_id')->map(self::paymentId(...));
+        $recorded = InvoiceTransaction::whereIn('transaction_id', $payments)->where('status', 'succeeded')->pluck('transaction_id')->all();
+        $reviewed = DB::table('ae_stripe_payment_reviews')->whereIn('intent_id', $payments)->pluck('intent_id')->all();
         return $open->reject(fn (object $item): bool => in_array($item->intent_id, $held, true)
-            || $item->reason !== self::RETURN_EVIDENCE && in_array($item->intent_id, $recorded, true))->values()->all();
+            || $item->reason !== self::RETURN_EVIDENCE && in_array(self::paymentId($item->intent_id), $recorded, true)
+            || self::ofCheckout($item->intent_id) && in_array(self::paymentId($item->intent_id), $reviewed, true))->values()->all();
     }
 
     /** What an item is about: `payment`, `refund` or `dispute`. */
@@ -102,18 +121,18 @@ final class Reviews
     public static function openOn(Invoice $invoice): array
     {
         return array_map(function (object $item): array {
-            $checkout = str_starts_with($item->intent_id, self::checkoutKey(''));
+            $checkout = self::ofCheckout($item->intent_id);
             $payment = $checkout || !str_contains($item->intent_id, ':');
             $next = match (true) {
                 !$payment => '', $checkout => self::CHECK_CHECKOUT,
                 str_starts_with($item->reason, strstr(self::UNRECORDED, '%', true)) => self::CHECK_UNRECORDED, default => self::REFUND_OR_CREDIT,
             };
             return ['key' => $item->intent_id, 'words' => $payment ? ucfirst($item->reason) . '. ' . $next : $item->reason,
-                'url' => $payment ? Staff::paymentUrl($checkout ? substr($item->intent_id, strlen(self::checkoutKey(''))) : $item->intent_id) : null, 'since' => (int) $item->created_at];
+                'url' => $payment ? Staff::paymentUrl(self::paymentId($item->intent_id)) : null, 'since' => (int) $item->created_at];
         }, self::openItems($invoice->id));
     }
 
-    /** Staff settled it by hand. This moves no money, and a payment marked here is never recorded by itself later. */
+    /** Staff settled it by hand. This moves no money, and a payment marked here is never recorded by itself later. A checkout that succeeds later is a new item. */
     public static function resolveItem(Invoice $invoice, string $key, string $note): void
     {
         $actor = Auth::user();
@@ -153,6 +172,16 @@ final class Reviews
     private static function checkoutKey(string $intentId): string
     {
         return 'checkout:' . $intentId;
+    }
+
+    private static function ofCheckout(string $key): bool
+    {
+        return str_starts_with($key, self::checkoutKey(''));
+    }
+
+    private static function paymentId(string $key): string
+    {
+        return self::ofCheckout($key) ? substr($key, strlen(self::checkoutKey(''))) : $key;
     }
 
     public static function checkoutReviewed(string $intentId, int $invoiceId): bool

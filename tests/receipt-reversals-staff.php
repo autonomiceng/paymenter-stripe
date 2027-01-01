@@ -74,28 +74,47 @@ foreach (['cus_owner' => true, 'cus_other' => false] as $customer => $claimed) {
             && !DB::table('ae_stripe_receipts')->exists() && $titles === ['Stripe refund not recorded'] && notices()[0]['user_id'] === 99,
         $claimed ? 'A matching refund on a pre-move payment is claimed and recorded once' : 'A mismatched refund on a pre-move payment records nothing and tells staff once');
     $open = fn (): array => collect($gateway->openReviews($i->fresh()))->pluck('key')->sort()->values()->all();
-    same('Staff settle a refund that was not recorded, and it is listed once', $claimed ? [] : ['refund:re_premove'], $open());
+    same('Staff settle a refund that was not recorded, and it is listed once', $claimed ? [] : ['refund:re_premove:1'], $open());
 }
 $asks = fn (): array => array_map(fn (array $row): array => [$row['invoice_id'], $row['count'], $row['kind']], array_values(array_filter($gateway::needsStaff(), fn (array $row): bool => $row['code'] === 'open_reviews')));
 $viewer = auth()->user();
-rejects(fn () => $gateway->resolveReview($i, 'refund:re_premove', 'Recorded'), 'HTTP 403');
+rejects(fn () => $gateway->resolveReview($i, 'refund:re_premove:1', 'Recorded'), 'HTTP 403');
 auth()->login(User::find(99));
 $money = [payments(), credits(), $refunded(), count($s->posts)];
-$gateway->resolveReview($i, 'refund:re_premove', 'Recorded on the invoice'); $gateway->resolveReview($i, 'refund:re_premove', 'Pressed twice');
+$gateway->resolveReview($i, 'refund:re_premove:1', 'Recorded on the invoice'); $gateway->resolveReview($i, 'refund:re_premove:1', 'Pressed twice');
 same('Mark resolved moves no money and is recorded once', [$money, [], [], 1], [[payments(), credits(), $refunded(), count($s->posts)], $open(), $asks(), App\Models\Audit::where('event', 'ae_stripe_review_resolved')->count()]);
 $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
-$s->refunds['foreign'] = (object) (['id' => 're_second'] + (array) $s->refunds['foreign']);
+$s->refunds['foreign'] = (object) (['id' => 're_second', 'status' => 'pending'] + (array) $s->refunds['foreign']);
 $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.created'));
-same('A repeated event does not open it again, and another refund is a new item', [['refund:re_second'], [[810, 1, 'refund']]], [$open(), $asks()]);
+same('A repeated event does not open it again, and another refund is a new item', [['refund:re_second:0'], [[810, 1, 'refund']]], [$open(), $asks()]);
+// Staff looked while it was pending. Each later state asks once more, in place of the one before.
+$seen = [];
+$turns = function (string $status) use ($gateway, $s, $open, &$seen): void {
+    $s->refunds['foreign']->status = $status;
+    foreach ([1, 2] as $delivery) $gateway->webhook(eventRequest($s->refunds['foreign'], type: 'refund.updated'));
+    $seen[] = [$status, $open()];
+};
+$gateway->resolveReview($i, 'refund:re_second:0', 'Still pending'); $told = count(notices());
+foreach (['pending', 'succeeded', 'pending'] as $reported) $turns($reported);
+rejects(fn () => $gateway->resolveReview($i, 'refund:re_second:0', 'From a page opened before'), 'HTTP 409');
+$gateway->resolveReview($i, 'refund:re_second:1', 'Recorded');
+foreach (['succeeded', 'failed', 'succeeded'] as $reported) $turns($reported);
+same('A refund staff settled while pending comes back once when it succeeds, and once when it then fails', [[['pending', []], ['succeeded', ['refund:re_second:1']], ['pending', ['refund:re_second:1']],
+    ['succeeded', []], ['failed', ['refund:re_second:2']], ['succeeded', ['refund:re_second:2']]], $told + 2], [$seen, count(notices())]);
 
 // A payment this gateway did not start: staff record it, or settle it elsewhere and say so.
 $foreignPayment = fn (string $id) => $gateway->webhook(eventRequest((object) (['id' => $id, 'metadata' => (object) ['invoice_id' => '810']] + (array) $s->intent)));
+$unfinished = fn (string $id) => invoke($gateway, 'withPaymentLock', $i, fn ($user, $current) => Paymenter\Extensions\Gateways\AeStripe\Payments\Reviews::recordPaymentReview($current,
+    (object) (['id' => $id, 'amount_received' => 0] + (array) $s->intent), 'Unfinished Stripe checkout ' . $id, unfinishedCheckout: true));
+foreach (['pi_foreign', 'pi_recorded'] as $id) $unfinished($id);
+same('A checkout that can still succeed is an item', ['checkout:pi_foreign', 'checkout:pi_recorded', 'refund:re_second:2'], $open());
+$i->transactions()->create(['amount' => 5, 'transaction_id' => 'pi_recorded', 'status' => 'succeeded']);
 foreach (['pi_foreign', 'pi_foreign', 'pi_elsewhere'] as $id) $foreignPayment($id);
-same('An invoice has one row for all it has open', [[[810, 3, null]], ['pi_elsewhere', 'pi_foreign', 'refund:re_second']], [$asks(), $open()]);
+same('An invoice has one row for all it has open', [[[810, 3, null]], ['pi_elsewhere', 'pi_foreign', 'refund:re_second:2']], [$asks(), $open()]);
 $i->transactions()->create(['amount' => 5, 'transaction_id' => 'pi_foreign', 'status' => 'succeeded']);
-same('It ends once staff record the payment', ['pi_elsewhere', 'refund:re_second'], $open());
+same('It ends once staff record the payment', ['pi_elsewhere', 'refund:re_second:2'], $open());
 $gateway->resolveReview($i, 'pi_elsewhere', 'Refunded in Stripe'); $foreignPayment('pi_elsewhere');
-same('A payment staff settled is neither listed nor recorded later', [['refund:re_second'], false], [$open(), InvoiceTransaction::where('transaction_id', 'pi_elsewhere')->exists()]);
+same('A payment staff settled is neither listed nor recorded later', [['refund:re_second:2'], false], [$open(), InvoiceTransaction::where('transaction_id', 'pi_elsewhere')->exists()]);
 auth()->logout();
 if ($viewer) auth()->login($viewer);
 // A pre-move payment already partly refunded is never claimed: its dispute opening and later loss each tell staff once.

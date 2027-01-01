@@ -45,6 +45,18 @@ $cases += [
         'check' => fn () => DB::table('ae_stripe_receipt_entries')->where('payment_intent_id', 'pi_561')->orderBy('allocation_key')
                 ->get(['allocation_key', 'state'])->map(fn ($row) => [$row->allocation_key, $row->state])->all() === [['stripe:refund:re_561', 'refunded']]
             && DB::table('audits')->where('event', 'ae_stripe_receipt_reversal')->count() === 1 && $rows(561) === [[20.0, 'succeeded', false]]],
+    // Staff settled it while it was pending, and its success is delivered twice at once: it asks again, once.
+    'unrecorded-refund-succeeds' => ['seed' => function () {
+        $invoice = customerInvoice(7, 562); customerInvoice(8, 563);
+        invoiceStaff();
+        ($bundled = App\Models\Gateway::create(['name' => 'Stripe', 'extension' => 'Stripe', 'type' => 'gateway', 'enabled' => false]))->delete();
+        $invoice->transactions()->create(['gateway_id' => $bundled->id, 'amount' => 20, 'refunded_amount' => 5, 'transaction_id' => 'pi_562', 'status' => 'succeeded']);
+        DB::table('ae_stripe_payment_reviews')->insert(['intent_id' => 'refund:re_562:0', 'invoice_id' => 562, 'reason' => 'Pending', 'created_at' => time(), 'accounted_at' => time()]);
+    }, 'waits' => true, 'pause' => '/^delete from `ae_stripe_payment_reviews`/',
+        'a' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_562', 'payment_intent' => 'pi_562'], EntryKind::Refund) ?? 'told',
+        'b' => fn ($gateway) => invoke($gateway, 'recordReceiptReversalEvent', (object) ['id' => 're_562', 'payment_intent' => 'pi_562'], EntryKind::Refund) ?? 'told',
+        'check' => fn () => DB::table('ae_stripe_payment_reviews')->get(['intent_id', 'accounted_at'])->map(fn ($row) => [$row->intent_id, $row->accounted_at])->all() === [['refund:re_562:1', null]]
+            && DB::table('notifications')->count() === 2],
 ];
 
 // A real Confirm pauses in the HTTP fixture, after its claim committed and before Stripe saw it.

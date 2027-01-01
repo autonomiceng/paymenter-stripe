@@ -90,7 +90,7 @@ final class NeedsStaff
         return array_filter(array_map(self::facts(...), self::latest($event, $days)));
     }
 
-    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int, count?: int, kind?: ?string, paid_again?: bool}> */
+    /** @return list<array{code: string, key: string, invoice_id: ?int, amount: ?string, due: ?int, url: string, requests?: list<string>, at_stripe?: bool, until?: int, since?: ?int, count?: int, kind?: ?string, paid_again?: bool}> */
     public static function read(): array
     {
         return [...self::access(), ...self::disputes(), ...self::wonDisputes(), ...self::charges(), ...self::fraud(), ...self::renewals(), ...self::newCards(), ...self::reviews()];
@@ -134,7 +134,7 @@ final class NeedsStaff
             Money::display((int) $case->amount_minor, $case->currency_code, $invoice)) + ['paid_again' => $case->paid_again], $won);
     }
 
-    /** Until the invoice is paid or closed. A payment on its way may still pay it. */
+    /** Until the invoice is paid or closed. A payment on its way may still pay it. `since` is when staff were first told, so a host can tell it from what they settled before. */
     private static function renewals(): array
     {
         $stopped = Attempt::stopped();
@@ -142,12 +142,13 @@ final class NeedsStaff
         $missed = Outbox::staffTold(Refusals::MISSED, $stopped->keys());
         $failed = Outbox::staffTold(Refusals::REFUSED, $stopped->filter());
         $codes = $stopped->map(fn (?string $payment, int $id): ?string => match (true) {
-            in_array((string) $id, $missed, true) => self::RENEWAL_MISSED, in_array($payment, $failed, true) => self::RENEWAL_STOPPED, default => null,
+            array_key_exists($id, $missed) => self::RENEWAL_MISSED, array_key_exists($payment ?? '', $failed) => self::RENEWAL_STOPPED, default => null,
         })->filter();
         $rows = [];
         foreach (Invoice::with('currency', 'items', 'adjustmentNotes', 'transactions')->findMany($codes->keys()) as $invoice) {
             if ($invoice->remaining <= 0 || $invoice->transactions->contains('status', InvoiceTransactionStatus::Processing)) continue;
-            $rows[] = self::row($codes[$invoice->id], (string) $invoice->id, $invoice, Money::display(Money::toMinorUnits($invoice->remaining, $invoice->currency_code), $invoice->currency_code, $invoice));
+            $rows[] = self::row($codes[$invoice->id], (string) $invoice->id, $invoice, Money::display(Money::toMinorUnits($invoice->remaining, $invoice->currency_code), $invoice->currency_code, $invoice))
+                + ['since' => $codes[$invoice->id] === self::RENEWAL_MISSED ? $missed[$invoice->id] : $failed[$stopped[$invoice->id]]];
         }
         return $rows;
     }
