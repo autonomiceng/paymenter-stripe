@@ -99,7 +99,7 @@ final class NativeMoneyGuard
                 $message = 'This cancelled invoice owes nothing, so it cannot reopen. Edit its credit note or issue a new invoice.';
             } elseif ($current->status !== Invoice::STATUS_PAID && $invoice->status === Invoice::STATUS_PAID
                 && !Settlement::funded($current)) {
-                $message = 'Payments could not be verified to cover this invoice. Check Refunds and disputes and Stripe before you record a payment or a credit note.';
+                $message = 'The payments here don’t match Stripe’s records, or one was refunded or disputed. Compare them in Stripe.';
             }
             if ($message) self::refuseStatus($message);
         });
