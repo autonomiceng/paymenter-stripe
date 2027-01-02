@@ -202,8 +202,12 @@ $domain->properties()->create(['key' => 'domain', 'value' => 'returned.example']
 $i->items()->create(['quantity' => 1, 'price' => 10.99, 'description' => 'Registration', 'reference_type' => App\Models\Service::class, 'reference_id' => $domain->id]);
 $i->adjustmentNotes()->create(['type' => 'debit', 'amount' => 4]);
 $deliver($s);
-$i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -12.41, 'description' => 'Waived domain line #' . $i->items()->max('id')]);
+// These are the words Domains writes and stored notes keep: it has the same check. Changing them on one side loses the domain's name.
+$line = $i->items()->max('id');
+$i->adjustmentNotes()->create(['type' => 'credit', 'amount' => -12.41, 'description' => "Waived domain line #$line"]);
 $domain->fresh()->update(['status' => 'cancelled']);
+same('The words of a stored credit note identify the cancelled domain line', $line,
+    Paymenter\Extensions\Gateways\AeStripe\DomainsRenewal::cancelledOrder($i->fresh(), 1241, 'USD')?->id);
 foreach (['domains:part' => 500, 'domains:line' => 1241] as $key => $minor) $gateway->allocateReceiptReturn($i->fresh(), 'pi_return', $key, $minor);
 $drainReturnMail();
 // The title and the sentence without the button, as an inbox shows them.
