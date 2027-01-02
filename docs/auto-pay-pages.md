@@ -92,7 +92,12 @@ Call it once with the invoices oldest first. Only offer it when the gateway has 
    consent doesn't.
 3. Then it pays the rest. While the first payment is processing, the others wait for the customer.
 
-It returns `enabled`, each invoice's `id` and `status`, and a `message` on failure.
+It returns `enabled`, `invoices` and `message`. Each entry has the invoice's `id` and `status`. Unlike in the table
+above, a bank check or a refusal leaves `status` at the invoice's own, such as `pending`, so look at these first:
+
+- `bank_check` on an entry: the bank asks the customer to confirm.
+- `message` on the result: why the first payment failed, or why Auto Pay is not on yet.
+- `message` on a later entry: why that invoice was not paid. The result's own `message` is then null.
 
 ### Bank checks
 
