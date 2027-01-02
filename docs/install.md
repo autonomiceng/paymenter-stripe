@@ -48,7 +48,8 @@ You can go back only if nothing changed since the backup, such as when an update
 
 Paymenter's uploader can report success even if a migration failed. Check that migrations
 completed before enabling collection. If a migration failed, keep writers paused. Then follow
-[Going back](#going-back-to-an-older-release). Verify held events and payment history before reopening.
+[Going back](#going-back-to-an-older-release). If it rules out a restore, keep writers paused, change no table by hand
+and wait for a release that completes the migration. Verify held events and payment history before reopening.
 
 ## Upload and configure
 
