@@ -103,7 +103,7 @@ final class ChargeResolution
     private function post($invoice, object $attempt, object $intent, array $funds): void
     {
         if (!$attempt->intent_id) Attempt::bind($invoice->user, $invoice, $attempt, $intent->id);
-        $this->intents->recordIntentPayment($intent, 'succeeded', funds: $funds);
+        $this->intents->recordHeldPayment($intent, $funds);
         if (!Settlement::posted($invoice, $intent->id) || Attempt::find($invoice->user, $invoice)) throw new DisplayException(self::MISMATCH);
         $this->fees->schedule($intent->id);
         DB::afterCommit(fn () => $this->afterPayment->saveConsentedMethod($intent, ownerId: $invoice->user_id));

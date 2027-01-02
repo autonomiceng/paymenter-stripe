@@ -52,7 +52,7 @@ final class Intents
         return Outcome::Hold;
     }
 
-    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, ?array $funds = null, bool $expanded = false)
+    public function recordIntentPayment($intent, $status, bool $prepareMethod = true, bool $directDecline = false, bool $expanded = false)
     {
         $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
         $owned = ExtensionLocks::holdsUser($invoice->user_id);
@@ -60,21 +60,20 @@ final class Intents
             DB::afterCommit(fn () => $this->recordIntentPayment($intent, $status, $prepareMethod, $directDecline));
             return;
         }
-        $held = $funds !== null;
-        if (!$held && $status === 'succeeded' && isset($intent->metadata->ae_stripe_gateway)
+        $funds = null;
+        if ($status === 'succeeded' && isset($intent->metadata->ae_stripe_gateway)
             && self::needsCharge($invoice, $intent) && Reviews::paymentReview($intent->id, $invoice->id)?->accounted_at === null) {
             $asked = Observations::askedNow();
             $funds = $this->client->settlementFunds($intent, $expanded);
             if ($funds) $funds['asked'] = $asked;
         }
-        if (isset($funds['charge'])) $intent = (object) (['latest_charge' => $funds['charge']] + (array) $intent);
+        if (isset($funds['charge'])) $intent = self::withCharge($intent, $funds['charge']);
         elseif ($prepareMethod && $status !== 'succeeded') $intent = $this->prepareTransactionMethod($invoice, $intent, $status);
-        $reversed = !$held && (!empty($funds['refunds']) || !empty($funds['cases']));
-        PaymentLock::withPaymentLock($invoice, function ($user, $current, $credit) use ($intent, $status, $directDecline, $funds, $held, $reversed) {
-            // Only ChargeResolution can post a hold. A hold may have started since an event was dispatched.
-            if (!$held && Attempt::inReview(Attempt::find($user, $current), $intent)) return;
-            // Settlement names each return step where it becomes due. Registered there, it runs after commit.
-            $returns = fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($current, $intent->id, $key));
+        $reversed = !empty($funds['refunds']) || !empty($funds['cases']);
+        PaymentLock::withPaymentLock($invoice, function ($user, $current, $credit) use ($intent, $status, $directDecline, $funds, $reversed) {
+            // Only recordHeldPayment posts a hold. A hold may have started since an event was dispatched.
+            if (Attempt::inReview(Attempt::find($user, $current), $intent)) return;
+            $returns = $this->returnsAfterCommit($current, $intent);
             if ($status === 'succeeded') {
                 $observe = $reversed ? fn ($invoice, array $receipt) => $this->observations->atSettlement($user, $invoice, $credit, $receipt, $funds) : null;
                 Settlement::capture($user, $current, $intent, $returns, $funds, $observe);
@@ -99,6 +98,30 @@ final class Intents
                 $this->refusals->endAttempt($user, $current, unfunded: true);
             }
         }, withCredit: $reversed);
+    }
+
+    /**
+     * Posts the payment of a held attempt. Only ChargeResolution calls this, under the payment lock, once HeldFunds decided that
+     * $funds, its own read of the charge, may be posted. Every other payment goes through recordIntentPayment, which leaves a hold alone.
+     */
+    public function recordHeldPayment(object $intent, array $funds): void
+    {
+        $invoice = Invoice::findOrFail($intent->metadata->invoice_id);
+        if (!ExtensionLocks::holdsUser($invoice->user_id)) throw new \LogicException('A held payment is recorded only under its payment lock.');
+        $intent = self::withCharge($intent, $funds['charge']);
+        PaymentLock::withPaymentLock($invoice, fn ($user, $current) =>
+            Settlement::capture($user, $current, $intent, $this->returnsAfterCommit($current, $intent), $funds, null));
+    }
+
+    private static function withCharge(object $intent, object $charge): object
+    {
+        return (object) (['latest_charge' => $charge] + (array) $intent);
+    }
+
+    /** Settlement names each return step where it becomes due. Registered there, it runs after commit. */
+    private function returnsAfterCommit($invoice, object $intent): \Closure
+    {
+        return fn (?string $key = null) => DB::afterCommit(fn () => $this->returns->processReceiptReturns($invoice, $intent->id, $key));
     }
 
     /** Skip unnecessary Stripe reads. Settlement repeats the ownership and duplicate checks under lock. */
