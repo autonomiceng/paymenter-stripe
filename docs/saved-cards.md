@@ -105,7 +105,8 @@ message.
 ### Payment labels and failed payments
 
 - `TransactionMethods::recorded($transaction)` gives the label, such as `Visa **** 4242`, and why a payment failed.
-  `recordedFor($transactions)` answers for a list in one read. Older payments have none. Don't read the table.
+  `recordedFor($transactions)` answers for a list in one read. Older payments have none and get none later. Only the
+  label is kept, never a card number or fingerprint. Don't read the table.
 - `AeStripe::startedByCustomer($transaction)`, asked inside the payment's created or updated event, says whether the
   invoice's owner started it on a page. It is always false later, for automatic and staff charges, and after a declined
   saved card. It doesn't say that they saw the result. To email about a failure, wait a while and check that the invoice
