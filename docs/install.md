@@ -23,23 +23,28 @@ the [migrations in this build](../extension/AeStripe/database/migrations).
   runs every later migration in the build. One of them adds a nullable, indexed `replaced_by` column to
   `ae_stripe_card_methods`. Existing cards and Auto Pay choices stay in place.
 - **Earlier schema.** There is no upgrade from an incompatible earlier build. Keep writers
-  paused and locate a backup taken before AE Stripe was installed. Preserve and reconcile all
-  later changes, including users, services and payments, before restoring it. If you cannot
-  recover those changes or verify the schema and backup, do not restore or upload.
+  paused. Restore a backup from before AE Stripe was installed only under the rules of
+  [Going back](#going-back-to-an-older-release). Otherwise do not restore or upload.
 
 ### Going back to an older release
 
-Only the backup taken before the update can bring an older release back, and only when nothing would be lost. A restore
-can't undo a payment: it removes the record while Stripe keeps the money.
+Once AE Stripe has taken a live payment after the backup, don't restore that backup. Keep the current database and fix
+forward with a corrected or newer release. A restore can't undo a payment: it removes the record while Stripe keeps the
+money. AE Stripe has no tool to put payments or refunds back, and entering them by hand can renew services, apply credit
+or send mail. The same goes for any refund, dispute, saved card, order, credit or customer change since the backup.
 
-1. Pause checkout, scheduled charges, webhooks and every other writer. Keep them paused while any payment, refund or
-   dispute has no known outcome.
-2. Keep a copy of the current database. In Stripe and in this database, list everything since the backup: payments,
-   refunds, disputes, saved cards, invoices, credit, users and services.
-3. If you can't put all of it back, don't restore. Keep the current database and files, and repair from there.
-4. Otherwise restore the database together with the files and `APP_KEY` of the same backup, and check that the Stripe
-   keys and signing secret are those of the same account and mode. Put the later changes back and compare the result
-   with Stripe before anything starts again.
+An older release also needs its own database, so never upload one over the current database.
+
+You can go back only if nothing changed since the backup, such as when an update failed before you reopened:
+
+1. Pause checkout, scheduled charges, webhooks, queue workers and every other writer.
+2. Keep a copy of the current database together with its files and `APP_KEY`.
+3. In Stripe and in the current database, check that there is no payment, refund, dispute, saved card, order, credit or
+   customer change since the backup. Also check every payment and refund that was unfinished in the backup. If anything
+   changed or has no known outcome, stop: keep the current database and fix forward.
+4. Restore the database together with the files and `APP_KEY` of the same backup. Check that the Stripe keys and signing
+   secret are those of the same account and mode, and that the schema and the `migrations` table match that release.
+5. Compare the result with Stripe, and check the webhook endpoint and its held events, before anything starts again.
 
 Paymenter's uploader can report success even if a migration failed. Check that migrations
 completed before enabling collection. If a migration failed, keep writers paused. Then follow
