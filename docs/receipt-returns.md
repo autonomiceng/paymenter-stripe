@@ -97,7 +97,8 @@ For the form, `refundCurrencyDecimals()` gives the decimals allowed, `refundFrom
    at Stripe. It reads at most 1,000 refunds, and an incomplete list stops it.
 2. Every refund made elsewhere is recorded before any decision.
 3. Under the payment lock it checks customer, currency, amount, refunds and disputes. It commits `sent_at`, then decides
-   again and sends one refund with a key made from the payment, allocation key and amount.
+   again and sends one refund with a key made from the payment, allocation key and amount. A lock conflict after
+   the request started never sends it again.
 4. The reply, the refund's webhook and the five-minute worker all run the same step. A refund found by its metadata
    recovers a lost reply.
 
