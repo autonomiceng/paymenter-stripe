@@ -1,8 +1,6 @@
 # Security
 
-This gateway is pre-release, has not been validated against Stripe, and has no
-supported release series. The sandbox checks in [verification](docs/verification.md)
-remain pending.
+AE Stripe has been used by one shop to take live Stripe payments. No release series is supported yet.
 
 Report vulnerabilities privately: on this repository, open
 **Security → Report a vulnerability**. Do not use public issues, discussions or

@@ -5,25 +5,29 @@ the bundled Stripe gateway and installs beside it as `AeStripe`, with its own vi
 `/extensions/ae-stripe/webhook`. Renewals are charged to saved cards, not through Stripe subscriptions. Saving a card
 never turns on Auto Pay, which has its own consent.
 
-It needs PHP 8.3+ with `ext-curl` and Paymenter 1.6. Tests run on the release in [paymenter.version](paymenter.version).
-**Status: pre-release, not yet validated against Stripe.** Run the
-[sandbox checks](docs/verification.md#sandbox-checks-before-release) before you accept live payments.
+AE Stripe has been used by one shop to take live Stripe payments.
+
+It needs PHP 8.3+ with `ext-curl`. It is tested on the Paymenter release in [paymenter.version](paymenter.version).
+On your own site, run the [test-mode checks](docs/verification.md#sandbox-checks-before-release) before you accept live
+payments.
 
 ## Install and run
 
 1. [Install](docs/install.md), including what to check before an upgrade.
 2. [Set up the Stripe Dashboard](docs/stripe-setup.md): keys, webhook, emails and 3D Secure.
 3. [Settings](docs/settings.md) in Paymenter.
-4. [Move from Stripe Gateway](docs/migrating-from-bundled.md), if you use the bundled one. It hands over saved cards and
-   can be undone until AE Stripe holds a payment or card of its own.
+4. [Move from Stripe Gateway](docs/migrating-from-bundled.md), if you use the bundled one. It hands over saved cards.
+   You can undo it until AE Stripe holds a payment or card of its own, but not while a payment or renewal is in
+   progress.
 
 ## What staff should know
 
 - **Refund** an AE Stripe payment with your panel's [refund action](docs/receipt-returns.md#staff-refunds), if it has
   one. Otherwise ask billing staff to review the payment. Check Transactions, account credit and the invoice Audit Log
   first: a Stripe Dashboard refund can overlap a pending or automatic one. Once AE Stripe records a Dashboard refund, it
-  blocks further refunds on that payment, even if that refund fails. A refund leaves the invoice paid and adds [one
-  credit note](docs/receipt-returns.md#what-lands-on-the-invoice).
+  blocks further refunds on that payment, even if that refund fails. A refund leaves the invoice paid. It adds one
+  credit note, unless an existing credit note or an overpayment [already covers the
+  amount](docs/receipt-returns.md#what-lands-on-the-invoice).
 - **A payment needs review:** open the invoice and choose **Check Stripe**.
   [Resolve it](docs/held-payments.md#resolve-a-held-card-payment) before taking another payment.
 - **Paymenter's own actions** can't create, edit, delete or refund AE Stripe payments. While AE Stripe is installed,

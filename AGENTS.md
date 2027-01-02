@@ -50,5 +50,4 @@ the failure. Test behaviour, not wording. Keep the only test of a money, ownersh
 | [settings](docs/settings.md), [Stripe setup](docs/stripe-setup.md), [install](docs/install.md) | a setting, an event, packaging |
 | [moving from bundled Stripe](docs/migrating-from-bundled.md) | the move |
 
-Pass the offline tests and lint on PHP 8.3 or later before a commit. Use Conventional Commits without generated-by
-trailers.
+Pass the offline tests and lint on PHP 8.3 or later before a commit. Use Conventional Commits.
