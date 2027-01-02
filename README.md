@@ -1,64 +1,44 @@
-# Paymenter AE Stripe
+# AE Stripe for Paymenter
 
-Independent MIT gateway fork of Paymenter 1.5.9. Install beside the bundled
-Stripe gateway using the distinct `AeStripe` class, `gateways.ae-stripe`
-views, and `/extensions/ae-stripe/webhook` endpoint.
+A Stripe gateway for Paymenter: checkout, saved cards, Auto Pay, refunds, disputes and webhooks. It started as a fork of
+the bundled Stripe gateway and installs beside it as `AeStripe`, with its own views and webhook address,
+`/extensions/ae-stripe/webhook`. Renewals are charged to saved cards, not through Stripe subscriptions. Saving a card
+never turns on Auto Pay, which has its own consent.
 
-The `stripe_id` user property stays shared so existing Stripe customers and
-attached payment methods remain accessible. Existing Stripe metadata keys
-(`invoice_id`, `user_id`, `is_billing_agreement`, `billing_agreement_id`)
-retain their upstream meaning.
-Use the same Stripe account and mode during migration. Native agreement rows
-still belong to a gateway ID; sharing a customer does not migrate those rows.
+It needs PHP 8.3+ with `ext-curl` and Paymenter 1.6. Tests run on the release in [paymenter.version](paymenter.version).
+**Status: pre-release, not yet validated against Stripe.** Run the
+[sandbox checks](docs/verification.md#sandbox-checks-before-release) before you accept live payments.
 
-Upstream provenance and file hashes are in [UPSTREAM.md](UPSTREAM.md).
-Paymenter copyright and MIT terms are preserved in [LICENSE](LICENSE).
-Modifications copyright (c) 2026 Autonomic Engineering.
+## Install and run
 
-Paymenter's invoice page lists saved methods beside Stripe's Payment Element, which offers only a new
-method. An opt-in checkbox, unchecked by default, lets customers save a card during invoice payment.
-Saving alone never turns on Auto Pay; Auto Pay has its own consent.
-AE Stripe does not run Stripe subscriptions: renewals are charged to saved cards.
-**Status: pre-release.** Not yet validated against Stripe; the Paymenter/Stripe
-sandbox checks are pending. Complete them before accepting live payments.
+1. [Install](docs/install.md), including what to check before an upgrade.
+2. [Set up the Stripe Dashboard](docs/stripe-setup.md): keys, webhook, emails and 3D Secure.
+3. [Settings](docs/settings.md) in Paymenter.
+4. [Move from Stripe Gateway](docs/migrating-from-bundled.md), if you use the bundled one. It hands over saved cards and
+   can be undone until AE Stripe holds a payment or card of its own.
 
-- [Installation](docs/install.md) and reproducible native ZIP packaging.
-- [Settings and consent](docs/settings.md), including legacy redisplay limits.
-- [Move from Stripe Gateway](docs/migrating-from-bundled.md): one action hands the bundled gateway's saved cards
-  to AE Stripe, removes it and turns off its webhook, with Undo while AE Stripe holds no payment and no card of its own.
-- [Verification](docs/verification.md): hosting needs, upgrade and release checks.
+## What staff should know
 
-Follow [Contributing](CONTRIBUTING.md) for prerequisites. Run `python3 tools/suite.py prepare` once,
-then `python3 tools/suite.py test`. Build the native ZIP with `python3 tools/build_release.py`.
+- **Refund** an AE Stripe payment with your panel's [refund action](docs/receipt-returns.md#staff-refunds), if it has
+  one. Otherwise ask billing staff to review the payment. Check Transactions, account credit and the invoice Audit Log
+  first: a Stripe Dashboard refund can overlap a pending or automatic one. Once AE Stripe records a Dashboard refund, it
+  blocks further refunds on that payment, even if that refund fails. A refund leaves the invoice paid and adds [one
+  credit note](docs/receipt-returns.md#what-lands-on-the-invoice).
+- **A payment needs review:** open the invoice and choose **Check Stripe**.
+  [Resolve it](docs/held-payments.md#resolve-a-held-card-payment) before taking another payment.
+- **Paymenter's own actions** can't create, edit, delete or refund AE Stripe payments. While AE Stripe is installed,
+  even disabled, the native Refund action only records verified refunds of other gateways: it can't send one. Record
+  manual payments without choosing AE Stripe. If choosing AE Stripe was refused, look in Transactions for a payment that
+  was already saved.
+- **Keep** invoices with AE Stripe payments, their customer and their currency. To correct a bill, waive it with a
+  credit note and issue a new one. Use another currency for new invoices rather than deleting one. Deleting the AE
+  Stripe gateway is not supported.
 
-Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. Build the native ZIP above, then upload it
-through Paymenter's extension uploader; follow [installation](docs/install.md)
-before configuring or enabling the gateway.
+AE Stripe keeps the bundled gateway's `stripe_id` user property and Stripe metadata keys (`invoice_id`, `user_id`,
+`is_billing_agreement`, `billing_agreement_id`), so use the same Stripe account and mode.
 
-While AE Stripe boots, including when its gateway is disabled, Paymenter's native Refund
-action can record verified refunds of other gateways locally but cannot send
-refunds through any gateway. Native actions cannot create, edit, delete or
-refund AE Stripe payments. Record manual payments without AE Stripe. If assigning
-AE Stripe was refused, check Transactions for a payment already saved before trying again.
+## Develop
 
-If a card payment needs review, open the invoice and choose **Check Stripe**.
-[Resolve a held payment](docs/verification.md#resolve-a-held-card-payment) before taking another payment.
-
-For an AE Stripe payment, use **Refund** on the payment if your panel offers the
-[staff refund action](docs/receipt-returns.md#staff-refunds). Otherwise, ask billing
-staff to review the payment. Check Transactions, account credit and the invoice
-Audit Log before moving money. A Stripe Dashboard refund can overlap a pending or
-automatic refund. Once AE Stripe records a Dashboard refund it blocks further
-refunds on that payment, even if the Dashboard refund fails. A refund leaves the
-invoice paid. Once Stripe confirms it, or the money goes to account credit instead,
-AE Stripe adds one credit note for that amount, unless an existing credit note or an
-overpayment already covers it
-([details](docs/receipt-returns.md#shared-receipt-returns)).
-
-Keep invoices with AE Stripe payments, their customers and their currencies for
-payment history and refunds. Keep the original owner and currency on the invoice:
-to correct a bill, waive it with a credit note and issue a new invoice. Use a different currency for new invoices rather than deleting a retained
-currency. Deleting the AE Stripe gateway is not supported.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development and [SECURITY.md](SECURITY.md)
-for private vulnerability reporting.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and tests, and [AGENTS.md](AGENTS.md) the code map. Report
+vulnerabilities through [SECURITY.md](SECURITY.md). MIT, see [LICENSE](LICENSE). The imported files and their hashes are
+in [UPSTREAM.md](UPSTREAM.md). Modifications copyright (c) 2026 Autonomic Engineering.

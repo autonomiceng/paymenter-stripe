@@ -62,11 +62,9 @@ PAY_DOMAINS_CONTRACT="$PWD/dist/RenewalAuthority.php" tools/ci.sh domains
 
 ## Changes and coverage
 
-For checkout, webhook, consent or agreement changes, read [verification](docs/verification.md)
-and add regression coverage for failure paths and customer isolation. Read
-[migration](docs/migrating-from-bundled.md) before changing gateway lifecycle.
-Keep Paymenter application files, native schema and Composer dependencies upstream.
-Use synthetic fixtures and placeholder credentials; keep operational data private.
+Read the page for your change in [AGENTS.md](AGENTS.md#read-before-you-change), which also has the rules that must stay
+true. Checkout, webhook, consent and agreement changes need regression coverage for failure paths and customer
+isolation.
 
 Use Conventional Commits and preserve contributor attribution; no generated-by trailers.
 Describe changed behavior, validation and remaining limits in each pull request.
