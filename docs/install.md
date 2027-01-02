@@ -1,9 +1,9 @@
 # Install
 
-Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. See [paymenter.version](../paymenter.version)
-for the release used in native tests. The upload includes its own Stripe SDK and CA bundle.
-For a new site, follow [Paymenter's installation guide](https://paymenter.org/docs/installation/install) to set up the database and create an administrator account before uploading AE Stripe.
-Complete [test-mode verification](verification.md) before accepting live payments.
+Requires Paymenter 1.6.0 and PHP 8.3+ with `ext-curl`. See [paymenter.version](../paymenter.version) for the release
+used in native tests. The upload includes its own Stripe SDK and CA bundle. For a new site, follow [Paymenter's
+installation guide](https://paymenter.org/docs/installation/install) to set up the database and create an administrator
+account before uploading AE Stripe. Complete [test-mode verification](verification.md) before accepting live payments.
 
 ## Upload compatibility
 
@@ -58,7 +58,7 @@ the account and mode. Every five minutes, the scheduler checks up to ten cases, 
 If Stripe is unavailable or refuses access, the check stops and resumes automatically on the next run.
 If Stripe says a case no longer exists, the check skips it.
 
-The usual [dispute rules](receipt-returns.md#refund-and-dispute-observations) apply. A dispute on a verified
+The usual [dispute rules](disputes.md) apply. A dispute on a verified
 payment can suspend hosting and turn off Auto Pay. An inquiry does neither. For an unknown payment, invoice
 staff get a link to the case in Stripe. Check the payment there and reply by the deadline if one is shown.
 
