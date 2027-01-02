@@ -15,6 +15,10 @@ payment under review is in [payments without an answer](held-payments.md).
 - Paymenter's `getExtensionType()` loads the extension's root PHP files during discovery, so keep those files to class
   declarations. Check [upload compatibility](install.md#upload-compatibility) before using the native uploader.
 
+- Keep the server's clock in sync (NTP). Signatures older or newer than five minutes are refused.
+- Pass the webhook body on unchanged. The signature covers the exact bytes, so a proxy, firewall or middleware that
+  rewrites the JSON makes every event fail.
+
 ## Offline checks
 
 Run the tests, lint and the reproducible build as [Contributing](../CONTRIBUTING.md) describes. Offline fakes do not

@@ -74,8 +74,8 @@ staff payment waits until it ends.
 Switching it off stops new payments and charges, and confirmations of saved cards. Refunds already owed still go out.
 The worker still checks payments already sent, records their results and [fees](verification.md#fees), and retires
 interrupted ones. Signed events for a recorded payment still update its status, fees, refunds, disputes and fraud
-warnings. If our own refund fails later, the customer gets account credit. An outside one is corrected and staff are
-told.
+warnings. If our own refund fails later, the customer gets account credit, unless a dispute or an outside refund on the
+payment [needs staff first](receipt-returns.md#how-a-return-runs). An outside one is corrected and staff are told.
 
 Other events get 503. When an event names only a charge, AE Stripe reads it to find the payment, and a failed read also
 answers 503 so Stripe retries. Deleting the gateway removes its webhook address.

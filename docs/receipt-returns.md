@@ -10,9 +10,10 @@ disputes that start at Stripe.
 
 ## Caller contract
 
-Call the configured AE Stripe gateway, which implements `Contracts\ReceiptOwner`. These are server methods, not
-customer endpoints. The caller decides what a customer is owed. AE Stripe owns the refund request, its retries, the
-native refund records, loss rows and the credit that replaces a failed refund.
+Call the configured AE Stripe gateway, which implements `Contracts\ReceiptOwner`. These are server methods, not customer
+endpoints. All but `receiptReturnStatus` belong to that interface. `receiptReturnStatus` is on the gateway class alone.
+The caller decides what a customer is owed. AE Stripe owns the refund request, its retries, the native refund records,
+loss rows and the credit that replaces a failed refund.
 
 | Method | Contract |
 | --- | --- |
@@ -70,8 +71,8 @@ permission for a caller to do the same. A 409 never permits separate credit.
 ### Staff refunds
 
 Stock Paymenter has no refund action for AE Stripe payments. A panel can offer one with
-`refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array`. Check that the
-installed version has the method.
+`refundPayment(Invoice $invoice, int $transactionId, string $key, int $minor, string $reason): array`. Older releases
+lack it, so check `method_exists` first.
 
 - The signed-in staff member needs the rights to view and update invoices and to update payments. The invoice is Paid.
 - Pass the local ID of the succeeded payment, a positive amount in minor units and a one-line reason of 5 to 500
@@ -116,8 +117,8 @@ The rules that protect money:
   refund, our own refund is absent or failed, and every recorded dispute is won or closed. A charge that Stripe flags as
   disputed needs a recorded dispute. If that refund fails later, the return goes back to review, and nothing is sent or
   credited for it.
-- A refund can fail after it succeeded. The cash refund is then withdrawn and replaced by account credit once. A
-  disputed outcome waits for staff.
+- A refund can fail after it succeeded. The cash refund is then withdrawn and replaced by account credit once. One with
+  a dispute or an outside refund on the payment waits for staff and is not credited.
 - An older successful read applied late changes nothing. A refund made in the Dashboard is not coordinated with this
   flow and can overlap ours.
 

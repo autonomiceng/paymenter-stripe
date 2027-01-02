@@ -69,7 +69,9 @@ window. Never replay the request to test it: once Stripe forgets the key, that i
 
 ### Console
 
-The same rules apply, and the invoice audit records who did it, when and on what evidence.
+The same rules apply. A webhook or another member of staff can finish the payment between your first look and your
+confirmation, so the command checks again before it writes. The invoice audit records who did it, when and on what
+evidence.
 
 ```sh
 php artisan ae-stripe:resolve-charge INVOICE_ID --intent=pi_VERIFIED
@@ -101,11 +103,15 @@ if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== tru
 `$gateway` is the native `Gateway` row of `AeStripe`. This is a server call, outside any transaction, in the
 [lock order](receipt-returns.md#payment-lock-order).
 
-- False means cancellation is not proved, or money is processing, waits for capture or just settled. Go on only after
-  `true`.
-- Once a confirmation is sent, everybody waits for its answer. An open bank check or a decline can be cancelled. After
-  ten minutes without a reply, recovery or a caller can check and cancel it. Elapsed time alone never releases a
-  payment. A saved-card replay uses the original key and body, gets its own ten minutes and stops after 23 hours. A form
+- False means cancellation is not proved, or money is processing, waits for capture, came in part or just settled. Go on
+  only after `true`.
+- Once a confirmation is **claimed**, everybody waits for its answer, also for the one after a bank check. The claim
+  comes before the send, so a claimed confirmation without an answer may have taken the money. An open bank check or a
+  decline can be cancelled.
+- After ten minutes without a reply, recovery or a caller can read the payment and cancel it if Stripe allows. Ten
+  minutes prove nothing, and elapsed time alone never releases a payment. The check can find a late success.
+- While Stripe says processing or waiting for capture, only read.
+- A saved-card replay uses the original key and body, gets its own ten minutes and stops after 23 hours. A form
   token is never replayed.
 - **To close an invoice,** retire outside the transaction and stop on false or an error. Then lock the invoice, check
   that it is pending, and check `$stripe->awaitingPaymentInvoices()->where('invoice_id',

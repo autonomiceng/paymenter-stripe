@@ -22,7 +22,8 @@ no return budget and are never sent. The [webhook events](stripe-setup.md#webhoo
   [the same credit note](receipt-returns.md#what-lands-on-the-invoice).
 - When a payment first succeeds, its charge, refunds and disputes are read before the invoice is locked, and recorded
   with it. A full refund or a dispute that took money holds back delivery and stops a waiting renewal retry. A partial
-  refund and an inquiry don't. If a read fails or the amounts disagree, the payment waits for the next check. Nothing is
+  refund and an inquiry don't. If Stripe says there are more refunds than it sent, the whole list is read, even when the
+  refunded total is zero. If a read fails or the amounts disagree, the payment waits for the next check. Nothing is
   sent.
 - A partial refund that succeeds while a dispute holds the invoice open gets no credit note, and stays due after a win.
 - A card payment for a domain has the statement suffix `DOMAIN`. So does one whose lines name no service, such as a

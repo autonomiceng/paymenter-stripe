@@ -56,11 +56,13 @@ ID, also when the theme groups copies of a card.
 
 Replace never pays an invoice. It ends planned retries and moves recurring services to the new card. If the customer
 changes Auto Pay during the bank check, the card is saved and the later choice stands. Entering the same card only
-refreshes it. See [removal after replacement](saved-cards.md#removal-after-replacement).
+refreshes it and keeps a renewal retry that is waiting. See [removal after
+replacement](saved-cards.md#removal-after-replacement).
 
 ## Pay with a saved card
 
-Pass the amount the customer saw. A different balance is refused under the payment lock.
+Pass the amount the customer saw. A different balance is refused under the payment lock, also after an interrupted send
+or when a newer payment replaced the first.
 
 | Call | For |
 | --- | --- |

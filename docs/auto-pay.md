@@ -80,7 +80,8 @@ one keeps a single retry. Keep a compatible worker installed until such schedule
   are told once. Only staff see the detailed reason. A refusal that left no payment gets a notice of ours.
 - Before each retry, locked reads check the balance, items, owner, active service, unchanged expiry, cancellation and
   the same active card on **each service**. Changing or removing the card ends the schedule.
-- Each retry is a new payment. An interrupted one goes on with the same payment and doesn't use up a try. Payment,
+- Each retry is a new payment. An interrupted one goes on with the same payment and doesn't use up a try. It keeps the
+  renewal's original cutoff. Payment,
   cancellation and a customer's own Pay end automatic collection.
 - A payment that is processing, waits for the bank or has no answer goes to [recovery](held-payments.md), never to the
   retry timer.
@@ -103,7 +104,8 @@ this collection, and returns follow the [caller contract](receipt-returns.md#cal
   reservation and before each confirmation. It must use current reads and take no conflicting lock.
 - A missing or broken authority refuses collection and is reported as an error. A waiting retry keeps its schedule until
   it is back. A no from Domains is not an error.
-- Domains freezes `autoPayGeneration($user)` when it issues the invoice and compares it later. It counts Auto Pay
+- Domains freezes `autoPayGeneration($user)` when it issues the invoice and compares it later. It is a plain read, so
+  both times read it under the owner's lock. It counts Auto Pay
   choices, so Off and On again changes it even for the same card, and doesn't permit charging old debt.
 - `autoPayTiming($invoice)` gives the first charge (`first_at`, `zone`, `day`) to freeze at issue, or null when charging
   at issue.

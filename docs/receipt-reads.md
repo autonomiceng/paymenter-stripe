@@ -1,12 +1,17 @@
 # Receipt reads
 
 Read this when a panel, a theme or another extension shows or decides on AE Stripe payments, refunds or disputes, or
-when you change a field here. All of these read our own tables and never call Stripe. None proves that Stripe has no
-other refund or dispute. Authorize the invoice before you show anything, and keep internal keys and IDs off customer
-pages.
+when you change a field here. All of these read our own tables and never call Stripe. `resolveReview` is the one that
+writes. None proves that Stripe has no other refund or dispute. Authorize the invoice before you show anything, and keep
+internal keys and IDs off customer pages.
 
 Each name ending in `For` answers many invoices at once, by invoice ID in the order given, with a fixed number of
 queries. It equals the single call. Use it on lists.
+
+`Contracts\ReceiptOwner` guarantees only these: `autoPayDefault`, `autoPayGeneration`, `receiptPostingFacts`,
+`receiptLedger`, `receiptLedgerProjection`, `receiptReversalProjection`, `lostDisputes`, `accountDisputes` and
+`invoiceReversalSummary`. The others are on the gateway class. An older release may lack them: check `method_exists`
+before you use one. None of these reads, in the interface or not, permits a refund or a charge.
 
 To change a field, start in `Receipts/Reversals.php` (history, summary, reviews), `Receipts/Disputes.php` or
 `Receipts/Ledger.php` (money), and run `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`. Totals also have
@@ -33,7 +38,7 @@ To change a field, start in `Receipts/Reversals.php` (history, summary, reviews)
 | `evidenceDue()` | Invoice ID to the earliest date a dispute reply is due. |
 | `needsStaff()` | [Everything that waits for staff now](#what-needs-staff). |
 | `openReviews($invoice)`, `resolveReview($invoice, $key, $note)` | [What staff settle by hand](#settled-by-hand). |
-| `autoPayDefault($user)`, `autoPayGeneration($user)` | The account's Auto Pay consent, and how often its choice changed. Neither permits charging an invoice. |
+| `autoPayDefault($user)`, `autoPayGeneration($user)` | The account's Auto Pay consent, and how often its choice changed. Neither permits charging an invoice. See [who reads it, and when](auto-pay.md#retained-domains-renewals). |
 
 ### Whether AE Stripe holds a receipt
 
@@ -42,20 +47,21 @@ ledger raises an error, never false. A locked read needs the caller's open trans
 whether our [invoice guard](verification.md#native-invoice-bindings) is running. A leftover gateway row or receipt does
 not prove that.
 
-To prove that AE Stripe was never installed, read the whole gateway history, soft-deleted rows included, for
-`ReceiptPresence::GATEWAY_EXTENSION` and the migration history for `ReceiptPresence::INSTALL_MIGRATION`. Only a complete
-read that shows neither proves it. Anything less means unavailable, not empty.
+To prove that AE Stripe was never installed, read the whole gateway history, soft-deleted rows included, for `AeStripe`
+and the `migrations` table for `2026_10_22_000001_create_ae_stripe_payment_fees`. These two names never change. They are
+`ReceiptPresence::GATEWAY_EXTENSION` and `INSTALL_MIGRATION`, but write them out: our files may be gone. Only a complete
+read that shows neither proves it. Anything less, such as history without our files, means unavailable, not empty.
 
 ## Posting facts
 
 The result has `authoritative` (true only for the locked read), `invalid`, `hold` and `receipts`, keyed by Stripe
-payment ID. One invalid receipt makes the whole result invalid: use none of its amounts. A hold means money is still
-undecided, not that the invoice lacks funds. A receipt that is missing from the result does not prove that nothing is at
-risk.
+payment ID. One invalid receipt makes the whole result invalid and sets `hold` too, with a reason and a zero refund
+limit: use none of its amounts, and wait for staff. A hold means money is still undecided, not that the invoice lacks
+funds. A receipt that is missing from the result does not prove that nothing is at risk.
 
 | Field | Meaning |
 | --- | --- |
-| `receipt_id`, `gross` | The native payment's ID, null when its binding can't be proved, and its original amount. |
+| `receipt_id`, `gross` | The primary key of the payment in `invoice_transactions`, null when its binding can't be proved, and its original amount in minor units. |
 | `refundable_minor`, `refund_refusal` | What staff can refund, and why when that is zero. |
 | `final` | The refusal can never lift: a lost dispute or a fully returned payment. Hide Refund. Otherwise show it muted with the refusal. |
 | `refunded`, `credit`, `loss` | Posted refunds, credit and dispute losses. |
