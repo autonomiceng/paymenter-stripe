@@ -1,27 +1,20 @@
 # Conventions
 
-How AE Stripe's code is organized and the choice we made for each thing that recurs. [AGENTS.md](../AGENTS.md) has the
-short version.
+Read this before any code change: which class owns which decision, the one way for each choice that recurs, and where
+small changes go. [AGENTS.md](../AGENTS.md) has the folder map.
 
 ## Owners
 
-Each folder under `extension/AeStripe/` owns one kind of decision; put new code with its owner.
-- `Stripe/`: Stripe API calls, gateway settings and reading Stripe objects. Only `IntentRead::classify` decides what a
-  PaymentIntent status means.
-- `Payments/`: checkout, charges and payment attempts. `AttemptState` and `RenewalState` name the stored states.
-  `Attempt::step` decides whether an invoice may take a confirmation. Only `Settlement` adds native payments,
-  fees, credit or `invoice_transactions` rows.
-- `Receipts/`: the receipt ledger (`EntryKind`, `CashStatus`), money going back (`Returns`), what
-  each return says (`ReturnNotices`), the refunds and disputes Stripe reports (`Observations`) and the refunds and
-  disputes staff review (`Reversals`).
-- `Cards/`: saved cards and Link accounts, their consent, removal and duplicates, notices (`CardNoticeState`)
-  and the method a service pays with. Only `Cards/Saves.php` stores save receipts.
-  `Cards/Index.php` owns verified copies, availability and survivor reservations.
-  `Cards/Removal.php` owns removal members and their confirmed detach progress.
-- `AutoPay/`: whether a saved card may charge off-session, Auto Pay consent and renewals.
-- `Notices/`: who gets a payment notice and the outbox that delivers it (`OutboxState`).
-- `Move/`: the one-step move from the bundled Stripe gateway, its follow-ups and undo (`Move`), what it would take (`Plan`).
-- `Contracts/`: interfaces that other extensions implement.
+Put new code with its owner. Inside the folders:
+- `Stripe/`: only `IntentRead::classify` decides what a PaymentIntent status means.
+- `Payments/`: `AttemptState` and `RenewalState` name the stored states. `Attempt::step` decides whether an invoice may
+  take a confirmation. Only `Settlement` adds native payments, fees, credit or `invoice_transactions` rows.
+- `Receipts/`: the ledger (`Ledger`, `EntryKind`, `CashStatus`), money going back (`Returns`) and its words
+  (`ReturnNotices`), what Stripe reports (`Observations`), holds and bills (`Disputes`) and staff review (`Reversals`).
+- `Cards/`: `Saves.php` alone stores save receipts, `Index.php` owns verified copies, availability and reservations, and
+  `Removal.php` the progress of a removal.
+- `Notices/`: `Staff` picks who is told, `NeedsStaff` lists what waits for staff, and `Outbox` delivers.
+- `Move/`: `Move` does the move, its follow-ups and undo. `Plan` says what it would take.
 
 A class is static only when it never calls Stripe and never reads settings; any other owner is an object built in the
 `AeStripe.php` constructor. `AeStripe.php` holds that wiring, a `boot()` that registers the console schedules, page
@@ -40,55 +33,57 @@ One way for each choice that recurs; copy the file named, not the nearest exampl
   a notification for page posts (`Cards/Setup.php`). A bare 409 is only for a broken invariant.
 - Other codes: 403 ownership or permission, 422 invalid input, 503 Stripe's answer unknown; `Webhook.php` keeps its own.
 - Replay: reuse one frozen send key from its owner (`Payments/Attempt.php`, `Receipts/Ledger.php`).
-- Request claims: `Stripe/Claim.php` makes the key, owns customer and setup claims and checks the replay window (`live`).
+- Request claims: `Stripe/Claim.php` makes the key, owns customer and setup claims and checks the replay window
+  (`live`).
 - Notices: queue one per event and recipient in the event's transaction (`Notices/Outbox::queuePaymentNotices`); only
   `Notices/Outbox.php` stores and delivers them, after commit. `Notices/Staff.php` picks staff recipients and links.
 - Notice classes live in `Notices/`.
-- Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards: `Cards/Index.php`,
-  except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
+- Locks: provider mutex (`ExtensionLocks.php`) before rows, in `Payments/PaymentLock.php` order; cards:
+  `Cards/Index.php`, except settlement turning Auto Pay on, which binds under the user lock alone, like a charge claim.
 - User lock: `ExtensionLocks::user()` takes a user's scope, `holdsUser()` checks it; user properties are plain reads.
 - Clock: deadlines and ages read unqualified `time()`; calendar and model dates use `now()`.
 - Stripe API version: requests and new endpoints send `StripeRequest::API_VERSION`. An event carries the version of the
   endpoint that sends it, or the account's default through `stripe listen`, so webhook and saved-endpoint checks use
-  `StripeRequest::sameRelease()`, never an exact match. A handler that reads a field from a newer monthly version handles
-  its absence, because older versions do not send it. Only a new release name needs a new endpoint
+  `StripeRequest::sameRelease()`, never an exact match. A handler that reads a field from a newer monthly version
+  handles its absence, because older versions do not send it. Only a new release name needs a new endpoint
   ([steps](verification.md#webhook-continuity)).
 - Settings: runtime credentials come from `Stripe/Settings.php` `config()` and `Stripe/Client.php` sends with them;
   only `Stripe/Endpoint.php` calls `StripeRequest` with other credentials.
-- `BundledGateway.php` decides whether AE Stripe can take payments, record them or handle a webhook beside bundled Stripe.
+- `BundledGateway.php` decides whether AE Stripe can take payments, record them or handle a webhook beside bundled
+  Stripe.
 - Gateway row: find this gateway's row with `Stripe/Settings.php` `gatewayQuery()`.
 - Static or object: as above (`Stripe/Client.php` object, `Payments/Rules.php` static).
 - Guards: enforce an invariant once, where it writes or sends; edges present it; `NativeMoneyGuard.php` covers native.
 - Help: tell customers to open a ticket (`Payments/Rules.php`).
-- Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to reasons.
-  `Stripe/Client.php` tells staff once when the key is refused; callers only handle their own work.
+- Stripe errors: read status, code and decline code once, in `Stripe/ErrorRead.php`; `Payments/Rules.php` maps them to
+  reasons. `Stripe/Client.php` tells staff once when the key is refused; callers only handle their own work.
 - Amounts people see: format them in `Stripe/Money.php` with the actual currency.
 - Customer: `Cards/Customers.php` `id()` reads a user's Stripe customer; `owns()` says if an object or id is theirs.
 - Logging: a fixed message `'AeStripe <what happened>'` with local ids and exception classes as context, never a Stripe
-  payment, customer or card id; a failed Stripe request logs `ErrorRead::context()`, never the exception. `error`: a step
-  stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
+  payment, customer or card id; a failed Stripe request logs `ErrorRead::context()`, never the exception. `error`: a
+  step stopped and staff must act; `warning`: a refusal, mismatch or failure that retries; `info`: an expected skip;
   `report($e)`: an unexpected exception.
 - Unexpected failures where a Stripe request can fail: `Stripe/ErrorRead.php` `report()` logs the request's context.
 - `tests/architecture.php` refuses a money write outside `Payments/Settlement.php`, a clock without a fake in
   `tests/fakes.php` or bypassing it, `Cache::lock`, persistent notifications, `StripeRequest`, `stripe_id`, the user
   scope by name, the outbox, attempts, renewals, payment reviews, Auto Pay or service holds tables or a gateway row
-  lookup outside the owners, any audit `new_values->` query, a log message without the `AeStripe ` prefix, and a log or report call given a caught
-  request exception or a context key named for an intent, payment method, customer or card.
+  lookup outside the owners, any audit `new_values->` query, a log message without the `AeStripe ` prefix, and a log or
+  report call given a caught request exception or a context key named for an intent, payment method, customer or card.
 
 ## Small changes
 
-Each test command runs alone with `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline
-suite, `php -n tests/run.php`, takes seconds. `python3 tools/select_tests.py --base main` prints the test commands
-your change needs, uncommitted edits included; `--run` runs them. One native matrix case runs with
-`PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=<case>[,<case>...] php tests/run.php`. Compare values with `same($label, $expected, $actual)`,
-which prints both on failure.
+Each test command runs alone with `PAYMENTER_TEST_APP` (CONTRIBUTING.md). The full offline suite, `php -n
+tests/run.php`, takes seconds. `python3 tools/select_tests.py --base main` prints the test commands your change needs,
+uncommitted edits included; `--run` runs them. One native matrix case runs with `PAY_PENDING_MATRIX=1
+PAY_PENDING_CASE=<case>[,<case>...] php tests/run.php`. Compare values with `same($label, $expected, $actual)`, which
+prints both on failure.
 
 | Change | Where it goes | Test |
 | --- | --- | --- |
 | A gateway setting | `Stripe/Settings.php`: the field in `getConfig()` and a typed reader with the default for stores saved before it; `docs/settings.md` | `php -n tests/run.php` (cases in `tests/settings.php`); `PAY_NATIVE_SUITE=gateway-settings php tests/run.php` |
 | A refusal's words | Search the extension for the sentence: a constant in the class that throws it, or inline where it is thrown once (shared payment refusals and Stripe declines are in `Payments/Rules.php`) | Tests check the refusal's status and reason, not its sentence; a wording change gets no new test |
-| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; totals also in `PAY_NATIVE_SUITE=receipt-storage php tests/run.php` |
-| A dispute fact: its bill, evidence deadline or what `accountDisputes` returns | `Receipts/Disputes.php`, which reads and writes the dispute's row in `ae_stripe_receipt_entries` (a new column needs a migration); `Receipts/Observations.php` records the row; `docs/receipt-returns.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; its hosting and bill in `PAY_NATIVE_SUITE=dispute-hosting php tests/run.php` |
+| A field of the invoice reversal summary | `Receipts/Reversals.php`, with money from `Receipts/Ledger.php`; `docs/receipt-reads.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; totals also in `PAY_NATIVE_SUITE=receipt-storage php tests/run.php` |
+| A dispute fact: its bill, evidence deadline or what `accountDisputes` returns | `Receipts/Disputes.php`, which reads and writes the dispute's row in `ae_stripe_receipt_entries` (a new column needs a migration); `Receipts/Observations.php` records the row; `docs/disputes.md` | `PAY_NATIVE_SUITE=receipt-reversals php tests/run.php`; its hosting and bill in `PAY_NATIVE_SUITE=dispute-hosting php tests/run.php` |
 | A Stripe webhook event | A row in `Webhook::EVENTS` and its case; the event table in `docs/stripe-setup.md` | `php -n tests/run.php` (cases in `tests/handlers.php`) |
 | When a renewal retry is due | `AutoPay/Renewals.php`: `RENEWAL_RETRY_DAYS`, `retryDue()` and `nextRetry()`; `docs/auto-pay.md` | `PAY_OFFLINE_SUITE=charge-attempts php -n tests/run.php` (cases in `tests/renewal-retries*.php`) |
 | Saved-card notice retention or retry | `Cards/SavedNotices.php`: `RETENTION` (also the oldest payment that queues a notice, read by `Cards/AfterPayment.php`) and `deferSavedNotice()` (backoff and the 20-attempt cap); rows in `ae_stripe_card_notices`; `docs/saved-cards.md` | `PAY_PENDING_MATRIX=1 PAY_PENDING_CASE=followup-retention php tests/run.php`; retries: the same with `followup-queue-outage-503` |
@@ -96,10 +91,12 @@ which prints both on failure.
 ## Tests
 
 - Name the failure, then extend an existing case that reaches it. One case per decision branch, no input combinations.
-- Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB: locks.
-- Keep the only proof of money, ownership, permission, consent or a lock; a removed case names the case that still catches it.
-- Test behavior: data and who sees it, status, actions, links, money, refusal reasons, escaping, legal and consent words,
-  accessible names. Do not pin other copy; words are reviewed, and a reword must not break a test.
+- Offline: rules, Stripe replies, amounts. Native: models, SQL, requests, Livewire. Browser: page behaviour. MariaDB:
+  locks.
+- Keep the only proof of money, ownership, permission, consent or a lock; a removed case names the case that still
+  catches it.
+- Test behavior: data and who sees it, status, actions, links, money, refusal reasons, escaping, legal and consent
+  words, accessible names. Do not pin other copy; words are reviewed, and a reword must not break a test.
 - Keep `tests/run.php`, `tests/native-pending-matrix.php` and `tests/native-ci-selection.php` in step with every case.
 
 A pull request that changes structure quotes `tools/metrics.py --diff main`. Before a release, compare two native ZIP

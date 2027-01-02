@@ -6,8 +6,8 @@ Prepare once with `python3 tools/suite.py prepare` ([CONTRIBUTING.md](CONTRIBUTI
 ## What must stay true
 
 - One send key per charge or refund. If Stripe's answer is unknown, find out what happened before sending again.
-- An invoice belongs to its customer, a saved card has recorded consent, and a settled payment stays settled. A change to
-  any of these needs a regression test.
+- An invoice belongs to its customer, a saved card has recorded consent, and a settled payment stays settled. A change
+  to any of these needs a regression test.
 - Each decision has one owner. The conventions name the file to copy, and `tests/architecture.php` checks many of them.
 - Leave Paymenter's files, tables and Composer packages as shipped. We may add indexes and keys to its tables, but never
   change or drop its columns or data. `NativeMoneyGuard::boot()` guards two of its classes: check both at every
@@ -32,19 +32,22 @@ Prepare once with `python3 tools/suite.py prepare` ([CONTRIBUTING.md](CONTRIBUTI
 
 ## Test
 
-[Export the test paths](CONTRIBUTING.md#focused-checks) first. `python3 tools/select_tests.py --base main --run` runs what
-your change needs. `php -n tests/run.php` runs all offline tests in seconds. Extend an existing case that reaches the failure. Test behaviour, not wording. Keep the only test of a
-money, ownership, permission, consent or locking rule.
+[Export the test paths](CONTRIBUTING.md#focused-checks) first. `python3 tools/select_tests.py --base main --run` runs
+what your change needs. `php -n tests/run.php` runs all offline tests in seconds. Extend an existing case that reaches
+the failure. Test behaviour, not wording. Keep the only test of a money, ownership, permission, consent or locking rule.
 
 ## Read before you change
 
 | Page | For |
 |---|---|
 | [conventions](docs/conventions.md) | any code: refusals, locks, clocks, logging, notices, and where small changes go |
-| [verification](docs/verification.md) | checkout, webhooks, consent, Paymenter upgrades |
-| [receipt returns](docs/receipt-returns.md) | refunds, returns, disputes |
-| [Auto Pay](docs/auto-pay.md), [saved cards](docs/saved-cards.md) | renewals and cards |
+| [verification](docs/verification.md) | the webhook, hosting, fees, Paymenter upgrades, releases |
+| [payments without an answer](docs/held-payments.md) | recovery, cancellation, a payment under review |
+| [receipt returns](docs/receipt-returns.md), [receipt reads](docs/receipt-reads.md) | refunds we send, and what other extensions read |
+| [disputes](docs/disputes.md) | disputes, Dashboard refunds, staff review |
+| [Auto Pay](docs/auto-pay.md), [on pages](docs/auto-pay-pages.md) | consent and renewals, and the switch a theme shows |
+| [saved cards](docs/saved-cards.md) | saving, removing, duplicates |
 | [settings](docs/settings.md), [Stripe setup](docs/stripe-setup.md), [install](docs/install.md) | a setting, an event, packaging |
 | [moving from bundled Stripe](docs/migrating-from-bundled.md) | the move |
 
-Pass the offline tests and lint on PHP 8.3 or later before a commit. Use Conventional Commits without generated-by trailers.
+Pass the offline tests and lint on PHP 8.3 or later before a commit. Use Conventional Commits.

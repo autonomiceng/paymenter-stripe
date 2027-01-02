@@ -1,8 +1,7 @@
 # Verification
 
-What to check before a release and at each Paymenter upgrade, and what the hosting must provide. Topic pages:
-[Auto Pay](auto-pay.md), [saved cards](saved-cards.md), [receipt returns](receipt-returns.md) and
-[moving from bundled Stripe](migrating-from-bundled.md).
+Read this before a release, a Paymenter upgrade or a change to the webhook, and to see what the hosting must provide. A
+payment under review is in [payments without an answer](held-payments.md).
 
 ## Hosting
 
@@ -16,18 +15,15 @@ What to check before a release and at each Paymenter upgrade, and what the hosti
 - Paymenter's `getExtensionType()` loads the extension's root PHP files during discovery, so keep those files to class
   declarations. Check [upload compatibility](install.md#upload-compatibility) before using the native uploader.
 
+- Keep the server's clock in sync (NTP). Signatures older or newer than five minutes are refused.
+- Pass the webhook body on unchanged. The signature covers the exact bytes, so a proxy, firewall or middleware that
+  rewrites the JSON makes every event fail.
+
 ## Offline checks
 
-Run the offline tests, lint and the reproducible build as [Contributing](../CONTRIBUTING.md) describes, then check the
-archive:
-
-```sh
-python3 tools/build_release.py --output dist/AeStripe.zip
-(cd dist && sha256sum -c AeStripe.zip.sha256)
-```
-
-Offline fakes do not prove real database exclusion, the native uploader and routes, or that Stripe accepts the
-requests. The sandbox checks below do.
+Run the tests, lint and the reproducible build as [Contributing](../CONTRIBUTING.md) describes. Offline fakes do not
+prove real database exclusion, the native uploader and routes, or that Stripe accepts the requests. The sandbox checks
+below do.
 
 ## Native invoice bindings
 
@@ -85,136 +81,6 @@ then save the new signing secret. A save after a URL change updates the same end
 an existing endpoint whose secret is missing locally, paste its signing secret. A disabled endpoint is refused: enable
 it in Stripe and save again. Saving credentials never redirects the bundled gateway's route; use
 [Move from Stripe Gateway](migrating-from-bundled.md).
-
-## Charge recovery
-
-The five-minute recovery reads unresolved payments, settles an authentication or reply the webhook missed, and stops
-its batch while Stripe is unreachable. Lookup errors never prove a charge failed. A refused API key alerts staff once
-per key; only staff can restore access.
-
-The invoice page does the same read for its customer. While a sent payment has no answer, its money is on the way or its
-bank check started less than ten minutes ago, `Payments/PaymentCheck.php` draws the page as core's own wait: Pay is
-hidden and `checkPaymentStatus` polls. Each poll reads our own record first, then the payment at Stripe while its answer
-can still change. It sends no charge; recording a succeeded one can return an excess, as anywhere. The stored key says
-which payment the page waits for: when another tab replaces it, the page drops what it read about the old one and treats
-the new one as a fresh load does. One that keeps Pay away gets its own 20 minutes; one that was not sent leaves Pay
-open. A cancel Stripe verified with no funds ends the stored payment at once, there and when Pay opens, because until it
-is gone it keeps Pay away. A sent payment on hold shows that we are reviewing it. One held before it was sent refuses
-only the card, so account credit can still pay. Any other wait stops asking after 20 minutes. Core's `checkPayment` flag
-and address belong to core and other gateways: we never write them, and our own returns open the plain invoice address.
-At a Paymenter upgrade, check that `Invoices\Show` still has `checkPaymentStatus` and `showPayModal`, and that its view
-still hides Pay on `$checkPayment`.
-
-A creation with no reply can be replayed with its stored request for 23 hours: Stripe may forget an idempotency key
-after 24. A customer creation counts as abandoned only after 25 hours, because Stripe can finish a request after our
-client timeout. Only a Stripe delay of more than two hours could still create a second customer.
-
-A user's Stripe customer is replaced only when Stripe answers `deleted: true` or 404 `resource_missing`; any other
-lookup failure stops the work and keeps the stored customer.
-
-## Resolve a held card payment
-
-Open the invoice from the staff alert. Only staff who can open and update invoices and update invoice transactions
-see this review. A sent payment pauses Pay for the invoice. Before a send, only card payments pause.
-**Check Stripe** reads the original payment. If the creation reply had no ID, it searches by the attempt reference
-and reads the matching payment by ID.
-
-- **Record payment** posts the verified payment through normal settlement. It never sends another charge.
-  If the invoice is already paid or closed, or only part is due, check the refund amount on the button.
-  Confirming starts that return. The shop checks the balance again before recording anything.
-- **Allow payment** ends the pause. The shop does not retry the card. If a balance remains, the customer gets a
-  dashboard notice with a pay link. The notice sends no email. A declined or unfinished payment can still take
-  money, so the cancellation button asks Stripe to cancel it and checks for zero received before allowing payment.
-- For a processing payment or an outage, wait and check again. If Stripe cannot find a known ID, ask the gateway
-  administrator to restore the original Stripe connection, then check again.
-- If cancellation was requested, check again for the result. The shop sends a staff cancellation once.
-  If the payment remains open, verify its status with Stripe before canceling it in the original account.
-- If Stripe received money, the shop reads the [charge](https://docs.stripe.com/api/charges/object),
-  [refunds](https://docs.stripe.com/api/refunds/list) and [disputes](https://docs.stripe.com/api/disputes/list)
-  before posting a held payment, including a late success webhook. An open or lost dispute, an incomplete
-  return or missing evidence keeps the payment paused. **Close review** requires the full amount returned
-  by confirmed refunds or credit entries tied to this receipt. Check again after resolving any difference.
-  A staff note or an unrelated account balance cannot establish a return.
-
-While a payment is paused for review, the minute worker keeps its original request key even after 23 hours.
-It never recreates or confirms the payment. An event about the held payment triggers a fresh read at Stripe.
-A failure event cannot authorize an Auto Pay retry. A verified cancellation ends the paused renewal without a retry.
-
-### If the search found nothing
-
-[Search can lag](https://docs.stripe.com/api/payment_intents/search). Keep card payments paused until you have proof.
-In the original Stripe account and mode, open [Workbench → Logs](https://docs.stripe.com/workbench/overview#view-api-request-logs).
-Filter by date and `POST /v1/payment_intents`. Compare the request's idempotency key with the one on the invoice.
-The Dashboard shows [15 months of logs](https://support.stripe.com/questions/stripe-request-log-retention-period?locale=en-GB).
-If you find the payment, check its current status. **Paid** requires a payment ID the shop verifies against the attempt.
-
-Choose **Not paid** only if Stripe confirms this request took no money and can never complete. For example,
-Stripe support can confirm that no payment was created for this key and no request remains in progress.
-A missing log entry, an error or elapsed time alone proves none of that. Record the request or support case ID
-and what Stripe confirmed, without card details. Only a creation with no ID, no claimed send and no evidence of
-funds qualifies, and only after the shop's 23-hour creation replay window. Never replay the request to test it.
-[Stripe can remove a key after 24 hours](https://docs.stripe.com/api/idempotent_requests), making reuse a new request.
-
-### Audit and console
-
-The invoice audit records who linked a payment, requested cancellation or confirmed a result, the time,
-the Stripe evidence and any staff statement. Cancellation is recorded before sending the request. Confirmation
-checks Stripe again and stops if another staff member or a webhook has already finished the payment.
-The console records the authenticated user or the operating system account when available. It uses the same rules.
-
-```sh
-php artisan ae-stripe:resolve-charge INVOICE_ID --intent=pi_VERIFIED
-php artisan ae-stripe:resolve-charge INVOICE_ID --no-charge-proof="Stripe request log or support evidence"
-php artisan ae-stripe:resolve-charge INVOICE_ID --accounted-proof="Verified refund or credit reference"
-```
-
-- `--intent` records a verified success. An open form with a lost creation ID is linked and stays paused for
-  cancellation. Neither operation can replace a different held payment or restart a charge.
-- If recording requires a refund, confirm the exact amount with `--refund-minor` in the invoice currency's
-  minor units. For example, use `--refund-minor=500` for a verified USD 5.00 excess.
-- `--no-charge-proof` follows the same steps above for a missing creation ID. With a known ID, it can ask Stripe to
-  [cancel the payment](https://docs.stripe.com/api/payment_intents/cancel) first. Release needs `canceled` and a zero
-  `amount_received`. A 404 or local evidence of funds keeps it paused.
-- `--accounted-proof` adds a note when closing a verified return. A processing payment cannot be released this way.
-- `--checked-confirm-key` adds a confirm key to the audit.
-
-## Retire open payment forms before credit
-
-`cancelInvoicePayments($invoice)` cancels the invoice's open PaymentIntent with the same check as staff release.
-Once a Confirm is claimed, every caller waits for its answer, including the Confirm after a bank check. An open
-bank prompt or a decline allows cancellation. After ten minutes without a reply, recovery or a caller can check
-and cancel an interrupted send. Elapsed time never releases a payment. A saved-card replay uses the original key
-and body, gets its own ten minutes and stops once the command is 23 hours old. A form token is never replayed.
-A bank debit can take days. While Stripe reports processing or capture pending, only a read is allowed.
-
-The call returns false when cancellation is unproved or money is processing, needs capture or just settled. Apply
-credit only on `true`, before starting the native credit transaction, and follow the
-[lock order](receipt-returns.md#payment-lock-order):
-
-```php
-if (ExtensionHelper::call($gateway, 'cancelInvoicePayments', [$invoice]) !== true) {
-    // Tell the customer the payment is being checked; do not spend credit.
-    return false;
-}
-// Continue into the native credit transaction with its own locked balance check. Never spend an earlier quote.
-```
-
-Before cancelling an invoice, retire its form outside the transaction. A browser can finish a bank check
-without another Confirm. Stop on false or an error. Lock the invoice, verify it is pending and check
-`$stripe->awaitingPaymentInvoices()->where('invoice_id', $invoice->id)->lockForUpdate()->first()`.
-Any row means a new attempt needs attention before closing the invoice. This query checks only payment attempt
-rows and takes no owner lock. A processing transaction or renewal schedule alone does not appear here.
-
-Daily expiry can omit any invoice in `awaitingPaymentInvoices()` at selection without contacting Stripe.
-A new Pay after selection can lose to expiry, in which case the full late payment is returned.
-After six hours from the last Confirm, recovery checks abandoned prompts with Stripe and retires them
-only with proof of cancellation without funds. Processing payments never expire by age.
-
-`$gateway` is the native `Gateway` row of `AeStripe`; this is a server call, not a customer route. An Eloquent invoice
-status change also retires forms after commit, and the five-minute recovery retries cancellation later, but bulk SQL
-updates dispatch no event. A late success on a closed invoice leaves it closed and is
-[returned automatically](receipt-returns.md#automatic-overpayment-returns). For a refused renewal waiting on a
-retry, retirement keeps the schedule while a balance remains.
 
 ## Fees
 

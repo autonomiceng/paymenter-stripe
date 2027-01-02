@@ -21,10 +21,10 @@ is installed, and a banner on every admin page says so until you move.
 
 ## Move
 
-Staff whose role has **Update Gateways** press **Move to AE Stripe** on the banner, read the summary and press
-**Move now**. From the Paymenter root, `php artisan ae-stripe:move` does the same after asking (`--yes` skips the question).
-Move takes from every Stripe Gateway row that is installed, and from any removed with **Delete** that still holds
-saved cards: their services cannot renew until the cards move, so the banner offers Move for them too.
+Staff whose role has **Update Gateways** press **Move to AE Stripe** on the banner, read the summary and press **Move
+now**. From the Paymenter root, `php artisan ae-stripe:move` does the same after asking (`--yes` skips the question).
+Move takes from every Stripe Gateway row that is installed, and from any removed with **Delete** that still holds saved
+cards: their services cannot renew until the cards move, so the banner offers Move for them too.
 
 - First it checks, and changes nothing if any check fails: AE Stripe is enabled, no service renews through a Stripe
   subscription, no Stripe card reference is saved twice, no payment on an installed Stripe Gateway row is still
@@ -77,10 +77,11 @@ Each saved card goes back to its original Stripe Gateway. A gateway removed by t
 before the move stays removed. Cancelled payments stay cancelled.
 
 When a gateway comes back and Stripe has a webhook at its address, Undo first turns it back on. Until Stripe confirms
-that, nothing is undone and you can press Undo again. If Stripe has no webhook there, Undo goes ahead and says how
-to add one. Undo is not available while AE Stripe has a payment or renewal in progress. It expires once AE Stripe has
-recorded a payment or saved a card. Then keep AE Stripe active and keep the current
-database: restoring an earlier backup would lose later records while Stripe keeps the charges.
+that, nothing is undone and you can press Undo again. If Stripe has no webhook there, Undo goes ahead and says how to
+add one. Undo is not available while AE Stripe has a payment or renewal in progress. It expires once AE Stripe has
+recorded a payment or saved a card. Then keep AE Stripe active and keep the current database: restoring an earlier
+backup would lose later records while Stripe keeps the charges. What a restore needs is in [Going
+back](install.md#going-back-to-an-older-release).
 
 ## Retiring a Stripe Gateway
 
